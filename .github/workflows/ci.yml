@@ -1,8 +1,8 @@
-# Roleward I0 CI gate (plan section 11 and task A4). Two independent jobs that reproduce the local
-# gate command for command, on push and pull request: no matrix, no live provider, no secrets and no
-# dependency the repository does not already install. Steps the plan schedules for a later task are
-# absent on purpose: Alembic upgrade/check arrives with C1, Playwright e2e with G1, `gen:api` and the
-# committed `openapi.json` diff with F2, coverage with whichever task installs pytest-cov.
+# Roleward I0 CI gate (plan section 11 and tasks A4 and C1). Two independent jobs that reproduce the
+# local gate command for command, on push and pull request: no matrix, no live provider, no secrets
+# and no dependency the repository does not already install. Steps the plan schedules for a later
+# task are absent on purpose: Playwright e2e with G1, `gen:api` and the committed `openapi.json` diff
+# with F2, coverage with whichever task installs pytest-cov.
 name: ci
 
 on:
@@ -26,6 +26,10 @@ jobs:
     # Generous ceiling: the local gate is well under a minute, and a hung install must fail rather
     # than occupy a runner until the platform default.
     timeout-minutes: 15
+    # The database the Alembic steps migrate. Pointing it at the runner's temporary directory keeps
+    # `data/` and any `*.sqlite3` file out of the checked-out tree, exactly as the local gate does.
+    env:
+      ROLEWARD_DB_PATH: ${{ runner.temp }}/roleward-ci.sqlite3
     defaults:
       run:
         working-directory: backend
@@ -60,6 +64,17 @@ jobs:
       # sets ROLEWARD_ALLOW_NETWORK, so a test that reaches the network fails instead of passing.
       - name: Test
         run: uv run pytest --junitxml=junit.xml
+
+      # Migration gate (plan section 11): an empty database must reach head, the migrated database
+      # must still match `metadata.py`, and no already-released revision may have changed.
+      - name: Migrate a clean database to head
+        run: uv run alembic upgrade head
+
+      - name: Check for schema drift
+        run: uv run alembic check
+
+      - name: Verify migration revision checksums
+        run: uv run python -m roleward.dev check-migrations
 
       # Diagnostics only: `if: always()` plus `if-no-files-found: ignore` means a missing report can
       # never turn a green job red, and a red job still keeps the failure detail.
