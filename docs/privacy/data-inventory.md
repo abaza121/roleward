@@ -1,7 +1,7 @@
 # Data inventory and retention defaults
 
 Status: draft for owner sign-off · Evidence for the proposed ADR-007 · Build: H1 accounts and
-sessions plus H2 journey create/read/resume, with the H4 disclosure page.
+sessions, H2 journey create/read/resume, H3 form, H4 disclosure page and H5 local telemetry.
 
 This inventory records what the current build stores, where, for how long and whether the learner can
 get it back or have it removed. It describes the code as it is, not the product this repository is
@@ -128,6 +128,6 @@ designed to hold, and they are marked synthetic.
   already reflected.
 - The retention decision belongs to ADR-007; this file supplies the inventory and the current
   behaviour that decision is written against.
-- H3 adds the form over H2's routes without changing what is stored; S2 adds upload rows; S6 adds the
+- H3 added the form over H2's routes without changing what is stored; S2 adds upload rows; S6 adds the
   deletion and export rows once those controls exist. A future remote telemetry transport would add a
   processor row and reopen ADR-007.

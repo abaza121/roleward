@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: **H1–H5 and M4/M5 complete** — auth, journeys, privacy inventory, form and local telemetry merged; ADR-007 is `proposed` pending owner sign-off; CP6 evidence is being assembled.
+[docs/decisions/index.md](decisions/index.md) · Last evidence: **H1–H5 and M4–M6 complete** — auth, journeys, privacy inventory, form and local telemetry merged; CP6 evidence assembled at `f7fd92e`; ADR-007 and the privacy sign-off remain `proposed`/open pending owner review.
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -61,7 +61,19 @@ human-equivalent effort; the plan's estimates in
 | CP3 — Persistence | C + E | T01/T21/T22/T29, migrations, deterministic manifests | Yes: inspect DDL and one commit trace | **passed 2026-12-04** (internal) — 53 invariant tests, `alembic upgrade/check/downgrade/upgrade` clean, revision checksum gate bites, pack hash deterministic |
 | CP4 — Fixtures | D | Frozen hashes, 24-pairing split, label isolation | Yes: technical review of backend-01 labels | **passed 2026-12-04** (internal) — 2 scenarios hash-clean, 24 pairings locked at hash `4257226c…`, label isolation proven; the backend-01 label spot-check stays available for the owner at CP5 |
 | CP5 — I0 exit | F + G | All 14 I0 criteria in [plan §3](../tasks/plan.md) | **Required go/no-go** | **passed 2026-12-04** — owner approved after the clean-clone run and the criterion-9 closure (test + CI gate). Phase H is authorised |
-| CP6 — Phase 1 exit | H | US-01/04/17 partial; secure journey shell; two-user denial | Yes: manual security walkthrough | not started |
+| CP6 — Phase 1 exit | H | US-01/04/17 partial; secure journey shell; two-user denial | Yes: manual security walkthrough | **evidence ready 2026-12-05 — owner review and privacy sign-off pending** |
+
+### CP6 evidence (assembled 2026-12-05; the owner gate is still open)
+
+| # | Criterion | Evidence | Result |
+|---|---|---|---|
+| 1 | Secure empty journey survives login/logout/restart | Real-process script: register → empty list → create → read → stop the server and start a new process over the same SQLite file → same cookie resumes the journey → logout → old cookie 401 → sign-in → access restored. Live Chromium run against the Vite proxy repeated register → create → autosave v2 → reload/resume → sign-out → sign-in/resume with no console error and no unexpected 4xx/5xx | **pass** |
+| 2 | Two-user denial proven | In the same real-process run: B's list is empty, A's list has one, and B's GET and PATCH of A's id are byte-identical to the unknown-id 404 (`NOT_FOUND`) on both methods. The API and invariant suites add 36 journey API and 9 journey-scope tests | **pass** |
+| 3 | Privacy inventory signed | `docs/privacy/data-inventory.md` and `docs/privacy/sign-off-checklist.md`; ADR-007 is committed as `proposed`. D-1 legal review, D-2/D-3 provider terms, D-4/D-5 deletion/export, D-6 telemetry and D-7 log/account retention are still **open owner decisions** | **pending owner** |
+| 4 | Telemetry allowlist proven | 9 focused security tests; the real walkthrough wrote 24 records with exactly the per-event key sets; a raw scan of every sink byte found no synthetic email, password, key, CSRF token, title or journey id; off mode writes no file or directory | **pass** |
+| 5 | Security walkthrough reviewed | The scripted backend and live browser evidence above, the screenshot at `.orca/receipts/cp6-ui.png`, and the full authenticated/scoped test suite. A human review and the sign-off record in the checklist have not happened | **pending owner** |
+
+Artifacts: `.orca/receipts/cp6-walkthrough.json`, `.orca/receipts/cp6-ui-walkthrough.json` and `.orca/receipts/cp6-ui.png` (local, gitignored; the scripts are `.orca/receipts/cp6_walkthrough.py` and `cp6_ui_walkthrough.mjs`). CP6 is **not passed** until criteria 3 and 5 are signed by the owner.
 
 ## Evidence log
 
@@ -103,6 +115,10 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | M4 closed the bundle-copy and recorded maintenance gaps | `a5f409a` (worker `1ca1334`) | `pytest tests/security/test_secret_handling.py` (8 passed incl. the built-bundle test), `pytest -q` (731 passed, 1 skip), `tests` added to `frontend/tsconfig.json`, typecheck/lint/65 unit/build/10 Playwright green, `check-migrations` and `alembic check` clean at three revisions |
 | 2026-12-04 | H3 session flow and journey form merged; unit, browser, accessibility and backend gates re-run | `032e045` (worker `354e2ea`) | 135 unit in 12 files, 16 Playwright with axe 0 at every impact on `/`, `/contracts`, `/settings/data`, `/signin`, `/register`, `/journey`; build 576.89 kB; backend 740 passed, 1 skip; bundle scan clean; request evidence shows CSRF and idempotency headers and a PATCH with `expected_version` after reload |
 | 2026-12-04 | H5 local telemetry merged; allowlist, secret scan and full suite re-run | `5632412` (worker `a589f0a`) | `pytest tests/security/test_telemetry.py` (9 passed), `pytest -q` (740 passed, 1 skip), off mode writes no file or directory, every sink byte scanned after synthetic email/password/key/CSRF/title/id submission, ruff/format/mypy/pyright clean, schema/OpenAPI/migration/fixture/pack gates clean |
+| 2026-12-05 | M5 corrected the data-page disclosure for the local telemetry sink | `091a236` (worker `760c813`) | 137 unit in 12 files, 16 Playwright with axe 0 on `/settings/data`, build clean, `pytest tests/security/test_secret_handling.py` 8 passed, no configuration or compliance term in the copy |
+| 2026-12-05 | M6 added the runnable API entry point and README run steps | `f7fd92e` (worker `4bbb039`) | `pytest tests/api/test_server_entry.py` 8 passed, `pytest -q` 748 passed / 1 skip, `python -m roleward.api --check` exit 0, ruff/format/mypy/pyright and drift gates clean |
+| 2026-12-05 | CP6 scripted backend walkthrough over two real server processes and one SQLite file | `f7fd92e` | register 201 → empty list → create/read → restart → resume → logout/401 → sign-in/resume; B's list empty, B GET/PATCH A byte-identical 404; 24 telemetry records with exact allowlists and no synthetic value in any sink byte |
+| 2026-12-05 | CP6 live browser walkthrough through the Vite proxy against the real API | `f7fd92e` | Chromium: register → create → autosave version 2 → reload resume → sign out → sign in → resume; console clean apart from the documented anonymous 401, no unexpected 4xx/5xx; screenshot `.orca/receipts/cp6-ui.png` |
 
 ## I0 exit criteria
 
@@ -150,6 +166,7 @@ only `src`).
 | F-14 | H4's `/settings/data` page rendered the literal `ROLEWARD_DB_PATH`, so the built bundle contained the configuration term `ROLEWARD_` and the integration `tests/security/test_secret_handling.py` bundle test failed after H4 merged. H4's own run did not execute the backend bundle gate. | **Resolved** by M4 (`8c9bd30`, merge `a5f409a`): the copy names a server-side operator setting instead of the variable, and the component test now asserts all four configuration terms are absent. Lesson: any learner-facing copy change needs the backend bundle test as well as the frontend build. |
 | F-15 | Two *concurrent* creates with the same idempotency key and body mint different journey identifiers before either commits, so the loser receives `IDEMPOTENCY_CONFLICT` (409) rather than a replay of the winner's receipt. A sequential retry replays correctly because the stored receipt supplies the identifier. | Accepted for now: nothing is written twice and the client can list its journey. Worth a decision (key-derived identifier or a pre-commit reservation) before a client retries creates aggressively or a background worker retries them automatically. |
 | F-16 | A replayed journey create or update (same `Idempotency-Key`, same body) emits the same domain telemetry event as the first commit, because the service returns the recorded success without a replay flag; analytics would count a retry as a new action. Privacy is unaffected — the event carries no content. | Accepted for now; H5's allowlist excluded `api/journeys.py`. Fix with a typed replay flag on the service result when telemetry is consumed for measurement, before any dashboard or budget uses these counts. |
+| F-17 | No runnable API entry point existed: there was no `roleward.api.__main__`, no module-level app and no documented uvicorn command, so CP6's live login/logout/restart walkthrough could not run and the Vite proxy had no server on port 8000. | **Resolved** by M6 (`4bbb039`, merge `f7fd92e`): `python -m roleward.api` builds the app from validated settings, calls uvicorn with access logging disabled (the app owns the redacted access log), and `--check` constructs without binding. README documents migrate-then-run. |
 
 ## Specification conflicts
 

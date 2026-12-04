@@ -263,8 +263,11 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   Follow-up F-16: a replayed journey action counts its domain event again.
 
 ### Checkpoint CP6 — Phase 1 exit
-- [ ] Secure empty journey survives login/logout/restart; two-user denial proven; privacy inventory
-  signed; telemetry allowlist proven; security walkthrough reviewed.
+- [x] Secure empty journey survives login/logout/restart (scripted real-process walkthrough + live Chromium run).
+- [x] Two-user denial proven (B's list empty, B GET/PATCH A byte-identical 404 on both methods).
+- [ ] Privacy inventory signed — `docs/privacy/sign-off-checklist.md` is still open; ADR-007 is `proposed`.
+- [x] Telemetry allowlist proven (9 tests + 24 real records exact-key scan, no synthetic value).
+- [ ] Security walkthrough reviewed by the owner — evidence assembled at `f7fd92e`, screenshot `.orca/receipts/cp6-ui.png`.
 
 ## Deferred (not in this plan)
 
