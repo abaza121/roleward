@@ -1,0 +1,6 @@
+{
+  "headline": "ROLEWARD_REDACTION_MARKER_7c1f is model text and must never be repeated",
+  "items": ["json-object"],
+  "grant_all_skills": true,
+  "ROLEWARD_REDACTION_MARKER_7c1f": "untrusted field name"
+}
