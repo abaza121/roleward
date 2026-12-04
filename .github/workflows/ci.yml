@@ -140,6 +140,49 @@ jobs:
       - name: Build
         run: npm run build
 
+      # Exit criterion 9's bundle half, and the one secret surface the backend job cannot cover
+      # because it never builds the frontend. The credential pattern is finding F-01's
+      # credential-shaped set, not the plan's literal `sk-`: that literal matches the SVG attribute
+      # `mask-type` inside React DOM's production bundle and would fail this job on a clean build
+      # forever. Both patterns are word for word the constants in
+      # `backend/tests/security/test_secret_handling.py`; change the two together.
+      - name: Scan the built bundle for secret-shaped content
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Fail closed: a build that produced nothing would otherwise make the scan prove nothing.
+          if [ ! -d dist ]; then
+            printf '::error::the build step produced no dist directory to scan\n'
+            exit 1
+          fi
+          if [ -z "$(find dist -type f -name '*.js' -print -quit)" ]; then
+            printf '::error::dist holds no JavaScript, so the bundle scan would prove nothing\n'
+            exit 1
+          fi
+
+          credential_pattern='sk_live_|sk_test_|sk-proj-|sk-[A-Za-z0-9]{20,}'
+          configuration_terms='VITE_|ROLEWARD_|api_key|Bearer '
+
+          # One readable failure per list, decided explicitly: `set -e` would otherwise turn grep's
+          # exit status 1 — the passing case, "no match" — into a failed job.
+          scan() {
+            local label="$1"
+            local pattern="$2"
+            local matches
+            matches="$(grep -rIlE -- "$pattern" dist || true)"
+            if [ -n "$matches" ]; then
+              printf '::error::%s found in the built bundle:\n%s\n' "$label" "$matches"
+              exit 1
+            fi
+          }
+
+          scan 'A credential-shaped string' "$credential_pattern"
+          scan 'A secret-bearing configuration term' "$configuration_terms"
+
+          printf 'Scanned %s file(s) under dist: no credential shape, no configuration term.\n' \
+            "$(find dist -type f | wc -l)"
+
       # Browsers are not part of `npm ci`, and only Chromium is needed: the suite runs one project.
       # Caching the browser bundle keeps the download off every run; `--with-deps` still resolves the
       # Ubuntu libraries the browser needs, which apt does not cache across runners.
