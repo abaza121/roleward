@@ -4,7 +4,7 @@ Roleward is a Python/FastAPI application with a React/TypeScript/Vite web worksp
 
 ## Read before working
 
-Read README and the relevant requirements in `docs/`. For intelligence work, read IDD, Engine Spec and LKRES. For API/UI/storage work, read the Technical Design and applicable PRD stories. Use the Delivery Backlog IDs and acceptance checks. The original curriculum skill in `reference/` is a reference for expected content and validation, not a production runtime dependency.
+Read README and the relevant requirements in `docs/`. For intelligence work, read IDD, Engine Spec and LKRES. For API/UI/storage work, read the Technical Design and applicable PRD stories. Use the Delivery Backlog IDs and acceptance checks. For test work, load the `backend-testing` or `frontend-testing` skill from `.agents/skills/`. The original curriculum skill in `reference/` is a reference for expected content and validation, not a production runtime dependency.
 
 ## Non-negotiable boundaries
 

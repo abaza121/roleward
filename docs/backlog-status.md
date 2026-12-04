@@ -1,0 +1,85 @@
+# Backlog status — I0 and S1
+
+Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
+[docs/decisions/index.md](decisions/index.md) · Last evidence: A1 merged at `d03d98e`.
+
+This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
+I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
+records status, the commit that carries the evidence, and the command that produced it. A task is
+`done` only after its acceptance passes in the integration worktree (`milestone-I0`), not merely when a
+worker reports success.
+
+Actual hours are wall-clock agent time between dispatch and the worker's commit, not
+human-equivalent effort; the plan's estimates in
+[§12](../tasks/plan.md) are the human baseline and are kept unchanged for comparison.
+
+## I0 tasks (A–G)
+
+| Task | Status | Commit | Evidence | Hours (plan / actual) |
+|---|---|---|---|---|
+| A1 | done | `052da4c` (merge `d03d98e`) | 6 ADRs + decision log under `docs/decisions/`; link, section and D-01…D-10 coverage checks pass; `git diff --name-only -- docs ':!docs/decisions'` empty | 2 / 0.2 |
+| A2 | not started | — | — | 3 / — |
+| A3 | not started | — | — | 3 / — |
+| A4 | not started | — | — | 3 / — |
+| B1 | not started | — | — | 4 / — |
+| B2 | not started | — | — | 3 / — |
+| B3 | not started | — | — | 4 / — |
+| B4 | not started | — | — | 4 / — |
+| B5 | not started | — | — | 2 / — |
+| C1 | not started | — | — | 5 / — |
+| C2 | not started | — | — | 4 / — |
+| C3 | not started | — | — | 3 / — |
+| C4 | not started | — | — | 4 / — |
+| C5 | not started | — | — | 2 / — |
+| D1 | not started | — | — | 3 / — |
+| D2 | not started | — | — | 5 / — |
+| D3 | not started | — | — | 4 / — |
+| E1 | not started | — | — | 4 / — |
+| E2 | not started | — | — | 4 / — |
+| E3 | not started | — | — | 1 / — |
+| F1 | not started | — | — | 4 / — |
+| F2 | not started | — | — | 3 / — |
+| G1 | not started | — | — | 3 / — |
+| G2 | not started | — | — | 3 / — |
+
+## S1 completion (H, only after CP5)
+
+| Task | Status | Commit | Evidence | Hours (plan / actual) |
+|---|---|---|---|---|
+| H1 | not started | — | Gated on the CP5 go/no-go | 10 / — |
+| H2 | not started | — | Gated on the CP5 go/no-go | 12 / — |
+| H3 | not started | — | Gated on the CP5 go/no-go | 12 / — |
+| H4 | not started | — | Gated on the CP5 go/no-go; owns ADR-007 | 10 / — |
+| H5 | not started | — | Gated on the CP5 go/no-go | 8 / — |
+
+## Checkpoints
+
+| Checkpoint | After | Gate evidence | Human review | Status |
+|---|---|---|---|---|
+| CP1 — Toolchain | A | CI green on an empty-but-valid repo; pins reproducible; ADRs approved | Yes: confirm pins and layout | not started — A1 ADRs recorded `proposed`, A2–A4 outstanding |
+| CP2 — Contracts | B | Strict contracts, schema drift test, scripted gateway, boundary test | Yes: spot-check record shapes | not started |
+| CP3 — Persistence | C + E | T01/T21/T22/T29, migrations, deterministic manifests | Yes: inspect DDL and one commit trace | not started |
+| CP4 — Fixtures | D | Frozen hashes, 24-pairing split, label isolation | Yes: technical review of backend-01 labels | not started |
+| CP5 — I0 exit | F + G | All 14 I0 criteria in [plan §3](../tasks/plan.md) | **Required go/no-go** | not started |
+| CP6 — Phase 1 exit | H | US-01/04/17 partial; secure journey shell; two-user denial | Yes: manual security walkthrough | not started |
+
+## Evidence log
+
+| Date | Event | Commit | Command / artefact |
+|---|---|---|---|
+| 2026-12-04 | Coordinator preflight: Orca runtime ready, branch `milestone-I0`, both lane worktrees clean and idle | `30df904` | `orca status --json`, `git status --porcelain`, `git -C … status --porcelain` |
+| 2026-12-04 | `.gitignore` extended with `.orca/`, `playwright-report/`, `test-results/`, `*.egg-info/`, `build/`; plan, task list and orchestrator prompt committed | `30df904` | `git add` of the four explicit paths, no `git add -A` |
+| 2026-12-04 | A1 merged; ADR and decision-log acceptance re-verified in the integration worktree | `d03d98e` | link extractor `broken links: []`; 6 ADRs with no missing section; index covers D-01…D-10; no `docs/` spec changed |
+
+## Specification conflicts
+
+Recorded from [plan §18](../tasks/plan.md) and [the decision log](decisions/index.md). No specification
+file is edited to resolve a conflict.
+
+| ID | Status | Note |
+|---|---|---|
+| X-01 | open — needs owner approval | Epic D `US-19`/`US-20` are authoritative for now; renumbering the deferred duplicates to US-21+ requires an approved PRD revision. |
+| X-02 | applied and recorded here | Sequencing follows the backlog: `I5-02/E0` (live gateway) is phase 2 and `I5-02/E1` (A/B extension) follows it; the split is not re-litigated. |
+| X-03 | applied | I0 defines evidence contracts, enums and a policy-version placeholder; enforcement is `I4-02`; fixtures carry an annotation-only smoke seed and `I1-03` seeds the reviewed skill set. |
+| X-04 | applied | Web-foundation work is delivered in I0 and reported under `S1-01` so the backlog stays the accounting source. |
+| X-05 | applied | Routes use the `/api/v1` prefix; the PRD table is labelled illustrative. |

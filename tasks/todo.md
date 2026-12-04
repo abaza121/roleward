@@ -17,9 +17,11 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
 
 ## Phase A — Decisions and repository foundation
 
-- [ ] **A1 · Record ADRs and decision log** · 2 h · deps: go-ahead
-  ADR-001…006, index, `docs/backlog-status.md`. No spec file modified.
-  verify: review; ADR fields present.
+- [x] **A1 · Record ADRs and decision log** · 2 h · actual 0.2 h · deps: go-ahead
+  ADR-001…006, index. No spec file modified; `docs/backlog-status.md` is written by the coordinator,
+  not the worker. Merged `d03d98e`.
+  verify: review; ADR fields present. Passed: link check empty, 6 ADRs with all sections, index
+  covers D-01…D-10, `docs/` diff outside `docs/decisions/` empty.
 
 - [ ] **A2 · Backend skeleton, packaging, local env** · 3 h · deps: A1
   `.gitignore`, `.editorconfig`, `.env.example`, `.python-version`, `backend/pyproject.toml`,
