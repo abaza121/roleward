@@ -5,6 +5,7 @@
   "properties": {
     "objective_id": {
       "maxLength": 64,
+      "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
       "title": "Objective Id",
       "type": "string"
     },

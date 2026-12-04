@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from roleward.engine.contracts import schema_manifest
 from roleward.engine.contracts.enums import ErrorCode
-from roleward.engine.contracts.knowledge import ContractValidationError, Skill
+from roleward.engine.contracts.knowledge import ContractValidationError, KnowledgeStatus, Skill
 from roleward.engine.contracts.sources import (
     SourceAccessState,
     SourceReusePolicy,
@@ -108,7 +108,7 @@ def test_private_source_cannot_be_written_as_a_shared_entity() -> None:
                 id="skill:api-idempotency",
                 label="API idempotency",
                 definition="Design operations so a retry does not repeat an unexpected effect",
-                status="proposed",
+                status=KnowledgeStatus.PROPOSED,
             ).model_dump()
         )
 

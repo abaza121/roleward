@@ -106,6 +106,7 @@
       "default": [],
       "items": {
         "maxLength": 64,
+        "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
         "type": "string"
       },
       "title": "Mapped Skill Ids",
