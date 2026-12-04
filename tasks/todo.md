@@ -171,9 +171,11 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   Merged `98c3784` (workers `a25face`, `d0130c2`); 32 new tests, 10 new schemas.
   verify: `uv run pytest tests/contract/test_notebook.py`. Passed after merge: 403-test suite.
 
-- [ ] **E2 · Fixture source corpus and deterministic manifests** · 4 h · deps: E1, D2
+- [x] **E2 · Fixture source corpus and deterministic manifests** · 4 h · actual 0.5 h · deps: E1, D2
   Canonical JSON, pack/citation manifests, hash stability across processes. **LK-13 structural.**
-  verify: `uv run pytest tests/invariants/test_manifest_determinism.py`.
+  Merged `4a5591e` (worker `8f4ea50`); typed `citations.json` needed a loader slot, not a test edit.
+  verify: `uv run pytest tests/invariants/test_manifest_determinism.py`. Passed after merge: 6 tests,
+  596-test suite, pyright 0.
 
 - [ ] **E3 · Structural citation validation skeleton** · 1 h · deps: E2
   Authorised span, offsets, pack version; semantic support seam left unimplemented. **LK-05 structural.**

@@ -24,7 +24,8 @@ evaluations/
     review-corrections.json        # reviewer corrections, parsed JSON
     answers/<name>.txt             # one assessment answer per file
     sources/<name>.md              # one source passage per file
-    pack.json                      # the scenario's source-pack manifest, parsed JSON
+    pack.json                      # the scenario's source-pack manifest, validated by E1
+    citations.json                 # typed citation records, passages and snapshots
   annotations/<scenario-id>/        # gold labels, never read by the loader or any runtime module
   adversarial/                     # added with the adversarial content
 ```
@@ -106,7 +107,8 @@ verified:
 | `candidate.txt` | `str`, untrusted self-report text. |
 | `constraints.json` | `JourneyConstraints` when the document matches B3's journey contract, otherwise parsed JSON plus a note explaining why. |
 | `review-corrections.json` | Parsed JSON; the corrections file is a scenario-level collection, not one contract record. |
-| `pack.json` | Parsed JSON; the source-pack contract arrives with E1. |
+| `pack.json` | `LessonSourcePack` (E1): status, coverage facets, selected snapshots and unresolved facets. |
+| `citations.json` | Closed `CitationManifest`: `citations` (`Citation`), `passages` (`SourceSpan`, keyed by span ID because the E1 span model carries no identifier field) and `snapshots` (`SourceSnapshot`). |
 | `answers/<name>.txt` | `str`, keyed by `<name>`. |
 | `sources/<name>.md` | `str`, keyed by `<name>`. |
 
@@ -272,7 +274,9 @@ first:
 cd backend
 uv run python -m roleward.dev check-fixtures
 uv run python -m roleward.dev check-fixtures --evaluations-root /path/to/evaluations
+uv run python -m roleward.dev hash-pack --scenario backend-01
 uv run pytest tests/invariants/test_fixtures_frozen.py -q
+uv run pytest tests/invariants/test_manifest_determinism.py -q
 uv run pytest tests/invariants/test_splits.py tests/invariants/test_label_isolation.py -q
 ```
 
@@ -287,6 +291,19 @@ and exits non-zero on drift:
 scenario or stray file with the scenario name and file path, and `status` is `"clean"` or
 `"drift"`. `--evaluations-root` checks a copy of the tree, which is how a reviewer inspects a
 candidate change without touching the repository.
+
+`hash-pack` reprints a scenario's deterministic source-pack hash and exits non-zero when the stored
+digest disagrees with the recomputed one:
+
+```json
+{"command": "hash-pack", "hash": "79fe8546…", "pack": "pack:01a24276-…", "problems": [], "status": "clean"}
+```
+
+The hash is the canonical payload hash — C2's canonical JSON encoder over `LessonSourcePack` with no
+timestamp, absolute path or platform separator — so it is identical across processes, platforms and
+input order, and one changed byte changes it. The stored file is that canonical byte string plus
+exactly one trailing newline, which is what `manifest.json` hashes; the command never rewrites a file,
+so re-sealing a changed pack stays a reviewed edit.
 
 ## Provenance
 
