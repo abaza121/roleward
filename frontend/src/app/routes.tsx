@@ -1,0 +1,79 @@
+import type { JSX } from "react";
+import { Link } from "react-router";
+import type { RouteObject } from "react-router";
+import { Layout } from "../components/Layout";
+import { RouteErrorBoundary } from "../components/RouteErrorBoundary";
+import { ContractsPreviewPage } from "../features/contracts/ContractsPreviewPage";
+import styles from "./App.module.css";
+
+/*
+ * The two pages that need no data live here as static elements rather than as extra component
+ * files: they are one heading and one paragraph each, and a component would add a module without
+ * adding a seam. The contracts preview is a component because it owns a query and its states.
+ */
+
+/**
+ * Start page of the foundation build.
+ *
+ * The copy is the honest scope statement for this build: contracts, storage and the web shell
+ * exist, and no analysis of a job advert or a CV does. It is the only top-level heading on `/`.
+ */
+const homeContent: JSX.Element = (
+  <section className={styles.page} aria-labelledby="home-title">
+    <h1 id="home-title">Roleward foundation build</h1>
+    <p className={styles.lede}>
+      This build contains no analysis yet. It carries the contracts, the typed API client and the
+      frozen synthetic fixtures the first learning journey will be built on, so the next milestones
+      can add analysis instead of plumbing.
+    </p>
+    <p>
+      The contracts preview shows the scenario metadata those fixtures publish. Markdown rendering,
+      citations and the journey itself arrive in later work.
+    </p>
+  </section>
+);
+
+/**
+ * Page shown for an address the shell does not know.
+ *
+ * It states the address is unknown instead of redirecting silently, and keeps the shell's
+ * landmarks, so a mistyped or stale link is still navigable with a keyboard.
+ */
+const notFoundContent: JSX.Element = (
+  <section className={styles.page} aria-labelledby="not-found-title">
+    <h1 id="not-found-title">Page not found</h1>
+    <p className={styles.lede}>
+      No page exists at this address. This build serves the start page and the contracts preview.
+    </p>
+    <p>
+      <Link className={styles.textLink} to="/">
+        Go to the start page
+      </Link>
+    </p>
+  </section>
+);
+
+/**
+ * Route table of the shell.
+ *
+ * The layout route owns the landmarks, the skip link and the navigation; each child owns one
+ * top-level heading and its own data. `errorElement` is installed on every child rather than on the
+ * layout, so a failing route is replaced inside React Router's outlet and the shell around it stays
+ * rendered and keyboard-operable. Unknown addresses fall through to the not-found route instead of
+ * the error boundary, because nothing failed.
+ */
+export const APP_ROUTES: RouteObject[] = [
+  {
+    path: "/",
+    element: <Layout />,
+    children: [
+      { index: true, element: homeContent, errorElement: <RouteErrorBoundary /> },
+      {
+        path: "contracts",
+        element: <ContractsPreviewPage />,
+        errorElement: <RouteErrorBoundary />,
+      },
+      { path: "*", element: notFoundContent },
+    ],
+  },
+];

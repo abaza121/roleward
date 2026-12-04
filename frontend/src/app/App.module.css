@@ -1,58 +1,38 @@
 /*
- * Minimal styling for the placeholder shell. Design tokens stay in one place
- * so the G1 shell can reuse them instead of repeating literals. Classes are
- * local to this module and every colour pairs with a non-colour signal.
+ * Design tokens and the shared page primitives of the shell.
+ *
+ * Every component module reads its colours, font and focus colour from these custom properties
+ * instead of repeating a literal, so one change reaches the whole shell. Colour never carries the
+ * only meaning: each badge, state and link also has a text label.
  */
 :root {
   --roleward-font-sans:
     "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --roleward-font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
   --roleward-text: #1f2328;
   --roleward-text-muted: #57606a;
   --roleward-surface: #ffffff;
+  --roleward-surface-muted: #f6f8fa;
+  --roleward-border: #8c959f;
   --roleward-focus: #0969da;
+  --roleward-space-block: 1.5rem;
+  --roleward-radius: 0.5rem;
 }
 
-.app {
-  max-width: 42rem;
-  margin: 0 auto;
-  padding: 2rem 1.5rem;
-  font-family: var(--roleward-font-sans);
-  color: var(--roleward-text);
-  background-color: var(--roleward-surface);
-}
-
-.header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.5rem;
-  border-bottom: 1px solid var(--roleward-text-muted);
-  padding-bottom: 0.75rem;
-}
-
-.wordmark {
-  margin: 0;
-  font-size: 1.25rem;
-  font-weight: 700;
-}
-
-.buildBadge {
-  margin: 0;
-  font-size: 0.875rem;
-  color: var(--roleward-text-muted);
-}
-
-.main {
-  padding-top: 1.5rem;
+.page {
+  max-width: 48rem;
 }
 
 .lede {
   line-height: 1.6;
-  max-width: 34rem;
+  max-width: 40rem;
 }
 
-.app :focus-visible {
-  outline: 2px solid var(--roleward-focus);
-  outline-offset: 2px;
+.textLink {
+  color: var(--roleward-focus);
+  text-underline-offset: 0.15em;
+}
+
+.textLink:hover {
+  text-decoration-thickness: 2px;
 }

@@ -43,6 +43,19 @@ export type FixtureList = Schemas["DevFixturesResult"];
 /** Payload of the dev fetch-one route: identity, verified file set and the loader's typed inputs. */
 export type Fixture = Schemas["DevFixtureResult"];
 
+/** The whole `/api/v1/meta` document. Unlike the operation routes it is not wrapped in an envelope. */
+export type Meta = Schemas["MetaResponse"];
+
+/**
+ * The metadata members the shell renders.
+ *
+ * `getMeta` proves exactly these members, so a badge never prints an absent value and a missing
+ * dev-fixture flag disables the request rather than being read as permission for it.
+ */
+export type MetaSummary = Pick<Meta, "mode" | "environment" | "build_id"> & {
+  feature_flags: Pick<Meta["feature_flags"], "dev_fixtures">;
+};
+
 /** Safe text reported when a response is not the documented envelope. It echoes no server text. */
 const UNREADABLE_MESSAGE = "The server returned a response this client cannot read.";
 
@@ -142,6 +155,38 @@ function isSuccessDocument(document: unknown): document is { status: "complete";
   );
 }
 
+/**
+ * Reports whether one untrusted member is a string with at least one character.
+ * @param value Member of a parsed document.
+ * @returns True when the value is safe to render as a non-empty label.
+ */
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+/**
+ * Reports whether a parsed document carries every metadata member the shell renders.
+ *
+ * The check is deliberately narrower than `Meta`: this client reads a badge and one feature flag,
+ * and proving the members it reads is what keeps an unread document from becoming `undefined` in
+ * the header. The rest of the document is the generated contract's business, not this guard's.
+ * @param document Parsed response body, still untrusted.
+ * @returns True when mode, environment, build identifier and the dev-fixture flag are readable.
+ */
+function isMetaSummary(document: unknown): document is MetaSummary {
+  if (!isRecord(document)) {
+    return false;
+  }
+  const featureFlags = document.feature_flags;
+  return (
+    (document.mode === "fixture" || document.mode === "live") &&
+    isNonEmptyString(document.environment) &&
+    isNonEmptyString(document.build_id) &&
+    isRecord(featureFlags) &&
+    typeof featureFlags.dev_fixtures === "boolean"
+  );
+}
+
 /** One parsed response: the status a caller may report and the body it still has to check. */
 type ParsedResponse = {
   /** HTTP status the response carried. */
@@ -225,4 +270,35 @@ export async function listDevFixtures(): Promise<FixtureList> {
 export async function getDevFixture(scenarioId: string): Promise<Fixture> {
   const response = await requestJson(`/dev/fixtures/${encodeURIComponent(scenarioId)}`);
   return unwrap<Fixture>(response);
+}
+
+/**
+ * Reads the build metadata the shell's badges and feature flags are derived from.
+ *
+ * `/api/v1/meta` answers with the bare `MetaResponse` document rather than an operation envelope:
+ * it is the handshake a client performs before it trusts a response shape. A failure is still an
+ * envelope, so `requestJson` reports it as `ApiError` exactly as it does for every other route.
+ * @returns Mode, environment, build identifier and the dev-fixture flag, member by member proved.
+ * @throws ApiError With `INTERNAL` when the document is not the shape the contract publishes.
+ */
+export async function getMeta(): Promise<MetaSummary> {
+  const response = await requestJson("/meta");
+  if (!isMetaSummary(response.document)) {
+    throw ApiError.unreadable(response.status);
+  }
+  return response.document;
+}
+
+/**
+ * Reports whether a failure means the requested route or record is not available.
+ *
+ * The shell uses this to tell an expected state from a defect: outside the development environment
+ * the fixture routes are not registered at all, so `NOT_FOUND` renders a disabled panel instead of
+ * an error page. A bare 404 without an envelope counts too, because a proxy can answer before the
+ * application does.
+ * @param error Value caught from a request, still unknown until narrowed here.
+ * @returns True for a documented `NOT_FOUND` failure or an unenveloped 404 response.
+ */
+export function isNotFoundError(error: unknown): boolean {
+  return error instanceof ApiError && (error.code === "NOT_FOUND" || error.status === 404);
 }
