@@ -13,6 +13,14 @@ authoritative state is written (plan section 6.4, ADR-002 "Transaction and commi
 5. otherwise it writes the record versions, the events, the idempotency row and the operation-run
    state in one transaction and returns the receipt.
 
+A change set may also carry one optional `journey_projection`: the `journeys` row the shell reads
+(H2). It is written from the validated `Journey` record plus that value — never from request JSON —
+in the same step 5 and the same transaction, after the record versions are checked and written and
+before the receipt. A create of an active journey is refused when the account already has one
+(`ActiveJourneyConflict`, `POLICY_REJECTED`). The check runs inside the `BEGIN IMMEDIATE` that would
+write the row, and the partial unique index `uq_journeys_one_active` is the backstop that makes two
+concurrent creates impossible even if the check were bypassed.
+
 Transaction boundary
 --------------------
 One call opens exactly one transaction, C2's `write_transaction`: `BEGIN IMMEDIATE` on one
@@ -35,15 +43,19 @@ Request hash contract
 `request_hash(scope, change_set, expected_versions)` is
 `roleward.engine.ports.store.payload_content_hash` over one normalised document: the scope, the
 operation name, each record change with its identifier, its registered record type and its contract
-payload, each event change in supplied order, and the expected version per record. That reuses
-C2's one canonical encoder (UTF-8, keys sorted, no insignificant whitespace, integers only) instead
-of defining a second canonical form, so two processes that hold the same request agree on the hash.
+payload, each event change in supplied order, the expected version per record and, when present, the
+journey projection's status and title. It reuses C2's one canonical encoder (UTF-8, keys sorted, no
+insignificant whitespace, integers only) instead of defining a second canonical form, so two
+processes that hold the same request agree on the hash.
 
 The document deliberately excludes the run identifier, the provenance (prompt, model, policy), the
 timestamps and the idempotency key. A retry mints a fresh run identifier and records a fresh start
 time, and it must still replay the original receipt; the key is already the lookup, not part of the
-request. It deliberately *includes* the scope, because a receipt belongs to one owner and journey: a
-key reused by another journey is a conflict, never a replay of a foreign receipt.
+request. The journey projection's `updated_at` is excluded for the same reason, while its status and
+title are included: they are the two facts the `Journey` record does not carry, so two creates that
+differ only in title can never share a receipt. It deliberately *includes* the scope, because a
+receipt belongs to one owner and journey: a key reused by another journey is a conflict, never a
+replay of a foreign receipt.
 
 Receipt replay rule
 -------------------
@@ -79,12 +91,13 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import ClassVar, Final, cast
 
-from sqlalchemy import Connection, Engine, insert, select
+from sqlalchemy import Connection, Engine, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from roleward.adapters.persistence.sqlite.journal import NewEvent, append
 from roleward.adapters.persistence.sqlite.metadata import (
     IDEMPOTENCY_KEYS,
+    JOURNEYS,
     OPERATION_RUNS,
     RECORDS,
 )
@@ -100,11 +113,13 @@ from roleward.adapters.persistence.sqlite.store import (
     _record_id_exists,  # pyright: ignore[reportPrivateUsage]
     _schema_version,  # pyright: ignore[reportPrivateUsage]
     _timestamp_text,  # pyright: ignore[reportPrivateUsage]
+    read_transaction,
     write_transaction,
 )
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.contracts.ids import PersistedId, RunId
+from roleward.engine.contracts.journey import Journey
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import (
     ConflictFailure,
@@ -114,6 +129,7 @@ from roleward.engine.ports.store import (
     record_type_of,
 )
 from roleward.engine.runtime import errors as runtime_errors
+from roleward.engine.runtime.errors import RolewardError
 from roleward.engine.runtime.projection import JourneyMilestone
 
 #: Safe text every idempotency conflict carries. It states the rule, never the stored payload.
@@ -143,6 +159,32 @@ RUN_INSERT_DEFECT_MESSAGE: Final[str] = (
     "the operation run could not be recorded; the scope must name an existing owner and journey, "
     "and the run provenance must satisfy the table's constraints"
 )
+
+#: Stored status of the one journey an account may be working on at a time (PRD US-01).
+#:
+#: It is a stored literal rather than an enum member: no contract defines a closed journey-status
+#: vocabulary yet, and inventing one here would be a contract version event (H2's specification).
+ACTIVE_JOURNEY_STATUS: Final[str] = "active"
+
+#: Fixed text a second active journey for one account receives, verbatim from H2's specification.
+ONE_ACTIVE_JOURNEY_MESSAGE: Final[str] = "An active journey already exists for this account."
+
+#: Safe text an unexpected `journeys` insert refusal carries.
+JOURNEY_INSERT_DEFECT_MESSAGE: Final[str] = (
+    "the journey projection could not be written; the row is derived from a validated Journey "
+    "record and its owner, so a refused constraint the active-journey check does not explain is a "
+    "defect"
+)
+
+#: Safe text an update that touched no `journeys` row carries.
+JOURNEY_UPDATE_DEFECT_MESSAGE: Final[str] = (
+    "the journey projection update touched no row; a journey record version is only committed "
+    "with the projection row a previous commit created beside it"
+)
+
+#: Shared minutes-per-hour conversion. The one rounding rule between the form's hours and the
+#: record's exact minutes is stated here so no caller invents a second one.
+MINUTES_PER_HOUR: Final[int] = 60
 
 #: Key of the expected-version mapping inside an operation run's `input_versions` JSON.
 _EXPECTED_VERSIONS_KEY: Final[str] = "expected_versions"
@@ -199,6 +241,56 @@ class RecordChange:
 
     record_id: PersistedId
     payload: StrictModel
+
+
+class ActiveJourneyConflict(RolewardError):
+    """The account already has an active journey, so a second one is refused.
+
+    PRD US-01 gives a learner one active journey; H2 makes that a rule of the commit path rather
+    than a check a route could forget. The code is `POLICY_REJECTED` (422), the message is fixed and
+    details are empty: the refusal says nothing about the existing journey — not its identifier, its
+    title or when it changed — because the caller already holds it in its own list.
+
+    Attributes:
+        code: Always `POLICY_REJECTED`.
+        message: The fixed sentence in `ONE_ACTIVE_JOURNEY_MESSAGE`.
+        details: Always empty; nothing here can name the existing journey or another actor's data.
+        retryable: Always False. The same request cannot succeed until the existing journey is
+            archived, which is later work.
+    """
+
+    detail_keys: ClassVar[frozenset[str]] = frozenset()
+
+    def __init__(self) -> None:
+        """Build the one rejection a second active journey receives."""
+        super().__init__(
+            ErrorCode.POLICY_REJECTED,
+            ONE_ACTIVE_JOURNEY_MESSAGE,
+            details=None,
+            retryable=False,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class JourneyProjectionWrite:
+    """The facts of one journey that the authoritative `Journey` record does not carry.
+
+    The `journeys` row is a projection of the committed record (mode, target date, minutes and the
+    version all derive from it), so only these three values are supplied beside it. They are
+    validated values, never raw request JSON, and the commit writes them in the same transaction as
+    the record version they describe.
+
+    Attributes:
+        status: Stored journey status; H2 creates and updates journeys with `active` only.
+        title: Trimmed, non-blank display title the form supplied or the mode defaulted.
+        updated_at: Instant of this change from the caller's clock. It becomes the row's
+            `updated_at` and is deliberately outside the request hash, so a retry with a fresh
+            clock still replays its original receipt.
+    """
+
+    status: str
+    title: str
+    updated_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,11 +364,16 @@ class ChangeSet:
         run: Durable operation state the commit records beside the change.
         records: Record versions to write, in the order they are checked and inserted.
         events: Journal events to append, in the order they will be journaled.
+        journey_projection: The `journeys` row to write beside the change set's one `Journey`
+            record version, or `None` when the change set writes no journey. Journey create and
+            update are CRUD, not Engine Spec section 3.4 workflow steps, so such a change set
+            appends no event and passes an empty `events` tuple.
     """
 
     run: OperationRun
     records: tuple[RecordChange, ...] = ()
     events: tuple[EventChange, ...] = ()
+    journey_projection: JourneyProjectionWrite | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -439,6 +536,40 @@ class SqliteCommitter:
                 computed_hash,
             )
 
+    def stored_receipt(
+        self, scope: Scope, operation: str, idempotency_key: str
+    ) -> CommitReceipt | None:
+        """Read the receipt one key already committed, without judging a new request against it.
+
+        Args:
+            scope: Owner and optional journey the key belongs to; the lookup is filtered on it, so
+                another owner's key is simply not found.
+            operation: Registered operation name the key was used with.
+            idempotency_key: Caller-supplied replay key.
+
+        Returns:
+            The stored receipt exactly as the original commit returned it, or `None` when this key
+            has not committed in this scope yet. Reading changes nothing.
+
+        Raises:
+            InvalidDocumentFailure: If the stored run row is missing from the scope, its
+                `input_versions` document is malformed, or the rebuilt receipt does not match the
+                stored response hash; the row was changed outside this module.
+
+        Notes:
+            This is a read of the replay guard, not a second idempotency rule. A caller whose
+            request carries a server-minted identifier — a journey create mints `journey:<uuid7>` as
+            it starts — needs the identifier the first attempt committed in order to rebuild the
+            same request, and the receipt is the only stored place it appears. Whether the rebuilt
+            request really is the first one is still decided by `commit`'s request-hash comparison,
+            so a key reused with a different request stays `IDEMPOTENCY_CONFLICT`.
+        """
+        with read_transaction(self._engine) as connection:
+            stored = _stored_key(connection, scope, operation, idempotency_key)
+            if stored is None:
+                return None
+            return _rebuild_receipt(connection, scope, stored, expected_versions=None)
+
     def record_failed_run(
         self,
         scope: Scope,
@@ -528,6 +659,45 @@ def _require_well_formed(
                 f"expected_versions[{record_id}] must be a positive record version, or None to "
                 "assert the record does not exist yet"
             )
+    _require_journey_projection(change_set)
+
+
+def _require_journey_projection(change_set: ChangeSet) -> None:
+    """Reject a journey projection that cannot describe one `journeys` row.
+
+    Args:
+        change_set: Candidate change set.
+
+    Raises:
+        ValueError: If a projection accompanies anything other than exactly one `Journey` record
+            version, that record's identifier disagrees with the payload, or the projection's
+            status, title or timestamp is unusable. Each case is a caller defect: writing a
+            projection that names another journey, or has no title, would put a row in the read
+            model that the authoritative record does not explain.
+    """
+    projection = change_set.journey_projection
+    if projection is None:
+        return
+    journeys = [change for change in change_set.records if isinstance(change.payload, Journey)]
+    if len(journeys) != 1:
+        raise ValueError(
+            "a journey projection accompanies exactly one Journey record version; this change set "
+            f"writes {len(journeys)}"
+        )
+    journey_change = journeys[0]
+    payload = journey_change.payload
+    if not isinstance(payload, Journey) or payload.id != journey_change.record_id:
+        # Narrowing for the checker and the rule itself: the projection's primary key is the record
+        # identifier, so a payload naming another journey would write a row nothing points at.
+        raise ValueError(
+            "a journey projection's Journey record must carry the identifier the change set writes"
+        )
+    if not projection.status.strip():
+        raise ValueError("a journey projection needs a non-blank status")
+    if not projection.title.strip():
+        raise ValueError("a journey projection needs a non-blank title")
+    if projection.updated_at.utcoffset() is None:
+        raise ValueError("a journey projection needs a timezone-aware updated_at")
 
 
 def _require_run(run: OperationRun) -> None:
@@ -577,7 +747,7 @@ def _normalised_request(
         InvalidDocumentFailure: If a payload's model has no registered record type, or a value is
             not representable as canonical JSON.
     """
-    return {
+    document: dict[str, object] = {
         "events": [
             {
                 "aggregate_id": event.aggregate_id,
@@ -601,6 +771,15 @@ def _normalised_request(
         ],
         "scope": {"journey_id": scope.journey_id, "owner_id": scope.owner_id},
     }
+    projection = change_set.journey_projection
+    if projection is not None:
+        # The status and title are the two journey facts the authoritative record does not carry,
+        # so they belong to the request: two creates that differ only in title must not share a
+        # receipt. `updated_at` is a caller timestamp like the run's and stays out of the document,
+        # which is what lets a retry with a fresh clock still replay. The key is added only when a
+        # projection is present, so every request that has no journey hashes exactly as before.
+        document["journey_projection"] = {"status": projection.status, "title": projection.title}
+    return document
 
 
 def _stored_key(
@@ -669,12 +848,43 @@ def _replayed_receipt(
             request, or the rebuilt receipt does not match the stored response hash.
 
     Notes:
-        The run row is read scope-filtered, so a key of another owner or journey can never produce a
-        receipt; the version checks are deliberately skipped, because the stored receipt *is* the
-        answer the original commit gave even if the record has been superseded since.
+        The request-hash comparison is what decides replay versus conflict, and it stays here so no
+        other caller can answer that question. `_rebuild_receipt` holds the scope-filtered read and
+        the response-hash verification both entry points share; the version checks are deliberately
+        skipped, because the stored receipt *is* the answer the original commit gave even if the
+        record has been superseded since.
     """
     if stored.request_hash != request_hash_value:
         raise IdempotencyConflictFailure(operation=_operation_of(scope, connection, stored))
+    return _rebuild_receipt(connection, scope, stored, expected_versions=expected_versions)
+
+
+def _rebuild_receipt(
+    connection: Connection,
+    scope: Scope,
+    stored: _StoredKey,
+    *,
+    expected_versions: Mapping[PersistedId, int | None] | None,
+) -> CommitReceipt:
+    """Rebuild one stored receipt from its run row and verify its response hash.
+
+    Args:
+        connection: Open connection; this function runs no statement that writes.
+        scope: Owner and optional journey the receipt is bound to; the run read is filtered on it.
+        stored: The idempotency row found for the key.
+        expected_versions: Versions the caller sent now, compared with the run's recorded input, or
+            `None` when the caller only needs the committed identifiers and holds no request to
+            compare yet.
+
+    Returns:
+        The receipt the original commit returned: run identifier, request hash, committed record
+        versions and event identifiers.
+
+    Raises:
+        InvalidDocumentFailure: If the stored operation run is missing from this scope, its
+            `input_versions` JSON is malformed, its recorded expected versions differ from the one
+            supplied, or the rebuilt receipt does not match the stored response hash.
+    """
     statement = select(
         OPERATION_RUNS.c.operation,
         OPERATION_RUNS.c.input_versions,
@@ -690,7 +900,7 @@ def _replayed_receipt(
         raise _receipt_mismatch(field="run_id")
     operation = _require_text(row[0], field="operation")
     stored_expected, committed, event_ids = _decode_input_versions(row[1])
-    if stored_expected != dict(expected_versions):
+    if expected_versions is not None and stored_expected != dict(expected_versions):
         raise _receipt_mismatch(field="input_versions")
     receipt = CommitReceipt(
         run_id=stored.run_id,
@@ -844,11 +1054,21 @@ def _write_change_set(
         NotFoundFailure: If the run identifier is already recorded outside the caller's scope. The
             collision is the same not-found an unknown run identifier raises, and the whole change
             set is rolled back.
+        ActiveJourneyConflict: If the change set creates an active journey for an account that
+            already has one. The check runs inside this transaction and nothing is written.
         RuntimeError: If this scope already holds the run identifier, the idempotency row collides
-            inside `BEGIN IMMEDIATE`, or the run row violates another constraint. The write lock
-            makes these impossible on the normal path, so each is a defect rather than a domain
-            outcome (D-06).
+            inside `BEGIN IMMEDIATE`, the journey projection update touches no row, or a row
+            violates another constraint. The write lock makes these impossible on the normal path,
+            so each is a defect rather than a domain outcome (D-06).
     """
+    projection = change_set.journey_projection
+    if projection is not None:
+        # The one-active-journey rule is checked here, not by the route: this is the only place the
+        # check shares the `BEGIN IMMEDIATE` write lock with the insert it guards, so two creates
+        # cannot both read "no active journey" and both write one. The partial unique index is the
+        # backstop; a raise here rolls back the whole change set, so the account keeps exactly the
+        # journey it had.
+        _require_single_active_journey(connection, scope, planned, projection)
     written_at = change_set.run.finished_at
     committed_versions: dict[PersistedId, int] = {}
     for write in planned:
@@ -873,6 +1093,11 @@ def _write_change_set(
             occurred_at=written_at,
         )
         event_ids.append(stored.event_id)
+    if projection is not None:
+        # The projection row is written after the record version it describes and before the
+        # receipt, so the row a shell reads can never name a version the records table does not
+        # hold, and a replay (which returns above, before this point) never rewrites it.
+        _write_journey_projection(connection, scope, planned, projection)
     receipt = CommitReceipt(
         run_id=change_set.run.run_id,
         request_hash=request_hash_value,
@@ -946,6 +1171,204 @@ def _insert_record(
             previous_version=write.previous_version,
             new_version=write.new_version,
         )
+
+
+def _require_single_active_journey(
+    connection: Connection,
+    scope: Scope,
+    planned: tuple[_PlannedWrite, ...],
+    projection: JourneyProjectionWrite,
+) -> None:
+    """Refuse a second active journey for one account inside the commit's write transaction.
+
+    Args:
+        connection: Connection inside `BEGIN IMMEDIATE`, so the answer cannot change before the row
+            it guards is written.
+        scope: Owner the journey is created for; the lookup is filtered on it.
+        planned: Record versions the change set will write.
+        projection: The `journeys` row that accompanies the journey record.
+
+    Raises:
+        ActiveJourneyConflict: If the change set creates an active journey and this owner already
+            has one. Only a create can collide: an update rewrites the row that is already the
+            account's journey, and a journey stored with any other status is deliberately outside
+            the rule (archive and reactivation are later work).
+    """
+    write = _projected_journey(planned)
+    if write.previous_version is not None or projection.status != ACTIVE_JOURNEY_STATUS:
+        return
+    if _active_journey_exists(connection, scope):
+        raise ActiveJourneyConflict()
+
+
+def _active_journey_exists(connection: Connection, scope: Scope) -> bool:
+    """Report whether the scope's owner already holds an active journey row.
+
+    Args:
+        connection: Open connection inside the transaction that would write the new row.
+        scope: Owner to look for; the statement is filtered on it and selects no other column.
+
+    Returns:
+        True when at least one `journeys` row of this owner has the active status.
+    """
+    statement = (
+        select(JOURNEYS.c.journey_id)
+        .where(
+            JOURNEYS.c.owner_id == scope.owner_id,
+            JOURNEYS.c.status == ACTIVE_JOURNEY_STATUS,
+        )
+        .limit(1)
+    )
+    return connection.execute(statement).scalar_one_or_none() is not None
+
+
+def _projected_journey(planned: tuple[_PlannedWrite, ...]) -> _PlannedWrite:
+    """Return the one planned write a journey projection describes.
+
+    Args:
+        planned: Record versions the change set will write; `_require_journey_projection` has
+            already refused a change set with anything but one `Journey` among them.
+
+    Returns:
+        The planned write of the authoritative `Journey` record.
+
+    Raises:
+        ValueError: If no planned write carries a `Journey` payload, which means the change set was
+            not validated by `request_hash` first.
+    """
+    for write in planned:
+        if isinstance(write.change.payload, Journey):
+            return write
+    raise ValueError("a journey projection needs the Journey record version it describes")
+
+
+def _write_journey_projection(
+    connection: Connection,
+    scope: Scope,
+    planned: tuple[_PlannedWrite, ...],
+    projection: JourneyProjectionWrite,
+) -> None:
+    """Insert or update the `journeys` read model row of one journey record version.
+
+    Args:
+        connection: Connection inside the commit's write transaction.
+        scope: Owner the row belongs to; the owner column is written from here and the update is
+            filtered on it.
+        planned: Record versions the change set writes. The journey's own planned write supplies the
+            identifier, the version and the constraints the row is derived from.
+        projection: Status, title and change time the record does not carry.
+
+    Raises:
+        InvalidDocumentFailure: If the record's weekly capacities are not one uniform whole number
+            of hours, so the row has no `hours_per_week` to state. Nothing is written: the raise
+            rolls the transaction back.
+        ActiveJourneyConflict: If the insert is refused by `uq_journeys_one_active`, which is the
+            backstop behind `_require_single_active_journey`.
+        RuntimeError: If the insert violates another constraint, or the update touched no row; both
+            mean the projection and the record have drifted, which the commit path never allows.
+
+    Notes:
+        The row is derived from the validated `Journey` payload plus the caller's status, title and
+        timestamp. Request JSON never reaches this function, so a caller cannot store a `journeys`
+        row that disagrees with the authoritative record.
+    """
+    write = _projected_journey(planned)
+    payload = write.change.payload
+    if not isinstance(payload, Journey):
+        raise ValueError("a journey projection needs the Journey record version it describes")
+    values = _journey_projection_row(scope, write, payload, projection)
+    if write.previous_version is None:
+        try:
+            connection.execute(insert(JOURNEYS).values(**values))
+        except IntegrityError as error:
+            # A partial unique index violation is the race losing after the service already found no
+            # active journey. Re-reading the predicate decides whether that is what happened; any
+            # other refused constraint is a defect, and neither case leaks driver text.
+            if _active_journey_exists(connection, scope):
+                raise ActiveJourneyConflict() from error
+            raise RuntimeError(JOURNEY_INSERT_DEFECT_MESSAGE) from error
+        return
+    updated = {
+        column: value
+        for column, value in values.items()
+        if column not in {"journey_id", "owner_id"}
+    }
+    result = connection.execute(
+        update(JOURNEYS)
+        .where(
+            JOURNEYS.c.journey_id == write.change.record_id,
+            JOURNEYS.c.owner_id == scope.owner_id,
+        )
+        .values(**updated)
+    )
+    if result.rowcount != 1:
+        raise RuntimeError(JOURNEY_UPDATE_DEFECT_MESSAGE)
+
+
+def _journey_projection_row(
+    scope: Scope,
+    write: _PlannedWrite,
+    journey: Journey,
+    projection: JourneyProjectionWrite,
+) -> dict[str, object]:
+    """Build the column values of one `journeys` row from the committed record and the projection.
+
+    Args:
+        scope: Owner the row is written with; never a payload value.
+        write: Planned record version of the journey, which supplies the identifier and version.
+        journey: Validated authoritative record; supplies mode, deadline and capacity.
+        projection: Status, title and change time.
+
+    Returns:
+        Column name to value, with minutes kept as exact integers and the deadline as ISO-8601 text
+        like every other stored date.
+
+    Raises:
+        InvalidDocumentFailure: If the weekly capacities are not one uniform whole number of hours;
+            see `_hours_per_week`.
+    """
+    capacity = journey.constraints.week_capacity_minutes
+    target_date = journey.constraints.target_date
+    return {
+        "journey_id": write.change.record_id,
+        "owner_id": scope.owner_id,
+        "mode": journey.constraints.mode.value,
+        "status": projection.status,
+        "title": projection.title,
+        "target_date": None if target_date is None else target_date.isoformat(),
+        "hours_per_week": _hours_per_week(capacity, journey.id),
+        "capacity_minutes": list(capacity),
+        "updated_at": _timestamp_text(projection.updated_at),
+        "version": write.new_version,
+    }
+
+
+def _hours_per_week(capacity: tuple[int, ...], journey_id: str) -> int:
+    """Derive the declared weekly hours the projection stores from the record's exact minutes.
+
+    Args:
+        capacity: The record's `week_capacity_minutes`, first week first.
+        journey_id: Journey being projected, reported in the failure details.
+
+    Returns:
+        The whole number of hours one week's capacity is, which the form supplied and the record
+        froze as minutes.
+
+    Raises:
+        InvalidDocumentFailure: If an entry is not the same as the first or is not a whole number of
+            hours. A capacity that varied per week, or held a fraction of an hour, has no single
+            `hours_per_week` the read model could state, and rounding one would report time the
+            schedule cannot spend.
+    """
+    weekly = capacity[0]
+    if weekly % MINUTES_PER_HOUR != 0 or any(entry != weekly for entry in capacity):
+        raise InvalidDocumentFailure(
+            "the journey week_capacity_minutes is not one uniform whole number of hours per week, "
+            "so the journeys read model has no hours_per_week to state",
+            record_id=journey_id,
+            field="week_capacity_minutes",
+        )
+    return weekly // MINUTES_PER_HOUR
 
 
 def _store_key(

@@ -124,6 +124,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/journeys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the account's journeys
+         * @description List every journey of the authenticated owner, newest change first with ties broken by journey identifier. Another account's journeys are never listed.
+         */
+        get: operations["listJourneys"];
+        put?: never;
+        /**
+         * Create the account's journey
+         * @description Commit the account's one active journey from the US-04 form: mode, start date, exactly one horizon, weekly hours and an optional total cap. The weekly capacity in minutes and the study-week count are derived and validated here, and the record, its read-model row and the idempotency receipt are written in one transaction. A repeated request with the same key returns the same journey; a second active journey is refused.
+         */
+        post: operations["createJourney"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one journey
+         * @description Read one journey of the authenticated owner, including the full constraints a resumed form is rebuilt from. An identifier of another account is answered exactly like an unknown one.
+         */
+        get: operations["readJourney"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Replace one journey's title and constraints
+         * @description Replace the journey's title and constraint fields as a whole, asserting the version the client last read. The new record version and its read-model row are written in one transaction; a stale version is refused with both versions and nothing is written.
+         */
+        patch: operations["updateJourney"];
+        trace?: never;
+    };
     "/api/v1/meta": {
         parameters: {
             query?: never;
@@ -192,6 +240,31 @@ export interface components {
              * @constant
              */
             schema_version: 1;
+        };
+        /**
+         * CreateJourneyRequest
+         * @description Body of `POST /api/v1/journeys`: the whole US-04 form for a new journey.
+         *
+         *     It adds no field to `JourneyForm`; naming the shape is what lets the route document it and the
+         *     service refuse a partial create.
+         */
+        CreateJourneyRequest: {
+            /** Duration Weeks */
+            duration_weeks?: number | null;
+            /** Hours Per Week */
+            hours_per_week: number;
+            mode: components["schemas"]["JourneyMode"];
+            /**
+             * Starts On
+             * Format: date
+             */
+            starts_on: string;
+            /** Target Date */
+            target_date?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Total Cap Minutes */
+            total_cap_minutes?: number | null;
         };
         /**
          * DevFixtureEnvelope
@@ -506,6 +579,103 @@ export interface components {
             week_capacity_minutes: number[];
         };
         /**
+         * JourneyDetailResult
+         * @description The journey document a create, read or update returns.
+         *
+         *     Attributes:
+         *         journey_id: Journey identifier (`journey:<uuid7>`) the client uses to resume it.
+         *         title: Display title, trimmed and never blank.
+         *         status: Stored journey status; `active` for every journey H2 writes.
+         *         constraints: The authoritative record's frozen constraints — mode, start, horizon, explicit
+         *             weekly minutes and the optional total cap — so a resumed form can be rebuilt exactly.
+         *         updated_at: ISO-8601 UTC instant of the last change, with a `Z` suffix.
+         *         version: Record and projection version of this view; a replacement sends it back as
+         *             `expected_version`.
+         */
+        JourneyDetailResult: {
+            constraints: components["schemas"]["JourneyConstraints"];
+            /** Journey Id */
+            journey_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
+            /** Updated At */
+            updated_at: string;
+            /** Version */
+            version: number;
+        };
+        /**
+         * JourneyEnvelope
+         * @description Success envelope of a single-journey response.
+         *
+         *     Attributes:
+         *         status: Always `complete`; a client reads one field to choose the failure envelope instead.
+         *         result: The journey document.
+         */
+        JourneyEnvelope: {
+            result: components["schemas"]["JourneyDetailResult"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * JourneyListEnvelope
+         * @description Success envelope of the journey list response.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The list payload.
+         */
+        JourneyListEnvelope: {
+            result: components["schemas"]["JourneyListResult"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * JourneyListResult
+         * @description Result payload of the journey list.
+         *
+         *     Attributes:
+         *         journeys: The caller's journeys, newest `updated_at` first with ties broken by
+         *             `journey_id`; empty when the account has none.
+         */
+        JourneyListResult: {
+            /** Journeys */
+            journeys: components["schemas"]["JourneySummaryResult"][];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
          * JourneyMode
          * @description Preparation mode of one journey (PRD §1.3 "Modes"; Engine Spec §5.2).
          *
@@ -522,6 +692,46 @@ export interface components {
          * @enum {string}
          */
         JourneyMode: "career_transition" | "interview_sprint";
+        /**
+         * JourneySummaryResult
+         * @description One entry of the journey list.
+         *
+         *     Attributes:
+         *         journey_id: Journey identifier.
+         *         title: Display title.
+         *         status: Stored journey status.
+         *         mode: Preparation mode.
+         *         target_date: Deadline, or `None` for a duration-bound journey.
+         *         hours_per_week: Declared weekly hours.
+         *         capacity_minutes: Exact per-week capacity in minutes, first week first.
+         *         updated_at: ISO-8601 UTC instant of the last change, with a `Z` suffix.
+         *         version: Projection version of the view.
+         */
+        JourneySummaryResult: {
+            /** Capacity Minutes */
+            capacity_minutes: number[];
+            /** Hours Per Week */
+            hours_per_week: number;
+            /** Journey Id */
+            journey_id: string;
+            mode: components["schemas"]["JourneyMode"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Status */
+            status: string;
+            /** Target Date */
+            target_date: string | null;
+            /** Title */
+            title: string;
+            /** Updated At */
+            updated_at: string;
+            /** Version */
+            version: number;
+        };
         JsonValue: unknown;
         /**
          * LlmMode
@@ -764,6 +974,35 @@ export interface components {
              */
             schema_version: 1;
         };
+        /**
+         * UpdateJourneyRequest
+         * @description Body of `PATCH /api/v1/journeys/{journey_id}`: a full replacement plus the version read.
+         *
+         *     Attributes:
+         *         expected_version: Version the client last read. A different stored version is
+         *             `STALE_VERSION` and writes nothing; there is no partial update, because a journey's
+         *             constraints have to stay one coherent set (Engine Spec section 5.2).
+         */
+        UpdateJourneyRequest: {
+            /** Duration Weeks */
+            duration_weeks?: number | null;
+            /** Expected Version */
+            expected_version: number;
+            /** Hours Per Week */
+            hours_per_week: number;
+            mode: components["schemas"]["JourneyMode"];
+            /**
+             * Starts On
+             * Format: date
+             */
+            starts_on: string;
+            /** Target Date */
+            target_date?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Total Cap Minutes */
+            total_cap_minutes?: number | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -974,6 +1213,219 @@ export interface operations {
                 };
             };
             /** @description The scenario identifier does not match the documented pattern. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    listJourneys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JourneyListEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    createJourney: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateJourneyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JourneyEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The idempotency key already committed a different request, or the journey changed since the version the request asserts; nothing was written. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path, header or derived constraints do not satisfy the journey contract, or the account already has an active journey; nothing was written. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readJourney: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JourneyEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The journey identifier is not a `journey:<uuid7>` value; the failure names the path parameter and nothing was read. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    updateJourney: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateJourneyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JourneyEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The idempotency key already committed a different request, or the journey changed since the version the request asserts; nothing was written. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path, header or derived constraints do not satisfy the journey contract, or the account already has an active journey; nothing was written. */
             422: {
                 headers: {
                     [name: string]: unknown;

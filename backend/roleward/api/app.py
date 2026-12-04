@@ -46,7 +46,7 @@ from roleward.adapters.llm.scripted import load_prompt_manifest
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.api.errors import register_error_handlers
 from roleward.api.middleware import add_http_middleware
-from roleward.api.routes import auth, dev_fixtures, health, meta
+from roleward.api.routes import auth, dev_fixtures, health, journeys, meta
 from roleward.api.routes.meta import MetaContext, build_identifier
 from roleward.api.settings import Settings
 from roleward.engine.contracts.ids import RunId
@@ -161,6 +161,9 @@ def create_app(settings: Settings) -> FastAPI:
     register_error_handlers(application)
     application.include_router(health.router)
     application.include_router(auth.router)
+    # The journey router is imported and mounted directly, so `routes/__init__.py` keeps listing
+    # only the modules it documented before H2 and no package-level re-export has to change.
+    application.include_router(journeys.router)
     # The dev fixture routes are registered only in the `dev` environment, so elsewhere the paths
     # do not exist at all: the unknown-route handler answers with the same NOT_FOUND failure
     # envelope as any other missing resource, and nothing in the document hints at them.

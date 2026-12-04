@@ -3,9 +3,10 @@
 The tables here describe the seven-table baseline in plan section 6.2 and ADR-002, plus the two
 tables revision ``0002`` adds for local authentication (H1). Alembic's ``env.py`` imports
 :data:`METADATA` as ``target_metadata``, ``alembic check`` compares the live database with it, and
-revisions ``0001_init`` and ``0002_accounts_and_sessions`` are the SQL that creates it. A schema
-change therefore arrives as both a metadata edit and a new revision; a metadata change with no
-revision fails CI.
+revisions ``0001_init`` and ``0002_accounts_and_sessions`` are the SQL that creates it, while
+``0003_one_active_journey`` adds the partial unique index that keeps one active journey per
+account. A schema change therefore arrives as both a metadata edit and a new revision; a metadata
+change with no revision fails CI.
 
 Constraint naming
 -----------------
@@ -56,6 +57,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    text,
 )
 
 #: Deterministic constraint and index names; see the module docstring for why batch mode needs them.
@@ -153,6 +155,17 @@ JOURNEYS: Final[Table] = Table(
     CheckConstraint("hours_per_week > 0", name="hours_per_week_positive"),
     CheckConstraint("version > 0", name="version_positive"),
     Index(None, "owner_id", "status"),
+    # One active journey per account (H2). It is a *partial* unique index, so an archived or pending
+    # journey never blocks the next one, and it is the race backstop behind the service's
+    # in-transaction check: two concurrent creates cannot both commit an active row. The name is
+    # written out rather than derived, because an unnamed Index would take the `ix_` convention and
+    # the uniqueness is the rule this index states; `0003_one_active_journey` creates the same DDL.
+    Index(
+        "uq_journeys_one_active",
+        "owner_id",
+        unique=True,
+        sqlite_where=text("status = 'active'"),
+    ),
     comment="Journey read model: mode, status, budget and the optimistic version the shell sees.",
 )
 

@@ -355,6 +355,35 @@ class SqliteRecordStore:
             raise NotFoundFailure()
         return _decode_journey(row)
 
+    def list_journeys(self, scope: Scope) -> tuple[JourneyRecord, ...]:
+        """List the journeys one owner holds, newest change first.
+
+        Args:
+            scope: Owner the caller is authorised for. A journey-bound scope narrows the result to
+                that journey, stated as a predicate rather than filtered after the fetch.
+
+        Returns:
+            The typed projection rows, newest `updated_at` first with ties broken by `journey_id`
+            ascending. An owner with no journey receives an empty tuple.
+
+        Raises:
+            InvalidDocumentFailure: If a stored column of a listed journey cannot be typed.
+
+        Notes:
+            The order is applied in SQL so the page is deterministic before any row is decoded, and
+            every stored `updated_at` is ISO-8601 UTC from the one timestamp formatter, whose text
+            order is chronological order. `journey_id` is the tie-break because two journeys of one
+            owner can share an instant — fixture rows and a bulk import both do — and a list that
+            reordered itself between two calls would be a UI that moves without a change.
+        """
+        statement = _JOURNEY_SELECT.where(JOURNEYS.c.owner_id == scope.owner_id)
+        if scope.journey_id is not None:
+            statement = statement.where(JOURNEYS.c.journey_id == scope.journey_id)
+        statement = statement.order_by(JOURNEYS.c.updated_at.desc(), JOURNEYS.c.journey_id)
+        with read_transaction(self._engine) as connection:
+            rows = connection.execute(statement).all()
+        return tuple(_decode_journey(row) for row in rows)
+
 
 def _scope_filter(scope: Scope) -> tuple[ColumnElement[bool], ...]:
     """Build the SQL predicates that keep one statement inside the caller's scope.
