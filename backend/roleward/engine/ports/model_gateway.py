@@ -8,9 +8,13 @@ while the engine stays free of any transport dependency (ADR-005).
 
 Two failure families are deliberately separate (plan section 7):
 
-* `ModelGatewayError` reports model output the engine will not accept. It carries a closed
-  `ErrorCode` from `roleward.engine.contracts.enums`, so the runtime facade can translate it into a
-  typed operation result without inspecting a provider message.
+* `ModelGatewayError` reports model output the engine will not accept. It is a D-06
+  `ProviderFailure` (B5 moved the base and its families to
+  `roleward.engine.runtime.errors`) and adds the one thing this port needs: a redaction allowlist of
+  its own, so the details it may carry are the gateway's task, prompt version, output schema, call
+  index, attempts and failure kind rather than the engine-wide D-06 set. The code is still a closed
+  `ErrorCode`, so the runtime facade can translate it into a typed operation failure without
+  inspecting a provider message.
 * A missing fixture is a test-setup defect, not model output, so it is *not* this error. The
   scripted adapter in `roleward.adapters.llm.scripted` raises `MissingFixtureError` for it and the
   facade must let that propagate as a defect rather than map it to a learner-facing failure.
@@ -18,14 +22,13 @@ Two failure families are deliberately separate (plan section 7):
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
-from types import MappingProxyType
-from typing import Final, Literal, Protocol
+from typing import ClassVar, Final, Literal, Protocol
 
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import Usage
+from roleward.engine.runtime.errors import ErrorDetails, ProviderFailure
 
 #: Closed set of ways one model response can fail the documented validation path.
 #:
@@ -52,10 +55,12 @@ ERROR_DETAIL_KEYS: Final[frozenset[str]] = frozenset(
 )
 
 
-class ModelGatewayError(RuntimeError):
+class ModelGatewayError(ProviderFailure):
     """Model output the engine refuses to accept, with a closed code and safe details.
 
-    The engine never retries past the gateway's own bounded repair, and the details here are
+    A D-06 `ProviderFailure` (B5): callers catch the family, while this port keeps its own narrower
+    redaction allowlist because the gateway's facts are not all on the engine-wide detail list. The
+    engine never retries past the gateway's own bounded repair, and the details here are
     deliberately poor for debugging model quality: they say which task, prompt version and output
     schema failed and how, never what the model said. A learner-facing failure must be explainable
     without disclosing content, and the raw text stays untrusted (Engine Spec section 10).
@@ -69,23 +74,21 @@ class ModelGatewayError(RuntimeError):
             condition and is why the field exists despite always being false here.
     """
 
-    code: ErrorCode
-    message: str
-    details: Mapping[str, str | int]
-    retryable: bool
+    #: The port's own allowlist, not the D-06 set: these keys name engine-chosen values only.
+    detail_keys: ClassVar[frozenset[str]] = ERROR_DETAIL_KEYS
 
     def __init__(
         self,
         code: ErrorCode,
         message: str,
         *,
-        details: Mapping[str, str | int] | None = None,
+        details: ErrorDetails | None = None,
         retryable: bool = False,
     ) -> None:
         """Build a gateway failure from a closed code, safe text and allowlisted details.
 
         Args:
-            code: Closed error code the runtime facade translates into an operation status.
+            code: Closed error code the runtime facade translates into an operation failure.
             message: Safe summary text; it must not quote prompt, context or model content.
             details: Optional structured facts; keys are checked against `ERROR_DETAIL_KEYS`.
             retryable: Whether the caller may retry the same request. Defaults to False because
@@ -95,41 +98,7 @@ class ModelGatewayError(RuntimeError):
             ValueError: If `message` is empty, a detail key is not allowlisted, or a detail value
                 is a bool, a negative integer or not a string or integer.
         """
-        checked_message = message.strip()
-        if not checked_message:
-            raise ValueError("a model gateway error needs a non-empty safe message")
-        super().__init__(checked_message)
-        self.code = code
-        self.message = checked_message
-        self.details = MappingProxyType(_checked_details(details or {}))
-        self.retryable = retryable
-
-
-def _checked_details(details: Mapping[str, object]) -> dict[str, str | int]:
-    """Validate error details against the redaction allowlist.
-
-    Args:
-        details: Candidate structured facts from a raising site. Values are typed as `object`
-            because the check below is the boundary that proves they are safe scalars.
-
-    Returns:
-        A plain mutable copy of the validated details for `MappingProxyType` to wrap.
-
-    Raises:
-        ValueError: If a key is not allowlisted, or a value is a bool, a negative integer or not a
-            string or integer. Integers are counts and indexes, so a negative value is a bug.
-    """
-    checked: dict[str, str | int] = {}
-    for key, value in details.items():
-        if key not in ERROR_DETAIL_KEYS:
-            raise ValueError(f"model gateway error detail {key!r} is not allowlisted")
-        # `bool` is an `int` subclass; a boolean in details is almost certainly a mistake.
-        if isinstance(value, bool) or not isinstance(value, (str, int)):
-            raise ValueError(f"model gateway error detail {key!r} must be a string or an integer")
-        if isinstance(value, int) and value < 0:
-            raise ValueError(f"model gateway error detail {key!r} must not be negative")
-        checked[key] = value
-    return checked
+        super().__init__(code, message, details=details, retryable=retryable)
 
 
 @dataclass(frozen=True, slots=True)

@@ -42,14 +42,19 @@ here once, and this module is the place to change them.
 
 Errors
 ------
-B5 adds `roleward.engine.runtime.errors` as the canonical home of the D-06 exception families. Until
-it lands, this module carries the three failures the store itself needs — `NotFoundFailure`,
-`ConflictFailure` for `STALE_VERSION` and `InvalidDocumentFailure` for `INVALID_DOCUMENT` — so an
-adapter can raise a typed, transport-free failure today (the same precedent B4 set with
-`ModelGatewayError`). The names are permanent: callers import them from here, and B5 replaces these
-classes with imports from `errors.py` and re-exports the same names from this module. Each failure
-carries a closed `ErrorCode`, a safe message, details restricted to the D-06 allowlist and an
-explicit `retryable` flag; there is deliberately no shared base class and no HTTP mapping.
+The D-06 families live in `roleward.engine.runtime.errors` (B5): that module owns `RolewardError`,
+the six families and the allowlisted detail keys, and this port re-exports the names its callers
+already import, so no caller or adapter changes an import:
+
+* `NotFoundFailure` is the family class unchanged. Its constructor takes no arguments, so the row a
+  caller may not see and the row that does not exist produce the identical failure.
+* `ConflictFailure` and `InvalidDocumentFailure` are the family classes narrowed to the shape this
+  port states: the two record versions a stale write reports, and a safe message plus an optional
+  record identifier and column for stored content that no longer decodes.
+
+Both subclasses keep the store's own detail allowlist (`STORE_ERROR_DETAIL_KEYS`) inside the D-06
+set, and the base class enforces it, so no failure can carry payload text, prompts, source excerpts
+or another actor's identifiers.
 """
 
 from __future__ import annotations
@@ -61,7 +66,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Final, Protocol, cast
+from typing import ClassVar, Final, Protocol, cast
 
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode
@@ -72,21 +77,26 @@ from roleward.engine.contracts.planning import Activity, LearningObjective, Plan
 from roleward.engine.contracts.profile import CandidateProfileVersion, Experience
 from roleward.engine.contracts.requirements import GapRecord, Requirement
 from roleward.engine.contracts.scope import OwnerId, Scope
-
-#: Safe text every not-found failure carries. It names no identifier and no record type, so a
-#: record outside the caller's scope and a record that does not exist are indistinguishable (D-06).
-NOT_FOUND_MESSAGE: Final[str] = "The requested record is not available."
-
-#: Safe text every stale-version failure carries; the versions themselves travel in `details`.
-STALE_VERSION_MESSAGE: Final[str] = (
-    "The record changed since it was read; reload the current version and retry."
+from roleward.engine.runtime import errors as runtime_errors
+from roleward.engine.runtime.errors import (
+    NOT_FOUND_MESSAGE as NOT_FOUND_MESSAGE,
+)
+from roleward.engine.runtime.errors import (
+    STALE_VERSION_MESSAGE as STALE_VERSION_MESSAGE,
+)
+from roleward.engine.runtime.errors import (
+    ErrorDetailValue,
+)
+from roleward.engine.runtime.errors import (
+    NotFoundFailure as NotFoundFailure,
 )
 
 #: Detail keys a store failure may carry: the D-06 allowlist narrowed to what the store can state.
 #:
 #: `field` names a column, `record_id` names a record the caller can already see, and the two
-#: version keys are integers. Payload text, prompts, source excerpts and another actor's identifiers
-#: are never allowed here, so adding a key means proving its value cannot carry any of them.
+#: version keys are integers. Payload text, prompts, source excerpts and another actor's
+#: identifiers are never allowed here, so adding a key means proving its value cannot carry any of
+#: them.
 STORE_ERROR_DETAIL_KEYS: Final[frozenset[str]] = frozenset(
     {"field", "record_id", "expected_version", "actual_version"}
 )
@@ -102,38 +112,13 @@ CANONICAL_JSON_ENCODING: Final[str] = "utf-8"
 CANONICAL_JSON_SEPARATORS: Final[tuple[str, str]] = (",", ":")
 
 
-class NotFoundFailure(Exception):
-    """The record is unavailable in the caller's scope, or does not exist at all.
-
-    Attributes:
-        code: Always `NOT_FOUND`; a foreign record and a missing record share it (D-06).
-        message: The fixed safe sentence in `NOT_FOUND_MESSAGE`.
-        details: Always empty. A detail here would be the existence oracle this class exists to
-            prevent, which is also why the constructor accepts no arguments.
-        retryable: Always False; retrying the same unscoped lookup cannot succeed.
-    """
-
-    code: ErrorCode
-    message: str
-    details: Mapping[str, str | int]
-    retryable: bool
-
-    def __init__(self) -> None:
-        """Build the one not-found failure a scope-filtered lookup can raise."""
-        super().__init__(NOT_FOUND_MESSAGE)
-        self.code = ErrorCode.NOT_FOUND
-        self.message = NOT_FOUND_MESSAGE
-        # An empty mapping proxy: the failure is identical whichever record was asked for.
-        self.details = MappingProxyType({})
-        self.retryable = False
-
-
-class ConflictFailure(Exception):
+class ConflictFailure(runtime_errors.ConflictFailure):
     """A write expected a version the stored record does not have; nothing was written.
 
-    The caller's expected version, the version actually stored and the create case (expected `0`,
-    meaning "the caller believed no version existed") are integers on the D-06 allowlist. No payload
-    text travels here.
+    The D-06 `ConflictFailure` family narrowed to the two facts a stale write states: the caller's
+    expected version, the version actually stored and the create case (expected `0`, meaning "the
+    caller believed no version existed"). Both are integers on the D-06 allowlist and neither is
+    payload text.
 
     Attributes:
         code: Always `STALE_VERSION`.
@@ -142,10 +127,7 @@ class ConflictFailure(Exception):
         retryable: Always True: a caller that reloads the current version may retry the write.
     """
 
-    code: ErrorCode
-    message: str
-    details: Mapping[str, str | int]
-    retryable: bool
+    detail_keys: ClassVar[frozenset[str]] = STORE_ERROR_DETAIL_KEYS
 
     def __init__(self, *, expected_version: int, actual_version: int) -> None:
         """Build a stale-version failure from the two versions that disagreed.
@@ -158,18 +140,15 @@ class ConflictFailure(Exception):
         Raises:
             ValueError: If either version is negative, which no record version can be.
         """
-        super().__init__(STALE_VERSION_MESSAGE)
-        self.code = ErrorCode.STALE_VERSION
-        self.message = STALE_VERSION_MESSAGE
-        self.details = MappingProxyType(
-            _checked_details(
-                {"expected_version": expected_version, "actual_version": actual_version}
-            )
+        super().__init__(
+            ErrorCode.STALE_VERSION,
+            STALE_VERSION_MESSAGE,
+            details={"expected_version": expected_version, "actual_version": actual_version},
+            retryable=True,
         )
-        self.retryable = True
 
 
-class InvalidDocumentFailure(Exception):
+class InvalidDocumentFailure(runtime_errors.ValidationFailure):
     """Stored content no longer matches the contract it was written under.
 
     Raised for a payload that fails its contract model, a `content_hash` that no longer matches the
@@ -183,10 +162,7 @@ class InvalidDocumentFailure(Exception):
         retryable: Always False; the stored document has to be repaired or the record rewritten.
     """
 
-    code: ErrorCode
-    message: str
-    details: Mapping[str, str | int]
-    retryable: bool
+    detail_keys: ClassVar[frozenset[str]] = STORE_ERROR_DETAIL_KEYS
 
     def __init__(
         self, message: str, *, record_id: str | None = None, field: str | None = None
@@ -202,46 +178,12 @@ class InvalidDocumentFailure(Exception):
             ValueError: If `message` is empty after trimming. That is a defect at the raising site,
                 not a stored-document defect, so it is not reported as one.
         """
-        checked_message = message.strip()
-        if not checked_message:
-            raise ValueError("a document failure needs a non-empty safe message")
-        super().__init__(checked_message)
-        details: dict[str, str | int] = {}
+        details: dict[str, ErrorDetailValue] = {}
         if record_id is not None:
             details["record_id"] = record_id
         if field is not None:
             details["field"] = field
-        self.code = ErrorCode.INVALID_DOCUMENT
-        self.message = checked_message
-        self.details = MappingProxyType(_checked_details(details))
-        self.retryable = False
-
-
-def _checked_details(details: Mapping[str, object]) -> dict[str, str | int]:
-    """Validate failure details against the store's D-06 allowlist.
-
-    Args:
-        details: Candidate structured facts gathered by a raising site. Values are typed as
-            `object` because this check is the boundary that proves they are safe scalars.
-
-    Returns:
-        A plain copy of the validated details for `MappingProxyType` to wrap.
-
-    Raises:
-        ValueError: If a key is not allowlisted, or a value is a bool, a negative integer or not a
-            string or integer. A `bool` is an `int` subclass, so it is rejected explicitly rather
-            than stored as a version number.
-    """
-    checked: dict[str, str | int] = {}
-    for key, value in details.items():
-        if key not in STORE_ERROR_DETAIL_KEYS:
-            raise ValueError(f"store error detail {key!r} is not allowlisted")
-        if isinstance(value, bool) or not isinstance(value, (str, int)):
-            raise ValueError(f"store error detail {key!r} must be a string or an integer")
-        if isinstance(value, int) and value < 0:
-            raise ValueError(f"store error detail {key!r} must not be negative")
-        checked[key] = value
-    return checked
+        super().__init__(ErrorCode.INVALID_DOCUMENT, message, details=details, retryable=False)
 
 
 def canonical_json_bytes(value: object) -> bytes:
