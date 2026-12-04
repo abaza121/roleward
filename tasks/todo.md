@@ -66,9 +66,12 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   verify: `uv run pytest tests/contract/test_knowledge.py tests/contract/test_sources.py`. Passed
   after merge: 137 contract tests, full suite green, export idempotent, `--check` clean.
 
-- [ ] **B3 · Journey, profile, requirements, planning, evidence contracts** · 4 h · deps: B2
+- [x] **B3 · Journey, profile, requirements, planning, evidence contracts** · 4 h · actual 0.4 h · deps: B2
   Constraints, requirement spans, gap classes, integer-minute schedule validator, evidence enums.
-  verify: `uv run pytest tests/contract/test_planning.py tests/contract/test_requirements.py`.
+  Merged `bb5c702` (worker `b41dd93`); 79 new contract tests, 18 schemas. T12 returns explicit
+  infeasibility (225 min in a 60-min week, over by 165) rather than rejecting.
+  verify: `uv run pytest tests/contract/test_planning.py tests/contract/test_requirements.py`. Passed
+  after merge: 216 contract, 258 total, export `--check` clean.
 
 - [x] **B4 · Scripted model gateway and prompt manifest** · 4 h · actual 0.2 h · deps: B1
   Protocol, capabilities, scripted fixtures, one bounded repair, usage-unknown, redaction.
@@ -86,11 +89,14 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
 
 ## Phase C — Scoped persistence and invariants (I0-02)
 
-- [ ] **C1 · SQLAlchemy engine, metadata and Alembic baseline** · 5 h · deps: B1
+- [x] **C1 · SQLAlchemy engine, metadata and Alembic baseline** · 5 h · actual 0.4 h · deps: B1
   Engine factory + pragma hooks, Core metadata with named constraints, `alembic.ini`, `migrations/`
-  (env, script template, `0001_init` in batch mode), revision checksum manifest.
+  (env, script template, `0001_init` in batch mode), revision checksum manifest. Also added the
+  `check-migrations` command and the two Alembic steps to the backend CI job.
+  Merged `caa23a6` (worker `ce147a1`); 13 migration tests.
   verify: `(cd backend && uv run alembic upgrade head && uv run alembic check && uv run alembic downgrade base && uv run alembic upgrade head)`;
-  `uv run pytest tests/persistence/test_migrations.py`.
+  `uv run pytest tests/persistence/test_migrations.py`. Passed after merge: 258 total tests, all four
+  Alembic commands exit 0, `check-migrations` clean, ruff/mypy clean.
 
 - [ ] **C2 · Scoped record store and optimistic versions** · 4 h · deps: C1, B3
   Scope-filtered read/list, canonical payload, content hash, monotonic versions.

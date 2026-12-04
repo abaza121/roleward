@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: knowledge/source contracts and the scripted gateway merged at `6cb1a7c`.
+[docs/decisions/index.md](decisions/index.md) · Last evidence: B3 contracts and the C1 persistence baseline merged at `caa23a6` (258 tests green).
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -23,10 +23,10 @@ human-equivalent effort; the plan's estimates in
 | A4 | done | `373511f` (merge `d2834ea`); action bump `2c6d95d` (merge `4cfc640`) | `.github/workflows/ci.yml`: backend (uv, ruff, mypy, pytest + JUnit artefact) and frontend (npm ci, typecheck, lint, vitest, build + dist artefact) jobs, `contents: read`, no `secrets.*`. GitHub run [47378680486](https://github.com/abaza121/roleward/actions/runs/47378680486) green on `a6c6139`. Actions bumped to Node 24 majors (`setup-uv@v7`, `upload-artifact@v7`) after the run's Node 20 deprecation warnings; `runs.using: node24` confirmed from each tag's `action.yml` | 3 / 0.3 |
 | B1 | done | `70f0be4` (merge `59978dc`) | Strict base, both D-04 ID grammars, `Scope`, seven closed enums (12 error codes incl. `NOT_FOUND`/`IDEMPOTENCY_CONFLICT`), envelope, manifest of 13 exported schemas, `export-schemas --check`. Re-verified after merge: 72 contract tests, 77 total, second export `written: []`, `--check` clean, ruff/mypy clean; drift probe fails then reverts | 4 / 0.3 |
 | B2 | done | `473a74b` (merge `c74267d`) | `knowledge.py` (Skill/Concept/Technology, shared entity, typed IDD §3.3 relation over persisted IDs, pure graph validator) and `sources.py` (snapshot state, span excerpt/offset validation). 7 new schemas, 65 new tests. Four relation rows (`CLAIMS_COMPETENCY`, `ABOUT_SKILL`, `SUPPORTS`, `CONTRADICTS`) reject with `INVALID_DOCUMENT` because D-04 has no `claim:` prefix — see F-03 | 3 / 0.4 |
-| B3 | not started | — | — | 4 / — |
+| B3 | done | `b41dd93` (merge `bb5c702`) | Journey/constraints, profile/corrections, requirements with validated spans, gap classification, planning with a pure `validate_schedule()`, evidence policy state + transition table. 18 schemas, 79 tests. T12 returns explicit infeasibility (225 min in a 60-min week) rather than rejecting | 4 / 0.4 |
 | B4 | done | `0a8fa38` (merge `6cb1a7c`) | `engine/ports/model_gateway.py`, scripted adapter, static capabilities, versioned `contract-probe` prompt + 10 synthetic responses. Exact four-part fixture key, one bounded repair, unknown usage never zero, redaction proven against pydantic's own echo. 24 tests; no transport module loads | 4 / 0.2 |
 | B5 | not started | — | — | 2 / — |
-| C1 | not started | — | — | 5 / — |
+| C1 | done | `ce147a1` (merge `caa23a6`) | Engine factory + pragmas + connection scope, Core metadata for the §6.2 tables with named constraints and four indexes, `0001_init` batch revision, SHA-256 revision manifest, `check-migrations`, 13 migration tests, backend CI steps. After merge: upgrade/check/downgrade/upgrade all exit 0 | 5 / 0.4 |
 | C2 | not started | — | — | 4 / — |
 | C3 | not started | — | — | 3 / — |
 | C4 | not started | — | — | 4 / — |
@@ -79,6 +79,7 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | Owner approved CP1; the six ADRs moved from `proposed` to `accepted` | `c3b1397` | owner confirmation recorded here; `docs/decisions/ADR-001…006` status lines and `index.md` updated |
 | 2026-12-04 | Contract foundation merged; schema export and drift gate re-verified in the integration worktree | `59978dc` | `uv run pytest tests/contract -q` (72 passed), `uv run pytest -q` (77 passed), export twice (`written: []` on the second), `export-schemas --check` clean, ruff and mypy clean |
 | 2026-12-04 | Knowledge/source contracts and the scripted gateway merged; both acceptance sets re-run in the integration worktree | `c74267d`, `6cb1a7c` | `pytest tests/contract` (137 passed), `pytest tests/adapters` (24 passed), `pytest -q` (166 passed), export `--check` clean, ruff and mypy clean |
+| 2026-12-04 | B3 contracts and C1 persistence merged; full suite, schema export and the Alembic round-trip re-run in the integration worktree | `bb5c702`, `caa23a6` | `pytest -q` (258 passed), export `--check` clean, `alembic upgrade/check/downgrade/upgrade` all exit 0, `check-migrations` clean, ruff and mypy clean |
 
 ## Findings that affect later tasks
 
@@ -88,6 +89,8 @@ human-equivalent effort; the plan's estimates in
 | F-02 | This Windows checkout uses `core.autocrlf`, so a fresh checkout materialises the committed JSON Schema as CRLF while `export-schemas` writes LF. `git status` then lists the schema files until `git add` refreshes the stat cache; `git diff --exit-code` is empty either way. | Treat `git diff --exit-code` (the plan's gate) as authoritative and refresh with `git add` after regenerating. A repository `.gitattributes` (`*.json text eol=lf`) would remove the noise; it is not in any I0 task's allowlist, so it stays a follow-up. |
 | F-03 | D-04's instance grammar has no prefix for `CompetencyClaim` (IDD §3.2 defines the record), so `CLAIMS_COMPETENCY`, `ABOUT_SKILL`, `SUPPORTS` and `CONTRADICTS` cannot validate. | B2 rejects them with `INVALID_DOCUMENT` naming the missing kind and invents nothing. Escalated to the owner: adding a prefix is a contract-version event that changes `ids.py`, the grammar and ADR-004; B3 must not resolve it. |
 | F-04 | B2 matched its task card but left `SourceSnapshot.locator`/`version` and `Relation.source_refs` unmodelled; the specs name them (LKRES §3, Engine Spec §3.1) while the card did not require them. | E1 (the LKRES contract task) completes `SourceSnapshot`; the relation source references land with the task that first needs them. Neither is silently dropped — both are wire-shape additions with schema regeneration. |
+| F-05 | Pydantic drops `pattern` from the exported JSON Schema for the D-04 ID types because `ids.py` wraps `StringConstraints` behind a `BeforeValidator`; the Python validators enforce the grammar but the wire schema shows a bare `string` (seen in `Skill.json`, `Relation.json`, `LearningObjective.target_id`). | Maintenance task M1 restores the pattern for every ID type and adds a regression test so it cannot silently disappear again — important because F2 generates the typed client from the exported contract. |
+| F-06 | Three standing pyright findings in files other tasks owned: `scripted.py:487` (unnecessary isinstance guard) and `test_sources.py:111` (raw string where `KnowledgeStatus` is expected). mypy strict and the CI gate are unaffected. | M1 clears them together with F-05, since both are small type/export defects in the same contract area; mypy stays the enforced gate. |
 
 ## Specification conflicts
 
