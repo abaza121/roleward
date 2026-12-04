@@ -1,0 +1,113 @@
+{
+  "$defs": {
+    "SourceAccessState": {
+      "description": "Whether a source's content could be read (Engine Spec §3.2, LKRES §5, §7).\n\nBoth members are named by a specification section; no paywall, robots or login state is\ninvented.\n\nAttributes:\n    AVAILABLE: The content was retrieved and may be used within its reuse policy (Engine Spec\n        §3.2 `\"access_status\": \"available\"`).\n    UNAVAILABLE: The content could not be read, so no excerpt may be stored and no coverage\n        claimed (LKRES §5 `refresh_source` \"unavailable status\"; LKRES §7 \"access unavailable\").",
+      "enum": [
+        "available",
+        "unavailable"
+      ],
+      "title": "SourceAccessState",
+      "type": "string"
+    },
+    "SourceReusePolicy": {
+      "description": "What may be stored and shown from a source (IDD §4.3, LKRES §4).\n\nAttributes:\n    PERMITTED: Reuse is permitted, so full text and excerpts may be stored (LKRES §4 step 6,\n        \"permitted reuse\").\n    METADATA_ONLY: Rights or access do not allow storing content, so only metadata is kept and\n        no excerpt is invented (IDD §4.3 \"Store metadata-only where reuse is unavailable\";\n        LKRES §4 step 7 \"metadata only\").",
+      "enum": [
+        "permitted",
+        "metadata_only"
+      ],
+      "title": "SourceReusePolicy",
+      "type": "string"
+    },
+    "SourceVisibility": {
+      "description": "Scope of one source record.\n\nAttributes:\n    SHARED: A public document record that may be shared with other learners (IDD §3.4\n        `\"visibility\": \"shared\"`; LKRES §3 \"public document records may be shared only where\n        permitted\"). It is still a source record, never a shared knowledge entity.\n    JOURNEY_PRIVATE: An uploaded or privately fetched source such as a CV or a job text (Engine\n        Spec §3.2 `\"scope\": \"journey_private\"`; LKRES §3 private locators).",
+      "enum": [
+        "shared",
+        "journey_private"
+      ],
+      "title": "SourceVisibility",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One immutable retrieved source version with its access and reuse state.\n\nAttributes:\n    id: Snapshot identifier (`source:<uuid7>`). D-04 keeps the identifier independent of\n        content, because normalisation and extraction changes legitimately change the hash; a\n        material change creates a new snapshot (LKRES §4.1).\n    kind: Record kind, for example `job_text` (Engine Spec §3.2) or `documentation` (IDD §3.2).\n        LKRES §3 and Engine Spec §3.1 name the field but no specification enumerates its values,\n        so it stays a non-empty string rather than an invented closed vocabulary: by plan §5 a\n        closed vocabulary is a contract version event, and E1 owns one. E1 will introduce it\n        here as a version bump, not as an incidental edit.\n    title: Human-readable title, shown on a citation (LKRES §3).\n    publisher: Publisher or site name when known (LKRES §3), otherwise `None`.\n    access_state: Whether the content could be read (Engine Spec §3.2, LKRES §5, §7).\n    reuse_policy: What may be stored and shown (IDD §4.3, LKRES §4).\n    extraction_status: Extraction state of the snapshot. LKRES §3 names the field but\n        enumerates no values, so this is a non-empty string, not an invented vocabulary: by\n        plan §5 a closed vocabulary is a contract version event, and E1 owns one. E1 will\n        introduce it here as a version bump, not as an incidental edit.\n    content_hash: Hash of the fetched content, used to detect a material change (LKRES §4.1;\n        D-04 records it beside the snapshot ID). No specification fixes an algorithm or\n        encoding, so this is an opaque non-empty string; E1 fixes the format.\n    fetched_at: Retrieval time; must carry a timezone, because refresh decisions compare it with\n        a freshness horizon (LKRES §3, §4.1).\n    applicability: What the content applies to, for example a target technology version\n        (LKRES §3, §4.1). Required, so version-sensitive material cannot be cited silently as\n        version-independent.\n    visibility: Whether the record is a shareable public document or a journey-private source.",
+  "properties": {
+    "access_state": {
+      "$ref": "#/$defs/SourceAccessState"
+    },
+    "applicability": {
+      "minLength": 1,
+      "title": "Applicability",
+      "type": "string"
+    },
+    "content_hash": {
+      "minLength": 1,
+      "title": "Content Hash",
+      "type": "string"
+    },
+    "extraction_status": {
+      "minLength": 1,
+      "title": "Extraction Status",
+      "type": "string"
+    },
+    "fetched_at": {
+      "format": "date-time",
+      "title": "Fetched At",
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "kind": {
+      "minLength": 1,
+      "title": "Kind",
+      "type": "string"
+    },
+    "publisher": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Publisher"
+    },
+    "reuse_policy": {
+      "$ref": "#/$defs/SourceReusePolicy"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "title": {
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    },
+    "visibility": {
+      "$ref": "#/$defs/SourceVisibility"
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "title",
+    "access_state",
+    "reuse_policy",
+    "extraction_status",
+    "content_hash",
+    "fetched_at",
+    "applicability",
+    "visibility"
+  ],
+  "title": "SourceSnapshot",
+  "type": "object"
+}

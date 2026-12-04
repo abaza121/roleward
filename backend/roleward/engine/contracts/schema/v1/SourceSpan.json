@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One exact passage of a snapshot, valid against that snapshot's normalised text.\n\nThe offsets are the citation contract: zero-based Unicode code-point indices with an exclusive\nend, addresses into `normalise_source_text` output (Engine Spec §3.2). A span whose excerpt does\nnot match that slice is not a citation, so `build` derives the excerpt and `verify_excerpt`\nproves one supplied by a caller.\n\nAttributes:\n    snapshot_id: Snapshot the passage belongs to.\n    start: Code-point offset of the first excerpt character.\n    end: Exclusive code-point offset of the last excerpt character; strictly greater than\n        `start`.\n    excerpt: Exactly `normalised_text[start:end]`. Construction also requires it to be\n        `end - start` code points long, which catches a re-typed passage immediately; only\n        `verify_excerpt` or `build` can prove its content.\n    locator: Optional section or page locator, for display only (LKRES §3).\n    index_state: Retrieval-index state of the passage. LKRES §3 names the field but enumerates\n        no values, so it is a non-empty string rather than an invented vocabulary: by plan §5 a\n        closed vocabulary is a contract version event, and E1 owns one. Index revocation\n        behaviour itself stays L1-02 work.",
+  "properties": {
+    "end": {
+      "minimum": 0,
+      "title": "End",
+      "type": "integer"
+    },
+    "excerpt": {
+      "minLength": 1,
+      "title": "Excerpt",
+      "type": "string"
+    },
+    "index_state": {
+      "minLength": 1,
+      "title": "Index State",
+      "type": "string"
+    },
+    "locator": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Locator"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "snapshot_id": {
+      "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Snapshot Id",
+      "type": "string"
+    },
+    "start": {
+      "minimum": 0,
+      "title": "Start",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "snapshot_id",
+    "start",
+    "end",
+    "excerpt",
+    "index_state"
+  ],
+  "title": "SourceSpan",
+  "type": "object"
+}
