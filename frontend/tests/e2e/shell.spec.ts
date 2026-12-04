@@ -1,0 +1,169 @@
+import { expect, test as base } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+/**
+ * Browser contract of the shell: routes, landmarks, the skip link, keyboard navigation, the
+ * not-found page and a clean console.
+ *
+ * The API answers are stubbed at the HTTP boundary with contract-shaped documents, so the run needs
+ * no backend, no database and no provider, and the same assertions hold on a machine and in CI. The
+ * page still reaches them only through `src/api/client.ts`, so the client's envelope and metadata
+ * handling is exercised; only the server is replaced. Every test is gated on the console: a React
+ * warning, a failed module load or an unhandled rejection fails the test instead of being read past.
+ */
+
+/** The `/api/v1/meta` document, shaped as the route publishes it (no envelope). */
+const STUB_META = {
+  schema_version: 1,
+  build_id: "roleward/e2e",
+  mode: "fixture",
+  environment: "dev",
+  feature_flags: {
+    schema_version: 1,
+    dev_fixtures: true,
+    live_provider: false,
+    streaming_chat: false,
+  },
+};
+
+/** One synthetic scenario in the dev fixture-list success envelope. */
+const STUB_FIXTURES = {
+  schema_version: 1,
+  status: "complete",
+  result: {
+    schema_version: 1,
+    scenarios: [
+      {
+        schema_version: 1,
+        scenario_id: "backend-01",
+        manifest_sha256: "a".repeat(64),
+        synthetic: true,
+      },
+    ],
+  },
+};
+
+/** Console and page error text observed during one test. */
+type ConsoleGate = {
+  /** Every console error and uncaught page error reported by the browser. */
+  errors: string[];
+};
+
+/**
+ * Attaches the console gate and the API stubs before the page is used.
+ *
+ * The fixture is automatic: no test may opt out of the clean-console requirement, and a failure is
+ * reported with the collected messages rather than as a bare assertion.
+ * @param page The browser page under test.
+ * @param gate Mutable message list asserted when the test finishes.
+ * @param runTest Playwright's fixture callback that runs the test body.
+ */
+async function preparePage(
+  page: Page,
+  gate: ConsoleGate,
+  runTest: (value: ConsoleGate) => Promise<void>,
+): Promise<void> {
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      gate.errors.push(`console: ${message.text()}`);
+    }
+  });
+  page.on("pageerror", (error) => {
+    gate.errors.push(`page error: ${error.message}`);
+  });
+  await page.route("**/api/v1/meta", (route) => route.fulfill({ json: STUB_META }));
+  await page.route("**/api/v1/dev/fixtures", (route) => route.fulfill({ json: STUB_FIXTURES }));
+  await runTest(gate);
+  expect(gate.errors, "the page reported console or page errors").toEqual([]);
+}
+
+const test = base.extend<{ consoleGate: ConsoleGate }>({
+  consoleGate: [
+    async ({ page }, use) => {
+      await preparePage(page, { errors: [] }, use);
+    },
+    { auto: true },
+  ],
+});
+
+test("the start page renders its heading, landmarks and honest foundation copy", async ({
+  page,
+}) => {
+  // Act
+  await page.goto("/");
+
+  // Assert
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Roleward foundation build" }),
+  ).toBeVisible();
+  await expect(page.getByRole("banner")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
+  await expect(page.getByRole("main")).toContainText("no analysis yet");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+  // The badges show what the metadata route reports, not a value invented in the browser.
+  await expect(page.getByText("fixture", { exact: true })).toBeVisible();
+  await expect(page.getByText("dev", { exact: true })).toBeVisible();
+});
+
+test("the contracts preview shows fixture metadata through the typed client", async ({ page }) => {
+  // Act
+  await page.goto("/contracts");
+
+  // Assert
+  await expect(page.getByRole("heading", { level: 1, name: "Contracts preview" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Frozen scenarios" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 3, name: "backend-01" })).toBeVisible();
+  await expect(page.getByText("a".repeat(64))).toBeVisible();
+  await expect(page.getByText(/no real data/i)).toBeVisible();
+  await expect(page.getByRole("banner")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
+});
+
+test("the skip link is the first tab stop and moves focus to the main landmark", async ({ page }) => {
+  // Arrange
+  await page.goto("/");
+
+  // Act
+  await page.keyboard.press("Tab");
+
+  // Assert
+  await expect(page.getByRole("link", { name: "Skip to main content" })).toBeFocused();
+
+  // Act
+  await page.keyboard.press("Enter");
+
+  // Assert
+  await expect(page.getByRole("main")).toBeFocused();
+});
+
+test("keyboard-only navigation reaches the contracts preview", async ({ page }) => {
+  // Arrange
+  await page.goto("/");
+  const contractsLink = page.getByRole("link", { name: "Contracts preview" });
+
+  // Act: skip link, then the start link, then the contracts link.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+
+  // Assert
+  await expect(contractsLink).toBeFocused();
+
+  // Act
+  await page.keyboard.press("Enter");
+
+  // Assert
+  await expect(page.getByRole("heading", { level: 1, name: "Contracts preview" })).toBeVisible();
+  await expect(page).toHaveURL(/\/contracts$/);
+});
+
+test("an unknown address renders the not-found page inside the shell", async ({ page }) => {
+  // Act
+  await page.goto("/not-a-route");
+
+  // Assert
+  await expect(page.getByRole("heading", { level: 1, name: "Page not found" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Go to the start page" })).toBeVisible();
+  await expect(page.getByRole("banner")).toBeVisible();
+  await expect(page.getByRole("main")).toBeVisible();
+});
