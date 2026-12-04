@@ -219,9 +219,15 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
 
 ## Phase H — S1 completion (only after CP5)
 
-- [ ] **H1 · Local auth and principal/scope plumbing** · 10 h · deps: CP5
+- [x] **H1 · Local auth and principal/scope plumbing** · 10 h · actual 0.4 h · deps: CP5
   argon2id, server-side sessions, HttpOnly/SameSite/Secure cookie, CSRF, `0002` migration.
-  verify: `uv run pytest tests/security -q`.
+  Merged `6558a77` (worker `2b5b646` + `2bfb049`): `accounts`/`sessions`, `argon2-cffi==25.1.0`,
+  opaque token stored as SHA-256, 12 h absolute sessions, `X-CSRF-Token`, `UNAUTHENTICATED` 401 and
+  a principal-to-`Scope` dependency; the meta probe keeps `DEV_SCOPE` and authenticates nobody.
+  verify: `uv run pytest tests/security -q`. Passed after merge: 46 focused tests, full suite
+  673 passed / 1 platform skip, ruff/format/mypy/pyright clean, migration `0002` round-trip,
+  schema/OpenAPI/fixture/hash-pack drift gates clean, 55 frontend unit, build and 7 Playwright.
+  Follow-ups: F-11 (no sign-in throttle), F-12 (`__Host-` prefix), F-13 (stale docstrings).
 
 - [ ] **H2 · Journey create/read/resume and owner isolation** · 12 h · deps: H1, C4
   Routes, one-active-journey rule (`0003`), owner-scoped lists, required `Idempotency-Key`.

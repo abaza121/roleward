@@ -44,6 +44,7 @@ separate decision, but the resolved interpreter must be recorded in the lockfile
 | pytest | 9.2.0 | test runner |
 | sqlalchemy | 2.1.9 | Core SQL and schema metadata for Alembic; no ORM identity map at I0 (ADR-002) |
 | alembic | 1.20.1 | versioned migrations and `alembic check` |
+| argon2-cffi | 25.1.0 | H1 local credentials: Argon2id through `argon2.PasswordHasher` with explicit RFC 9106 parameters |
 | ruff | 0.17.6 | lint and format |
 | mypy | 2.4.1 | static types |
 
@@ -77,10 +78,12 @@ called out in the task report rather than silently accepted.
 
 ### Deliberately absent at I0
 
-No async SQLAlchemy driver or `greenlet`, no Mermaid, no syntax highlighter, no auth library, no
-PDF/HTML parsers, no search or extraction SDK. `python-multipart` is added only when uploads land
-(S2). Mermaid rendering arrives in S4-01, highlighting in S4, authentication in H1, ingestion parsers
-in I1. Adding any of them is a new dependency decision recorded here, not a silent install.
+No async SQLAlchemy driver or `greenlet`, no Mermaid, no syntax highlighter, no PDF/HTML parsers and
+no search or extraction SDK at I0. `python-multipart` is added only when uploads land (S2). Mermaid
+rendering arrives in S4-01, highlighting in S4, ingestion parsers in I1. H1 added
+`argon2-cffi==25.1.0` as the only authentication dependency: it provides Argon2id password hashing;
+no auth framework, JWT library or external identity provider is present. Adding any other dependency
+is a new decision recorded here, not a silent install.
 
 ### Fixture root (D-08)
 
@@ -155,7 +158,8 @@ plan §4.4. The CP1 review approved it together with the resolved lockfiles; A2/
   record the outcome; if `uuid.uuid7` is then unavailable, ADR-004 is reopened.
 - CP5 passes: re-evaluate Vite 8 (with plugin-react 6) and TypeScript 7 as a separate decision.
 - A milestone needs a dependency deliberately excluded here (Mermaid in S4-01, a highlighter in S4,
-  auth in H1, parsers in I1, `python-multipart` in S2); it is added with its version and rationale.
+  parsers in I1, `python-multipart` in S2); it is added with its version and rationale. H1's
+  `argon2-cffi==25.1.0` was added that way and is recorded in the runtime table above.
 - The supported Python or Node baseline changes, or a security advisory forces a pin bump; the bump
   is recorded with the reason and the lockfile diff.
 - A resolved version differs from the table for any other reason; that is a deviation to review, not

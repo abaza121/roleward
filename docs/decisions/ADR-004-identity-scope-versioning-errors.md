@@ -66,7 +66,9 @@ identically on every run.
 
 - I0 uses a development-only principal. It exists to exercise scope and isolation, not to
   authenticate a person.
-- H1 adds local argon2id credentials and a server-side session.
+- H1 (delivered 2026-12-04: `2bfb049`, merge `6558a77`) adds local Argon2id credentials, a
+  server-side session with an opaque cookie, a CSRF token for unsafe requests and the
+  principal-to-`Scope` dependency. See [backlog status](../backlog-status.md).
 - No real personal data is accepted before H4/S6; production authentication and hosting remain open
   decisions.
 
@@ -94,7 +96,10 @@ One closed wire vocabulary, typed, plus exception families, plus one central sta
   `sqlite3.IntegrityError`, `httpx.ConnectError` and provider errors into domain errors; no driver or
   SDK exception text reaches a client.
 - The ten documented Engine Spec §4.1 codes are kept, and `NOT_FOUND` and `IDEMPOTENCY_CONFLICT` are
-  added. Removing or renaming a code is a contract version bump, not an edit.
+  added. `INTERNAL` was added by F1 for an unhandled failure and `UNAUTHENTICATED` by H1 for a
+  missing, unknown or expired session, so a 401 has a typed code rather than reusing
+  `ACCESS_DENIED`. Every addition is additive; removing or renaming a code is a contract version
+  bump, not an edit.
 
 `CODE_TO_STATUS`:
 
@@ -102,7 +107,8 @@ One closed wire vocabulary, typed, plus exception families, plus one central sta
 |---|---|---|
 | `INVALID_DOCUMENT`, `UNKNOWN_REFERENCE`, `AMBIGUOUS_ENTITY`, `POLICY_REJECTED` | 422 | no |
 | `NOT_FOUND` (unknown **or** invisible outside scope) | 404 | no |
-| `ACCESS_DENIED` (authenticated, action not permitted) | 403 | no |
+| `ACCESS_DENIED` (authenticated, action not permitted, or a failed CSRF check) | 403 | no |
+| `UNAUTHENTICATED` (no valid session) | 401, with `WWW-Authenticate: Session` | no |
 | `STALE_VERSION`, `IDEMPOTENCY_CONFLICT` | 409 | conditional |
 | `BUDGET_EXCEEDED` (rate limiting itself arrives in S4-04) | 429 | no |
 | `INVALID_MODEL_OUTPUT` | 502 | no (repair already attempted) |
@@ -180,8 +186,8 @@ later without breaking clients.
 
 ## Consequences
 
-- B1 implements `ErrorCode` and the exception families; F1 implements the exhaustive mapping. A new
-  code without a mapping row fails the build.
+- B1 implements `ErrorCode` and the exception families; F1 implements the exhaustive mapping, and H1
+  adds the additive `UNAUTHENTICATED` row. A new code without a mapping row fails the build.
 - B1 implements the ID types and grammar validation, B2 the canonical IDs, C2 the instance IDs and
   deterministic generation. Temp-ID rejection and ID immutability are tests, not review checks.
 - `NOT_FOUND` is the only response for an invisible record. Any endpoint that needs different 403

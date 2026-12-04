@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: **I0 complete** — CP5 approved 2026-12-04 at `6a0f273`; Phase H authorised, not started.
+[docs/decisions/index.md](decisions/index.md) · Last evidence: **H1 complete** — local accounts, sessions and the principal scope dependency merged at `6558a77`; I0 closed at `6a0f273`.
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -46,7 +46,7 @@ human-equivalent effort; the plan's estimates in
 
 | Task | Status | Commit | Evidence | Hours (plan / actual) |
 |---|---|---|---|---|
-| H1 | not started | — | Gated on the CP5 go/no-go | 10 / — |
+| H1 | done | `2b5b646` + `2bfb049` (merge `6558a77`) | Argon2id credentials (`argon2-cffi==25.1.0`), migration `0002` for `accounts`/`sessions`, server-side sessions with a SHA-256 token, CSRF synchronizer, four `/api/v1/auth` routes, principal-to-`Scope` dependency, additive `UNAUTHENTICATED` 401 with `WWW-Authenticate: Session`. Re-verified after merge: 46 focused tests, **673 passed / 1 platform skip**, ruff/format/mypy/pyright clean, `0002` round-trip and revision manifest clean, schema/OpenAPI drift clean, fixtures and pack hash clean, 55 frontend unit + build + 7 Playwright. F-11/F-12/F-13 recorded | 10 / 0.4 |
 | H2 | not started | — | Gated on the CP5 go/no-go | 12 / — |
 | H3 | not started | — | Gated on the CP5 go/no-go | 12 / — |
 | H4 | not started | — | Gated on the CP5 go/no-go; owns ADR-007 | 10 / — |
@@ -97,6 +97,7 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | I0 exit criteria run from a clean clone of `milestone-I0` at `9ce1525` | `9ce1525` | 637 backend tests (1 platform skip), 55 frontend unit, 7 Playwright, migrations round-trip, schema/OpenAPI/fixture drift gates, bundle and OpenAPI secret scans — full table in **I0 exit criteria** |
 | 2026-12-04 | Secret handling consolidated and the bundle gated in CI, closing the two gaps found at the exit gate | `18de102` | `pytest tests/security` (8 passed), `pytest -q` (645 passed, 1 skip), CI step proven clean on the real build and non-zero with a planted key, ruff/mypy clean, backend CI job byte-identical |
 | 2026-12-04 | **CP5 approved by the owner**; I0 closed | `6a0f273` | GO. Handover to a fresh orchestrator documented in `tasks/handoff-prompt.md`; Phase H (H1–H5) authorised, CP6 still required before phase-1 exit |
+| 2026-12-04 | H1 local auth merged; focused and full verification re-run in the integration worktree | `6558a77` (worker `2bfb049`) | `pytest tests/security tests/api/test_auth.py tests/persistence/test_migrations.py` (46 passed), `pytest -q` (673 passed, 1 platform skip), ruff/format/mypy/pyright clean, `alembic upgrade/check/downgrade/upgrade` clean, `check-migrations` 2 revisions clean, `export-schemas`/`export-openapi`/`check-fixtures`/`hash-pack` clean, typecheck/lint/55 unit/build/7 Playwright green |
 
 ## I0 exit criteria
 
@@ -138,6 +139,9 @@ only `src`).
 | F-08 | Strict pyright reported 230 errors at the integration tip after F1: 5 in `api/errors.py` and 225 across `tests/api/*`. F1 met the CI gate (ruff/mypy) but not the repository's stated Python source of truth, and my own pyright runs had been failing on a transient Windows file-handle error, so it was not caught at merge time. | **Resolved** by M2 (`46db8c0`, merge `c7e1585`): Starlette types `TestClient` against an uninstalled httpx2, so each test module casts once through a documented `_typed_client` helper; the only suppressions are four single-line `reportCallIssue` ignores for pydantic-settings' missing `_env_file` stub; `errors.py` narrows `RequestValidationError.errors()` through a TypedDict that reads only `loc`, leaving the untrusted input unread. Revisit both stub gaps at the next dependency upgrade. |
 | F-09 | `frontend/tsconfig.json` includes only `src` and `vite.config.ts`, so `npm run typecheck` does not check `frontend/tests/e2e/**`; the Playwright specs are transpiled but never typechecked. | Recorded, not fixed: adding `tests` to the include list is a one-line A3-owned config change and G2 must not touch it. Revisit before the S4 e2e growth or in the first post-I0 maintenance pass. |
 | F-10 | The required Markdown stack pushes the main chunk to 539.72 kB, over Rollup's 500 kB advisory (baseline 359.28 kB). The build still exits 0 and CI does not gate on the advisory. | Recorded, not fixed: splitting the renderer into a lazy chunk or raising `build.chunkSizeWarningLimit` are both `vite.config.ts` changes (A3-owned) and neither is needed for I0. Measure and decide at the S4 rendering work, where highlighting and Mermaid would change the graph anyway. |
+| F-11 | Sign-in has no rate limit or lockout: H1 verifies every credential but applies no throttle, so an attacker can attempt passwords at line speed. | No specification gives H1 a budget; S4-04 owns app rate limits. It must not reach a real-user beta without a throttle, and the decision belongs with H4's privacy/security review. |
+| F-12 | The session cookie is named `roleward_session`, not `__Host-roleward_session`, because the H1 spec fixed the name. All other attributes (`Secure`, `Path=/`, no `Domain`, `HttpOnly`, `SameSite=Lax`) are set. | A `__Host-` prefix would add origin binding; H3/H4 may rename it once the UI exists and the deployment is confirmed HTTPS-only. The current flags already meet the H1 requirement. |
+| F-13 | `backend/roleward/api/routes/__init__.py` still lists only `health`, `meta` and `dev_fixtures`, and `metadata.OWNERS` still carries the comment "Demo principal anchor"; H1's allowlist excluded both files. | Documentation-only drift. Fix in the first maintenance pass (M4, planned with F-09) rather than reopening a merged task. |
 
 ## Specification conflicts
 
