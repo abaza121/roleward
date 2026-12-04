@@ -177,9 +177,10 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   verify: `uv run pytest tests/invariants/test_manifest_determinism.py`. Passed after merge: 6 tests,
   596-test suite, pyright 0.
 
-- [ ] **E3 · Structural citation validation skeleton** · 1 h · deps: E2
+- [x] **E3 · Structural citation validation skeleton** · 1 h · actual 0.2 h · deps: E2
   Authorised span, offsets, pack version; semantic support seam left unimplemented. **LK-05 structural.**
-  verify: `uv run pytest tests/contract/test_notebook.py -k citation`.
+  Merged `52f7a7f` (worker `f5afa1a`); 17 tests, `validated/unsupported/unavailable`.
+  verify: `uv run pytest tests/contract/test_citations.py`. Passed after merge: 613-test suite.
 
 ## Phase F — API shell (S1-01)
 

@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: deterministic pack manifests merged at `4a5591e` (596 tests, pyright 0).
+[docs/decisions/index.md](decisions/index.md) · Last evidence: structural citation validation merged at `52f7a7f` (613 tests).
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -36,7 +36,7 @@ human-equivalent effort; the plan's estimates in
 | D3 | done | `6a68742` + `6dbb578` (merge `8613efe`) | `splits.v1.json`: 24 unique pairings, exactly 6 dev / 6 heldout / 12 exploratory, `locked_at` set, canonical assignment hash pinned in-file and as a literal in the test. Minimal held-out `gameplay-01` proves multi-scenario loading. Reviewer protocol written. Label isolation proven by AST scan plus an audit-hook recorder with a positive control. 26 tests | 4 / 0.5 |
 | E1 | done | `a25face` + `d0130c2` (merge `98c3784`) | `contracts/notebook.py` (notebook, pack `ready|limited|blocked`, coverage facets on B1's states, citation with claim span, source evaluation, research run, note), pure `validate_pack_citations`. F-04 closed: `locator`/`version` on snapshots, `source_refs` on shared entities and relations. 32 tests, 10 schemas | 4 / 0.4 |
 | E2 | done | `8f4ea50` (merge `4a5591e`) | `dev/packs.py` (canonical pack hash over C2's encoder), `hash-pack` command, typed `citations.json` slot in the loader, conflicting second passage inside the note, pack v1 with the conflict in coverage facets. 6 determinism tests: two processes, two entry orders, one flipped byte, offset round-trip, limited-pack facet | 4 / 0.5 |
-| E3 | not started | — | — | 1 / — |
+| E3 | done | `f5afa1a` (merge `52f7a7f`) | `engine/library/citations.py`: pure structural checks (pack id/version, selected-snapshot membership, span existence, offset/excerpt slice, claim span) returning `validated/unsupported/unavailable`, with `NotImplementedError` for semantic support (L3-02). 17 tests read the frozen fixture through the loader | 1 / 0.2 |
 | F1 | done | `54582c9` + `ffd26ae` (merge `889e0d8`) | `create_app(settings)` factory, typed fail-fast settings with `SecretStr`, request-ID + redacted access log + security headers/CSP middleware, failure envelope and exhaustive `CODE_TO_STATUS` (13 codes incl. the added `INTERNAL`), `/healthz`, `/api/v1/meta`. 64 API tests; health answers with no DB; live mode fails safely without echoing values | 4 / 0.5 |
 | F2 | not started | — | — | 3 / — |
 | G1 | not started | — | — | 3 / — |
@@ -90,6 +90,7 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | Isolation and redaction merged; post-merge suite caught a stale assertion from a parallel branch, fixed forward | `e8d876b`, `3adf277` | `pytest -q` (590 passed, 1 platform skip), ruff/mypy clean. The three failures were `ErrorCode.INTERNAL` assumptions predating F1's addition; corrected in `test_redaction.py` only |
 | 2026-12-04 | Strict pyright cleared on the API layer and its tests | `c7e1585` | `pyright --project pyrightconfig.json` 230 → 0 errors; `pytest -q` (590 passed, 1 skip); ruff/mypy clean; `pyrightconfig.json` unmodified |
 | 2026-12-04 | Deterministic pack manifests merged; fixtures, suite and type gates re-run | `4a5591e` | `check-fixtures` → 2 scenarios clean, `hash-pack` → `79fe8546…` clean, `pytest tests/invariants/test_manifest_determinism.py` (6 passed), `pytest -q` (596 passed, 1 skip), ruff/mypy clean, pyright 0 errors |
+| 2026-12-04 | Structural citation validation merged | `52f7a7f` | `pytest -q` (613 passed, 1 skip), `check-fixtures` 2 scenarios clean, ruff/mypy clean |
 
 ## Findings that affect later tasks
 
