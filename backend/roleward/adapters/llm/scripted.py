@@ -267,6 +267,24 @@ def _key_text(key: ResolutionKey) -> str:
     )
 
 
+def _require_strict_model_subclass(output_schema: object) -> None:
+    """Reject an output schema that is not a `StrictModel` subclass at run time.
+
+    `generate` is typed for a `StrictModel` subclass, so this cannot fail from typed code; it is a
+    programming error in an untyped or reflective caller, and `generate` documents the
+    `TypeError`. The guard takes `object` on purpose: checking a value whose static type is already
+    `type[StrictModel]` would be a redundant check, while checking at the boundary truly is not.
+
+    Args:
+        output_schema: Whatever the caller supplied as the proposal model.
+
+    Raises:
+        TypeError: If the value is not a class, or not a `StrictModel` subclass.
+    """
+    if not isinstance(output_schema, type) or not issubclass(output_schema, StrictModel):
+        raise TypeError("output_schema must be a StrictModel subclass")
+
+
 def _validate[ProposalT: StrictModel](
     output_schema: type[ProposalT],
     response_text: str,
@@ -484,8 +502,7 @@ class ScriptedGateway:
         """
         # Steps: reject a bad request type, then attempt index 0 and at most one repair. Each
         # attempt adds its usage before validation, because the call happened either way.
-        if not isinstance(output_schema, type) or not issubclass(output_schema, StrictModel):
-            raise TypeError("output_schema must be a StrictModel subclass")
+        _require_strict_model_subclass(output_schema)
         rule = self._business_rules.get(task)
         reported: list[Usage] = []
         failure_kinds: list[FailureKind] = []
