@@ -76,9 +76,11 @@ identically on every run.
 
 - Journey content is retained 90 days after last activity; telemetry 30 days; backups 14 days.
 - No provider retention is assumed.
-- These values are **provisional pending legal review** and are revisited in H4, which writes
-  ADR-007. This record fixes that retention is a local obligation and that the numbers are not yet
-  final; it does not treat them as approved policy.
+- These values are **provisional pending legal review** and are revisited in H4, which wrote
+  [ADR-007](ADR-007-data-inventory-and-retention.md) as `proposed` with the data inventory and the
+  sign-off checklist. This record fixes that retention is a local obligation and that the numbers
+  are not final; ADR-007 records the current categories and the enforcement gap. Neither treats the
+  numbers as approved policy.
 
 ### D-06 — error model: option A
 

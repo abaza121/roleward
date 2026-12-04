@@ -7,8 +7,9 @@ decision, alternatives, consequences, status and revisit trigger of choices take
 implementation plan. Specification conflicts found during planning are listed below with their
 proposed resolution and current status; the specifications remain unchanged.
 
-All six ADRs were accepted at CP1 on 2026-12-04, where a human reviewed the layout, the pinned
-versions and the green CI run. Retention is **not** recorded here: H4 creates ADR-007.
+All six I0 ADRs were accepted at CP1 on 2026-12-04, where a human reviewed the layout, the pinned
+versions and the green CI run. ADR-007 records H4's inventory and retention position and stays
+`proposed` until the owner completes the sign-off checklist.
 
 ## ADRs
 
@@ -20,7 +21,7 @@ versions and the green CI run. Retention is **not** recorded here: H4 creates AD
 | [ADR-004](ADR-004-identity-scope-versioning-errors.md) | Identity, scope, versioning, errors and retention | `accepted` | Hybrid canonical slugs + UUIDv7 instances, dev-only principal, typed error enum with no existence oracle, provisional retention. |
 | [ADR-005](ADR-005-model-gateway-and-prompts.md) | Model gateway and prompts | `accepted` | Scripted OpenAI-compatible gateway, versioned prompt assets, one bounded repair, honest usage, no live spend. |
 | [ADR-006](ADR-006-rendering-safety.md) | Rendering safety | `accepted` | `rehype-sanitize` allowlist, no raw HTML, URL scheme allowlist, inert Mermaid fence, no streaming announcement until S4-02. |
-| ADR-007 | Retention defaults | not created | Reserved for H4, which owns the data inventory, retention decision and disclosure. |
+| ADR-007 | [Data inventory and retention defaults](ADR-007-data-inventory-and-retention.md) | `proposed` | Adopts the data inventory and restates 90/30/14-day retention as provisional obligations pending legal review; no purge, export or deletion control exists yet. |
 
 ADR-005 and ADR-006 record confirmed positions from plan §7 and §9 that carry no `D-xx` identifier;
 the ten numbered decisions map to the other four ADRs below.
@@ -37,7 +38,7 @@ the ten numbered decisions map to the other four ADRs below.
 | D-06 | Error model | Confirmed: option A, plus `NOT_FOUND`, `IDEMPOTENCY_CONFLICT`, `INTERNAL` and `UNAUTHENTICATED` | [ADR-004](ADR-004-identity-scope-versioning-errors.md) | Typed `ErrorCode`, exception families, one `CODE_TO_STATUS` mapping; invisible records return the same 404 as missing ones. |
 | D-07 | Frontend majors | Confirmed: React 19.3, Vite 7.3, TS 5.9 | [ADR-003](ADR-003-toolchain-and-versions.md) | Conservative majors at I0; re-evaluate Vite 8 and TS 7 after CP5. |
 | D-08 | Fixture root | Confirmed: `evaluations/` for scenarios and annotations | [ADR-003](ADR-003-toolchain-and-versions.md) | `backend/tests/fixtures/` holds only unit-level JSON, keeping gold labels off the runtime path. |
-| D-09 | Retention defaults | Confirmed as provisional pending legal review | [ADR-004](ADR-004-identity-scope-versioning-errors.md) | Journey content 90 days after last activity, telemetry 30 days, backups 14 days, no provider retention assumed. |
+| D-09 | Retention defaults | Confirmed as provisional pending legal review; inventory recorded in ADR-007 (proposed) | [ADR-004](ADR-004-identity-scope-versioning-errors.md), [ADR-007](ADR-007-data-inventory-and-retention.md) | Journey content 90 days after last activity, telemetry 30 days, backups 14 days, no provider retention assumed; obligations, not enforced behaviour, until legal review. |
 | D-10 | Approval scope | Confirmed: approve A–G (I0) now; review again before H | [ADR-001](ADR-001-repository-layout.md) | CP5 is a hard go/no-go; no I1 implementation starts before it. |
 
 ## Specification conflicts

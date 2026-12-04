@@ -229,17 +229,26 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   schema/OpenAPI/fixture/hash-pack drift gates clean, 55 frontend unit, build and 7 Playwright.
   Follow-ups: F-11 (no sign-in throttle), F-12 (`__Host-` prefix), F-13 (stale docstrings).
 
-- [ ] **H2 · Journey create/read/resume and owner isolation** · 12 h · deps: H1, C4
+- [x] **H2 · Journey create/read/resume and owner isolation** · 12 h · actual 0.5 h · deps: H1, C4
   Routes, one-active-journey rule (`0003`), owner-scoped lists, required `Idempotency-Key`.
-  verify: `uv run pytest tests/api/test_journeys.py tests/invariants/test_journey_scope.py`.
+  Merged `5d78666` (worker `ab7145e` + `ecc8d3d`): `POST/GET/PATCH /api/v1/journeys`, partial unique
+  index `uq_journeys_one_active` plus an in-transaction check, and the journey projection written in
+  the same commit as the record, run and receipt. Foreign and unknown ids are byte-identical 404s.
+  verify: `uv run pytest tests/api/test_journeys.py tests/invariants/test_journey_scope.py`. Passed
+  after merge: 58 focused, full suite 731 passed / 1 platform skip after M4, migration `0003`
+  round-trip and three-revision manifest clean, isolation/replay/concurrency proofs, 65 unit + 10 e2e.
 
 - [ ] **H3 · Journey constraint form and resume** · 12 h · deps: H2
   Mode, weeks/date, hours/week, total cap, autosave draft, resume, accessible validation.
   verify: `npm run test -- --run && npm run test:e2e`.
 
-- [ ] **H4 · Data inventory, retention defaults, disclosure** · 10 h · deps: H1
+- [x] **H4 · Data inventory, retention defaults, disclosure** · 10 h · actual 0.3 h · deps: H1
   Inventory, provisional retention, ADR-007, `/settings/data` copy, sign-off checklist.
-  verify: review sign-off; no compliance claims in copy.
+  Merged `976342f` (worker `a02771f` + `6dee839`). ADR-007 is committed `proposed`; the owner sign-off
+  checklist is still open. The page is static and claims no compliance.
+  verify: review sign-off; no compliance claims in copy. Passed after merge: 63 unit, 10 Playwright
+  with axe 0 on `/`, `/contracts` and `/settings/data`, forbidden-phrase scan empty. M4 fixed one
+  configuration term the bundle gate caught after this merge (F-14).
 
 - [ ] **H5 · Privacy-safe analytics and error tracing** · 8 h · deps: H4, F1
   Allowlisted events/properties, local sink, request IDs, redaction; no document/answer text.

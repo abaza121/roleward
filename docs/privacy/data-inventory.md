@@ -1,7 +1,7 @@
 # Data inventory and retention defaults
 
-Status: draft for owner sign-off · Evidence for the proposed ADR-007 · Build: the H1 accounts and
-sessions schema with no journey routes yet.
+Status: draft for owner sign-off · Evidence for the proposed ADR-007 · Build: H1 accounts and
+sessions plus H2 journey create/read/resume, with the H4 disclosure page.
 
 This inventory records what the current build stores, where, for how long and whether the learner can
 get it back or have it removed. It describes the code as it is, not the product this repository is
@@ -20,9 +20,10 @@ verified.
 - Credential and session handling: `backend/roleward/api/auth.py` and
   `backend/roleward/adapters/persistence/sqlite/accounts.py`.
 - Log content: `backend/roleward/api/middleware.py` (request identifier and access log).
-- Contract-defined journey shape: `backend/roleward/engine/contracts/journey.py`. The journey routes
-  arrive in H2 (backlog S1-03); H2 has not merged into this build, so the journey row is recorded
-  below as "contract defined, routes in H2" rather than with invented fields.
+- Contract-defined journey shape and storage: `backend/roleward/engine/contracts/journey.py`,
+  `backend/roleward/api/journeys.py`, `backend/roleward/api/routes/journeys.py` and revision `0003`.
+  H2 creates, lists, reads and replaces one active journey per account; the commit path writes the
+  authoritative `journey` record, the `journeys` read-model row, the operation run and the replay key.
 - Absences were checked, not assumed: `backend/roleward/adapters/llm/` contains a scripted adapter and
   no live transport, no telemetry sink or retention module exists, and no purge or deletion job exists
   (a search for `purge` finds one docstring note that retention purges are later revisions).
@@ -36,8 +37,8 @@ verified.
 |---|---|---|---|---|---|
 | Account | Email address (trimmed and lower-cased), Argon2id password hash, owner identifier and account creation time | Sign-in, and the owner the scoped rows hang off | SQLite file: `accounts`, with an anchor row in `owners` | No value is set for accounts. The row stays until an operator removes it by hand | No export. No delete |
 | Session | SHA-256 hash of the opaque cookie token, CSRF token in clear, issue and expiry instants, owner identifier, session identifier | Keep one signed-in browser signed in server-side; check unsafe requests against the CSRF token | SQLite file: `sessions` | Expires twelve hours after issue. A logout deletes the row, and presenting an expired session deletes it then; a session that is never presented again stays until an operator removes it | No export. Signing out removes the current session row; there is no other deletion control |
-| Journey read model | Journey identifier, owner, mode, status, title, target date, hours per week, per-week capacity minutes, update time and version. Contract defined, routes in H2 | The shell's typed read model for one preparation journey | SQLite file: `journeys` | The journey-content default (90 days after last activity, provisional) applies once rows are written. No route writes one yet, so a fresh database holds none | No export. No delete |
-| Versioned records, event journal, operation runs and replay keys | Record payloads with content hashes, journal events, operation state with model and prompt versions plus usage, and request/response hashes of replay keys | Authoritative versioned state, append-only history, operation provenance and an idempotent commit path | SQLite file: `records`, `events`, `operation_runs`, `idempotency_keys` | Journey-scoped rows would fall under the 90-day journey default (provisional). Owner-scoped rows have no confirmed value. Only the developer verification command writes rows today, and those are synthetic | No export. No delete |
+| Journey read model | Journey identifier, owner, mode, status, title, target date, hours per week, per-week capacity minutes, update time and version, beside the authoritative `journey` record (id, constraints, creation time) | Create and resume the account's one active preparation journey; supply the constraints a plan version is validated against | SQLite file: `journeys` and `records`, written in one commit by `POST /api/v1/journeys` and `PATCH /api/v1/journeys/{id}` | No value is set for journeys. The journey-content default (90 days after last activity, provisional) is the intended bound, but no purge job enforces it and a journey stays until an operator removes it | No export. No deletion control; replacing the journey does not remove the prior record version |
+| Versioned records, event journal, operation runs and replay keys | Record payloads with content hashes, journal events, operation state with model and prompt versions plus usage, and request/response hashes of replay keys | Authoritative versioned state, append-only history, operation provenance and an idempotent commit path | SQLite file: `records`, `events`, `operation_runs`, `idempotency_keys` | Journey-scoped records (including every journey version) fall under the 90-day journey default (provisional). Owner-scoped rows have no confirmed value. The event journal currently holds only synthetic rows from the developer verification command; journey create/update writes records, runs and replay keys, not events | No export. No delete |
 | Operational request log | Request identifier, method, path, response status and duration in milliseconds. No bodies, headers, query strings or tokens | Diagnose failures and latency | Log stream of the server process, not the database | D-09 names no value for this stream, so none is asserted here. An open item for legal review | No access, export or delete through the product |
 | Telemetry | Nothing yet. H5 adds an allowlisted event sink with typed properties | Product measurement planned in H5 (backlog S1-05) | None today | 30-day target (provisional) once H5 writes a sink. Nothing is retained today because nothing is written | Not applicable |
 | Job advert, CV, source pack, assessment, evidence and notes | Nothing. No route, table access or file handling accepts them | Future delivery phases (S2 onwards) | None | The journey-content default (90 days after last activity, provisional) is the intended bound once these categories exist | Not applicable |
@@ -114,8 +115,9 @@ designed to hold, and they are marked synthetic.
 ## Keeping this inventory true
 
 - The inventory changes in the same commit as the code it describes: a new table, column, route,
-  log field or processor makes a row change here.
+  log field or processor makes a row change here. H2's journey routes are already reflected.
 - The retention decision belongs to ADR-007; this file supplies the inventory and the current
   behaviour that decision is written against.
-- H5 adds the telemetry row's real location and the allowlist reference. S6 adds the deletion and
-  export rows once those controls exist.
+- H3 adds the form over H2's routes without changing what is stored; H5 adds the telemetry row's real
+  location and allowlist; S2 adds upload rows; S6 adds the deletion and export rows once those
+  controls exist.
