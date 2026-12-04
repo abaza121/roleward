@@ -1,6 +1,7 @@
 """Typed, fail-fast server settings, read once from the environment.
 
-Plan section 7 fixes the nine settings this service reads and the rules that make them safe:
+Plan section 7 fixes the settings this service reads and the rules that make them safe; H5 adds
+one closed mode to them:
 
 * **One typed source.** Every server-side setting is a field of `Settings`; no module reads
   `os.environ` on its own, and the API, the developer CLI and a later worker all construct the same
@@ -70,8 +71,9 @@ MAX_LLM_RETRIES: Final[int] = 10
 #: directory. It is gitignored; `.env.example` documents the variables with placeholders only.
 DEFAULT_ENV_FILE: Final[Path] = Path(".env")
 
-#: Setting variables in the order plan section 7 lists them, used in failure messages and
-#: documentation. The secret's value is never part of any message built from this tuple.
+#: Setting variables in the order plan section 7 lists them, with H5's telemetry mode last, used
+#: in failure messages and documentation. The secret's value is never part of any message built
+#: from this tuple.
 SETTING_NAMES: Final[tuple[str, ...]] = (
     "ROLEWARD_ENV",
     "ROLEWARD_LLM_MODE",
@@ -82,6 +84,7 @@ SETTING_NAMES: Final[tuple[str, ...]] = (
     "ROLEWARD_LLM_MAX_RETRIES",
     "ROLEWARD_DB_PATH",
     "ROLEWARD_STORAGE_PATH",
+    "ROLEWARD_TELEMETRY_MODE",
 )
 
 #: Text setting that is trimmed before use, so a trailing space in a `.env` file is not a value.
@@ -111,6 +114,18 @@ class LlmMode(StrEnum):
     LIVE = "live"  # A real OpenAI-compatible endpoint; needs a base URL and a model.
 
 
+class TelemetryMode(StrEnum):
+    """Where this process writes its allowlisted telemetry (ADR-007; backlog S1-05).
+
+    It is closed on purpose: a typo must fail at startup rather than silently select a sink nobody
+    reviewed. `off` is the default and writes nothing at all, so no deployment gains a file by
+    upgrading; `local` appends to a file under the configured storage path and reaches no network.
+    """
+
+    OFF = "off"  # No sink, no file, no directory and no new log line; the default.
+    LOCAL = "local"  # One canonical JSON line per event under `storage_path/telemetry`.
+
+
 class Settings(BaseSettings):
     """The one typed configuration of a Roleward server process.
 
@@ -132,7 +147,11 @@ class Settings(BaseSettings):
         llm_max_retries: Provider retries for a transient failure; bounded against silent spend.
         db_path: SQLite database file. It is not opened here: liveness must answer while it is
             absent.
-        storage_path: Directory for private stored artefacts. It is not created or read here.
+        storage_path: Directory for private stored artefacts. It is not created or read here; the
+            local telemetry sink writes its event files inside it once an event is emitted.
+        telemetry_mode: Closed telemetry mode. `off` installs a sink that writes nothing; `local`
+            appends one allowlisted JSON line per event under `storage_path`. Neither creates a
+            file or a directory at startup.
     """
 
     model_config = SettingsConfigDict(
@@ -154,6 +173,7 @@ class Settings(BaseSettings):
     llm_max_retries: int = Field(default=DEFAULT_LLM_MAX_RETRIES, ge=0, le=MAX_LLM_RETRIES)
     db_path: Path = DEFAULT_DB_PATH
     storage_path: Path = DEFAULT_STORAGE_PATH
+    telemetry_mode: TelemetryMode = TelemetryMode.OFF
 
     @field_validator("llm_base_url")
     @classmethod

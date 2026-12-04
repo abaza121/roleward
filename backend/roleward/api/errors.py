@@ -48,6 +48,12 @@ be a secret or another actor's content. An unhandled exception is logged with it
 server-side and answered with `INTERNAL`, a generic message, no details and a 500; the traceback
 never reaches the client. Details are never logged with the request body, and the access log is
 owned by the middleware module.
+
+**The typed code is what leaves this module's boundary.** `failure_response` records the code it is
+about to render on the request state, and the request middleware copies it into that request's one
+telemetry event. Only the closed code travels: the message, the details, the rejected values and the
+traceback stay in the response and the logs, so a failure record says *which* failure happened and
+nothing about what it touched.
 """
 
 from __future__ import annotations
@@ -75,6 +81,7 @@ from roleward.api.middleware import (
     ensure_request_id,
     sanitise_log_text,
 )
+from roleward.api.telemetry import record_error_code
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.runtime.errors import (
@@ -227,7 +234,14 @@ def failure_response(error: RolewardError, request: Request) -> JSONResponse:
         headers are set here because an unhandled failure is rendered by Starlette's outermost error
         middleware, outside the user middleware chain. A 401 additionally carries
         `WWW-Authenticate: Session`, the challenge a client needs before it can present a cookie.
+
+    Notes:
+        The typed code is recorded on the request state before the response is built, so the one
+        telemetry event of this request can report it. Every failure path that builds a body here —
+        a typed `RolewardError`, a request rejection, the unknown-route mapping and the catch-all —
+        reaches this function, which is the single place the code is recorded.
     """
+    record_error_code(request, error.code)
     mapping = CODE_TO_STATUS[error.code]
     envelope = FailureEnvelope(
         result=OperationFailure(
@@ -356,6 +370,12 @@ async def _handle_unexpected_error(request: Request, exc: Exception) -> Response
 
     Returns:
         The failure envelope with `INTERNAL` and a 500 status, no details and a fixed message.
+
+    Notes:
+        Starlette runs this handler in its outermost error middleware, after the access-log and
+        telemetry middleware have already unwound, so the middleware records `INTERNAL` for an
+        escaped exception itself. Nothing here writes telemetry: the traceback and the exception
+        text stay in the server log.
     """
     request_id = ensure_request_id(request.scope)
     _ERROR_LOGGER.exception(

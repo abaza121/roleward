@@ -28,6 +28,7 @@ from roleward.api.settings import (
     LlmMode,
     Settings,
     SettingsError,
+    TelemetryMode,
     load_settings,
 )
 
@@ -98,6 +99,8 @@ def test_defaults_match_the_plan_and_the_environment_example(
     assert settings.llm_max_retries == 1
     assert settings.db_path == DEFAULT_DB_PATH
     assert settings.storage_path == DEFAULT_STORAGE_PATH
+    # H5's closed mode defaults to off: no sink, no file, no directory and no new log line.
+    assert settings.telemetry_mode is TelemetryMode.OFF
 
 
 def test_every_documented_setting_is_read_through_the_roleward_prefix(
@@ -114,6 +117,7 @@ def test_every_documented_setting_is_read_through_the_roleward_prefix(
     monkeypatch.setenv("ROLEWARD_LLM_MAX_RETRIES", "3")
     monkeypatch.setenv("ROLEWARD_DB_PATH", "tmp/roleward.sqlite3")
     monkeypatch.setenv("ROLEWARD_STORAGE_PATH", "tmp/private")
+    monkeypatch.setenv("ROLEWARD_TELEMETRY_MODE", "local")
 
     settings = _settings()
 
@@ -126,6 +130,7 @@ def test_every_documented_setting_is_read_through_the_roleward_prefix(
     assert settings.llm_max_retries == 3
     assert settings.db_path == Path("tmp/roleward.sqlite3")
     assert settings.storage_path == Path("tmp/private")
+    assert settings.telemetry_mode is TelemetryMode.LOCAL
 
 
 def test_the_secret_is_masked_by_every_rendering() -> None:

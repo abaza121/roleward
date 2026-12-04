@@ -34,7 +34,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Annotated, Final, Literal
 
-from fastapi import APIRouter, Depends, Header, Response, status
+from fastapi import APIRouter, Depends, Header, Request, Response, status
 from pydantic import Field, StringConstraints
 from sqlalchemy import Engine
 
@@ -49,6 +49,7 @@ from roleward.api.journeys import (
     utc_text,
 )
 from roleward.api.routes.auth import CACHE_CONTROL_HEADER, NO_STORE
+from roleward.api.telemetry import TelemetryEvent, emit_domain_event
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import OperationStatus
 from roleward.engine.contracts.ids import JourneyId
@@ -315,6 +316,7 @@ def journey_service(engine: Annotated[Engine, Depends(application_engine)]) -> J
 def create_journey(
     payload: CreateJourneyRequest,
     response: Response,
+    request: Request,
     scope: Annotated[Scope, Depends(principal_scope)],
     idempotency_key: IdempotencyKeyHeader,
     service: Annotated[JourneyService, Depends(journey_service)],
@@ -324,6 +326,7 @@ def create_journey(
     Args:
         payload: Validated US-04 form; `owner_id`, `journey_id` and `status` are refused fields.
         response: Response the no-store header is attached to.
+        request: Request the domain event is correlated by; it carries no form value.
         scope: Owner-scoped authorisation scope derived from the session cookie.
         idempotency_key: Header value that makes the create replayable.
         service: Journey service bound to the application's engine.
@@ -343,7 +346,12 @@ def create_journey(
         PermissionFailure: `UNAUTHENTICATED` (401) without a session or `ACCESS_DENIED` (403)
             without the session's `X-CSRF-Token`; both are raised before this handler runs.
     """
-    return _detail_envelope(response, service.create(scope, payload, idempotency_key))
+    journey = service.create(scope, payload, idempotency_key)
+    # Emitted after the service returned the committed journey, so a refused create reports only its
+    # own request event. A replay of an already-committed key is indistinguishable here without a
+    # replay flag from the service, so it reports this event too.
+    emit_domain_event(request, TelemetryEvent.JOURNEY_CREATED, status_code=CREATED_STATUS)
+    return _detail_envelope(response, journey)
 
 
 @router.get(
@@ -486,6 +494,7 @@ def update_journey(
     journey_id: JourneyId,
     payload: UpdateJourneyRequest,
     response: Response,
+    request: Request,
     scope: Annotated[Scope, Depends(principal_scope)],
     idempotency_key: IdempotencyKeyHeader,
     service: Annotated[JourneyService, Depends(journey_service)],
@@ -496,6 +505,7 @@ def update_journey(
         journey_id: Journey to replace, from the path.
         payload: Validated US-04 form plus `expected_version`.
         response: Response the no-store header is attached to.
+        request: Request the domain event is correlated by; it carries no title or identifier.
         scope: Owner-scoped authorisation scope derived from the session cookie.
         idempotency_key: Header value that makes the update replayable.
         service: Journey service bound to the application's engine.
@@ -514,4 +524,9 @@ def update_journey(
         PermissionFailure: `UNAUTHENTICATED` (401) without a session or `ACCESS_DENIED` (403)
             without the session's `X-CSRF-Token`; both are raised before this handler runs.
     """
-    return _detail_envelope(response, service.update(scope, journey_id, payload, idempotency_key))
+    journey = service.update(scope, journey_id, payload, idempotency_key)
+    # Emitted after the new record version committed, so a stale or conflicting update reports
+    # only its own request event. A replay of an already-committed key reports this event too,
+    # because the service returns the recorded success without a flag that separates them.
+    emit_domain_event(request, TelemetryEvent.JOURNEY_UPDATED, status_code=status.HTTP_200_OK)
+    return _detail_envelope(response, journey)
