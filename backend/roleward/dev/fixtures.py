@@ -23,6 +23,11 @@ Hash contract: `sha256` and `bytes` describe the file exactly as stored — no n
 no decoding, no normalisation. This is deliberately stricter than `check-migrations`, which
 normalises CRLF because an Alembic revision is Python source: a fixture's annotated spans and
 citation offsets are only meaningful over the exact bytes a reviewer hashed.
+
+Typed inputs: the path table in `KnownInput` is closed. `citations.json` is typed through E1's
+citation, passage and snapshot contracts because a citation offset is only checkable against a
+stored snapshot, and bytes with no typed slot stay unread and are reported in `unknown_entries`, so
+a new input shape still has to be added here deliberately.
 """
 
 from __future__ import annotations
@@ -45,7 +50,10 @@ from pydantic import (
     field_validator,
 )
 
+from roleward.engine.contracts.ids import SpanId
 from roleward.engine.contracts.journey import JourneyConstraints
+from roleward.engine.contracts.notebook import Citation
+from roleward.engine.contracts.sources import SourceSnapshot, SourceSpan
 
 #: Repository root, resolved from this module (`backend/roleward/dev/fixtures.py`).
 REPOSITORY_ROOT: Final[Path] = Path(__file__).resolve().parents[3]
@@ -112,6 +120,9 @@ class KnownInput(StrEnum):
         CONSTRAINTS: `constraints.json`, the preparation constraints as parsed JSON.
         REVIEW_CORRECTIONS: `review-corrections.json`, the reviewer's corrections as parsed JSON.
         PACK: `pack.json`, the scenario's source pack manifest as parsed JSON.
+        CITATIONS: `citations.json`, the citation, passage and snapshot records a committed
+            citation resolves against, typed through E1's contracts rather than kept as parsed
+            JSON: an offset or an excerpt is only meaningful against a validated record.
         ANSWER: `answers/<name>.txt`, one assessment answer keyed by `<name>`.
         SOURCE: `sources/<name>.md`, one source passage keyed by `<name>`.
     """
@@ -121,6 +132,7 @@ class KnownInput(StrEnum):
     CONSTRAINTS = "constraints.json"
     REVIEW_CORRECTIONS = "review-corrections.json"
     PACK = "pack.json"
+    CITATIONS = "citations.json"
     ANSWER = "answers/*.txt"
     SOURCE = "sources/*.md"
 
@@ -138,6 +150,31 @@ class ManifestFile(BaseModel):
 
     bytes: int = Field(ge=0, strict=True)
     sha256: str = Field(pattern=SHA256_PATTERN)
+
+
+class CitationManifest(BaseModel):
+    """Typed `citations.json` of one scenario: what a committed citation resolves against.
+
+    A citation is only checkable against the records it names, so the scenario's citation manifest
+    carries them together: the snapshots the passages were read from, the exact passages, and the
+    citations themselves. The records are E1 contracts and closed; the container is closed too, and
+    its format version travels on each record's `schema_version` rather than on a field of its own,
+    because no contract in this milestone defines a manifest document.
+
+    Attributes:
+        citations: Every citation the scenario expects to resolve, in display order.
+        passages: Passages a citation or a coverage facet names, keyed by `span:<uuid7>`. E1's
+            `SourceSpan` deliberately carries no identifier of its own, so the key is the span ID
+            the pack, the coverage facets and the citation address, exactly as `manifest.files`
+            keys a file by its path.
+        snapshots: Immutable source snapshots the passages belong to, each once.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    citations: tuple[Citation, ...]
+    passages: Mapping[SpanId, SourceSpan]
+    snapshots: tuple[SourceSnapshot, ...]
 
 
 class ScenarioManifest(BaseModel):
@@ -203,6 +240,12 @@ class ScenarioInputs:
         constraints_note: Why `constraints` is set or `None`, in one sentence, for the report.
         review_corrections: Parsed JSON of `review-corrections.json`, or `None`.
         pack: Parsed JSON of `pack.json`, or `None`; the source-pack contract arrives with E1.
+        citations: Citations of `citations.json` as E1's `Citation` records, or empty when the
+            scenario carries no citation manifest.
+        passages: Passages of `citations.json` keyed by span ID, or empty. Each is an E1
+            `SourceSpan`, so its excerpt was validated against its own width at load time; whether
+            it equals the stored slice is proved by the invariant tests.
+        snapshots: Source snapshots of `citations.json`, or empty.
         answers: Answer text keyed by file name without the `.txt` suffix.
         sources: Source passage text keyed by file name without the `.md` suffix.
         unknown_entries: Sorted manifest entries with no typed slot. They are reported, never
@@ -219,6 +262,9 @@ class ScenarioInputs:
     constraints_note: str
     review_corrections: JsonValue | None
     pack: JsonValue | None
+    citations: tuple[Citation, ...]
+    passages: Mapping[SpanId, SourceSpan]
+    snapshots: tuple[SourceSnapshot, ...]
     answers: Mapping[str, str]
     sources: Mapping[str, str]
     unknown_entries: tuple[str, ...]
@@ -463,6 +509,39 @@ def _parse_json(scenario_id: str, entry: str, data: bytes) -> JsonValue:
         ) from error
 
 
+def _citation_manifest(scenario_id: str, entry: str, data: bytes) -> CitationManifest:
+    """Validate one `citations.json` as E1's citation, passage and snapshot records.
+
+    Args:
+        scenario_id: Scenario directory name, used in the failure message.
+        entry: Scenario-relative path of the file, used in the failure message.
+        data: Verified file bytes.
+
+    Returns:
+        The validated manifest, whose records are E1 contracts rather than parsed JSON.
+
+    Raises:
+        FixtureError: If the bytes are not UTF-8 JSON, the container carries an unknown or a
+            missing key, or one citation, passage or snapshot fails its contract. The message
+            names the scenario, the file and the first failing field, and never quotes fixture
+            text: an excerpt is content, not an error detail.
+
+    Notes:
+        Shape only. Whether a passage's excerpt equals the stored slice, whether its snapshot is
+        one the pack selected, and whether the citation's claim span lands inside the answer are
+        cross-file facts that the invariant tests and E3's structural validator own; validating
+        them here would make the loader a second place to change when that policy moves.
+    """
+    document = _parse_json(scenario_id, entry, data)
+    try:
+        return CitationManifest.model_validate(document)
+    except ValidationError as error:
+        raise FixtureError(
+            f"{scenario_id}: {entry}: does not match the citation manifest shape: "
+            f"{_summarise_validation(error)}"
+        ) from error
+
+
 def _decode_text(scenario_id: str, entry: str, data: bytes) -> str:
     """Decode one fixture file as UTF-8 text.
 
@@ -680,6 +759,8 @@ def _classify_entry(entry: str) -> KnownInput | None:
         return KnownInput.REVIEW_CORRECTIONS
     if entry == KnownInput.PACK.value:
         return KnownInput.PACK
+    if entry == KnownInput.CITATIONS.value:
+        return KnownInput.CITATIONS
     if entry.startswith(f"{ANSWERS_DIRECTORY}/") and entry.endswith(ANSWER_SUFFIX):
         name = entry[len(ANSWERS_DIRECTORY) + 1 : -len(ANSWER_SUFFIX)]
         if name and "/" not in name:
@@ -740,7 +821,7 @@ def _typed_inputs(
         FixtureError: If a text input is not UTF-8 or a JSON input is not valid JSON.
 
     Notes:
-        Only a fixed set of paths carries a type: five top-level files, direct children of
+        Only a fixed set of paths carries a type: six top-level files, direct children of
         `answers/` ending in `.txt` and direct children of `sources/` ending in `.md`. Everything
         else stays unread and is listed in `unknown_entries`, so a new input shape is added here
         deliberately instead of arriving through a fixture unnoticed.
@@ -750,6 +831,7 @@ def _typed_inputs(
     constraints_document: JsonValue | None = None
     review_corrections: JsonValue | None = None
     pack: JsonValue | None = None
+    citation_manifest: CitationManifest | None = None
     answers: dict[str, str] = {}
     sources: dict[str, str] = {}
     unknown: list[str] = []
@@ -767,6 +849,8 @@ def _typed_inputs(
                 review_corrections = _parse_json(scenario_id, entry, data)
             case KnownInput.PACK:
                 pack = _parse_json(scenario_id, entry, data)
+            case KnownInput.CITATIONS:
+                citation_manifest = _citation_manifest(scenario_id, entry, data)
             case KnownInput.ANSWER:
                 answers[PurePosixPath(entry).stem] = _decode_text(scenario_id, entry, data)
             case KnownInput.SOURCE:
@@ -791,6 +875,11 @@ def _typed_inputs(
         constraints_note=constraints_note,
         review_corrections=review_corrections,
         pack=pack,
+        citations=() if citation_manifest is None else citation_manifest.citations,
+        passages=MappingProxyType(
+            {} if citation_manifest is None else dict(citation_manifest.passages)
+        ),
+        snapshots=() if citation_manifest is None else citation_manifest.snapshots,
         answers=MappingProxyType(answers),
         sources=MappingProxyType(sources),
         unknown_entries=tuple(unknown),

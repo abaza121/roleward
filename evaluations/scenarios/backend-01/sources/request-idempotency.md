@@ -37,3 +37,12 @@ concerned. The window is a product decision; this note does not fix a duration.
 It does not describe how two service instances that receive the same request key at the same moment
 agree on which one runs the handler. That coordination question belongs to the storage layer and is
 out of scope here.
+
+## 6. Superseded revision, kept for the conflict case
+
+Synthetic fixture appendix. An earlier revision of this note, since withdrawn, fixed the retention
+window at a flat 24 hours — a stored key older than that was discarded, and a request that arrived
+after it was handled as a new intent. That revision was withdrawn because a client that backs off for
+longer than a day loses its original outcome without ever receiving a replay. Sections 3 and 4 above
+state the current rule instead, so the two statements cannot both be applied. This appendix keeps the
+older wording visible for the conflict case; it is not the selected guidance.

@@ -70,7 +70,7 @@
   "source_snapshot": {
     "access_state": "available",
     "applicability": "technology-independent; one synthetic service's handling of retried writes",
-    "content_hash": "sha256:67d222cd0db14aaa1e155e99eb9bfd2a0b943584db8be430242d806594afa4f3",
+    "content_hash": "sha256:bc097c9736e963605851deb187e1b3b958b6ff4b5a1ee04fd0f662a42ae7d4d5",
     "extraction_status": "extracted",
     "fetched_at": "2026-12-04T18:30:00+00:00",
     "id": "source:01a24276-7600-71e9-a083-f933fd592533",

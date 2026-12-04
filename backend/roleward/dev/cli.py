@@ -4,6 +4,7 @@ Usage:
     uv run python -m roleward.dev export-schemas [--check]
     uv run python -m roleward.dev check-migrations
     uv run python -m roleward.dev check-fixtures [--evaluations-root PATH]
+    uv run python -m roleward.dev hash-pack --scenario ID [--evaluations-root PATH]
     uv run python -m roleward.dev verify [--db PATH]
 
 `export-schemas` regenerates `roleward/engine/contracts/schema/v1/` from the authoritative manifest;
@@ -20,6 +21,15 @@ than a command anyone can run.
 `roleward.dev.fixtures`: manifest shape first, then path safety, the file set and the hashes. It
 writes nothing — a changed fixture hash stays a reviewed decision — and `--evaluations-root` points
 it at a copy so a reviewer can inspect a candidate change.
+
+`hash-pack` reprints one scenario's deterministic source-pack hash and checks the stored copies of
+it. The hash is `roleward.dev.packs.pack_hash`: C2's canonical JSON bytes over the validated
+`LessonSourcePack` payload, so the value does not depend on the process, the platform, the order the
+content was read in, or any timestamp or path. The command also compares the stored `pack.json` and
+the `sha256`/`bytes` the scenario manifest records for it with the canonical serialisation, prints
+one machine-readable JSON summary line and exits non-zero on drift. It writes nothing: after an
+approved fixture change a reviewer recomputes the value here and records it in `manifest.json` by
+hand, exactly as `check-migrations` keeps a changed revision a reviewed decision.
 
 `verify` proves one SQLite database still behaves as C4's commit path requires, in this order:
 the migration head, a stale-version commit, and a double replay of one committed request. It prints
@@ -79,6 +89,7 @@ from roleward.adapters.persistence.sqlite.store import (
     read_transaction,
     write_transaction,
 )
+from roleward.dev import packs
 from roleward.dev.fixtures import check_fixtures
 from roleward.engine.contracts import schema_manifest
 from roleward.engine.contracts.enums import ErrorCode
@@ -750,6 +761,27 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="evaluations root to check; defaults to this checkout's evaluations directory",
     )
+    pack_parser = subcommands.add_parser(
+        "hash-pack",
+        help="reprint a scenario's deterministic pack hash and check its frozen copies",
+        description=(
+            "Recompute the canonical pack hash, compare the stored pack.json and its manifest "
+            "entry, print one JSON summary line and exit non-zero on drift."
+        ),
+    )
+    pack_parser.add_argument(
+        "--scenario",
+        metavar="ID",
+        required=True,
+        help="scenario directory name under evaluations/scenarios, for example backend-01",
+    )
+    pack_parser.add_argument(
+        "--evaluations-root",
+        metavar="PATH",
+        type=Path,
+        default=None,
+        help="evaluations root to read; defaults to this checkout's evaluations directory",
+    )
     verify_parser = subcommands.add_parser(
         "verify",
         help="probe migration head, stale-version rejection and receipt replay",
@@ -838,6 +870,41 @@ def _check_fixtures(evaluations_root: Path | None) -> int:
     return EXIT_STALE if outcome.problems else 0
 
 
+def _hash_pack(scenario_id: str, evaluations_root: Path | None) -> int:
+    """Run the `hash-pack` subcommand and print its machine-readable summary.
+
+    Args:
+        scenario_id: Scenario directory name under `evaluations/scenarios`.
+        evaluations_root: Evaluations root to read, or `None` for this checkout's fixtures, so a
+            reviewer can inspect a copy without touching the repository.
+
+    Returns:
+        `0` when the pack is stored as its canonical serialisation and the manifest records it,
+        `EXIT_STALE` on drift or when the pack cannot be read as a valid `LessonSourcePack`.
+    """
+    try:
+        report = packs.hash_pack(scenario_id, evaluations_root=evaluations_root)
+    except packs.PackManifestError as error:
+        summary = {
+            "command": "hash-pack",
+            "hash": "",
+            "pack": "",
+            "problems": [str(error)],
+            "status": "drift",
+        }
+        print(json.dumps(summary, sort_keys=True))
+        return EXIT_STALE
+    summary = {
+        "command": "hash-pack",
+        "hash": report.hash,
+        "pack": report.pack_id,
+        "problems": list(report.problems),
+        "status": report.status,
+    }
+    print(json.dumps(summary, sort_keys=True))
+    return EXIT_STALE if report.problems else 0
+
+
 def _verify(database: Path | None) -> int:
     """Run the `verify` subcommand and print its machine-readable summary.
 
@@ -878,6 +945,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _check_migrations()
     if arguments.command == "check-fixtures":
         return _check_fixtures(cast("Path | None", arguments.evaluations_root))
+    if arguments.command == "hash-pack":
+        return _hash_pack(
+            cast("str", arguments.scenario), cast("Path | None", arguments.evaluations_root)
+        )
     if arguments.command == "verify":
         return _verify(cast("Path | None", arguments.db))
     # `required=True` on the subparsers means no other command can reach this branch.
