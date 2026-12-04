@@ -54,9 +54,11 @@ def _snapshot(
     """
     return SourceSnapshot(
         id=identifier,
+        version=1,
         kind="job_text",
         title="Synthetic backend job description",
         publisher="Synthetic Publisher",
+        locator="file:///synthetic/job-description.txt",
         access_state=access_state,
         reuse_policy=SourceReusePolicy.PERMITTED,
         extraction_status="extracted",

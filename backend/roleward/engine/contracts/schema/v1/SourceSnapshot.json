@@ -1,5 +1,9 @@
 {
   "$defs": {
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    },
     "SourceAccessState": {
       "description": "Whether a source's content could be read (Engine Spec §3.2, LKRES §5, §7).\n\nBoth members are named by a specification section; no paywall, robots or login state is\ninvented.\n\nAttributes:\n    AVAILABLE: The content was retrieved and may be used within its reuse policy (Engine Spec\n        §3.2 `\"access_status\": \"available\"`).\n    UNAVAILABLE: The content could not be read, so no excerpt may be stored and no coverage\n        claimed (LKRES §5 `refresh_source` \"unavailable status\"; LKRES §7 \"access unavailable\").",
       "enum": [
@@ -30,7 +34,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "One immutable retrieved source version with its access and reuse state.\n\nAttributes:\n    id: Snapshot identifier (`source:<uuid7>`). D-04 keeps the identifier independent of\n        content, because normalisation and extraction changes legitimately change the hash; a\n        material change creates a new snapshot (LKRES §4.1).\n    kind: Record kind, for example `job_text` (Engine Spec §3.2) or `documentation` (IDD §3.2).\n        LKRES §3 and Engine Spec §3.1 name the field but no specification enumerates its values,\n        so it stays a non-empty string rather than an invented closed vocabulary: by plan §5 a\n        closed vocabulary is a contract version event, and E1 owns one. E1 will introduce it\n        here as a version bump, not as an incidental edit.\n    title: Human-readable title, shown on a citation (LKRES §3).\n    publisher: Publisher or site name when known (LKRES §3), otherwise `None`.\n    access_state: Whether the content could be read (Engine Spec §3.2, LKRES §5, §7).\n    reuse_policy: What may be stored and shown (IDD §4.3, LKRES §4).\n    extraction_status: Extraction state of the snapshot. LKRES §3 names the field but\n        enumerates no values, so this is a non-empty string, not an invented vocabulary: by\n        plan §5 a closed vocabulary is a contract version event, and E1 owns one. E1 will\n        introduce it here as a version bump, not as an incidental edit.\n    content_hash: Hash of the fetched content, used to detect a material change (LKRES §4.1;\n        D-04 records it beside the snapshot ID). No specification fixes an algorithm or\n        encoding, so this is an opaque non-empty string; E1 fixes the format.\n    fetched_at: Retrieval time; must carry a timezone, because refresh decisions compare it with\n        a freshness horizon (LKRES §3, §4.1).\n    applicability: What the content applies to, for example a target technology version\n        (LKRES §3, §4.1). Required, so version-sensitive material cannot be cited silently as\n        version-independent.\n    visibility: Whether the record is a shareable public document or a journey-private source.",
+  "description": "One immutable retrieved source version with its access and reuse state.\n\nAttributes:\n    id: Snapshot identifier (`source:<uuid7>`). D-04 keeps the identifier independent of\n        content, because normalisation and extraction changes legitimately change the hash; a\n        material change creates a new snapshot (LKRES §4.1).\n    version: Monotonic version of the source this snapshot captured. LKRES §3 lists `version`\n        beside `sourceId` and Engine Spec §3.1 calls the snapshot an \"immutable version\". D-04\n        never embeds a version inside an identifier, so it is a separate integer rather than a\n        fragment of `id` (plan §17.2; finding F-04).\n    kind: Record kind, for example `job_text` (Engine Spec §3.2) or `documentation` (IDD §3.2).\n        LKRES §3 and Engine Spec §3.1 name the field but no specification enumerates its values,\n        so it stays a non-empty string rather than an invented closed vocabulary: by plan §5 a\n        closed vocabulary is a contract version event, and E1 owns one. E1 will introduce it\n        here as a version bump, not as an incidental edit.\n    title: Human-readable title, shown on a citation (LKRES §3).\n    publisher: Publisher or site name when known (LKRES §3), otherwise `None`.\n    locator: Canonical URL or private file locator the snapshot was read from (LKRES §3;\n        Engine Spec §3.1 `locator`; finding F-04).\n    access_state: Whether the content could be read (Engine Spec §3.2, LKRES §5, §7).\n    reuse_policy: What may be stored and shown (IDD §4.3, LKRES §4).\n    extraction_status: Extraction state of the snapshot. LKRES §3 names the field but\n        enumerates no values, so this is a non-empty string, not an invented vocabulary: by\n        plan §5 a closed vocabulary is a contract version event, and E1 owns one. E1 will\n        introduce it here as a version bump, not as an incidental edit.\n    content_hash: Hash of the fetched content, used to detect a material change (LKRES §4.1;\n        D-04 records it beside the snapshot ID). No specification fixes an algorithm or\n        encoding, so this is an opaque non-empty string; E1 fixes the format.\n    fetched_at: Retrieval time; must carry a timezone, because refresh decisions compare it with\n        a freshness horizon (LKRES §3, §4.1).\n    applicability: What the content applies to, for example a target technology version\n        (LKRES §3, §4.1). Required, so version-sensitive material cannot be cited silently as\n        version-independent.\n    visibility: Whether the record is a shareable public document or a journey-private source.",
   "properties": {
     "access_state": {
       "$ref": "#/$defs/SourceAccessState"
@@ -65,6 +69,11 @@
       "title": "Kind",
       "type": "string"
     },
+    "locator": {
+      "minLength": 1,
+      "title": "Locator",
+      "type": "string"
+    },
     "publisher": {
       "anyOf": [
         {
@@ -92,14 +101,19 @@
       "title": "Title",
       "type": "string"
     },
+    "version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
     "visibility": {
       "$ref": "#/$defs/SourceVisibility"
     }
   },
   "required": [
     "id",
+    "version",
     "kind",
     "title",
+    "locator",
     "access_state",
     "reuse_policy",
     "extraction_status",

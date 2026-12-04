@@ -23,7 +23,7 @@ from pydantic import StringConstraints, model_validator
 
 from .base import StrictModel
 from .enums import ErrorCode, RelationType
-from .ids import CanonicalId, ConceptId, PersistedId, SkillId, TechnologyId
+from .ids import CanonicalId, ConceptId, PersistedId, SkillId, SourceId, TechnologyId
 
 #: Human-readable label of a shared entity, for example `API idempotency` (IDD §3.2).
 EntityLabel = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
@@ -41,6 +41,13 @@ EntityAlias = Annotated[str, StringConstraints(min_length=1, strip_whitespace=Tr
 #: Optional condition that narrows when a relation applies, for example
 #: "For implementation involving concurrent requests" (IDD §3.4).
 RelationCondition = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
+
+# Source refs (Engine Spec §3.1 "source refs"; IDD §3.4 node and edge examples) are
+# `source:<uuid7>` snapshot identifiers. D-04 defines that prefix, while IDD §3.4's illustrative
+# `source:verified-http-doc#span-18` is not a D-04 value — it embeds a slug and a fragment — so no
+# fragment grammar is invented here. Passage-level provenance is the `Citation` contract of LKRES
+# §3/§7, and requiring an `explicit` edge to carry a reference is E3's citation validation rather
+# than part of `validate_relation_graph`, whose B2 behaviour stays unchanged.
 
 
 class ContractValidationError(ValueError):
@@ -99,16 +106,20 @@ class RelationBasis(StrEnum):
 class SharedEntity(StrictModel):
     """Common metadata of one canonical shared-knowledge entity (IDD §3.2).
 
-    The closed field set is the contract. A shared entity carries a label, a definition, aliases and
-    a status — and no owner, journey or other person-scoped field — so a private record that tries
-    to become shared fails validation instead of being narrowed silently (T08). `id` is narrowed by
-    each concrete type, so a `concept:` identifier can never be stored in a `Skill`.
+    The closed field set is the contract. A shared entity carries a label, a definition, aliases,
+    the source snapshots it was established from and a status — and no owner, journey or other
+    person-scoped field — so a private record that tries to become shared fails validation instead
+    of being narrowed silently (T08). `id` is narrowed by each concrete type, so a `concept:`
+    identifier can never be stored in a `Skill`.
 
     Attributes:
         id: Canonical D-04 identifier; narrowed by every concrete entity type.
         label: Human-readable name shown to a learner and used for review.
         definition: What the entity means; never empty and never merely the label (IDD §3.2).
         aliases: Known synonyms or surface forms in any order; not unique across entities.
+        source_refs: Source snapshots the entity was established from, each once (Engine Spec §3.1
+            "source refs"; IDD §3.4 node example). Empty is allowed for recorded or inferred
+            knowledge, which must then stay distinguishable from a sourced fact (Engine Spec §4.2).
         status: Review lifecycle of this record.
     """
 
@@ -117,6 +128,7 @@ class SharedEntity(StrictModel):
     definition: EntityDefinition
     aliases: tuple[EntityAlias, ...] = ()
     status: KnowledgeStatus
+    source_refs: tuple[SourceId, ...] = ()
 
 
 class Skill(SharedEntity):
@@ -186,6 +198,10 @@ class Relation(StrictModel):
             transfer from reading as proof of competence (IDD §3.3); allowed for `HAS_PREREQUISITE`,
             whose IDD §3.4 example carries one; refused everywhere else, because no specification
             gives it meaning there.
+        source_refs: Source snapshots that state the edge, each once (Engine Spec §3.1 "source
+            refs"; IDD §3.4 edge example). An inferred edge names none, which is what keeps it from
+            reading as a source-established fact (IDD §3.4 "The empty source list on the inferred
+            edge").
         status: Review lifecycle of this edge.
     """
 
@@ -195,6 +211,7 @@ class Relation(StrictModel):
     basis: RelationBasis
     condition: RelationCondition | None = None
     status: KnowledgeStatus
+    source_refs: tuple[SourceId, ...] = ()
 
     @model_validator(mode="after")
     def _condition_matches_the_relation(self) -> Self:

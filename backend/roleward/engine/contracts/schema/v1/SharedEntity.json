@@ -14,7 +14,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Common metadata of one canonical shared-knowledge entity (IDD §3.2).\n\nThe closed field set is the contract. A shared entity carries a label, a definition, aliases and\na status — and no owner, journey or other person-scoped field — so a private record that tries\nto become shared fails validation instead of being narrowed silently (T08). `id` is narrowed by\neach concrete type, so a `concept:` identifier can never be stored in a `Skill`.\n\nAttributes:\n    id: Canonical D-04 identifier; narrowed by every concrete entity type.\n    label: Human-readable name shown to a learner and used for review.\n    definition: What the entity means; never empty and never merely the label (IDD §3.2).\n    aliases: Known synonyms or surface forms in any order; not unique across entities.\n    status: Review lifecycle of this record.",
+  "description": "Common metadata of one canonical shared-knowledge entity (IDD §3.2).\n\nThe closed field set is the contract. A shared entity carries a label, a definition, aliases,\nthe source snapshots it was established from and a status — and no owner, journey or other\nperson-scoped field — so a private record that tries to become shared fails validation instead\nof being narrowed silently (T08). `id` is narrowed by each concrete type, so a `concept:`\nidentifier can never be stored in a `Skill`.\n\nAttributes:\n    id: Canonical D-04 identifier; narrowed by every concrete entity type.\n    label: Human-readable name shown to a learner and used for review.\n    definition: What the entity means; never empty and never merely the label (IDD §3.2).\n    aliases: Known synonyms or surface forms in any order; not unique across entities.\n    source_refs: Source snapshots the entity was established from, each once (Engine Spec §3.1\n        \"source refs\"; IDD §3.4 node example). Empty is allowed for recorded or inferred\n        knowledge, which must then stay distinguishable from a sourced fact (Engine Spec §4.2).\n    status: Review lifecycle of this record.",
   "properties": {
     "aliases": {
       "default": [],
@@ -46,6 +46,15 @@
       "default": 1,
       "title": "Schema Version",
       "type": "integer"
+    },
+    "source_refs": {
+      "default": [],
+      "items": {
+        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Source Refs",
+      "type": "array"
     },
     "status": {
       "$ref": "#/$defs/KnowledgeStatus"
