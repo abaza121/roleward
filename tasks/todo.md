@@ -190,9 +190,12 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   Merged `889e0d8` (workers `54582c9`, `ffd26ae`); 64 API tests, 503-test suite.
   verify: `uv run pytest tests/api -q`. Passed after merge; export `--check` and type gates clean.
 
-- [ ] **F2 · Dev fixture routes, OpenAPI export, typed client** · 3 h · deps: F1, D1
+- [x] **F2 · Dev fixture routes, OpenAPI export, typed client** · 3 h · actual 0.5 h · deps: F1, D1
   Env-gated dev routes, committed `openapi.json`, `npm run gen:api`, typed fetch client.
+  Merged `ca9994e` (worker `b0dd4fb`); 24 backend + 9 frontend tests. `dev/cli.py` import conflict
+  resolved by keeping both new subcommands. CI drift gate handed to G1.
   verify: `uv run python -m roleward.dev export-openapi && git diff --exit-code`; `npm run gen:api && npm run typecheck`.
+  Passed after merge: 637-test suite, `gen:api` idempotent.
 
 ## Phase G — Web shell and safe rendering (S1-01)
 

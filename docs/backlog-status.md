@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: structural citation validation merged at `52f7a7f` (613 tests).
+[docs/decisions/index.md](decisions/index.md) · Last evidence: dev routes and the typed client merged at `ca9994e` (637 tests).
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -38,7 +38,7 @@ human-equivalent effort; the plan's estimates in
 | E2 | done | `8f4ea50` (merge `4a5591e`) | `dev/packs.py` (canonical pack hash over C2's encoder), `hash-pack` command, typed `citations.json` slot in the loader, conflicting second passage inside the note, pack v1 with the conflict in coverage facets. 6 determinism tests: two processes, two entry orders, one flipped byte, offset round-trip, limited-pack facet | 4 / 0.5 |
 | E3 | done | `f5afa1a` (merge `52f7a7f`) | `engine/library/citations.py`: pure structural checks (pack id/version, selected-snapshot membership, span existence, offset/excerpt slice, claim span) returning `validated/unsupported/unavailable`, with `NotImplementedError` for semantic support (L3-02). 17 tests read the frozen fixture through the loader | 1 / 0.2 |
 | F1 | done | `54582c9` + `ffd26ae` (merge `889e0d8`) | `create_app(settings)` factory, typed fail-fast settings with `SecretStr`, request-ID + redacted access log + security headers/CSP middleware, failure envelope and exhaustive `CODE_TO_STATUS` (13 codes incl. the added `INTERNAL`), `/healthz`, `/api/v1/meta`. 64 API tests; health answers with no DB; live mode fails safely without echoing values | 4 / 0.5 |
-| F2 | not started | — | — | 3 / — |
+| F2 | done | `b0dd4fb` (merge `ca9994e`) | Env-gated dev fixture routes returning IDs/hashes only and the identical `NOT_FOUND` outside dev, deterministic `export-openapi` with `--check`, committed `openapi.json` (no secret-bearing schema, 404/422 reference the failure envelope), generated `generated.d.ts` and a typed `client.ts` with `ApiError`. 24 backend + 9 frontend tests | 3 / 0.5 |
 | G1 | not started | — | — | 3 / — |
 | G2 | not started | — | — | 3 / — |
 
@@ -91,6 +91,7 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | Strict pyright cleared on the API layer and its tests | `c7e1585` | `pyright --project pyrightconfig.json` 230 → 0 errors; `pytest -q` (590 passed, 1 skip); ruff/mypy clean; `pyrightconfig.json` unmodified |
 | 2026-12-04 | Deterministic pack manifests merged; fixtures, suite and type gates re-run | `4a5591e` | `check-fixtures` → 2 scenarios clean, `hash-pack` → `79fe8546…` clean, `pytest tests/invariants/test_manifest_determinism.py` (6 passed), `pytest -q` (596 passed, 1 skip), ruff/mypy clean, pyright 0 errors |
 | 2026-12-04 | Structural citation validation merged | `52f7a7f` | `pytest -q` (613 passed, 1 skip), `check-fixtures` 2 scenarios clean, ruff/mypy clean |
+| 2026-12-04 | Dev fixture routes and typed client merged; a `dev/cli.py` import conflict was resolved (both subcommands kept) | `ca9994e` | `pytest -q` (637 passed, 1 skip), `export-openapi --check` clean, `hash-pack` clean, `npm run gen:api` idempotent, typecheck/lint, 10 frontend tests |
 
 ## Findings that affect later tasks
 
