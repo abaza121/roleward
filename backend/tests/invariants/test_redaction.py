@@ -513,12 +513,15 @@ def test_a_scalar_detail_must_be_an_identifier_or_a_count(value: object) -> None
 def test_an_internal_defect_carries_no_error_payload(defect: Exception) -> None:
     """T22 errors: a defect is not a typed failure, so it exposes no code, details or retry flag.
 
-    The engine has no `INTERNAL` code to raise, so an unexpected exception reaches the transport as
-    a plain `Exception`; F1's catch-all owns the generic 500 message, and this test fixes the part
-    C5 can prove: a defect has no `details` mapping through which content could be serialised.
+    `INTERNAL` is the transport's code for an unhandled failure (D-06, plan section 6.6): the API
+    maps it to HTTP 500, while the engine never raises it. An unexpected exception therefore reaches
+    the transport as a plain `Exception`, and this test fixes the part C5 can prove: a defect has no
+    code, no `details` mapping and no retry flag through which content or a coded outcome could be
+    serialised, and `INTERNAL` exists for the transport to use rather than as a family the engine
+    raises on its defect path.
     """
     assert not isinstance(defect, RolewardError)
     assert not hasattr(defect, "details")
     assert not hasattr(defect, "code")
     assert not hasattr(defect, "retryable")
-    assert "INTERNAL" not in {code.name for code in ErrorCode}
+    assert ErrorCode.INTERNAL.value == "INTERNAL"
