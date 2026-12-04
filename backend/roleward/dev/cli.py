@@ -4,6 +4,7 @@ Usage:
     uv run python -m roleward.dev export-schemas [--check]
     uv run python -m roleward.dev check-migrations
     uv run python -m roleward.dev check-fixtures [--evaluations-root PATH]
+    uv run python -m roleward.dev verify [--db PATH]
 
 `export-schemas` regenerates `roleward/engine/contracts/schema/v1/` from the authoritative manifest;
 `--check` writes nothing and exits non-zero when a committed file is missing, stale or unexpected.
@@ -20,8 +21,17 @@ than a command anyone can run.
 writes nothing — a changed fixture hash stays a reviewed decision — and `--evaluations-root` points
 it at a copy so a reviewer can inspect a candidate change.
 
-This is developer tooling only: it is not a learner interface, it opens no database and it never
-contacts a provider.
+`verify` proves one SQLite database still behaves as C4's commit path requires, in this order:
+the migration head, a stale-version commit, and a double replay of one committed request. It prints
+one machine-readable JSON summary line and exits non-zero when any probe fails, so a stale or
+tampered database fails the command instead of passing quietly. A database with no recorded revision
+is migrated to head first and the summary says so; a database that records a revision other than the
+code's head is reported as a problem and left untouched. The probes write into the `owner-verify`
+namespace only, keyed by fixed idempotency keys, so a second run against the same file replays its
+first receipt and adds no record version, event, receipt or operation run.
+
+This is developer tooling only: it is not a learner interface, it opens no database except for
+`verify`, and it never contacts a provider.
 """
 
 from __future__ import annotations
@@ -29,13 +39,54 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from collections.abc import Sequence
+import os
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, cast
 
+from alembic import command
+from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy import Engine, func, insert, select
+from sqlalchemy.exc import SQLAlchemyError
+
+from roleward.adapters.persistence.sqlite.commit import (
+    ChangeSet,
+    CommitReceipt,
+    EventChange,
+    OperationRun,
+    RecordChange,
+    SqliteCommitter,
+)
+from roleward.adapters.persistence.sqlite.engine import (
+    DATABASE_PATH_ENV,
+    create_sqlite_engine,
+    database_path_from_env,
+)
+from roleward.adapters.persistence.sqlite.metadata import (
+    EVENTS,
+    IDEMPOTENCY_KEYS,
+    OPERATION_RUNS,
+    OWNERS,
+    RECORDS,
+)
+from roleward.adapters.persistence.sqlite.store import (
+    SqliteRecordStore,
+    read_transaction,
+    write_transaction,
+)
 from roleward.dev.fixtures import check_fixtures
 from roleward.engine.contracts import schema_manifest
+from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.contracts.profile import CandidateProfileVersion
+from roleward.engine.contracts.scope import Scope
+from roleward.engine.ports.store import ConflictFailure, InvalidDocumentFailure, NotFoundFailure
+from roleward.engine.runtime.errors import RolewardError
+from roleward.engine.runtime.projection import JourneyMilestone
 
 #: Exit code a `--check`-style command returns when a committed artefact is stale.
 EXIT_STALE = 1
@@ -54,6 +105,39 @@ REVISIONS_DIRECTORY: Final[str] = "versions"
 #: Digest algorithm the manifest must declare. Only SHA-256 is accepted.
 MANIFEST_ALGORITHM: Final[str] = "sha256"
 
+#: Alembic configuration for this checkout, resolved from this file so no working directory is
+#: assumed (`roleward/dev/cli.py` -> `backend/alembic.ini`), as the test fixture also resolves it.
+ALEMBIC_CONFIG_PATH: Final[Path] = Path(__file__).resolve().parents[2] / "alembic.ini"
+
+#: Owner the `verify` probes write as; a dedicated namespace keeps them out of any real principal.
+VERIFY_OWNER: Final[str] = "owner-verify"
+
+#: Identifier of the profile version the `verify` probes commit. It is a fixed D-04 identifier so a
+#: second run finds the same record and replays its receipt instead of writing another version.
+VERIFY_PROFILE_ID: Final[str] = "profile:0190f3a0-0000-7000-8000-0000000000f1"
+
+#: Identifier of the plan the probe event approves; the projection folds it from the event payload.
+VERIFY_PLAN_ID: Final[str] = "plan:0190f3a0-0000-7000-8000-0000000000f2"
+
+#: Identifier of the probe event, fixed so the replay path is the only path that can append it.
+VERIFY_EVENT_ID: Final[str] = "event:0190f3a0-0000-7000-8000-0000000000f3"
+
+#: Run identifiers of the probe commit, its replay and the deliberately stale attempt.
+VERIFY_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000f4"
+VERIFY_REPLAY_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000f5"
+VERIFY_STALE_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000f6"
+
+#: Idempotency keys of the probe commit and of the attempt that must be refused as stale.
+VERIFY_COMMIT_KEY: Final[str] = "verify-commit-probe"
+VERIFY_STALE_KEY: Final[str] = "verify-stale-probe"
+
+#: Registered operation name the probes commit under, kept distinct from every real operation.
+VERIFY_OPERATION: Final[str] = "verify_database_probe"
+
+#: Fixed timestamps: a probe must not read the wall clock, so a rerun hashes identically.
+VERIFY_COMMIT_TIME: Final[datetime] = datetime(2026, 12, 4, 9, 30, tzinfo=UTC)
+VERIFY_STARTED_TIME: Final[datetime] = datetime(2026, 12, 4, 9, 29, 58, tzinfo=UTC)
+
 
 class ManifestError(RuntimeError):
     """Raised when the revision manifest is missing or does not describe a digest set."""
@@ -70,6 +154,67 @@ class MigrationCheck:
 
     checked: int
     problems: tuple[str, ...]
+
+    @property
+    def status(self) -> str:
+        """Return `"clean"` or `"stale"` for the machine-readable summary line."""
+        return "stale" if self.problems else "clean"
+
+
+@dataclass(frozen=True, slots=True)
+class VerifyCheck:
+    """One probe of the `verify` command and whether it passed.
+
+    Attributes:
+        name: Stable probe name: `migration`, `commit`, `stale_version` or `double_replay`.
+        facts: JSON-shaped observations, for example the two versions a stale probe compared.
+        problems: Human-readable problems; empty when the probe passed. Every message names a check
+            or a revision, never a payload value or a driver statement.
+    """
+
+    name: str
+    facts: Mapping[str, object]
+    problems: tuple[str, ...]
+
+    @property
+    def status(self) -> str:
+        """Return `"pass"` or `"fail"` for the machine-readable summary line."""
+        return "fail" if self.problems else "pass"
+
+    def as_summary(self) -> dict[str, object]:
+        """Render this check as the JSON object the summary line carries.
+
+        Returns:
+            The name, status, facts in sorted key order and the problems, all JSON primitives.
+        """
+        return {
+            "facts": {key: self.facts[key] for key in sorted(self.facts)},
+            "name": self.name,
+            "problems": list(self.problems),
+            "status": self.status,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class VerifyReport:
+    """Outcome of verifying one database file.
+
+    Attributes:
+        database: Database the probes ran against, as the caller named it.
+        migrated: True when the command migrated a database that recorded no revision first.
+        checks: The probes in the order they ran.
+    """
+
+    database: str
+    migrated: bool
+    checks: tuple[VerifyCheck, ...]
+
+    @property
+    def problems(self) -> tuple[str, ...]:
+        """Return every problem of every check, prefixed with the probe name."""
+        return tuple(
+            f"{check.name}: {problem}" for check in self.checks for problem in check.problems
+        )
 
     @property
     def status(self) -> str:
@@ -191,6 +336,382 @@ def check_revision_manifest(directory: Path | None = None) -> MigrationCheck:
     return MigrationCheck(checked=len(recorded), problems=tuple(problems))
 
 
+def _engine_head() -> str:
+    """Return the head revision this checkout's migration scripts define.
+
+    Returns:
+        The head revision identifier of `backend/migrations`.
+
+    Raises:
+        ManifestError: If the migration directory records no head, which means the checkout is
+            broken rather than the database under test.
+    """
+    head = ScriptDirectory.from_config(Config(str(ALEMBIC_CONFIG_PATH))).get_current_head()
+    if head is None:
+        raise ManifestError("the migration directory has no head revision to verify against")
+    return head
+
+
+def _recorded_revision(database_path: Path) -> str | None:
+    """Return the revision one database records, or `None` when it records none.
+
+    Args:
+        database_path: Database file; opening it creates an empty file when it does not exist.
+
+    Returns:
+        The `alembic_version` value, or `None` for a database that has never been migrated.
+    """
+    engine = create_sqlite_engine(database_path)
+    try:
+        with engine.connect() as connection:
+            return MigrationContext.configure(connection).get_current_revision()
+    finally:
+        engine.dispose()
+
+
+@contextmanager
+def _database_selected(database_path: Path) -> Generator[None]:
+    """Point the Alembic environment at one database for the duration of a call.
+
+    Args:
+        database_path: Database the migration should run against.
+
+    Yields:
+        Control while `ROLEWARD_DB_PATH` names `database_path`. The variable is restored afterwards,
+        including when the migration raises, so a developer's exported path is never left pointing
+        at a probe database.
+    """
+    previous = os.environ.get(DATABASE_PATH_ENV)
+    os.environ[DATABASE_PATH_ENV] = str(database_path)
+    try:
+        yield
+    finally:
+        if previous is None:
+            del os.environ[DATABASE_PATH_ENV]
+        else:
+            os.environ[DATABASE_PATH_ENV] = previous
+
+
+def _migrate_to_head(database_path: Path) -> None:
+    """Apply every migration to one fresh database.
+
+    Args:
+        database_path: Database file to migrate; its parent directory is created first.
+    """
+    config = Config(str(ALEMBIC_CONFIG_PATH))
+    with _database_selected(database_path):
+        command.upgrade(config, "head")
+
+
+def _migration_check(database_path: Path) -> tuple[VerifyCheck, bool]:
+    """Probe the recorded migration revision against this checkout's head.
+
+    Args:
+        database_path: Database file to inspect.
+
+    Returns:
+        The check and whether the file was migrated to head first. A database that records no
+        revision is a fresh file, not a stale one, so it is migrated and the summary says so; a
+        database that records a different revision is a problem and is left untouched, because
+        silently upgrading a schema someone else owns would hide the drift.
+
+    Raises:
+        ManifestError: If this checkout's migration directory records no head.
+        SQLAlchemyError: If the database cannot be read, for example because it is not SQLite.
+    """
+    head = _engine_head()
+    recorded = _recorded_revision(database_path)
+    if recorded is not None:
+        problems: tuple[str, ...] = ()
+        if recorded != head:
+            problems = (
+                f"the database records revision {recorded}; this code is at {head}, so run "
+                "alembic upgrade head before verifying",
+            )
+        return VerifyCheck("migration", {"current": recorded, "head": head}, problems), False
+    _migrate_to_head(database_path)
+    migrated = _recorded_revision(database_path)
+    problems = (
+        ()
+        if migrated == head
+        else (f"the database records revision {migrated} after migrating to {head}",)
+    )
+    return VerifyCheck("migration", {"current": migrated, "head": head}, problems), True
+
+
+def _probe_change_set(run_id: str, *, profile_version: int = 1) -> ChangeSet:
+    """Build the fixed change set every verify probe commits.
+
+    Args:
+        run_id: Run identifier of the probe attempt.
+        profile_version: Record version the probe payload records. The commit path assigns the
+            stored version; this value only has to satisfy the contract.
+
+    Returns:
+        One profile version and one plan-approval event, both with fixed identifiers and timestamps
+        so a second run replays instead of writing another version.
+    """
+    return ChangeSet(
+        run=OperationRun(
+            run_id=run_id,
+            operation=VERIFY_OPERATION,
+            started_at=VERIFY_STARTED_TIME,
+            finished_at=VERIFY_COMMIT_TIME,
+            duration_ms=2000,
+        ),
+        records=(
+            RecordChange(
+                record_id=VERIFY_PROFILE_ID,
+                payload=CandidateProfileVersion(
+                    id=VERIFY_PROFILE_ID,
+                    version=profile_version,
+                    reviewed_at=VERIFY_COMMIT_TIME,
+                ),
+            ),
+        ),
+        events=(
+            EventChange(
+                event_id=VERIFY_EVENT_ID,
+                event_type=JourneyMilestone.PLAN_APPROVED,
+                aggregate_type="plan",
+                aggregate_id=VERIFY_PLAN_ID,
+                payload={"plan_id": VERIFY_PLAN_ID},
+                aggregate_version=1,
+            ),
+        ),
+    )
+
+
+def _seed_verify_owner(engine: Engine) -> None:
+    """Insert the probe namespace's owner row when the database does not hold it yet.
+
+    Args:
+        engine: Engine over the database being verified.
+
+    Notes:
+        The row is written only when absent, so a second run adds nothing. It exists so the probe
+        rows satisfy the owner foreign keys; no real principal is touched.
+    """
+    with write_transaction(engine) as connection:
+        present = connection.execute(
+            select(OWNERS.c.owner_id).where(OWNERS.c.owner_id == VERIFY_OWNER)
+        ).scalar_one_or_none()
+        if present is None:
+            connection.execute(
+                insert(OWNERS).values(
+                    owner_id=VERIFY_OWNER, created_at=VERIFY_COMMIT_TIME.isoformat()
+                )
+            )
+
+
+def _probe_row_counts(engine: Engine) -> dict[str, int]:
+    """Count every row of the four tables a probe commit could touch.
+
+    Args:
+        engine: Engine over the database being verified.
+
+    Returns:
+        Table name to row count, so a probe can prove a refused or replayed commit wrote nothing.
+    """
+    with read_transaction(engine) as connection:
+        return {
+            table.name: connection.execute(select(func.count()).select_from(table)).scalar_one()
+            for table in (RECORDS, EVENTS, IDEMPOTENCY_KEYS, OPERATION_RUNS)
+        }
+
+
+def _int_detail(error: RolewardError, key: str) -> int | None:
+    """Read one integer detail of a typed failure for the JSON summary.
+
+    Args:
+        error: The typed failure whose details are read.
+        key: Allowlisted detail key, for example `actual_version`.
+
+    Returns:
+        The integer, or `None` when the detail is absent or not an integer.
+    """
+    value = error.details.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _stale_version_check(engine: Engine, committer: SqliteCommitter, scope: Scope) -> VerifyCheck:
+    """Probe that a commit expecting a future version is refused without writing anything.
+
+    Args:
+        engine: Engine over the database being verified.
+        committer: Commit path under test.
+        scope: Probe namespace scope.
+
+    Returns:
+        The check, with the expected and actual versions in its facts and a problem when the stale
+        commit was accepted or changed a row.
+    """
+    before = _probe_row_counts(engine)
+    stale_version = 2
+    try:
+        committer.commit(
+            scope,
+            _probe_change_set(VERIFY_STALE_RUN_ID, profile_version=stale_version),
+            {VERIFY_PROFILE_ID: stale_version},
+            VERIFY_STALE_KEY,
+        )
+    except ConflictFailure as stale:
+        after = _probe_row_counts(engine)
+        expected = _int_detail(stale, "expected_version")
+        actual = _int_detail(stale, "actual_version")
+        facts: dict[str, object] = {
+            "actual_version": actual,
+            "code": stale.code.value,
+            "expected_version": expected,
+        }
+        problems: list[str] = []
+        if stale.code is not ErrorCode.STALE_VERSION:
+            problems.append(f"the refused commit reported {stale.code.value}, not STALE_VERSION")
+        if (expected, actual) != (stale_version, 1):
+            problems.append(f"the refusal reported versions {expected} and {actual}, not 2 and 1")
+        if after != before:
+            problems.append(f"the refused commit changed rows: {before} became {after}")
+        return VerifyCheck("stale_version", facts, tuple(problems))
+    return VerifyCheck(
+        "stale_version",
+        {"code": None},
+        (
+            "a commit whose expected version is ahead of the stored one was accepted; the database "
+            "does not reject stale writes",
+        ),
+    )
+
+
+def _replay_check(
+    engine: Engine,
+    committer: SqliteCommitter,
+    store: SqliteRecordStore,
+    scope: Scope,
+    first: CommitReceipt,
+) -> VerifyCheck:
+    """Probe that replaying the probe request returns the identical receipt and writes nothing.
+
+    Args:
+        engine: Engine over the database being verified.
+        committer: Commit path under test.
+        store: Record store used to read every committed version back, which re-verifies its
+            content hash and therefore detects a tampered payload.
+        scope: Probe namespace scope.
+        first: Receipt the probe commit returned earlier in this run.
+
+    Returns:
+        The check, with the receipt's values in its facts and a problem when the replay differs,
+        wrote a row, or the committed record no longer decodes.
+    """
+    before = _probe_row_counts(engine)
+    second = committer.commit(
+        scope,
+        _probe_change_set(VERIFY_REPLAY_RUN_ID),
+        {VERIFY_PROFILE_ID: None},
+        VERIFY_COMMIT_KEY,
+    )
+    after = _probe_row_counts(engine)
+    problems: list[str] = []
+    if second != first:
+        problems.append("the replayed receipt differs from the receipt of the first commit")
+    if after != before:
+        problems.append(f"the replay wrote rows: {before} became {after}")
+    content_hashes: dict[str, str] = {}
+    for record_id, version in sorted(second.record_versions.items()):
+        try:
+            stored = store.read(scope, record_id, version)
+        except InvalidDocumentFailure as tampered:
+            problems.append(
+                f"the committed version {version} of {record_id} does not decode: "
+                f"{tampered.message}"
+            )
+            break
+        except NotFoundFailure:
+            problems.append(f"the committed version {version} of {record_id} is missing")
+            break
+        content_hashes[record_id] = stored.content_hash
+    facts: dict[str, object] = {
+        "content_hashes": content_hashes,
+        "event_ids": list(second.event_ids),
+        "record_versions": dict(second.record_versions),
+        "run_id": second.run_id,
+    }
+    return VerifyCheck("double_replay", facts, tuple(problems))
+
+
+def _probe_failure(name: str, error: Exception) -> VerifyCheck:
+    """Turn an unexpected probe failure into a check that reports a safe problem.
+
+    Args:
+        name: Probe the failure belongs to.
+        error: The failure that escaped the probe.
+
+    Returns:
+        A failing check. A typed domain failure reports its code and safe message; anything else
+        reports only its type, because a driver message can quote a statement and its parameters.
+    """
+    if isinstance(error, RolewardError):
+        detail = f"{error.code.value}: {error.message}"
+    else:
+        detail = f"{type(error).__name__}: the database could not complete the probe"
+    return VerifyCheck(name, {}, (detail,))
+
+
+def verify_database(database_path: Path) -> VerifyReport:
+    """Verify one database: migration head, stale-version rejection and a double replay.
+
+    Args:
+        database_path: Database file to verify. A file that records no revision is migrated to head
+            first; a file that records another revision is reported and left untouched.
+
+    Returns:
+        The report of every probe that ran, in order. A probe that fails does not stop the following
+        probes unless its result is needed by them.
+
+    Notes:
+        The probes write into the dedicated `owner-verify` namespace with fixed identifiers and
+        keys, so the first run creates one record version, one event, one receipt and one operation
+        run, and every later run replays instead of adding more.
+    """
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        migration, migrated = _migration_check(database_path)
+    except (RolewardError, SQLAlchemyError, RuntimeError, ValueError) as error:
+        return VerifyReport(str(database_path), False, (_probe_failure("migration", error),))
+    if migration.problems:
+        return VerifyReport(str(database_path), migrated, (migration,))
+    engine = create_sqlite_engine(database_path)
+    try:
+        scope = Scope(owner_id=VERIFY_OWNER, journey_id=None)
+        committer = SqliteCommitter(engine)
+        store = SqliteRecordStore(engine)
+        try:
+            _seed_verify_owner(engine)
+            first = committer.commit(
+                scope,
+                _probe_change_set(VERIFY_RUN_ID),
+                {VERIFY_PROFILE_ID: None},
+                VERIFY_COMMIT_KEY,
+            )
+        except (RolewardError, SQLAlchemyError, RuntimeError, ValueError) as error:
+            return VerifyReport(
+                str(database_path), migrated, (migration, _probe_failure("commit", error))
+            )
+        checks: list[VerifyCheck] = [migration]
+        probes: tuple[tuple[str, Callable[[], VerifyCheck]], ...] = (
+            ("stale_version", lambda: _stale_version_check(engine, committer, scope)),
+            ("double_replay", lambda: _replay_check(engine, committer, store, scope, first)),
+        )
+        for name, probe in probes:
+            try:
+                checks.append(probe())
+            except (RolewardError, SQLAlchemyError, RuntimeError, ValueError) as error:
+                checks.append(_probe_failure(name, error))
+    finally:
+        engine.dispose()
+    return VerifyReport(str(database_path), migrated, tuple(checks))
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Build the argument parser for the developer CLI.
 
@@ -228,6 +749,21 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="evaluations root to check; defaults to this checkout's evaluations directory",
+    )
+    verify_parser = subcommands.add_parser(
+        "verify",
+        help="probe migration head, stale-version rejection and receipt replay",
+        description=(
+            "Verify one database: migration head, a stale-version commit and a double replay, then "
+            "print one JSON summary line and exit non-zero when a probe fails."
+        ),
+    )
+    verify_parser.add_argument(
+        "--db",
+        metavar="PATH",
+        type=Path,
+        default=None,
+        help="database file to verify; defaults to ROLEWARD_DB_PATH",
     )
     return parser
 
@@ -302,6 +838,28 @@ def _check_fixtures(evaluations_root: Path | None) -> int:
     return EXIT_STALE if outcome.problems else 0
 
 
+def _verify(database: Path | None) -> int:
+    """Run the `verify` subcommand and print its machine-readable summary.
+
+    Args:
+        database: Database file to verify, or `None` for the configured `ROLEWARD_DB_PATH`.
+
+    Returns:
+        `0` when every probe passed, `EXIT_STALE` when one failed.
+    """
+    report = verify_database(database_path_from_env() if database is None else database)
+    summary = {
+        "checks": [check.as_summary() for check in report.checks],
+        "command": "verify",
+        "database": report.database,
+        "migrated": report.migrated,
+        "problems": list(report.problems),
+        "status": report.status,
+    }
+    print(json.dumps(summary, sort_keys=True))
+    return EXIT_STALE if report.problems else 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one developer command and return its process exit code.
 
@@ -320,6 +878,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _check_migrations()
     if arguments.command == "check-fixtures":
         return _check_fixtures(cast("Path | None", arguments.evaluations_root))
+    if arguments.command == "verify":
+        return _verify(cast("Path | None", arguments.db))
     # `required=True` on the subparsers means no other command can reach this branch.
     raise AssertionError(f"unhandled developer command {arguments.command!r}")
 
