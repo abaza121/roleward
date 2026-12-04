@@ -1,0 +1,252 @@
+{
+  "$defs": {
+    "CommitReceipt": {
+      "additionalProperties": false,
+      "description": "Receipt for one atomically committed change set.\n\nAttributes:\n    commit_id: Application-assigned identifier of the commit. D-04 fixes no grammar for it, so\n        it stays an opaque non-empty string rather than an invented identifier type.\n    record_versions: New monotonic version per committed scoped record, keyed by instance\n        record ID; canonical shared records carry graph versions instead.",
+      "properties": {
+        "commit_id": {
+          "minLength": 1,
+          "title": "Commit Id",
+          "type": "string"
+        },
+        "record_versions": {
+          "patternProperties": {
+            "^(?:journey|profile|experience|requirement|gap|plan|activity|session|attempt|evaluation|evidence|observation|note|pack|source|span|run|event):[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$": {
+              "$ref": "#/$defs/RecordVersion"
+            }
+          },
+          "title": "Record Versions",
+          "type": "object"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "commit_id",
+        "record_versions"
+      ],
+      "title": "CommitReceipt",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "OperationPayload": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "type": "object"
+    },
+    "OperationRefs": {
+      "additionalProperties": false,
+      "description": "Identifiers an operation result points back to.\n\nAttributes:\n    source_ids: Source snapshot IDs the result was derived from, in citation order.\n    evidence_ids: Evidence IDs the result supports or relies on.\n    commit: Commit receipt when the operation wrote authoritative state, otherwise `None`.",
+      "properties": {
+        "commit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommitReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence_ids": {
+          "items": {
+            "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "source_ids": {
+          "items": {
+            "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "title": "Source Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "source_ids",
+        "evidence_ids",
+        "commit"
+      ],
+      "title": "OperationRefs",
+      "type": "object"
+    },
+    "OperationStatus": {
+      "description": "Terminal status of one facade operation (Engine Spec section 4.1).",
+      "enum": [
+        "complete",
+        "needs_input",
+        "partial",
+        "failed"
+      ],
+      "title": "OperationStatus",
+      "type": "string"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "Usage": {
+      "additionalProperties": false,
+      "description": "Provider usage actually reported for one operation.\n\nAttributes:\n    input_tokens: Prompt tokens the provider reported, or `None` when it reported none.\n    output_tokens: Completion tokens the provider reported, or `None` when it reported none.\n    cost: Provider-reported cost as a non-negative decimal amount, or `None` when unreported.\n    unknown: True when at least one usage figure was not reported. Callers must treat the\n        missing figures as unknown, never as zero.",
+      "properties": {
+        "cost": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cost"
+        },
+        "input_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Tokens"
+        },
+        "output_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Tokens"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "unknown": {
+          "title": "Unknown",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "unknown"
+      ],
+      "title": "Usage",
+      "type": "object"
+    },
+    "Warning": {
+      "additionalProperties": false,
+      "description": "One non-fatal warning attached to an operation result.\n\nThe fields mirror the safe part of the error model (D-06, plan section 17.3): a stable code and\na message safe to show a learner. Payload text, prompts, source excerpts, provider detail and\nanother actor's identifiers never belong here. `code` stays a plain string because no\nspecification defines a closed warning catalogue yet; freezing an invented one would be worse\nthan leaving it open.\n\nAttributes:\n    code: Machine-readable warning code chosen by the emitting operation.\n    message: Safe human-readable text containing no secrets and no other actor's content.",
+      "properties": {
+        "code": {
+          "minLength": 1,
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "Warning",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The single envelope every engine operation returns (Engine Spec section 4.1).\n\nAttributes:\n    operation: Registered operation name, for example `describe_contracts`.\n    run_id: Operation run identifier (`run:<uuid7>`) correlating logs, usage and commits.\n    status: Closed operation status; only `complete` and `partial` carry a real result.\n    result: Operation-specific payload already validated by its own strict model, or `None`\n        when the operation produced no result.\n    warnings: Non-fatal warnings in emission order; empty when none applied.\n    refs: Source, evidence and commit references.\n    usage: Actual provider usage, with `unknown=True` when nothing was reported.",
+  "properties": {
+    "operation": {
+      "minLength": 1,
+      "title": "Operation",
+      "type": "string"
+    },
+    "refs": {
+      "$ref": "#/$defs/OperationRefs"
+    },
+    "result": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OperationPayload"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "run_id": {
+      "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "status": {
+      "$ref": "#/$defs/OperationStatus"
+    },
+    "usage": {
+      "$ref": "#/$defs/Usage"
+    },
+    "warnings": {
+      "items": {
+        "$ref": "#/$defs/Warning"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "operation",
+    "run_id",
+    "status",
+    "result",
+    "warnings",
+    "refs",
+    "usage"
+  ],
+  "title": "OperationResult",
+  "type": "object"
+}

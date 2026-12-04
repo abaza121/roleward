@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One non-fatal warning attached to an operation result.\n\nThe fields mirror the safe part of the error model (D-06, plan section 17.3): a stable code and\na message safe to show a learner. Payload text, prompts, source excerpts, provider detail and\nanother actor's identifiers never belong here. `code` stays a plain string because no\nspecification defines a closed warning catalogue yet; freezing an invented one would be worse\nthan leaving it open.\n\nAttributes:\n    code: Machine-readable warning code chosen by the emitting operation.\n    message: Safe human-readable text containing no secrets and no other actor's content.",
+  "properties": {
+    "code": {
+      "minLength": 1,
+      "title": "Code",
+      "type": "string"
+    },
+    "message": {
+      "minLength": 1,
+      "title": "Message",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "code",
+    "message"
+  ],
+  "title": "Warning",
+  "type": "object"
+}

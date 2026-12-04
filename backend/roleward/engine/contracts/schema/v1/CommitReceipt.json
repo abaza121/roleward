@@ -1,0 +1,39 @@
+{
+  "$defs": {
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Receipt for one atomically committed change set.\n\nAttributes:\n    commit_id: Application-assigned identifier of the commit. D-04 fixes no grammar for it, so\n        it stays an opaque non-empty string rather than an invented identifier type.\n    record_versions: New monotonic version per committed scoped record, keyed by instance\n        record ID; canonical shared records carry graph versions instead.",
+  "properties": {
+    "commit_id": {
+      "minLength": 1,
+      "title": "Commit Id",
+      "type": "string"
+    },
+    "record_versions": {
+      "patternProperties": {
+        "^(?:journey|profile|experience|requirement|gap|plan|activity|session|attempt|evaluation|evidence|observation|note|pack|source|span|run|event):[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$": {
+          "$ref": "#/$defs/RecordVersion"
+        }
+      },
+      "title": "Record Versions",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "commit_id",
+    "record_versions"
+  ],
+  "title": "CommitReceipt",
+  "type": "object"
+}

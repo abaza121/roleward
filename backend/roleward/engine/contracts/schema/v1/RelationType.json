@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "enum": [
+    "REQUIRES",
+    "MAPS_TO_SKILL",
+    "HAS_PREREQUISITE",
+    "IS_SPECIALISATION_OF",
+    "RELATED_TO",
+    "TRANSFERABLE_TO",
+    "USES_TECHNOLOGY",
+    "HAS_EXPERIENCE",
+    "CLAIMS_COMPETENCY",
+    "ABOUT_SKILL",
+    "SUPPORTS",
+    "CONTRADICTS",
+    "TARGETS",
+    "TEACHES",
+    "ASSESSES",
+    "EVALUATES",
+    "REVEALS",
+    "ADDRESSES"
+  ],
+  "title": "RelationType",
+  "type": "string"
+}

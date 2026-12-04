@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "enum": [
+    "SOURCE_UNAVAILABLE",
+    "INVALID_DOCUMENT",
+    "INVALID_MODEL_OUTPUT",
+    "UNKNOWN_REFERENCE",
+    "AMBIGUOUS_ENTITY",
+    "POLICY_REJECTED",
+    "STALE_VERSION",
+    "BUDGET_EXCEEDED",
+    "PROVIDER_UNAVAILABLE",
+    "ACCESS_DENIED",
+    "NOT_FOUND",
+    "IDEMPOTENCY_CONFLICT"
+  ],
+  "title": "ErrorCode",
+  "type": "string"
+}

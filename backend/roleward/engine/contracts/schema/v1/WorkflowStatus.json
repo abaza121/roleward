@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "enum": [
+    "pending",
+    "running",
+    "awaiting_review",
+    "validated",
+    "committed",
+    "failed",
+    "cancelled"
+  ],
+  "title": "WorkflowStatus",
+  "type": "string"
+}

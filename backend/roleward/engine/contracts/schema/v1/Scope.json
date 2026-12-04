@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Immutable owner/journey authorisation scope with no default values.\n\nAttributes:\n    owner_id: Authenticated owner (principal) identifier.\n    journey_id: Journey the operation is bound to, or `None` for an owner-scoped operation.\n        The field has no default, so every construction states the journey explicitly.",
+  "properties": {
+    "journey_id": {
+      "anyOf": [
+        {
+          "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Journey Id"
+    },
+    "owner_id": {
+      "minLength": 1,
+      "title": "Owner Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "owner_id",
+    "journey_id"
+  ],
+  "title": "Scope",
+  "type": "object"
+}
