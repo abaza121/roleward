@@ -1,0 +1,15 @@
+# Line-ending policy (plan sections 10.1 and 11; plan-review finding F-02).
+#
+# `*.json text eol=lf` keeps every committed JSON document — contract schemas, OpenAPI export,
+# manifests and configuration — at LF both in the index and in a checkout, so a Windows checkout with
+# core.autocrlf=true cannot turn a one-line edit into a whole-file CRLF diff, and a hash over a JSON
+# artefact never depends on the platform that produced it (F-02: CRLF noise in schema files).
+*.json text eol=lf
+#
+# `evaluations/** -text` disables every line-ending conversion for the frozen evaluation fixtures. A
+# scenario manifest records sha256 and `bytes` over the content exactly as stored, and a recorded span
+# or citation offset only means anything over those exact code points, so git must neither normalise
+# on commit nor rewrite on checkout. Declared after the `*.json` rule because the later pattern wins:
+# fixture JSON is content, not source. A checkout that rewrites these bytes must fail the hash check
+# rather than silently verify a different file.
+evaluations/** -text
