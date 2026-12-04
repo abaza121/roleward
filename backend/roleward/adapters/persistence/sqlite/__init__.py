@@ -1,5 +1,7 @@
 """SQLite storage adapter package.
 
-C1 adds the engine factory, connection pragmas, table metadata, the scoped store and the Alembic
-baseline here. Nothing is implemented yet and no database schema exists.
+The package holds the engine factory with its connection pragmas (`engine.py`), the Core table
+metadata Alembic diffs against (`metadata.py`) and the scope-filtered record store with its single
+write transaction (`store.py`). Importing any of them opens no connection, creates no file and
+applies no migration: a migration is a developer command, never an application import.
 """
