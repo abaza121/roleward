@@ -55,6 +55,29 @@ Local settings are read from the environment. Copy `.env.example` to `.env` (git
 configuring anything; `.env.example` holds placeholders only. No provider key is required for the
 default `fixture` mode, and no real `.env` file may be committed.
 
+### Run the API locally
+
+Starting the service runs no migration and creates no database: migrate the configured file first,
+explicitly, from `backend/`.
+
+```bash
+# 1. migrate the configured database once, before the first start
+ROLEWARD_DB_PATH=./data/local.sqlite3 uv run alembic upgrade head
+# 2. construct the application from the configured settings without binding a socket
+uv run python -m roleward.api --check
+# 3. serve on 127.0.0.1:8000, the address the browser proxy targets
+uv run python -m roleward.api
+```
+
+`--host` and `--port` move the bind address (the port must be between 1 and 65535), for example
+`uv run python -m roleward.api --port 8123`. The Vite dev server in `frontend/` (`npm run dev`)
+proxies `/api` to `http://127.0.0.1:8000`, so during development the browser only talks to one
+origin. `--check` constructs the application, prints one confirmation line and exits `0`, so a CI
+job can prove the wiring without opening a port.
+
+This is a local development server only: no TLS, one process and no reverse proxy. Production
+authentication and hosting remain open decisions.
+
 ## Read in order
 
 1. [MVP PRD](docs/job-readiness-platform-mvp-prd.md) — product scope and acceptance criteria.
