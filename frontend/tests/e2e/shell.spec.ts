@@ -1,3 +1,4 @@
+import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
@@ -48,6 +49,56 @@ type ConsoleGate = {
   /** Every console error and uncaught page error reported by the browser. */
   errors: string[];
 };
+
+/** One route the accessibility gate covers, with the name used in the test title. */
+type AuditedRoute = {
+  /** Address to navigate to. */
+  path: string;
+  /** Readable name of the page, used in the test title. */
+  name: string;
+};
+
+/**
+ * The routes the accessibility gate covers.
+ *
+ * Both pages the shell serves are audited, because the layout renders around each one and a defect
+ * in the shared landmarks would otherwise be reported only once.
+ */
+const AUDITED_ROUTES: readonly AuditedRoute[] = [
+  { path: "/", name: "the start page" },
+  { path: "/contracts", name: "the contracts preview" },
+];
+
+/**
+ * Describes axe violations, one line each.
+ * @param violations Axe results to report.
+ * @returns A readable list including the rule, its impact and the affected node count.
+ */
+function describeViolations(
+  violations: readonly {
+    id: string;
+    impact?: string | null;
+    help: string;
+    nodes: readonly unknown[];
+  }[],
+): string {
+  return violations
+    .map(
+      (violation) =>
+        `${violation.id} (${violation.impact ?? "unknown"}): ${violation.help}, ` +
+        `${violation.nodes.length} node(s)`,
+    )
+    .join("\n");
+}
+
+/**
+ * Reports whether one axe finding is at the impact level this gate blocks on.
+ * @param violation One axe violation result.
+ * @returns True for `critical` and `serious` findings.
+ */
+function isBlockingImpact(violation: { impact?: string | null }): boolean {
+  return violation.impact === "critical" || violation.impact === "serious";
+}
 
 /**
  * Attaches the console gate and the API stubs before the page is used.
@@ -167,3 +218,34 @@ test("an unknown address renders the not-found page inside the shell", async ({ 
   await expect(page.getByRole("banner")).toBeVisible();
   await expect(page.getByRole("main")).toBeVisible();
 });
+
+for (const route of AUDITED_ROUTES) {
+  test(`${route.name} has no critical or serious axe violations`, async ({ page }) => {
+    // Arrange: the route is rendered and its heading has settled before the audit runs.
+    await page.goto(route.path);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+
+    // Act: audit the whole rendered page with axe's default rule set; no part of the document is
+    // excluded from the context and no rule is disabled.
+    const results = await new AxeBuilder({ page }).analyze();
+
+    // A finding below the blocking threshold is not a pass and is not dropped: it is printed and
+    // attached to the test report, so an accessibility regression stays visible while only
+    // critical and serious findings fail the run.
+    const advisory = results.violations.filter((violation) => !isBlockingImpact(violation));
+    if (advisory.length > 0) {
+      const description =
+        `axe reported ${advisory.length} non-blocking violation(s) on ${route.path}:\n` +
+        describeViolations(advisory);
+      console.info(description);
+      test.info().annotations.push({ type: "axe", description });
+    }
+
+    // Assert: anything critical or serious blocks the build, listed rule by rule.
+    const blocking = results.violations.filter(isBlockingImpact);
+    expect(
+      blocking,
+      `axe reported blocking violations on ${route.path}:\n${describeViolations(blocking)}`,
+    ).toEqual([]);
+  });
+}
