@@ -13,3 +13,9 @@
 # fixture JSON is content, not source. A checkout that rewrites these bytes must fail the hash check
 # rather than silently verify a different file.
 evaluations/** -text
+
+# Frontend sources and generated types are LF in the repository; a Windows checkout with
+# core.autocrlf would otherwise make a regenerated file look modified.
+*.ts text eol=lf
+*.tsx text eol=lf
+*.css text eol=lf
