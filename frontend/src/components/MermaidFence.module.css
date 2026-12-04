@@ -1,0 +1,33 @@
+/*
+ * Inert diagram fence: the source text keeps the code block's rhythm, and the notice above it is
+ * separated by a dashed border so the reader can tell a diagram from a rendered drawing without
+ * relying on colour.
+ */
+.fence {
+  margin-block: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px dashed var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+.notice {
+  margin-block: 0 0.5rem;
+  color: var(--roleward-text);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.source {
+  margin: 0;
+  overflow-x: auto;
+  font-family: var(--roleward-font-mono);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+/* The source block is a tab stop because it scrolls; the ring says where that focus went. */
+.source:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
