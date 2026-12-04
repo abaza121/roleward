@@ -116,11 +116,12 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   Merged `ea0d7df` (worker `89da9bd`); 9 replay tests, same-prefix hashes identical.
   verify: `uv run pytest tests/invariants/test_replay.py`. Passed after merge: 327 total.
 
-- [ ] **C4 · Idempotent commit, stale-version rejection and `verify`** · 4 h · deps: C3, B4
+- [x] **C4 · Idempotent commit, stale-version rejection and `verify`** · 4 h · actual 0.5 h · deps: C3, B4
   Request hashing, receipt replay, conflict + stale errors, transaction guard, `roleward.dev verify`.
-  **T01, T29.**
+  **T01, T29.** Merged `6ac81c0` (worker `4a345e1`); concurrency module 20/20, 439-test suite.
   verify: `uv run pytest tests/invariants/test_idempotency.py tests/invariants/test_concurrency.py -q` (repeat 20×),
-  then `uv run python -m roleward.dev verify --db /tmp/verify.sqlite3` twice.
+  then `uv run python -m roleward.dev verify --db /tmp/verify.sqlite3` twice. Passed after merge: verify
+  clean twice, `migrated` true then false, identical receipts.
 
 - [ ] **C5 · Two-actor isolation and safe errors** · 2 h · deps: C4
   Records, events, journeys, runs, idempotency keys; redacted traces. **T22.**

@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: the frozen backend-01 scenario merged at `0054595` (411 tests, 1 scenario clean).
+[docs/decisions/index.md](decisions/index.md) · Last evidence: the idempotent commit path merged at `6ac81c0` (439 tests, verify idempotent).
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -29,7 +29,7 @@ human-equivalent effort; the plan's estimates in
 | C1 | done | `ce147a1` (merge `caa23a6`) | Engine factory + pragmas + connection scope, Core metadata for the §6.2 tables with named constraints and four indexes, `0001_init` batch revision, SHA-256 revision manifest, `check-migrations`, 13 migration tests, backend CI steps. After merge: upgrade/check/downgrade/upgrade all exit 0 | 5 / 0.4 |
 | C2 | done | `64d8fea` (merge `6754d62`) | `RecordStore` protocol + record-type registry + canonical JSON encoder with SHA-256 payload hash + three interim D-06 failures; adapter implements SQL-scoped read/list, optimistic `put` with `superseded_by`, hash verification and the journeys read model behind the single `BEGIN IMMEDIATE` helper. 21 tests. Foreign and unknown IDs produce identical `NOT_FOUND` payloads; tampering fails as `INVALID_DOCUMENT` on `content_hash` | 4 / 0.4 |
 | C3 | done | `89da9bd` (merge `ea0d7df`) | Journal append inside the caller's transaction, SQL-scoped ordered reads, pure projection rebuild. T21 proven: same-prefix replay hashes identical (`9237f61a…`), watermark-2 rebuild equals the truncated prefix, no clock or randomness in the module, duplicate `event_id` refused | 3 / 0.3 |
-| C4 | not started | — | — | 4 / — |
+| C4 | done | `4a345e1` (merge `6ac81c0`) | `SqliteCommitter.commit` (one `BEGIN IMMEDIATE`, canonical request hash, verified receipt replay, `IDEMPOTENCY_CONFLICT` and `STALE_VERSION` with nothing written), gateway transaction guard, `roleward.dev verify` (migration head, stale-version probe, double replay). 28 focused tests, concurrency repeated 20× clean, `verify` exits 0 twice without adding rows | 4 / 0.5 |
 | C5 | not started | — | — | 2 / — |
 | D1 | done | `fcebc53` (merge `ba21794`) | `evaluations/manifests/scenario.v1.json`, read-only loader (`dev/fixtures.py`), `check-fixtures`. Path escapes, backslashes, absolute paths, unlisted files and any `annotations/` entry are rejected; hashes byte-exact. 44 tests + 1 Windows-only symlink skip | 3 / 0.3 |
 | D2 | done | `2cb6f04` + `e8ab6df` (merge `0054595`) | Frozen `backend-01`: job, candidate, 8-week constraints, one-mapping correction, three idempotency answers, one permitted passage with a limited pack, 9-file manifest, 5 annotation files. `.gitattributes` (`*.json text eol=lf`, `evaluations/** -text`) proven by `git check-attr text: unset`. 8 span/isolation tests | 5 / 0.5 |
@@ -84,6 +84,7 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | Facade, journal and the CP2 gate | `f6f2ac6`, `ea0d7df` | `pytest -q` (327 passed), `pytest tests/architecture` (2 passed), `ruff check` + `format --check` clean (60 files), `mypy roleward` clean (39 files), `export-schemas --check` clean |
 | 2026-12-04 | Fixture loader and notebook contracts merged; suite, export and fixture checks re-run | `ba21794`, `98c3784` | `pytest -q` (403 passed, 1 platform skip), `export-schemas --check` clean, `check-fixtures` clean (0 scenarios), ruff/format/mypy clean |
 | 2026-12-04 | Frozen backend-01 scenario merged; fixture and suite checks re-run | `0054595` | `check-fixtures` → `{"scenarios": 1, "problems": [], "status": "clean"}`, `pytest tests/invariants/test_backend_fixture.py` (8 passed), `pytest -q` (411 passed, 1 platform skip), `git check-attr text` reports `unset` |
+| 2026-12-04 | Idempotent commit path merged; invariants, suite and `verify` re-run | `6ac81c0` | `pytest tests/invariants` (89 passed), `pytest -q` (439 passed, 1 platform skip), `roleward.dev verify` twice: clean, `migrated` true then false, identical receipts |
 
 ## Findings that affect later tasks
 
