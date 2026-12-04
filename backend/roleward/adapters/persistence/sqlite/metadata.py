@@ -79,7 +79,7 @@ OWNERS: Final[Table] = Table(
     METADATA,
     Column("owner_id", Text, primary_key=True),
     Column("created_at", Text, nullable=False),
-    comment="Demo principal anchor; every scoped row names its owner.",
+    comment="Principal anchor; every scoped row names its owner.",
 )
 
 #: Local credential of one owner (H1, ADR-004 D-05).
