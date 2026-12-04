@@ -304,7 +304,7 @@
         "type": "object"
       },
       "ErrorCode": {
-        "description": "Closed error vocabulary of the engine and the HTTP layer (D-06, plan section 17.3).\n\nThe first ten members are the documented set in Engine Spec section 4.1. `NOT_FOUND` and\n`IDEMPOTENCY_CONFLICT` were added by the confirmed D-06 decision; they keep missing and unseen\nrecords indistinguishable and make idempotency conflicts typed. `INTERNAL` closes the set: plan\nsection 6.6 maps an unhandled failure to a 500, so the HTTP layer needs a code for it even\nthough no engine operation may raise one.",
+        "description": "Closed error vocabulary of the engine and the HTTP layer (D-06, plan section 17.3).\n\nThe first ten members are the documented set in Engine Spec section 4.1. `NOT_FOUND` and\n`IDEMPOTENCY_CONFLICT` were added by the confirmed D-06 decision; they keep missing and unseen\nrecords indistinguishable and make idempotency conflicts typed. H1 adds `UNAUTHENTICATED` so a\nrefused session has a typed code instead of reusing `ACCESS_DENIED`, which D-06 reserves for an\nauthenticated caller that may not perform an action. `INTERNAL` closes the set: plan section\n6.6 maps an unhandled failure to a 500, so the HTTP layer needs a code for it even though no\nengine operation may raise one. Every addition so far is additive; removing or renaming a member\nis a contract version event.",
         "enum": [
           "SOURCE_UNAVAILABLE",
           "INVALID_DOCUMENT",
@@ -316,6 +316,7 @@
           "BUDGET_EXCEEDED",
           "PROVIDER_UNAVAILABLE",
           "ACCESS_DENIED",
+          "UNAUTHENTICATED",
           "NOT_FOUND",
           "IDEMPOTENCY_CONFLICT",
           "INTERNAL"
@@ -520,6 +521,74 @@
         "title": "LlmMode",
         "type": "string"
       },
+      "LoginRequest": {
+        "additionalProperties": false,
+        "description": "Body of `POST /api/v1/auth/login`: the credential shapes a sign-in may present.\n\nDeliberately looser than `RegisterRequest`. A sign-in validates nothing but the types and one\nupper bound, so any credential-shaped submission reaches the same comparison and produces the\nsame 401. A stricter rule here would answer 422 for a short or malformed guess while answering\n401 for a well-formed one, and that difference is a hint about the account rather than about the\nrequest.\n\nAttributes:\n    email: Address to sign in with; normalised but not required to be registrable, because an\n        address that could never be registered simply matches no account.\n    password: Submitted password, bounded only to keep one body from being unbounded. It is\n        never required to satisfy the registration policy.",
+        "properties": {
+          "email": {
+            "maxLength": 254,
+            "title": "Email",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 128,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "title": "LoginRequest",
+        "type": "object"
+      },
+      "LogoutEnvelope": {
+        "additionalProperties": false,
+        "description": "Success document of the logout route.\n\nAttributes:\n    result: The logout acknowledgement.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/LogoutResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "LogoutEnvelope",
+        "type": "object"
+      },
+      "LogoutResult": {
+        "additionalProperties": false,
+        "description": "Payload of the logout route.\n\nAttributes:\n    logged_out: Always `true`. The route answers after the session row is deleted and the cookie\n        expired, so a `false` here would have to describe a failure as a success.",
+        "properties": {
+          "logged_out": {
+            "const": true,
+            "default": true,
+            "title": "Logged Out",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "title": "LogoutResult",
+        "type": "object"
+      },
       "MetaResponse": {
         "additionalProperties": false,
         "description": "The whole `/api/v1/meta` document.\n\nAttributes:\n    contract: Contract version and exported names from the engine operation.\n    prompts: Prompt manifest version.\n    policies: Independent policy versions.\n    build_id: Build identifier, for example `roleward/0.0.0`.\n    mode: Provider mode, `fixture` or `live`.\n    environment: Environment name the process was started with.\n    feature_flags: Capabilities this build can honour.",
@@ -654,6 +723,94 @@
         ],
         "title": "PromptSection",
         "type": "object"
+      },
+      "RegisterRequest": {
+        "additionalProperties": false,
+        "description": "Body of `POST /api/v1/auth/register`: a new address and a password meeting the policy.\n\nAttributes:\n    email: Address to register; normalised to trimmed lowercase before the shape rule.\n    password: Password that must satisfy `require_valid_password`. Spaces and Unicode are\n        allowed inside it; it is never trimmed.",
+        "properties": {
+          "email": {
+            "maxLength": 254,
+            "title": "Email",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 128,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "title": "RegisterRequest",
+        "type": "object"
+      },
+      "SessionEnvelope": {
+        "additionalProperties": false,
+        "description": "Success document of register, login and the session read.\n\nAttributes:\n    result: The session view.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/SessionResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "SessionEnvelope",
+        "type": "object"
+      },
+      "SessionResult": {
+        "additionalProperties": false,
+        "description": "The session view: what a client needs to act as itself and to prove an unsafe request.\n\nIt is deliberately the same document for registration, sign-in and the session read, so a\nreload reports exactly what the sign-in did.\n\nAttributes:\n    owner_id: Authenticated principal identifier, taken from the request's authorisation scope.\n        A client may display it; it is not a credential and cannot be presented in place of the\n        cookie.\n    email: Address the account signs in with, already trimmed and lowercase.\n    csrf_token: Token the client must echo in `X-CSRF-Token` on a state-changing request. It is\n        returned here rather than set as a cookie, because a cookie would be sent by a\n        cross-site request and would therefore prove nothing.\n    expires_at: ISO-8601 UTC instant the session stops being valid. There is no sliding\n        renewal, so this value never moves.",
+        "properties": {
+          "csrf_token": {
+            "minLength": 1,
+            "title": "Csrf Token",
+            "type": "string"
+          },
+          "email": {
+            "minLength": 1,
+            "title": "Email",
+            "type": "string"
+          },
+          "expires_at": {
+            "minLength": 1,
+            "title": "Expires At",
+            "type": "string"
+          },
+          "owner_id": {
+            "minLength": 1,
+            "title": "Owner Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "owner_id",
+          "email",
+          "csrf_token",
+          "expires_at"
+        ],
+        "title": "SessionResult",
+        "type": "object"
       }
     }
   },
@@ -664,6 +821,184 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/auth/login": {
+      "post": {
+        "description": "Verify a stored credential and mint a fresh server-side session. An unknown address and a wrong password are answered by the identical 401 body, headers and message.",
+        "operationId": "signIn",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The submitted credentials match no account."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The submitted credential does not satisfy the documented shape."
+          }
+        },
+        "summary": "Sign in and open a new session",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "description": "Delete the session row and expire the cookie. Requires the session's X-CSRF-Token header; the old cookie is refused from then on.",
+        "operationId": "signOut",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogoutEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid."
+          }
+        },
+        "summary": "Sign out and delete the session",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/register": {
+      "post": {
+        "description": "Create the owner, the credential and the first server-side session in one transaction. The response sets the session cookie and returns the same session view a reload reports.",
+        "operationId": "registerAccount",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The address already has an account; nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The submitted credential does not satisfy the documented shape."
+          }
+        },
+        "summary": "Register a local account and sign in",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/session": {
+      "get": {
+        "description": "Resolve the session cookie to its principal and report the session view. This is the safe route that proves principal-to-scope plumbing: it answers with the owner of the request's own authorisation scope.",
+        "operationId": "readSession",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          }
+        },
+        "summary": "Read the current session",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/dev/fixtures": {
       "get": {
         "description": "Scenario identities, manifest digests and the synthetic marker. Served only when ROLEWARD_ENV=dev; the route is absent otherwise.",

@@ -37,9 +37,12 @@ class ErrorCode(StrEnum):
 
     The first ten members are the documented set in Engine Spec section 4.1. `NOT_FOUND` and
     `IDEMPOTENCY_CONFLICT` were added by the confirmed D-06 decision; they keep missing and unseen
-    records indistinguishable and make idempotency conflicts typed. `INTERNAL` closes the set: plan
-    section 6.6 maps an unhandled failure to a 500, so the HTTP layer needs a code for it even
-    though no engine operation may raise one.
+    records indistinguishable and make idempotency conflicts typed. H1 adds `UNAUTHENTICATED` so a
+    refused session has a typed code instead of reusing `ACCESS_DENIED`, which D-06 reserves for an
+    authenticated caller that may not perform an action. `INTERNAL` closes the set: plan section
+    6.6 maps an unhandled failure to a 500, so the HTTP layer needs a code for it even though no
+    engine operation may raise one. Every addition so far is additive; removing or renaming a member
+    is a contract version event.
     """
 
     SOURCE_UNAVAILABLE = "SOURCE_UNAVAILABLE"  # Engine Spec section 4.1.
@@ -52,6 +55,7 @@ class ErrorCode(StrEnum):
     BUDGET_EXCEEDED = "BUDGET_EXCEEDED"  # Engine Spec section 4.1.
     PROVIDER_UNAVAILABLE = "PROVIDER_UNAVAILABLE"  # Engine Spec section 4.1.
     ACCESS_DENIED = "ACCESS_DENIED"  # Engine Spec section 4.1.
+    UNAUTHENTICATED = "UNAUTHENTICATED"  # H1: no valid session, mapped to HTTP 401 by the API.
     NOT_FOUND = "NOT_FOUND"  # D-06, plan section 17.3.
     IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"  # D-06, plan section 17.3.
     INTERNAL = "INTERNAL"  # Plan section 6.6: unhandled failure, mapped to HTTP 500 by the API.
