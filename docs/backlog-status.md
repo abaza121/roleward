@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: the idempotent commit path merged at `6ac81c0` (439 tests, verify idempotent).
+[docs/decisions/index.md](decisions/index.md) · Last evidence: the FastAPI shell merged at `889e0d8` (503 tests, exhaustive error mapping).
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -37,7 +37,7 @@ human-equivalent effort; the plan's estimates in
 | E1 | done | `a25face` + `d0130c2` (merge `98c3784`) | `contracts/notebook.py` (notebook, pack `ready|limited|blocked`, coverage facets on B1's states, citation with claim span, source evaluation, research run, note), pure `validate_pack_citations`. F-04 closed: `locator`/`version` on snapshots, `source_refs` on shared entities and relations. 32 tests, 10 schemas | 4 / 0.4 |
 | E2 | not started | — | — | 4 / — |
 | E3 | not started | — | — | 1 / — |
-| F1 | not started | — | — | 4 / — |
+| F1 | done | `54582c9` + `ffd26ae` (merge `889e0d8`) | `create_app(settings)` factory, typed fail-fast settings with `SecretStr`, request-ID + redacted access log + security headers/CSP middleware, failure envelope and exhaustive `CODE_TO_STATUS` (13 codes incl. the added `INTERNAL`), `/healthz`, `/api/v1/meta`. 64 API tests; health answers with no DB; live mode fails safely without echoing values | 4 / 0.5 |
 | F2 | not started | — | — | 3 / — |
 | G1 | not started | — | — | 3 / — |
 | G2 | not started | — | — | 3 / — |
@@ -85,6 +85,7 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | Fixture loader and notebook contracts merged; suite, export and fixture checks re-run | `ba21794`, `98c3784` | `pytest -q` (403 passed, 1 platform skip), `export-schemas --check` clean, `check-fixtures` clean (0 scenarios), ruff/format/mypy clean |
 | 2026-12-04 | Frozen backend-01 scenario merged; fixture and suite checks re-run | `0054595` | `check-fixtures` → `{"scenarios": 1, "problems": [], "status": "clean"}`, `pytest tests/invariants/test_backend_fixture.py` (8 passed), `pytest -q` (411 passed, 1 platform skip), `git check-attr text` reports `unset` |
 | 2026-12-04 | Idempotent commit path merged; invariants, suite and `verify` re-run | `6ac81c0` | `pytest tests/invariants` (89 passed), `pytest -q` (439 passed, 1 platform skip), `roleward.dev verify` twice: clean, `migrated` true then false, identical receipts |
+| 2026-12-04 | FastAPI shell merged; API suite, export and type gates re-run | `889e0d8` | `pytest tests/api` (64 passed), `pytest -q` (503 passed, 1 platform skip), `export-schemas --check` clean, ruff/format/mypy clean |
 
 ## Findings that affect later tasks
 

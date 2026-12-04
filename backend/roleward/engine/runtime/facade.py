@@ -36,7 +36,7 @@ the engine and the mapping at the transport boundary, so a failure has one repre
 out and the API maps `code` to a status in one table (F1). `status="failed"` stays reserved for a
 durable operation run that ended without an authoritative result. A defect — a handler returning a
 value its result model refuses — is not a domain outcome, so it propagates and the API's own
-catch-all reports `INTERNAL`; `ErrorCode` has no `INTERNAL` member for the engine to raise.
+catch-all reports `ErrorCode.INTERNAL`, which the engine itself never raises.
 """
 
 from __future__ import annotations

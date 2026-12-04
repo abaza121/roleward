@@ -172,10 +172,11 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
 
 ## Phase F — API shell (S1-01)
 
-- [ ] **F1 · FastAPI app, settings, middleware, health/meta** · 4 h · deps: B5, C1
+- [x] **F1 · FastAPI app, settings, middleware, health/meta** · 4 h · actual 0.5 h · deps: B5, C1
   App factory, typed settings with `SecretStr`, request IDs, redacted logs, security headers, error
-  envelope mapping, `/healthz`, `/api/v1/meta`.
-  verify: `uv run pytest tests/api -q`.
+  envelope mapping, `/healthz`, `/api/v1/meta`. Added `INTERNAL` to `ErrorCode` per plan §6.6.
+  Merged `889e0d8` (workers `54582c9`, `ffd26ae`); 64 API tests, 503-test suite.
+  verify: `uv run pytest tests/api -q`. Passed after merge; export `--check` and type gates clean.
 
 - [ ] **F2 · Dev fixture routes, OpenAPI export, typed client** · 3 h · deps: F1, D1
   Env-gated dev routes, committed `openapi.json`, `npm run gen:api`, typed fetch client.
