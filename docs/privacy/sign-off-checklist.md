@@ -1,0 +1,56 @@
+# Privacy sign-off checklist
+
+Purpose: collect the owner decisions that must be answered before this system may hold real personal
+data. It is a list of questions still to be answered, not a record that a review happened. No line is
+checked, no decision has been taken, and the empty sign-off block at the end is empty on purpose.
+
+Read it with the [data inventory](data-inventory.md), which states what this build stores and which
+controls do not exist yet.
+
+## How to use it
+
+1. Answer every decision below. Attach the evidence named in the row; an answer without evidence is
+   not a sign-off.
+2. When a row is answered, record who answered it, the date and the commit or document that carries
+   the evidence in the sign-off block.
+3. Until every row is answered, apply the rule in the next section: no real data enters the system.
+
+## Owner decisions
+
+| # | Decision to take | Evidence to attach | Status |
+|---|---|---|---|
+| D-1 | Legal review of the provisional retention values: journey content 90 days after last activity, telemetry 30 days, backups 14 days. Confirm, replace or reject each value, and record it as approved policy rather than a provisional default | Written review or the reviewed replacement values, referenced from ADR-007 | open |
+| D-2 | Review the terms of the configured OpenAI-compatible provider: what the provider does with submitted content, where it processes it and under which terms | The provider's terms or data-processing document and the reviewed position | open |
+| D-3 | Confirm that no provider retention is assumed. The build must not depend on a provider deleting what it receives | A statement of the assumption and the provider evidence behind it | open |
+| D-4 | Verify deletion controls: account, journey and content deletion, the cascade from a journey to its scoped rows, and the documented backup expiry and purge (S6/I4, S6-03) | A recorded verification run against a real database, not only a design note | open |
+| D-5 | Verify export controls: a learner can obtain their own data, and the export excludes secrets and unauthorised content (S6/I4) | A recorded verification run and one reviewed export | open |
+| D-6 | Review the telemetry allowlist: event names and properties, with no document, answer, prompt or token content (H5) | The reviewed allowlist and the redaction test result | open |
+| D-7 | Set a retention value for the operational request log and for account rows. Neither is named in D-09, and the inventory records both as gaps rather than inventing a number | The chosen values, or an explicit decision that each stays until manual removal | open |
+
+The values and the schema the decisions refer to are in the [data inventory](data-inventory.md). The
+provisional numbers come from
+[ADR-004](../decisions/ADR-004-identity-scope-versioning-errors.md) (D-09); ADR-007 is the record that
+will replace them once D-1 is answered.
+
+## The rule until sign-off
+
+**No real CVs or learner data until every line is checked.** While any row above is `open`, this
+build may hold only synthetic fixtures and the data a developer or reviewer creates for a test. A real
+CV, a real job advert, real assessment answers or any other personal data about a real person must
+not be uploaded, pasted or registered.
+
+## Sign-off record
+
+Nothing below has been filled in. It stays empty until the decisions above are answered.
+
+| Field | Value |
+|---|---|
+| Signed off by | — |
+| Date | — |
+| Commit or tag the sign-off applies to | — |
+| Decisions accepted, replaced or still open | — |
+| Evidence location | — |
+
+A completed record here is the only thing that may be cited as a sign-off in
+[backlog status](../backlog-status.md) or in ADR-007. A design note, a green test run or this
+checklist itself is not a sign-off.

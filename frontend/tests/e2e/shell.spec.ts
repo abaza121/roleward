@@ -61,13 +61,30 @@ type AuditedRoute = {
 /**
  * The routes the accessibility gate covers.
  *
- * Both pages the shell serves are audited, because the layout renders around each one and a defect
+ * Every page the shell serves is audited, because the layout renders around each one and a defect
  * in the shared landmarks would otherwise be reported only once.
  */
 const AUDITED_ROUTES: readonly AuditedRoute[] = [
   { path: "/", name: "the start page" },
   { path: "/contracts", name: "the contracts preview" },
+  { path: "/settings/data", name: "the data and privacy page" },
 ];
+
+/**
+ * Phrases the disclosure page must never render.
+ *
+ * The page describes what this build does, so a claim of legal status, certification or a
+ * protection it does not provide is a copy defect the browser run must catch, not only the unit
+ * test.
+ */
+const FORBIDDEN_PAGE_PHRASES = [
+  "compliant",
+  "certified",
+  "guaranteed",
+  "gdpr",
+  "encrypted at rest",
+  "secure by design",
+] as const;
 
 /**
  * Describes axe violations, one line each.
@@ -206,6 +223,52 @@ test("keyboard-only navigation reaches the contracts preview", async ({ page }) 
   // Assert
   await expect(page.getByRole("heading", { level: 1, name: "Contracts preview" })).toBeVisible();
   await expect(page).toHaveURL(/\/contracts$/);
+});
+
+test("keyboard-only navigation reaches the data and privacy page", async ({ page }) => {
+  // Arrange
+  await page.goto("/");
+  const dataLink = page.getByRole("link", { name: "Data and privacy" });
+
+  // Act: skip link, start, contracts preview, then the data link.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+
+  // Assert
+  await expect(dataLink).toBeFocused();
+
+  // Act
+  await page.keyboard.press("Enter");
+
+  // Assert
+  await expect(page.getByRole("heading", { level: 1, name: "Data and privacy" })).toBeVisible();
+  await expect(page).toHaveURL(/\/settings\/data$/);
+});
+
+test("the data and privacy page states its disclosures and offers no deletion control", async ({
+  page,
+}) => {
+  // Act
+  await page.goto("/settings/data");
+
+  // Assert
+  await expect(page.getByRole("heading", { level: 1, name: "Data and privacy" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2 })).toHaveCount(5);
+  await expect(page.getByRole("link", { name: "Data and privacy" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(page.getByText(/no purge job exists yet/i)).toBeVisible();
+  await expect(page.getByText(/export is not available/i)).toBeVisible();
+  await expect(page.getByRole("button")).toHaveCount(0);
+
+  // The rendered copy must not claim a legal status or a protection this build does not provide.
+  const rendered = (await page.locator("body").innerText()).toLowerCase();
+  for (const phrase of FORBIDDEN_PAGE_PHRASES) {
+    expect(rendered, `the page must not render "${phrase}"`).not.toContain(phrase);
+  }
 });
 
 test("an unknown address renders the not-found page inside the shell", async ({ page }) => {
