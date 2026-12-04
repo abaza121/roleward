@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: A4 merged at `d2834ea`; CP1 awaits human review.
+[docs/decisions/index.md](decisions/index.md) · Last evidence: A4 CI run green and actions bumped to Node 24 majors at `4cfc640`; CP1 awaits human approval.
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -20,7 +20,7 @@ human-equivalent effort; the plan's estimates in
 | A1 | done | `052da4c` (merge `d03d98e`) | 6 ADRs + decision log under `docs/decisions/`; link, section and D-01…D-10 coverage checks pass; `git diff --name-only -- docs ':!docs/decisions'` empty | 2 / 0.2 |
 | A2 | done | `4f25be9` (merge `a48a1cc`) | 21 files: `backend/pyproject.toml` + `uv.lock` with every plan §4.4 pin exact, package skeleton, network guard + `temp_db_path`, honest README. Verified after merge: `uv sync --frozen`, import, **5 passed**, ruff check/format clean (14 files), mypy strict clean (12 files), `git status` clean | 3 / 0.2 |
 | A3 | done | `26c5e11` (merge `974aa26`) | 11 files under `frontend/`: Vite 7.3.8 + React 19.3.1 + TS 5.9.3, flat ESLint, Vitest/jsdom, `/api` proxy. Verified after merge: `npm ci`, typecheck, lint clean, **1 test passed**, build 223.39 kB JS / 69.70 kB gzip | 3 / 0.4 |
-| A4 | done | `373511f` (merge `d2834ea`) | `.github/workflows/ci.yml`: backend (uv, ruff, mypy, pytest + JUnit artefact) and frontend (npm ci, typecheck, lint, vitest, build + dist artefact) jobs, `contents: read`, no `secrets.*`. Re-verified after merge: YAML parses, secrets grep empty, all steps green, induced failure exits non-zero | 3 / 0.2 |
+| A4 | done | `373511f` (merge `d2834ea`); action bump `2c6d95d` (merge `4cfc640`) | `.github/workflows/ci.yml`: backend (uv, ruff, mypy, pytest + JUnit artefact) and frontend (npm ci, typecheck, lint, vitest, build + dist artefact) jobs, `contents: read`, no `secrets.*`. GitHub run [47378680486](https://github.com/abaza121/roleward/actions/runs/47378680486) green on `a6c6139`. Actions bumped to Node 24 majors (`setup-uv@v7`, `upload-artifact@v7`) after the run's Node 20 deprecation warnings; `runs.using: node24` confirmed from each tag's `action.yml` | 3 / 0.3 |
 | B1 | not started | — | — | 4 / — |
 | B2 | not started | — | — | 3 / — |
 | B3 | not started | — | — | 4 / — |
@@ -56,7 +56,7 @@ human-equivalent effort; the plan's estimates in
 
 | Checkpoint | After | Gate evidence | Human review | Status |
 |---|---|---|---|---|
-| CP1 — Toolchain | A | CI green on an empty-but-valid repo; pins reproducible; ADRs approved | Yes: confirm pins and layout | **awaiting human review** — A1–A4 done; local gate green; GitHub Actions run pending a human push; ADRs still `proposed` until approved |
+| CP1 — Toolchain | A | CI green on an empty-but-valid repo; pins reproducible; ADRs approved | Yes: confirm pins and layout | **awaiting human approval** — A1–A4 done; local gate green; GitHub run 47378680486 green; post-bump re-run pending a human push; ADRs still `proposed` until approved |
 | CP2 — Contracts | B | Strict contracts, schema drift test, scripted gateway, boundary test | Yes: spot-check record shapes | not started |
 | CP3 — Persistence | C + E | T01/T21/T22/T29, migrations, deterministic manifests | Yes: inspect DDL and one commit trace | not started |
 | CP4 — Fixtures | D | Frozen hashes, 24-pairing split, label isolation | Yes: technical review of backend-01 labels | not started |
@@ -73,6 +73,8 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | Owner added `.agents/skills/backend-testing`, `.agents/skills/frontend-testing`, `.pi/mcp.json` and the AGENTS.md testing-skill pointer; kept as author-supplied tooling | `28f56f4` | Owner confirmation; files reviewed and committed with the A1 status update instead of being discarded |
 | 2026-12-04 | A2 and A3 merged; both task verifications re-run in the integration worktree | `a48a1cc`, `974aa26` | `cd backend && uv sync --frozen && uv run pytest -q` (5 passed), `ruff check`/`format --check`, `mypy roleward`; `cd frontend && npm ci && npm run typecheck && npm run lint && npm run test -- --run && npm run build` |
 | 2026-12-04 | A4 merged; every workflow step re-run locally in the integration worktree | `d2834ea` | YAML parse (jobs `backend`, `frontend`), `grep -n 'secrets\.'` empty, backend steps green with 5 passed, frontend steps green with 1 test passed, induced failing test exited non-zero and was removed |
+| 2026-12-04 | Owner pushed `milestone-I0`; GitHub Actions run green | `a6c6139` | [run 47378680486](https://github.com/abaza121/roleward/actions/runs/47378680486): `conclusion: success`, both jobs success, every step success |
+| 2026-12-04 | Action deprecation fix merged; both flagged actions now declare `runs.using: node24` | `4cfc640` | `gh api …/contents/action.yml?ref=v7` for `astral-sh/setup-uv` and `actions/upload-artifact`; YAML parse shows `setup-uv@v7` and `upload-artifact@v7`; post-bump GitHub run pending a human push |
 
 ## Findings that affect later tasks
 
