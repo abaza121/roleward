@@ -1,0 +1,19 @@
+{
+  "include": [
+    "backend"
+  ],
+  "exclude": [
+    "reference",
+    "**/node_modules",
+    "**/.venv",
+    "data",
+    "**/__pycache__"
+  ],
+  "ignore": [
+    "reference"
+  ],
+  "typeCheckingMode": "strict",
+  "pythonVersion": "3.14",
+  "venvPath": "backend",
+  "venv": ".venv"
+}
