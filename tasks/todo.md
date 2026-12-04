@@ -138,9 +138,12 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   verify: `uv run python -m roleward.dev check-fixtures`. Passed after merge: `{"scenarios": 0,
   "problems": [], "status": "clean"}`, 403-test suite.
 
-- [ ] **D2 · Golden backend scenario content** · 5 h · deps: D1
+- [x] **D2 · Golden backend scenario content** · 5 h · actual 0.5 h · deps: D1
   Job/candidate/constraints/corrections/three answers/passages/pack + annotations; no real data.
-  verify: `check-fixtures`; annotation checklist review.
+  Merged `0054595` (workers `2cb6f04`, `e8ab6df`); `.gitattributes` added (`*.json text eol=lf`,
+  `evaluations/** -text`), which closes F-02. E2 adds the version-conflicting second passage.
+  verify: `check-fixtures`; annotation checklist review. Passed after merge: 1 scenario clean,
+  8 fixture tests, 411-test suite.
 
 - [ ] **D3 · Split registry and reviewer protocol** · 4 h · deps: D2
   24 pairing IDs locked, held-out stub, review protocol, label isolation test.

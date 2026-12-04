@@ -68,10 +68,10 @@ stricter than `check-migrations`, which normalises CRLF because a revision is Py
 fixture's annotated spans and citation offsets are only meaningful over the bytes a reviewer
 hashed.
 
-A repository-level `.gitattributes` rule pinning `evaluations/**` to `-text` is therefore required
-before the first fixture content is committed, so a Windows checkout with `core.autocrlf=true`
-keeps the committed bytes. The rule is not in place yet: D2 adds it with the first fixture
-content, and until then a checkout that rewrites the bytes fails the hash check rather than
+A repository-level `.gitattributes` rule pins `evaluations/**` to `-text`, so a Windows checkout with
+`core.autocrlf=true` keeps the committed bytes; `git check-attr text -- <path>` reports `unset` for a
+fixture. The same file pins `*.json` to `text eol=lf`, which keeps the committed JSON Schema stable
+across platforms. A checkout that still rewrites a fixture's bytes fails the hash check rather than
 silently verifying a different file.
 
 ### File-set rule
