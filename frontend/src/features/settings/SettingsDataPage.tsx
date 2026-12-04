@@ -10,7 +10,9 @@ import styles from "./SettingsDataPage.module.css";
  * down. Its five sections are the disclosures the owner sign-off covers, and every sentence is
  * written for this commit: a capability that does not exist is named as missing rather than
  * described as if it worked. Nothing here is a legal claim, and the page never offers a control it
- * cannot honour.
+ * cannot honour. The telemetry bullet restates the sink's own allowlist, because local mode writes
+ * that file today, and the retention paragraph separates the 30-day helper from a scheduled job
+ * that does not exist.
  * @returns The data and privacy page.
  */
 export function SettingsDataPage(): JSX.Element {
@@ -59,6 +61,15 @@ export function SettingsDataPage(): JSX.Element {
               are not logged.
             </li>
             <li>
+              Telemetry is off by default, and with it off no event file is created. When an operator
+              turns local mode on, the server appends one JSON object per line to{" "}
+              <code>{"<storage path>/telemetry/events-YYYY-MM-DD.jsonl"}</code>. A line holds only the
+              event name, the UTC time, the request identifier, the method, the matched route
+              template, the response status, the duration and, on a failure, the typed error code. It
+              holds no email address, password, token, CSRF value, journey identifier, title, query
+              string, request body or response body.
+            </li>
+            <li>
               The engine tables for versioned records, the event journal, operation runs and replay
               keys exist in the database. Creating or replacing a journey writes the journey record,
               the operation run that committed it and the replay key that makes a retry repeat the
@@ -67,9 +78,8 @@ export function SettingsDataPage(): JSX.Element {
             </li>
           </ul>
           <p>
-            Nothing else is stored. This build holds no CV, job advert, source pack, assessment,
-            evidence record or analytics event, and no running server writes a table that would hold
-            one.
+            Nothing else is stored. This build holds no CV, job advert, source pack, assessment or
+            evidence record, and no running server writes a table that would hold one.
           </p>
         </div>
       </section>
@@ -131,8 +141,9 @@ export function SettingsDataPage(): JSX.Element {
             job exists, data stays in the SQLite file or a backup until an operator removes it.
           </p>
           <p>
-            Telemetry is not recorded at all yet. The 30-day value applies to the allowlisted event
-            stream planned for a later milestone.
+            Telemetry is off by default. When local mode is on, the 30-day value is implemented as a{" "}
+            <code>purge_expired</code> helper, but no scheduler calls it, so event files stay until an
+            operator removes them. The 30-day value is provisional pending legal review.
           </p>
         </div>
       </section>
