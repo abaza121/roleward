@@ -92,6 +92,10 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   findings (F-06). Merged `ac7e85d` (worker `1ab4db1`, `851d49f`); pyright now reports 0 errors.
   verify: pointed the regression test at a reordered annotation and watched four rows fail.
 
+- [x] **M2 · Clear the strict-pyright findings in the API layer · 0.2 h** · actual 0.2 h
+  230 → 0 pyright errors without weakening `pyrightconfig.json`; 590-test suite unchanged.
+  Merged `c7e1585` (worker `46db8c0`).
+
 ### Checkpoint CP2 — Contracts
 - [x] Passed 2026-12-04: 327 tests green, ruff + format clean (60 files), mypy strict clean (39 files),
   schema drift `--check` clean, boundary scan green.
