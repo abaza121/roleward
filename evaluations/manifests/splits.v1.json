@@ -1,0 +1,265 @@
+{
+  "assignments_hash": {
+    "algorithm": "sha256",
+    "input": "sha256 over canonical JSON of this document with locked_at and assignments_hash removed: UTF-8, object keys sorted, entries in the order stored (sorted by pairing_id), no insignificant whitespace and no ASCII escaping.",
+    "value": "4257226c5131febd21e802c45106e6a898f8587d0711dd9cf50724c749f80fc1"
+  },
+  "entries": [
+    {
+      "assignment": "dev",
+      "family": "backend",
+      "job": "api-senior",
+      "job_variant": "A",
+      "pairing_id": "backend.api-senior.profile-1",
+      "profile": 1
+    },
+    {
+      "assignment": "dev",
+      "family": "backend",
+      "job": "api-senior",
+      "job_variant": "A",
+      "pairing_id": "backend.api-senior.profile-2",
+      "profile": 2,
+      "scenario": "backend-01"
+    },
+    {
+      "assignment": "exploratory",
+      "family": "backend",
+      "job": "api-senior",
+      "job_variant": "A",
+      "pairing_id": "backend.api-senior.profile-3",
+      "profile": 3
+    },
+    {
+      "assignment": "exploratory",
+      "family": "backend",
+      "job": "api-senior",
+      "job_variant": "A",
+      "pairing_id": "backend.api-senior.profile-4",
+      "profile": 4
+    },
+    {
+      "assignment": "exploratory",
+      "family": "backend",
+      "job": "distributed-services",
+      "job_variant": "B",
+      "pairing_id": "backend.distributed-services.profile-1",
+      "profile": 1
+    },
+    {
+      "assignment": "exploratory",
+      "family": "backend",
+      "job": "distributed-services",
+      "job_variant": "B",
+      "pairing_id": "backend.distributed-services.profile-2",
+      "profile": 2
+    },
+    {
+      "assignment": "heldout",
+      "family": "backend",
+      "job": "distributed-services",
+      "job_variant": "B",
+      "pairing_id": "backend.distributed-services.profile-3",
+      "profile": 3
+    },
+    {
+      "assignment": "heldout",
+      "family": "backend",
+      "job": "distributed-services",
+      "job_variant": "B",
+      "pairing_id": "backend.distributed-services.profile-4",
+      "profile": 4
+    },
+    {
+      "assignment": "dev",
+      "family": "gameplay",
+      "job": "unity-systems",
+      "job_variant": "A",
+      "pairing_id": "gameplay.unity-systems.profile-1",
+      "profile": 1
+    },
+    {
+      "assignment": "dev",
+      "family": "gameplay",
+      "job": "unity-systems",
+      "job_variant": "A",
+      "pairing_id": "gameplay.unity-systems.profile-2",
+      "profile": 2
+    },
+    {
+      "assignment": "exploratory",
+      "family": "gameplay",
+      "job": "unity-systems",
+      "job_variant": "A",
+      "pairing_id": "gameplay.unity-systems.profile-3",
+      "profile": 3
+    },
+    {
+      "assignment": "exploratory",
+      "family": "gameplay",
+      "job": "unity-systems",
+      "job_variant": "A",
+      "pairing_id": "gameplay.unity-systems.profile-4",
+      "profile": 4
+    },
+    {
+      "assignment": "exploratory",
+      "family": "gameplay",
+      "job": "unreal-multiplayer",
+      "job_variant": "B",
+      "pairing_id": "gameplay.unreal-multiplayer.profile-1",
+      "profile": 1
+    },
+    {
+      "assignment": "exploratory",
+      "family": "gameplay",
+      "job": "unreal-multiplayer",
+      "job_variant": "B",
+      "pairing_id": "gameplay.unreal-multiplayer.profile-2",
+      "profile": 2
+    },
+    {
+      "assignment": "heldout",
+      "family": "gameplay",
+      "job": "unreal-multiplayer",
+      "job_variant": "B",
+      "pairing_id": "gameplay.unreal-multiplayer.profile-3",
+      "profile": 3,
+      "scenario": "gameplay-01"
+    },
+    {
+      "assignment": "heldout",
+      "family": "gameplay",
+      "job": "unreal-multiplayer",
+      "job_variant": "B",
+      "pairing_id": "gameplay.unreal-multiplayer.profile-4",
+      "profile": 4
+    },
+    {
+      "assignment": "dev",
+      "family": "gpu-cuda",
+      "job": "compute-kernel",
+      "job_variant": "A",
+      "pairing_id": "gpu-cuda.compute-kernel.profile-1",
+      "profile": 1
+    },
+    {
+      "assignment": "dev",
+      "family": "gpu-cuda",
+      "job": "compute-kernel",
+      "job_variant": "A",
+      "pairing_id": "gpu-cuda.compute-kernel.profile-2",
+      "profile": 2
+    },
+    {
+      "assignment": "exploratory",
+      "family": "gpu-cuda",
+      "job": "compute-kernel",
+      "job_variant": "A",
+      "pairing_id": "gpu-cuda.compute-kernel.profile-3",
+      "profile": 3
+    },
+    {
+      "assignment": "exploratory",
+      "family": "gpu-cuda",
+      "job": "compute-kernel",
+      "job_variant": "A",
+      "pairing_id": "gpu-cuda.compute-kernel.profile-4",
+      "profile": 4
+    },
+    {
+      "assignment": "exploratory",
+      "family": "gpu-cuda",
+      "job": "gpu-performance",
+      "job_variant": "B",
+      "pairing_id": "gpu-cuda.gpu-performance.profile-1",
+      "profile": 1
+    },
+    {
+      "assignment": "exploratory",
+      "family": "gpu-cuda",
+      "job": "gpu-performance",
+      "job_variant": "B",
+      "pairing_id": "gpu-cuda.gpu-performance.profile-2",
+      "profile": 2
+    },
+    {
+      "assignment": "heldout",
+      "family": "gpu-cuda",
+      "job": "gpu-performance",
+      "job_variant": "B",
+      "pairing_id": "gpu-cuda.gpu-performance.profile-3",
+      "profile": 3
+    },
+    {
+      "assignment": "heldout",
+      "family": "gpu-cuda",
+      "job": "gpu-performance",
+      "job_variant": "B",
+      "pairing_id": "gpu-cuda.gpu-performance.profile-4",
+      "profile": 4
+    }
+  ],
+  "families": {
+    "backend": {
+      "jobs": {
+        "api-senior": {
+          "label": "API-focused senior engineer",
+          "variant": "A"
+        },
+        "distributed-services": {
+          "label": "Distributed-services engineer",
+          "variant": "B"
+        }
+      },
+      "label": "Backend engineering",
+      "profiles": {
+        "1": "Direct backend experience",
+        "2": "Unity/C# transfer",
+        "3": "Sparse evidence",
+        "4": "Contradictory or corrected claims"
+      }
+    },
+    "gameplay": {
+      "jobs": {
+        "unity-systems": {
+          "label": "Unity systems engineer",
+          "variant": "A"
+        },
+        "unreal-multiplayer": {
+          "label": "Unreal multiplayer engineer",
+          "variant": "B"
+        }
+      },
+      "label": "Unity/Unreal gameplay",
+      "profiles": {
+        "1": "Direct gameplay experience",
+        "2": "Adjacent engine, C# or C++ transfer",
+        "3": "Sparse evidence",
+        "4": "Contradictory or corrected claims"
+      }
+    },
+    "gpu-cuda": {
+      "jobs": {
+        "compute-kernel": {
+          "label": "Compute-kernel engineer",
+          "variant": "A"
+        },
+        "gpu-performance": {
+          "label": "GPU performance engineer",
+          "variant": "B"
+        }
+      },
+      "label": "GPU/CUDA engineering",
+      "profiles": {
+        "1": "Direct CUDA experience",
+        "2": "Graphics/C++ transfer",
+        "3": "Sparse evidence",
+        "4": "Contradictory or corrected claims"
+      }
+    }
+  },
+  "locked_at": "2026-12-04T19:35:00+00:00",
+  "split_rule": "Per family, job variant A against profiles 1 and 2 is dev and job variant B against profiles 3 and 4 is heldout; the remaining cross-group pairings, A against profiles 3 and 4 and B against profiles 1 and 2, are exploratory. Engine Spec section 8.1 fixes six dev, six heldout and twelve exploratory pairings, and the split is locked before tuning: a change needs a new version of this file and never an edit to this one.",
+  "version": 1
+}

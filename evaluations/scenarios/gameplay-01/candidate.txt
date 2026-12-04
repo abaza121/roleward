@@ -1,0 +1,17 @@
+Synthetic fixture - invented candidate, profile and history. Not a real person or CV.
+
+Summary
+Gameplay programmer moving toward multiplayer work after four years of single-player Unreal
+projects.
+
+Experience
+- Two shipped single-player Unreal titles: weapon handling, animation state machines and save
+  systems.
+- About six weeks on an unannounced cooperative prototype: replicated weapon fire and a
+  character-movement component, until the project was cancelled. No multiplayer build shipped.
+- Frame-time profiling on console, with written notes the team used for its release checks.
+- Reviewed gameplay code in two-person teams; no ownership of an authority model.
+
+Not yet done
+- I have not owned replication or authority decisions for a shipped multiplayer title.
+- I have not explained network cost on a build with more than four players.
