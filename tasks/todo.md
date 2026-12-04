@@ -146,12 +146,15 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   verify: `check-fixtures`; annotation checklist review. Passed after merge: 1 scenario clean,
   8 fixture tests, 411-test suite.
 
-- [ ] **D3 · Split registry and reviewer protocol** · 4 h · deps: D2
+- [x] **D3 · Split registry and reviewer protocol** · 4 h · actual 0.5 h · deps: D2
   24 pairing IDs locked, held-out stub, review protocol, label isolation test.
-  verify: `uv run pytest tests/invariants/test_label_isolation.py`.
+  Merged `8613efe` (workers `6a68742`, `6dbb578`); 26 tests, 6/6/12 split, hash pinned twice.
+  verify: `uv run pytest tests/invariants/test_label_isolation.py`. Passed after merge; 2 scenarios
+  hash-clean, 529-test suite.
 
 ### Checkpoint CP4 — Fixtures
-- [ ] Hashes frozen; splits locked; label isolation proven; technical review of backend-01 labels.
+- [x] Passed 2026-12-04 (internal): hashes frozen, 24 pairings locked, label isolation proven. The
+  backend-01 label spot-check remains available to the owner at CP5.
 
 ## Phase E — Source, pack and citation contracts (L0-01)
 

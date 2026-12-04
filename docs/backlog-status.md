@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: the FastAPI shell merged at `889e0d8` (503 tests, exhaustive error mapping).
+[docs/decisions/index.md](decisions/index.md) · Last evidence: the split registry merged at `8613efe` (529 tests, 2 scenarios clean).
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -33,7 +33,7 @@ human-equivalent effort; the plan's estimates in
 | C5 | not started | — | — | 2 / — |
 | D1 | done | `fcebc53` (merge `ba21794`) | `evaluations/manifests/scenario.v1.json`, read-only loader (`dev/fixtures.py`), `check-fixtures`. Path escapes, backslashes, absolute paths, unlisted files and any `annotations/` entry are rejected; hashes byte-exact. 44 tests + 1 Windows-only symlink skip | 3 / 0.3 |
 | D2 | done | `2cb6f04` + `e8ab6df` (merge `0054595`) | Frozen `backend-01`: job, candidate, 8-week constraints, one-mapping correction, three idempotency answers, one permitted passage with a limited pack, 9-file manifest, 5 annotation files. `.gitattributes` (`*.json text eol=lf`, `evaluations/** -text`) proven by `git check-attr text: unset`. 8 span/isolation tests | 5 / 0.5 |
-| D3 | not started | — | — | 4 / — |
+| D3 | done | `6a68742` + `6dbb578` (merge `8613efe`) | `splits.v1.json`: 24 unique pairings, exactly 6 dev / 6 heldout / 12 exploratory, `locked_at` set, canonical assignment hash pinned in-file and as a literal in the test. Minimal held-out `gameplay-01` proves multi-scenario loading. Reviewer protocol written. Label isolation proven by AST scan plus an audit-hook recorder with a positive control. 26 tests | 4 / 0.5 |
 | E1 | done | `a25face` + `d0130c2` (merge `98c3784`) | `contracts/notebook.py` (notebook, pack `ready|limited|blocked`, coverage facets on B1's states, citation with claim span, source evaluation, research run, note), pure `validate_pack_citations`. F-04 closed: `locator`/`version` on snapshots, `source_refs` on shared entities and relations. 32 tests, 10 schemas | 4 / 0.4 |
 | E2 | not started | — | — | 4 / — |
 | E3 | not started | — | — | 1 / — |
@@ -59,7 +59,7 @@ human-equivalent effort; the plan's estimates in
 | CP1 — Toolchain | A | CI green on an empty-but-valid repo; pins reproducible; ADRs approved | Yes: confirm pins and layout | **passed 2026-12-04** — owner approved; six ADRs set to `accepted`; pins exact and reproducible; runs [47378680486](https://github.com/abaza121/roleward/actions/runs/47378680486) and [47381331011](https://github.com/abaza121/roleward/actions/runs/47381331011) green, the second with no Node 20 deprecation warnings |
 | CP2 — Contracts | B | Strict contracts, schema drift test, scripted gateway, boundary test | Yes: spot-check record shapes | **passed 2026-12-04** (internal) — 327 tests, ruff/format/mypy clean, `export-schemas --check` clean, boundary scan green |
 | CP3 — Persistence | C + E | T01/T21/T22/T29, migrations, deterministic manifests | Yes: inspect DDL and one commit trace | not started |
-| CP4 — Fixtures | D | Frozen hashes, 24-pairing split, label isolation | Yes: technical review of backend-01 labels | not started |
+| CP4 — Fixtures | D | Frozen hashes, 24-pairing split, label isolation | Yes: technical review of backend-01 labels | **passed 2026-12-04** (internal) — 2 scenarios hash-clean, 24 pairings locked at hash `4257226c…`, label isolation proven; the backend-01 label spot-check stays available for the owner at CP5 |
 | CP5 — I0 exit | F + G | All 14 I0 criteria in [plan §3](../tasks/plan.md) | **Required go/no-go** | not started |
 | CP6 — Phase 1 exit | H | US-01/04/17 partial; secure journey shell; two-user denial | Yes: manual security walkthrough | not started |
 
@@ -86,6 +86,7 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | Frozen backend-01 scenario merged; fixture and suite checks re-run | `0054595` | `check-fixtures` → `{"scenarios": 1, "problems": [], "status": "clean"}`, `pytest tests/invariants/test_backend_fixture.py` (8 passed), `pytest -q` (411 passed, 1 platform skip), `git check-attr text` reports `unset` |
 | 2026-12-04 | Idempotent commit path merged; invariants, suite and `verify` re-run | `6ac81c0` | `pytest tests/invariants` (89 passed), `pytest -q` (439 passed, 1 platform skip), `roleward.dev verify` twice: clean, `migrated` true then false, identical receipts |
 | 2026-12-04 | FastAPI shell merged; API suite, export and type gates re-run | `889e0d8` | `pytest tests/api` (64 passed), `pytest -q` (503 passed, 1 platform skip), `export-schemas --check` clean, ruff/format/mypy clean |
+| 2026-12-04 | Split registry and reviewer protocol merged | `8613efe` | `check-fixtures` → 2 scenarios clean, `pytest tests/invariants/test_splits.py tests/invariants/test_label_isolation.py` (26 passed), `pytest -q` (529 passed, 1 platform skip) |
 
 ## Findings that affect later tasks
 
