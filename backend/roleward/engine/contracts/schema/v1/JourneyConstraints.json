@@ -1,0 +1,87 @@
+{
+  "$defs": {
+    "JourneyMode": {
+      "description": "Preparation mode of one journey (PRD §1.3 \"Modes\"; Engine Spec §5.2).\n\nMember names are the two modes PRD §1.3 names; each wire value is the snake-case form of that\nname, the convention B2 fixed for `EndpointKind`, so the value is derived from a specification\nname rather than invented.\n\nAttributes:\n    CAREER_TRANSITION: A longer transition programme; Engine Spec §5.2 and §5.3 use the value\n        `career_transition` in their synthetic examples. IDD §7.2 keeps the skill's\n        20/50/20/10 split as a starting template for this mode only.\n    INTERVIEW_SPRINT: A short rehearsal-focused sprint; PRD §1.3 names \"Interview Sprint\" and\n        Engine Spec §5.2 says the split is \"not a hard invariant in Interview Sprint mode\".",
+      "enum": [
+        "career_transition",
+        "interview_sprint"
+      ],
+      "title": "JourneyMode",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Frozen preparation constraints every plan version of one journey is validated against.\n\nAttributes:\n    mode: Preparation mode (PRD §1.3).\n    starts_on: First day of the first study week. A plain date, because a study week is a date\n        interval and no time of day is meaningful for capacity.\n    duration_weeks: Number of full study weeks, or `None` when the journey is deadline-bound.\n    target_date: Deadline in the learner's own calendar, or `None` when the journey is\n        duration-bound. Exactly one of this field and `duration_weeks` is set.\n    week_capacity_minutes: Explicit capacity for each study week, in order, first week first.\n        Engine Spec §5.2: \"`week_capacity_minutes` is explicit\"; the final entry carries the\n        partial final week of a deadline-bound journey.\n    total_cap_minutes: Optional hard ceiling on total scheduled minutes. It is a ceiling, not a\n        target to pad, and planning honours \"the lower of any hard total cap and weekly\n        capacity\" (IDD §7.2), so a cap above the weekly sum is accepted and simply not binding.",
+  "properties": {
+    "duration_weeks": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Duration Weeks"
+    },
+    "mode": {
+      "$ref": "#/$defs/JourneyMode"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "starts_on": {
+      "format": "date",
+      "title": "Starts On",
+      "type": "string"
+    },
+    "target_date": {
+      "anyOf": [
+        {
+          "format": "date",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Target Date"
+    },
+    "total_cap_minutes": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Total Cap Minutes"
+    },
+    "week_capacity_minutes": {
+      "items": {
+        "minimum": 1,
+        "type": "integer"
+      },
+      "minItems": 1,
+      "title": "Week Capacity Minutes",
+      "type": "array"
+    }
+  },
+  "required": [
+    "mode",
+    "starts_on",
+    "week_capacity_minutes"
+  ],
+  "title": "JourneyConstraints",
+  "type": "object"
+}

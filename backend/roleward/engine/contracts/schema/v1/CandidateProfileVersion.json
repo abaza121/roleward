@@ -1,0 +1,191 @@
+{
+  "$defs": {
+    "CorrectionKind": {
+      "description": "What a learner did to one mapping or claim (PRD US-06 acceptance criteria).\n\nAttributes:\n    CONFIRM: The learner confirmed a proposed mapping as it stands.\n    CORRECT: The learner replaced a proposed mapping with their own wording or target.\n    REMOVE: The learner removed a proposed mapping.",
+      "enum": [
+        "confirm",
+        "correct",
+        "remove"
+      ],
+      "title": "CorrectionKind",
+      "type": "string"
+    },
+    "Experience": {
+      "additionalProperties": false,
+      "description": "One work or project experience claim with the sources that support it.\n\nIDD §3.2 keeps `Experience` a claim: \"Work or project experience claim\" with \"context, claimed\nresponsibility, source ref\". IDD §3.3's `HAS_EXPERIENCE` edge requires \"Source attribution\", so\nat least one source is mandatory rather than optional; an unattributed claim is exactly the\nself-report that must never read as proof.\n\nAttributes:\n    id: `experience:<uuid7>` instance identifier (D-04).\n    context: Where the work happened, in the learner's or reviewer's words.\n    claimed_responsibility: What the learner says they did there.\n    source_ids: Sources the claim is attributed to, at least one (IDD §3.3).\n    claimed_skill_ids: Canonical skills the claim is about (Engine Spec §3.1 Experience \"claimed\n        skills\"). A claim about a skill is not an assessment of it (IDD §5.1).\n    technology_ids: Canonical technologies the experience used. IDD §3.3 allows\n        `USES_TECHNOLOGY` from a Skill or an Experience, and this is the field that edge reads.",
+      "properties": {
+        "claimed_responsibility": {
+          "minLength": 1,
+          "title": "Claimed Responsibility",
+          "type": "string"
+        },
+        "claimed_skill_ids": {
+          "default": [],
+          "items": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "title": "Claimed Skill Ids",
+          "type": "array"
+        },
+        "context": {
+          "minLength": 1,
+          "title": "Context",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^experience:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "source_ids": {
+          "items": {
+            "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Source Ids",
+          "type": "array"
+        },
+        "technology_ids": {
+          "default": [],
+          "items": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "title": "Technology Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "context",
+        "claimed_responsibility",
+        "source_ids"
+      ],
+      "title": "Experience",
+      "type": "object"
+    },
+    "ProfileCorrection": {
+      "additionalProperties": false,
+      "description": "One recorded learner correction inside a profile version.\n\nA correction is self-report, and IDD §5.1 lists \"Candidate correction\" as evidence that \"Does\nnot directly establish competence\". It therefore changes what the candidate claims, never what\nthe candidate has demonstrated; only an accepted assessment can do that (IDD §5.2).\n\nThere is no `id` field: D-04 has no prefix for a correction, and this record is embedded in an\nimmutable `CandidateProfileVersion`, so (profile version, position) identifies it.\n\nAttributes:\n    kind: Whether the learner confirmed, corrected or removed the mapping.\n    target_id: D-04 identifier of what was corrected — a canonical entity, a requirement or\n        another persisted record the mapping referred to.\n    note: The learner's own reason, retained for the next plan version (PRD US-06).\n    corrected_at: When the learner made the correction; must carry a timezone.",
+      "properties": {
+        "corrected_at": {
+          "format": "date-time",
+          "title": "Corrected At",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/CorrectionKind"
+        },
+        "note": {
+          "minLength": 1,
+          "title": "Note",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "target_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "pattern": "^(?:journey|profile|experience|requirement|gap|plan|activity|session|attempt|evaluation|evidence|observation|note|pack|source|span|run|event):[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          ],
+          "title": "Target Id"
+        }
+      },
+      "required": [
+        "kind",
+        "target_id",
+        "note",
+        "corrected_at"
+      ],
+      "title": "ProfileCorrection",
+      "type": "object"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One reviewed, immutable baseline version of a candidate's claims.\n\nAttributes:\n    id: `profile:<uuid7>` instance identifier; a correction creates a new version, not a new\n        profile (Engine Spec §5.1).\n    version: Monotonic record version assigned by the commit that stored this baseline.\n    source_ids: Sources the baseline was extracted from — a CV snapshot, a pasted text. PRD\n        US-03 allows a pasted upload; Engine Spec §5.1 permits missing profile input only for a\n        plan labelled as generic, so an empty tuple is representable and the label is the\n        plan's responsibility (I2).\n    experiences: Experience claims of this version (IDD §3.3 `HAS_EXPERIENCE`).\n    claimed_skill_ids: Skills the candidate claims, independent of any one experience\n        (Engine Spec §3.1 \"claimed skills\").\n    corrections: Learner corrections applied to this version, in the order they were made.\n    reviewed_at: When a human accepted this baseline. IDD §3.2 calls the record the \"reviewed\n        baseline\", so an unreviewed extraction is a proposal and is not this type.",
+  "properties": {
+    "claimed_skill_ids": {
+      "default": [],
+      "items": {
+        "maxLength": 64,
+        "type": "string"
+      },
+      "title": "Claimed Skill Ids",
+      "type": "array"
+    },
+    "corrections": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ProfileCorrection"
+      },
+      "title": "Corrections",
+      "type": "array"
+    },
+    "experiences": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Experience"
+      },
+      "title": "Experiences",
+      "type": "array"
+    },
+    "id": {
+      "pattern": "^profile:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "reviewed_at": {
+      "format": "date-time",
+      "title": "Reviewed At",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "source_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Source Ids",
+      "type": "array"
+    },
+    "version": {
+      "$ref": "#/$defs/RecordVersion"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "reviewed_at"
+  ],
+  "title": "CandidateProfileVersion",
+  "type": "object"
+}

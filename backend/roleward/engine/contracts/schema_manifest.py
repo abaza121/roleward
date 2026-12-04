@@ -26,7 +26,22 @@ from .enums import (
     WorkflowStatus,
 )
 from .envelope import CommitReceipt, OperationRefs, OperationResult, Usage, Warning
+from .evidence import Evidence
+from .journey import Journey, JourneyConstraints
 from .knowledge import Concept, Relation, SharedEntity, Skill, Technology
+from .planning import (
+    Activity,
+    LearningObjective,
+    PlanInputVersion,
+    PlanVersion,
+    PlanWeek,
+    ScheduleProblem,
+    ScheduleValidation,
+    UncoveredObjective,
+    WeekLoad,
+)
+from .profile import CandidateProfileVersion, Experience, ProfileCorrection
+from .requirements import GapRecord, JobSnapshot, Requirement
 from .scope import Scope
 from .sources import SourceSnapshot, SourceSpan
 
@@ -39,17 +54,20 @@ SCHEMA_V1_DIRECTORY: Final[Path] = Path(__file__).resolve().parent / "schema" / 
 #: A contract that is exported as one JSON Schema file.
 type SchemaTarget = type[StrictModel] | type[StrEnum]
 
-#: Every contract exported to `schema/v1/`: the seven closed enums, then the scope, envelope,
-#: knowledge and source models.
+#: Every contract exported to `schema/v1/`: the closed enums of `enums.py`, then the scope,
+#: envelope, knowledge, source and journey-scoped models.
 #:
-#: Adding a model or enum to the contract package means adding it here in the same change; the drift
-#: test proves the manifest, the committed files and a fresh export all agree. The knowledge and
-#: source vocabularies are defined in their own modules, not in `enums.py`, so they are mirrored to
-#: JSON Schema through the models that use them instead of as standalone enum files.
+#: Adding a model or enum to the contract package means adding it here in the same change; the
+#: drift test proves the manifest, the committed files and a fresh export all agree. The
+#: knowledge, source, journey, profile, requirement, planning and evidence vocabularies are defined
+#: in their own modules, not in `enums.py`, so they are mirrored to JSON Schema through the models
+#: that use them instead of as standalone enum files.
 #:
 #: `SharedEntity` is exported although it is the shared base of the three entity types: it is the
 #: one schema that validates "any canonical shared entity", and it shares the closed field set the
-#: concrete types refine.
+#: concrete types refine. `ScheduleValidation`, `WeekLoad` and `ScheduleProblem` are exported
+#: because they are the typed result `validate_schedule` returns to the API, not only an internal
+#: helper.
 SCHEMA_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     CoverageState,
     ErrorCode,
@@ -71,6 +89,24 @@ SCHEMA_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     Relation,
     SourceSnapshot,
     SourceSpan,
+    JourneyConstraints,
+    Journey,
+    Experience,
+    ProfileCorrection,
+    CandidateProfileVersion,
+    JobSnapshot,
+    Requirement,
+    GapRecord,
+    LearningObjective,
+    Activity,
+    PlanWeek,
+    UncoveredObjective,
+    PlanInputVersion,
+    PlanVersion,
+    WeekLoad,
+    ScheduleProblem,
+    ScheduleValidation,
+    Evidence,
 )
 
 

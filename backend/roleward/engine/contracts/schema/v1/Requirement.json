@@ -1,0 +1,171 @@
+{
+  "$defs": {
+    "KnowledgeStatus": {
+      "description": "Review lifecycle of one shared entity or one relation edge.\n\nEvery member is named by a cited section; the graph lifecycle (IDD §3.5) is otherwise I1 work,\nwhich is why this vocabulary carries no quarantine or supersession member yet.\n\nAttributes:\n    PROPOSED: Recorded proposal, not yet reviewed (IDD §3.4 node and edge example, §3.5 step 3).\n    PENDING_REVIEW: Proposal routed for review before it may be used (Engine Spec §3.3\n        \"review-required\"; LKRES §3 review decision `pending_review`).\n    ACCEPTED: Reviewed and accepted into the graph (IDD §3.5 step 5; Engine Spec §3.3).\n    REJECTED: Reviewed and refused; retained only where a caller needs the decision (Engine Spec\n        §3.3).",
+      "enum": [
+        "proposed",
+        "pending_review",
+        "accepted",
+        "rejected"
+      ],
+      "title": "KnowledgeStatus",
+      "type": "string"
+    },
+    "RequirementBasis": {
+      "description": "Whether a requirement is stated by the posting or inferred by the engine.\n\nAttributes:\n    EXPLICIT: The posting states it; the record must quote the exact source passage.\n    INFERRED: The engine inferred a preparation topic, for example an unstated prerequisite. It\n        carries no source span, because no employer statement exists to cite (PRD US-05).",
+      "enum": [
+        "explicit",
+        "inferred"
+      ],
+      "title": "RequirementBasis",
+      "type": "string"
+    },
+    "RequirementPriority": {
+      "description": "How strongly one requirement bears on readiness (Engine Spec §5.2, §5.4; PRD US-02).\n\nThe readiness projection counts \"by essential/desirable category\" and reports unresolved items\nseparately (Engine Spec §5.4), and PRD US-02 requires extraction to identify \"must-have and\nnice-to-have claims or label uncertain priority\". `ESSENTIAL` and `DESIRABLE` are the\nspecification's own category words; `UNCERTAIN` is the label PRD US-02 names for a claim whose\nstrength the posting does not establish, which is also how PRD US-05 keeps a vague phrase from\nbeing \"promoted to hard requirements\". Engine Spec §3.2's illustrative payload says\n`\"priority\": \"required\"`; that example value maps to `ESSENTIAL` and is not a fourth member,\nbecause the closed categories the engine counts are the ones §5.2 and §5.4 name.\n\nAttributes:\n    ESSENTIAL: Required for the role; UI-visible as must-have.\n    DESIRABLE: Optional or nice-to-have.\n    UNCERTAIN: The posting does not establish the priority, so it must not be treated as\n        required.",
+      "enum": [
+        "essential",
+        "desirable",
+        "uncertain"
+      ],
+      "title": "RequirementPriority",
+      "type": "string"
+    },
+    "SourceSpan": {
+      "additionalProperties": false,
+      "description": "One exact passage of a snapshot, valid against that snapshot's normalised text.\n\nThe offsets are the citation contract: zero-based Unicode code-point indices with an exclusive\nend, addresses into `normalise_source_text` output (Engine Spec §3.2). A span whose excerpt does\nnot match that slice is not a citation, so `build` derives the excerpt and `verify_excerpt`\nproves one supplied by a caller.\n\nAttributes:\n    snapshot_id: Snapshot the passage belongs to.\n    start: Code-point offset of the first excerpt character.\n    end: Exclusive code-point offset of the last excerpt character; strictly greater than\n        `start`.\n    excerpt: Exactly `normalised_text[start:end]`. Construction also requires it to be\n        `end - start` code points long, which catches a re-typed passage immediately; only\n        `verify_excerpt` or `build` can prove its content.\n    locator: Optional section or page locator, for display only (LKRES §3).\n    index_state: Retrieval-index state of the passage. LKRES §3 names the field but enumerates\n        no values, so it is a non-empty string rather than an invented vocabulary: by plan §5 a\n        closed vocabulary is a contract version event, and E1 owns one. Index revocation\n        behaviour itself stays L1-02 work.",
+      "properties": {
+        "end": {
+          "minimum": 0,
+          "title": "End",
+          "type": "integer"
+        },
+        "excerpt": {
+          "minLength": 1,
+          "title": "Excerpt",
+          "type": "string"
+        },
+        "index_state": {
+          "minLength": 1,
+          "title": "Index State",
+          "type": "string"
+        },
+        "locator": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Locator"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "snapshot_id": {
+          "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "start": {
+          "minimum": 0,
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "snapshot_id",
+        "start",
+        "end",
+        "excerpt",
+        "index_state"
+      ],
+      "title": "SourceSpan",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One employer-specific expected ability, explicit or inferred.\n\nAttributes:\n    id: `requirement:<uuid7>` instance identifier (D-04).\n    snapshot_id: The job snapshot this requirement belongs to (IDD §3.3 `REQUIRES`).\n    text: The requirement's wording: the employer's words for an explicit requirement, the\n        reviewer's words for an inferred topic.\n    priority: Essential, desirable or uncertain (Engine Spec §5.2, §5.4; PRD US-02).\n    basis: Explicit or inferred (Engine Spec §3.2; PRD US-05).\n    span: The exact posting passage for an explicit requirement, validated by B2's\n        `SourceSpan`, and `None` for an inferred one. The span carries its own snapshot\n        identifier and must match `snapshot_id`, so a requirement cannot cite another posting.\n    target_depth: Expected depth, when the posting or the reviewer states one.\n    mapped_skill_ids: Canonical skills the requirement involves (IDD §3.3 `MAPS_TO_SKILL`).\n    review_status: Review lifecycle of the extraction, reusing B2's `KnowledgeStatus` rather\n        than declaring a second four-state vocabulary with the same members. Engine Spec §3.2's\n        illustrative `\"review_status\": \"pending\"` corresponds to `PENDING_REVIEW`; PRD US-05 and\n        the AI-correctness gate both require a human review of generated requirements.",
+  "properties": {
+    "basis": {
+      "$ref": "#/$defs/RequirementBasis"
+    },
+    "id": {
+      "pattern": "^requirement:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "mapped_skill_ids": {
+      "default": [],
+      "items": {
+        "maxLength": 64,
+        "type": "string"
+      },
+      "title": "Mapped Skill Ids",
+      "type": "array"
+    },
+    "priority": {
+      "$ref": "#/$defs/RequirementPriority"
+    },
+    "review_status": {
+      "$ref": "#/$defs/KnowledgeStatus"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "snapshot_id": {
+      "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Snapshot Id",
+      "type": "string"
+    },
+    "span": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SourceSpan"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "target_depth": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Target Depth"
+    },
+    "text": {
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "snapshot_id",
+    "text",
+    "priority",
+    "basis",
+    "review_status"
+  ],
+  "title": "Requirement",
+  "type": "object"
+}
