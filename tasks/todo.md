@@ -1,0 +1,183 @@
+# I0 Task List — Foundation and Contracts
+
+Plan: [`tasks/plan.md`](plan.md) · Source: `KICKOFF.md`, `docs/` v0.3 · Status: **plan complete —
+all decisions D-01…D-10 confirmed** (hybrid IDs; typed error model with `NOT_FOUND` and
+`IDEMPOTENCY_CONFLICT`). No code is written and nothing is installed until you give the go-ahead to
+start A1.
+
+Scope: A–G = milestone **I0** (80 h). H = completion of delivery phase **S1** (52 h), executed only
+after the CP5 go/no-go. Verification commands apply from the repository root.
+
+> Tooling already in place (2026-12-04, before A1/A2): `pyrightconfig.json` (strict, `backend/` include,
+> `reference/` ignored), `.pi-lsp.json` (repo-scoped LSP auto-start; requires project trust),
+> `.gitignore` (minimal), and the local pi code-intelligence package (`postinstall` patch hook). A2 must
+> extend these rather than replace them, and keep `venvPath` in sync with the real environment
+> (`backend/.venv` under the planned layout). Still absent by choice: `tsconfig.json` (A3), ruff and
+> ESLint/Prettier (A2/A3), and the ast-grep `sgconfig.yml` rule library.
+
+## Phase A — Decisions and repository foundation
+
+- [ ] **A1 · Record ADRs and decision log** · 2 h · deps: go-ahead
+  ADR-001…006, index, `docs/backlog-status.md`. No spec file modified.
+  verify: review; ADR fields present.
+
+- [ ] **A2 · Backend skeleton, packaging, local env** · 3 h · deps: A1
+  `.gitignore`, `.editorconfig`, `.env.example`, `.python-version`, `backend/pyproject.toml`,
+  `uv.lock` (incl. SQLAlchemy 2.1.9 + Alembic 1.20.1), package skeleton, pytest fixtures with network
+  guard, README setup, remove empty `src/`.
+  verify: `uv sync --frozen && uv run pytest`; `git status` clean.
+
+- [ ] **A3 · Frontend scaffold and build** · 3 h · deps: A1
+  Vite 7 + React 19 + TS 5.9, ESLint, Vitest/jsdom, `/api` proxy, placeholder app, scripts.
+  verify: `npm ci && npm run typecheck && npm run lint && npm run test -- --run && npm run build`.
+
+- [ ] **A4 · CI pipeline** · 3 h · deps: A2, A3
+  One workflow, backend + frontend jobs, caches, artefacts, no secrets, no live markers.
+  verify: workflow green; induced failure fails the job; runtime < ~8 min.
+
+### Checkpoint CP1 — Toolchain
+- [ ] CI green on an empty-but-valid repo; pins reproducible; ADRs approved; human review.
+
+## Phase B — Contracts, scripted gateway, harness (I0-01)
+
+- [ ] **B1 · Contract primitives, schema manifest, drift test** · 4 h · deps: A2
+  `StrictModel`, ID/scope/enums/envelope, schema export + committed JSON Schema, drift test.
+  verify: `uv run pytest tests/contract -q`; export twice, `git diff --exit-code`.
+
+- [ ] **B2 · Knowledge and source contracts** · 3 h · deps: B1
+  Skill/Concept/Technology/Relation/SourceSnapshot/SourceSpan; cycle + endpoint + span invariants.
+  verify: `uv run pytest tests/contract/test_knowledge.py tests/contract/test_sources.py`.
+
+- [ ] **B3 · Journey, profile, requirements, planning, evidence contracts** · 4 h · deps: B2
+  Constraints, requirement spans, gap classes, integer-minute schedule validator, evidence enums.
+  verify: `uv run pytest tests/contract/test_planning.py tests/contract/test_requirements.py`.
+
+- [ ] **B4 · Scripted model gateway and prompt manifest** · 4 h · deps: B1
+  Protocol, capabilities, scripted fixtures, one bounded repair, usage-unknown, redaction.
+  verify: `uv run pytest tests/adapters -q`.
+
+- [ ] **B5 · Operation facade and boundary enforcement** · 2 h · deps: B4
+  `execute(operation, scope, input, options)`, registry, errors, AST import scan.
+  verify: `uv run pytest tests/test_facade.py tests/architecture -q`.
+
+### Checkpoint CP2 — Contracts
+- [ ] Strict contracts, schema drift gate, scripted gateway green, engine boundary test green.
+
+## Phase C — Scoped persistence and invariants (I0-02)
+
+- [ ] **C1 · SQLAlchemy engine, metadata and Alembic baseline** · 5 h · deps: B1
+  Engine factory + pragma hooks, Core metadata with named constraints, `alembic.ini`, `migrations/`
+  (env, script template, `0001_init` in batch mode), revision checksum manifest.
+  verify: `(cd backend && uv run alembic upgrade head && uv run alembic check && uv run alembic downgrade base && uv run alembic upgrade head)`;
+  `uv run pytest tests/persistence/test_migrations.py`.
+
+- [ ] **C2 · Scoped record store and optimistic versions** · 4 h · deps: C1, B3
+  Scope-filtered read/list, canonical payload, content hash, monotonic versions.
+  verify: `uv run pytest tests/persistence/test_store_scope.py tests/persistence/test_versions.py`.
+
+- [ ] **C3 · Event journal and deterministic rebuild** · 3 h · deps: C2
+  Ordered append, watermark rebuild, no clock/randomness. **T21.**
+  verify: `uv run pytest tests/invariants/test_replay.py`.
+
+- [ ] **C4 · Idempotent commit, stale-version rejection and `verify`** · 4 h · deps: C3, B4
+  Request hashing, receipt replay, conflict + stale errors, transaction guard, `roleward.dev verify`.
+  **T01, T29.**
+  verify: `uv run pytest tests/invariants/test_idempotency.py tests/invariants/test_concurrency.py -q` (repeat 20×),
+  then `uv run python -m roleward.dev verify --db /tmp/verify.sqlite3` twice.
+
+- [ ] **C5 · Two-actor isolation and safe errors** · 2 h · deps: C4
+  Records, events, journeys, runs, idempotency keys; redacted traces. **T22.**
+  verify: `uv run pytest tests/invariants/test_scope_isolation.py`.
+
+### Checkpoint CP3 — Persistence
+- [ ] T01/T21/T22/T29 pass; `alembic upgrade head` and `alembic check` clean; one commit trace
+  reviewed by a human.
+
+## Phase D — Frozen fixtures, splits, review protocol (I0-03)
+
+- [ ] **D1 · Fixture layout, manifest schema, loader** · 3 h · deps: B3
+  `evaluations/manifests/scenario.v1.json`, read-only loader, hash verification, `check-fixtures`.
+  verify: `uv run python -m roleward.dev check-fixtures`.
+
+- [ ] **D2 · Golden backend scenario content** · 5 h · deps: D1
+  Job/candidate/constraints/corrections/three answers/passages/pack + annotations; no real data.
+  verify: `check-fixtures`; annotation checklist review.
+
+- [ ] **D3 · Split registry and reviewer protocol** · 4 h · deps: D2
+  24 pairing IDs locked, held-out stub, review protocol, label isolation test.
+  verify: `uv run pytest tests/invariants/test_label_isolation.py`.
+
+### Checkpoint CP4 — Fixtures
+- [ ] Hashes frozen; splits locked; label isolation proven; technical review of backend-01 labels.
+
+## Phase E — Source, pack and citation contracts (L0-01)
+
+- [ ] **E1 · Notebook/pack/coverage/citation/research contracts** · 4 h · deps: B2
+  Pack states, facet statuses, citation-in-pack invariant, research-run budgets/usage.
+  verify: `uv run pytest tests/contract/test_notebook.py`.
+
+- [ ] **E2 · Fixture source corpus and deterministic manifests** · 4 h · deps: E1, D2
+  Canonical JSON, pack/citation manifests, hash stability across processes. **LK-13 structural.**
+  verify: `uv run pytest tests/invariants/test_manifest_determinism.py`.
+
+- [ ] **E3 · Structural citation validation skeleton** · 1 h · deps: E2
+  Authorised span, offsets, pack version; semantic support seam left unimplemented. **LK-05 structural.**
+  verify: `uv run pytest tests/contract/test_notebook.py -k citation`.
+
+## Phase F — API shell (S1-01)
+
+- [ ] **F1 · FastAPI app, settings, middleware, health/meta** · 4 h · deps: B5, C1
+  App factory, typed settings with `SecretStr`, request IDs, redacted logs, security headers, error
+  envelope mapping, `/healthz`, `/api/v1/meta`.
+  verify: `uv run pytest tests/api -q`.
+
+- [ ] **F2 · Dev fixture routes, OpenAPI export, typed client** · 3 h · deps: F1, D1
+  Env-gated dev routes, committed `openapi.json`, `npm run gen:api`, typed fetch client.
+  verify: `uv run python -m roleward.dev export-openapi && git diff --exit-code`; `npm run gen:api && npm run typecheck`.
+
+## Phase G — Web shell and safe rendering (S1-01)
+
+- [ ] **G1 · App shell, routing, providers, fixtures page** · 3 h · deps: A3, F2
+  Landmarks, route error boundary, skip link, mode/env badges, `/contracts` page, Playwright + axe.
+  verify: `npm run build && npm run test:e2e`.
+
+- [ ] **G2 · Safe Markdown and citation renderer** · 3 h · deps: G1
+  `react-markdown` + `remark-gfm` + `rehype-sanitize` (no raw HTML), URL allowlist, citation
+  anchors, inert Mermaid fence, XSS/GFM test matrix.
+  verify: `npm run test -- --run`; manual `/contracts` check.
+
+### Checkpoint CP5 — **I0 EXIT GATE** (go/no-go)
+- [ ] All 14 I0 exit criteria in `plan.md` §3 pass from a clean clone, offline, with no credentials.
+- [ ] Human go/no-go recorded in `docs/backlog-status.md`.
+
+## Phase H — S1 completion (only after CP5)
+
+- [ ] **H1 · Local auth and principal/scope plumbing** · 10 h · deps: CP5
+  argon2id, server-side sessions, HttpOnly/SameSite/Secure cookie, CSRF, `0002` migration.
+  verify: `uv run pytest tests/security -q`.
+
+- [ ] **H2 · Journey create/read/resume and owner isolation** · 12 h · deps: H1, C4
+  Routes, one-active-journey rule (`0003`), owner-scoped lists, required `Idempotency-Key`.
+  verify: `uv run pytest tests/api/test_journeys.py tests/invariants/test_journey_scope.py`.
+
+- [ ] **H3 · Journey constraint form and resume** · 12 h · deps: H2
+  Mode, weeks/date, hours/week, total cap, autosave draft, resume, accessible validation.
+  verify: `npm run test -- --run && npm run test:e2e`.
+
+- [ ] **H4 · Data inventory, retention defaults, disclosure** · 10 h · deps: H1
+  Inventory, provisional retention, ADR-007, `/settings/data` copy, sign-off checklist.
+  verify: review sign-off; no compliance claims in copy.
+
+- [ ] **H5 · Privacy-safe analytics and error tracing** · 8 h · deps: H4, F1
+  Allowlisted events/properties, local sink, request IDs, redaction; no document/answer text.
+  verify: `uv run pytest tests/security/test_telemetry.py`.
+
+### Checkpoint CP6 — Phase 1 exit
+- [ ] Secure empty journey survives login/logout/restart; two-user denial proven; privacy inventory
+  signed; telemetry allowlist proven; security walkthrough reviewed.
+
+## Deferred (not in this plan)
+
+Live model/search calls, ingestion, extraction, planning, notebook retrieval, tutor, assessment,
+export, deletion execution, Mermaid rendering, background jobs, graph/semantic experiments.
+See `plan.md` §19–20.
