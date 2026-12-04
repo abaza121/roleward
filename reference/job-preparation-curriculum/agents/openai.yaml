@@ -1,0 +1,4 @@
+interface:
+  display_name: "Job Preparation Curriculum — Obsidian"
+  short_description: "Personalised Obsidian study plan from CV/LinkedIn, with flexible hours and diagrams"
+  default_prompt: "Use $job-preparation-curriculum to research my target role and generate one complete Obsidian Markdown file (obsidian.md). Use my optional résumé PDF and LinkedIn profile to assess documented strengths, transferable skills and gaps; ask for or infer duration in weeks/months and hours per week; preserve the eight-section structure, build Mermaid diagrams, and embed a self-contained AI tutor master prompt and book reading companion."
