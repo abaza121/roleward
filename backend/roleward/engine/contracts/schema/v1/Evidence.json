@@ -70,6 +70,7 @@
       "anyOf": [
         {
           "maxLength": 64,
+          "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
           "type": "string"
         },
         {
@@ -88,6 +89,7 @@
       "default": [],
       "items": {
         "maxLength": 64,
+        "pattern": "^resource:[a-z0-9]+(?:-[a-z0-9]+)*$",
         "type": "string"
       },
       "title": "Resource Ids",
@@ -119,6 +121,7 @@
     },
     "skill_id": {
       "maxLength": 64,
+      "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
       "title": "Skill Id",
       "type": "string"
     },

@@ -35,6 +35,7 @@
     "objective_ids": {
       "items": {
         "maxLength": 64,
+        "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
         "type": "string"
       },
       "minItems": 1,
@@ -50,6 +51,7 @@
       "default": [],
       "items": {
         "maxLength": 64,
+        "pattern": "^resource:[a-z0-9]+(?:-[a-z0-9]+)*$",
         "type": "string"
       },
       "title": "Resource Ids",

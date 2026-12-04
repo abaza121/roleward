@@ -70,6 +70,7 @@
       "anyOf": [
         {
           "maxLength": 64,
+          "pattern": "^(?:skill|concept|technology|role|objective|resource|exercise|rubric):[a-z0-9]+(?:-[a-z0-9]+)*$",
           "type": "string"
         },
         {
@@ -92,6 +93,7 @@
       "anyOf": [
         {
           "maxLength": 64,
+          "pattern": "^(?:skill|concept|technology|role|objective|resource|exercise|rubric):[a-z0-9]+(?:-[a-z0-9]+)*$",
           "type": "string"
         },
         {

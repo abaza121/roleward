@@ -1,20 +1,25 @@
-"""Contract primitive tests: strict models, identifiers, scope and enum closure.
+"""Contract primitive tests: strict models, identifiers, scope, enum closure and the wire grammar.
 
 These tests prove the B1 acceptance items that do not need the committed schema set: unknown fields
 are rejected, models are frozen, the version is a literal, both D-04 identifier grammars hold, a
 call-scoped temporary ID cannot become a persisted identifier, `Scope` has no defaults, and every
-enumeration is closed with the members its cited specification names.
+enumeration is closed with the members its cited specification names. They also prove the committed
+JSON Schema states the same ID grammar it enforces (F-05), so a generated client can reject a value
+the engine would reject.
 """
 
 from __future__ import annotations
 
 import inspect
+import json
+from collections.abc import Iterator
 from enum import StrEnum
+from typing import Final, cast
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from roleward.engine.contracts import enums
+from roleward.engine.contracts import enums, schema_manifest
 from roleward.engine.contracts.base import CONTRACT_SCHEMA_VERSION, StrictModel
 from roleward.engine.contracts.ids import (
     CANONICAL_ID_MAX_LENGTH,
@@ -312,3 +317,225 @@ def test_every_enum_in_enums_module_is_a_closed_str_enum() -> None:
         assert len({member.value for member in members}) == len(members)
         assert all(isinstance(member, str) for member in members)
         assert all(member.value == str(member) for member in members)
+
+
+# The D-04 grammars below are quoted as literals rather than imported from `ids.py`: this test is
+# the wire-contract copy, so changing the grammar has to update both places deliberately.
+
+#: Slug body of a canonical identifier.
+SLUG_REGEX: Final[str] = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+
+#: Lowercase UUIDv7 body of an instance identifier.
+UUID7_REGEX: Final[str] = r"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+
+#: Canonical prefixes D-04 allows, in the order `ids.py` declares them.
+CANONICAL_PREFIXES_REGEX: Final[str] = (
+    "skill|concept|technology|role|objective|resource|exercise|rubric"
+)
+
+#: Instance prefixes D-04 allows.
+INSTANCE_PREFIXES_REGEX: Final[str] = (
+    "journey|profile|experience|requirement|gap|plan|activity|session|attempt|evaluation|evidence"
+    "|observation|note|pack|source|span|run|event"
+)
+
+#: Marker a string branch contributes when it declares no `pattern`, so a missing grammar fails the
+#: equality assertion instead of quietly shortening the tuple.
+NO_PATTERN: Final[str] = "<no pattern>"
+
+#: `*_id` fields that are deliberately not D-04 values: an owner comes from the authenticated
+#: principal and a commit ID is a git object name, so neither may borrow the identifier grammar.
+NON_D04_ID_FIELDS: Final[frozenset[str]] = frozenset({"owner_id", "commit_id"})
+
+#: Exact `pattern` values the committed schemas must declare, quoted from D-04
+#: (plan section 17.2): a narrowed canonical type, the shared canonical and instance grammars, a
+#: union of two canonical types, a union of both grammars and an optional identifier.
+EXPORTED_ID_PATTERNS: Final[tuple[tuple[str, str, tuple[str, ...]], ...]] = (
+    ("Skill.json", "id", (rf"^skill:{SLUG_REGEX}$",)),
+    ("Concept.json", "id", (rf"^concept:{SLUG_REGEX}$",)),
+    ("Technology.json", "id", (rf"^technology:{SLUG_REGEX}$",)),
+    ("SharedEntity.json", "id", (rf"^(?:{CANONICAL_PREFIXES_REGEX}):{SLUG_REGEX}$",)),
+    ("LearningObjective.json", "id", (rf"^objective:{SLUG_REGEX}$",)),
+    (
+        "LearningObjective.json",
+        "target_id",
+        (rf"^skill:{SLUG_REGEX}$", rf"^concept:{SLUG_REGEX}$"),
+    ),
+    ("Journey.json", "id", (rf"^journey:{UUID7_REGEX}$",)),
+    ("Scope.json", "journey_id", (rf"^journey:{UUID7_REGEX}$",)),
+    (
+        "Relation.json",
+        "from_id",
+        (
+            rf"^(?:{CANONICAL_PREFIXES_REGEX}):{SLUG_REGEX}$",
+            rf"^(?:{INSTANCE_PREFIXES_REGEX}):{UUID7_REGEX}$",
+        ),
+    ),
+    ("Evidence.json", "skill_id", (rf"^skill:{SLUG_REGEX}$",)),
+    ("Evidence.json", "objective_id", (rf"^objective:{SLUG_REGEX}$",)),
+    ("Activity.json", "id", (rf"^activity:{UUID7_REGEX}$",)),
+)
+
+
+def _json_object(value: object) -> dict[str, object] | None:
+    """Narrow one parsed JSON value to a string-keyed mapping.
+
+    Args:
+        value: Parsed JSON value of unknown shape.
+
+    Returns:
+        The value when it is a JSON object, otherwise `None`. JSON object keys are strings by the
+        grammar itself, so the cast restates the JSON shape rather than hiding a type error.
+    """
+    if not isinstance(value, dict):
+        return None
+    return cast("dict[str, object]", value)
+
+
+def _json_array(value: object) -> list[object] | None:
+    """Narrow one parsed JSON value to a list of values.
+
+    Args:
+        value: Parsed JSON value of unknown shape.
+
+    Returns:
+        The value when it is a JSON array, otherwise `None`. The element type stays `object`
+        because a JSON array is heterogeneous by construction.
+    """
+    if not isinstance(value, list):
+        return None
+    return cast("list[object]", value)
+
+
+def _is_id_field(field_name: str) -> bool:
+    """Report whether an exported property name denotes an identifier.
+
+    Args:
+        field_name: JSON property name from a committed schema.
+
+    Returns:
+        True for `id` itself and for every `*_id` field.
+    """
+    return field_name == "id" or field_name.endswith("_id")
+
+
+def _string_branches(property_schema: object) -> list[dict[str, object]]:
+    """Collect the string alternatives one exported property schema declares.
+
+    Args:
+        property_schema: Schema of a single property, which may be a plain string, a union of
+            `anyOf`/`oneOf` branches or an `allOf`-constrained string.
+
+    Returns:
+        One mapping per string alternative in document order, empty when the property is not a
+        string.
+    """
+    schema = _json_object(property_schema)
+    if schema is None:
+        return []
+    branches: list[dict[str, object]] = []
+    for keyword in ("anyOf", "oneOf", "allOf"):
+        alternatives = _json_array(schema.get(keyword))
+        if alternatives is not None:
+            for alternative in alternatives:
+                branches.extend(_string_branches(alternative))
+    if schema.get("type") == "string":
+        branches.append(schema)
+    return branches
+
+
+def _declared_patterns(property_schema: object) -> tuple[str, ...]:
+    """Return the `pattern` each string alternative of one property declares.
+
+    Args:
+        property_schema: Schema of a single exported property.
+
+    Returns:
+        One entry per string alternative, in document order; a branch without a `pattern`
+        contributes `NO_PATTERN` so a missing grammar is visible to an assertion.
+    """
+    patterns: list[str] = []
+    for branch in _string_branches(property_schema):
+        pattern = branch.get("pattern")
+        patterns.append(pattern if isinstance(pattern, str) else NO_PATTERN)
+    return tuple(patterns)
+
+
+def _exported_id_fields(document: object) -> Iterator[tuple[str, object]]:
+    """Yield every identifier property anywhere in one committed schema document.
+
+    Args:
+        document: Parsed JSON Schema text of one exported contract.
+
+    Returns:
+        Each identifier field name with its own exported schema, including fields nested inside a
+        `$defs` entry, an array item schema or a union branch.
+    """
+    array = _json_array(document)
+    if array is not None:
+        for item in array:
+            yield from _exported_id_fields(item)
+        return
+    schema = _json_object(document)
+    if schema is None:
+        return
+    properties = _json_object(schema.get("properties"))
+    if properties is not None:
+        for field_name, field_schema in properties.items():
+            if _is_id_field(field_name):
+                yield field_name, field_schema
+            # A record property can itself hold records, arrays or unions with identifier fields.
+            yield from _exported_id_fields(field_schema)
+    for keyword, value in schema.items():
+        if keyword != "properties":
+            yield from _exported_id_fields(value)
+
+
+def _committed_property(file_name: str, field_name: str) -> object:
+    """Return one property schema from a committed contract file.
+
+    Args:
+        file_name: File name inside `contracts/schema/v1/`, for example `Skill.json`.
+        field_name: Top-level JSON property name expected in that file.
+
+    Returns:
+        The property's exported schema.
+
+    Raises:
+        AssertionError: If the file or the property is missing from the committed set.
+    """
+    path = schema_manifest.SCHEMA_V1_DIRECTORY / file_name
+    assert path.is_file(), f"{file_name} is missing from the committed schema set"
+    document = _json_object(json.loads(path.read_text(encoding="utf-8")))
+    assert document is not None, f"{file_name} is not a JSON object"
+    properties = _json_object(document.get("properties"))
+    assert properties is not None, f"{file_name} declares no properties"
+    assert field_name in properties, f"{file_name} does not export {field_name}"
+    return properties[field_name]
+
+
+def test_every_exported_id_field_carries_the_d04_grammar() -> None:
+    """No identifier may export as a bare `string`: the wire schema states the D-04 grammar."""
+    checked: set[tuple[str, str]] = set()
+    missing: list[str] = []
+    for path in sorted(schema_manifest.SCHEMA_V1_DIRECTORY.glob("*.json")):
+        document: object = json.loads(path.read_text(encoding="utf-8"))
+        for field_name, field_schema in _exported_id_fields(document):
+            if field_name in NON_D04_ID_FIELDS:
+                continue
+            checked.add((path.name, field_name))
+            patterns = _declared_patterns(field_schema)
+            if not patterns or NO_PATTERN in patterns:
+                missing.append(f"{path.name}:{field_name}")
+    # Guard against a refactor that would make this test vacuous by walking nothing.
+    assert {("Skill.json", "id"), ("LearningObjective.json", "target_id")} <= checked
+    assert not missing, f"identifier fields exported without a D-04 pattern: {sorted(missing)}"
+    assert len(checked) > len(EXPORTED_ID_PATTERNS), "the walk must see more fields than the table"
+
+
+@pytest.mark.parametrize(("file_name", "field_name", "expected"), EXPORTED_ID_PATTERNS)
+def test_exported_id_field_declares_its_exact_d04_pattern(
+    file_name: str, field_name: str, expected: tuple[str, ...]
+) -> None:
+    """The committed pattern is the D-04 regex verbatim, not a prefix or a looser variant."""
+    assert _declared_patterns(_committed_property(file_name, field_name)) == expected

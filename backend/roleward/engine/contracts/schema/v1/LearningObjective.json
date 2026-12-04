@@ -37,6 +37,7 @@
     },
     "id": {
       "maxLength": 64,
+      "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
       "title": "Id",
       "type": "string"
     },
@@ -52,9 +53,19 @@
       "type": "integer"
     },
     "target_id": {
-      "maxLength": 64,
-      "title": "Target Id",
-      "type": "string"
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        {
+          "maxLength": 64,
+          "pattern": "^concept:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        }
+      ],
+      "title": "Target Id"
     },
     "version": {
       "$ref": "#/$defs/RecordVersion"

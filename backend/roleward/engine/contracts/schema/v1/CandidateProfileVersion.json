@@ -23,6 +23,7 @@
           "default": [],
           "items": {
             "maxLength": 64,
+            "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
             "type": "string"
           },
           "title": "Claimed Skill Ids",
@@ -57,6 +58,7 @@
           "default": [],
           "items": {
             "maxLength": 64,
+            "pattern": "^technology:[a-z0-9]+(?:-[a-z0-9]+)*$",
             "type": "string"
           },
           "title": "Technology Ids",
@@ -99,6 +101,7 @@
           "anyOf": [
             {
               "maxLength": 64,
+              "pattern": "^(?:skill|concept|technology|role|objective|resource|exercise|rubric):[a-z0-9]+(?:-[a-z0-9]+)*$",
               "type": "string"
             },
             {
@@ -131,6 +134,7 @@
       "default": [],
       "items": {
         "maxLength": 64,
+        "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
         "type": "string"
       },
       "title": "Claimed Skill Ids",
