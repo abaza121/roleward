@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: the app shell, browser suite and axe gate merged at `f74fa96`.
+[docs/decisions/index.md](decisions/index.md) · Last evidence: the safe Markdown renderer merged at `3eca797`; the I0 task set A–G is complete.
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -40,7 +40,7 @@ human-equivalent effort; the plan's estimates in
 | F1 | done | `54582c9` + `ffd26ae` (merge `889e0d8`) | `create_app(settings)` factory, typed fail-fast settings with `SecretStr`, request-ID + redacted access log + security headers/CSP middleware, failure envelope and exhaustive `CODE_TO_STATUS` (13 codes incl. the added `INTERNAL`), `/healthz`, `/api/v1/meta`. 64 API tests; health answers with no DB; live mode fails safely without echoing values | 4 / 0.5 |
 | F2 | done | `b0dd4fb` (merge `ca9994e`) | Env-gated dev fixture routes returning IDs/hashes only and the identical `NOT_FOUND` outside dev, deterministic `export-openapi` with `--check`, committed `openapi.json` (no secret-bearing schema, 404/422 reference the failure envelope), generated `generated.d.ts` and a typed `client.ts` with `ApiError`. 24 backend + 9 frontend tests | 3 / 0.5 |
 | G1 | done | `93f7e0c`, `240f443`, `210e1a5`, `65e0f20` (merge `f74fa96`) | QueryClient + route error boundary, `/` and `/contracts` with a not-found route, landmarks and skip link, mode/env badges from `/meta`, fixture preview page. 21 unit + 7 Playwright tests; axe 0 violations of any impact on both routes; CI gains the Playwright suite and the OpenAPI drift gate. Recovered after the first worker crashed mid-task | 3 / 0.8 |
-| G2 | not started | — | — | 3 / — |
+| G2 | done | `8a250b9` (merge `3eca797`) | `MarkdownView` (react-markdown + remark-gfm + rehype-sanitize, no raw HTML, URL allowlist), `CitationAnchor` (accessible name from title + locator, explicit unavailable state), `MermaidFence` (inert text + notice), fixture answer on `/contracts` with one resolved and one unknown citation. 34 new tests (55 total), 7 e2e with axe 0 | 3 / 0.5 |
 
 ## S1 completion (H, only after CP5)
 
@@ -93,6 +93,7 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | Structural citation validation merged | `52f7a7f` | `pytest -q` (613 passed, 1 skip), `check-fixtures` 2 scenarios clean, ruff/mypy clean |
 | 2026-12-04 | Dev fixture routes and typed client merged; a `dev/cli.py` import conflict was resolved (both subcommands kept) | `ca9994e` | `pytest -q` (637 passed, 1 skip), `export-openapi --check` clean, `hash-pack` clean, `npm run gen:api` idempotent, typecheck/lint, 10 frontend tests |
 | 2026-12-04 | App shell and axe gate merged after a worker crash and spec-driven recovery | `f74fa96` | `npm ci`, typecheck, lint, 21 unit tests, build 359.28 kB (113.73 kB gzip), `playwright test` 7 passed incl. axe 0 violations on both routes, backend 637 passed |
+| 2026-12-04 | Safe Markdown and citation rendering merged; all A–G tasks are now merged | `3eca797` | typecheck, lint, 55 unit tests, build 539.72 kB (169.31 kB gzip) with a chunk-size advisory, `playwright test` 7 passed, backend 637 passed, `export-schemas`/`export-openapi`/`check-fixtures` all clean |
 
 ## Findings that affect later tasks
 
@@ -107,6 +108,7 @@ human-equivalent effort; the plan's estimates in
 | F-07 | `SqliteCommitter.commit()` and `record_failed_run()` leaked `sqlalchemy.exc.IntegrityError` when a change set reused another owner's `run_id` — an existence oracle plus driver text at the client boundary, contradicting D-06 rule 3 and T22's operation-runs boundary. | **Resolved** by C5 (`9e7a1e9`, merge `e8d876b`) under a coordinator-approved allowlist extension: a scope-filtered lookup inside the same `BEGIN IMMEDIATE` maps an invisible row to the identical `NOT_FOUND`, keeps a same-scope duplicate a fixed-text `RuntimeError`, and reads the constraint text in one documented place. Residual: the global unique index still tells an actor that an identifier they already know is taken, never whose row it is or what it contains. |
 | F-08 | Strict pyright reported 230 errors at the integration tip after F1: 5 in `api/errors.py` and 225 across `tests/api/*`. F1 met the CI gate (ruff/mypy) but not the repository's stated Python source of truth, and my own pyright runs had been failing on a transient Windows file-handle error, so it was not caught at merge time. | **Resolved** by M2 (`46db8c0`, merge `c7e1585`): Starlette types `TestClient` against an uninstalled httpx2, so each test module casts once through a documented `_typed_client` helper; the only suppressions are four single-line `reportCallIssue` ignores for pydantic-settings' missing `_env_file` stub; `errors.py` narrows `RequestValidationError.errors()` through a TypedDict that reads only `loc`, leaving the untrusted input unread. Revisit both stub gaps at the next dependency upgrade. |
 | F-09 | `frontend/tsconfig.json` includes only `src` and `vite.config.ts`, so `npm run typecheck` does not check `frontend/tests/e2e/**`; the Playwright specs are transpiled but never typechecked. | Recorded, not fixed: adding `tests` to the include list is a one-line A3-owned config change and G2 must not touch it. Revisit before the S4 e2e growth or in the first post-I0 maintenance pass. |
+| F-10 | The required Markdown stack pushes the main chunk to 539.72 kB, over Rollup's 500 kB advisory (baseline 359.28 kB). The build still exits 0 and CI does not gate on the advisory. | Recorded, not fixed: splitting the renderer into a lazy chunk or raising `build.chunkSizeWarningLimit` are both `vite.config.ts` changes (A3-owned) and neither is needed for I0. Measure and decide at the S4 rendering work, where highlighting and Mermaid would change the graph anyway. |
 
 ## Specification conflicts
 

@@ -205,10 +205,12 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   The first worker crashed mid-task; the lane was recovered from the spec, not reset.
   verify: `npm run build && npm run test:e2e`. Passed after merge: 7 e2e passed including axe.
 
-- [ ] **G2 · Safe Markdown and citation renderer** · 3 h · deps: G1
+- [x] **G2 · Safe Markdown and citation renderer** · 3 h · actual 0.5 h · deps: G1
   `react-markdown` + `remark-gfm` + `rehype-sanitize` (no raw HTML), URL allowlist, citation
   anchors, inert Mermaid fence, XSS/GFM test matrix.
-  verify: `npm run test -- --run`; manual `/contracts` check.
+  Merged `3eca797` (worker `8a250b9`); 34 new tests, e2e axe 0. Build carries a chunk-size advisory
+  (F-10), recorded not hidden.
+  verify: `npm run test -- --run`; manual `/contracts` check. Passed after merge: 55 unit, 7 e2e.
 
 ### Checkpoint CP5 — **I0 EXIT GATE** (go/no-go)
 - [ ] All 14 I0 exit criteria in `plan.md` §3 pass from a clean clone, offline, with no credentials.
