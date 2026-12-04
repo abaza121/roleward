@@ -1,0 +1,60 @@
+# Backend project for Roleward: Python engine, adapters and FastAPI transport.
+# Versions are pinned exactly as verified in tasks/plan.md section 4.4. Change a pin only through a
+# recorded decision; `uv.lock` is the source of truth for the resolved set.
+[project]
+name = "roleward"
+version = "0.0.0"
+description = "Roleward job-specific, source-grounded learning workspace backend"
+requires-python = ">=3.14"
+dependencies = [
+  "alembic==1.20.1",
+  "fastapi==0.165.1",
+  "pydantic==2.14.4",
+  "pydantic-settings==2.16.4",
+  "sqlalchemy==2.1.9",
+  "uvicorn[standard]==0.55.0",
+]
+
+# Development-only tools. `httpx` is pinned below Starlette's requirement (httpx<0.29) so the
+# FastAPI TestClient uses the tested client version; the global 0.29 install must not leak in here.
+[dependency-groups]
+dev = [
+  "httpx==0.28.1",
+  "mypy==2.4.1",
+  "pytest==9.2.0",
+  "ruff==0.17.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["roleward"]
+
+[tool.pytest.ini_options]
+# Offline, deterministic suite only: the `live` marker is excluded by default and is opt-in.
+testpaths = ["tests"]
+addopts = "-m 'not live' -ra"
+markers = [
+  "live: opt-in provider or network test; needs ROLEWARD_LIVE_TESTS=1 and credentials, never run in the default suite",
+]
+
+[tool.ruff]
+line-length = 100
+# The pinned ruff 0.17.6 also accepts "py315"; py314 is used because it matches `requires-python`
+# and the runtime pinned by D-03, so a lint fix can never emit syntax Python 3.14 cannot run.
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+# `conftest` and other test support modules are local to this project, not third-party packages.
+known-first-party = ["roleward", "conftest", "tests"]
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+files = ["roleward"]
+show_error_codes = true
