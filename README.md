@@ -4,7 +4,16 @@
 
 Roleward is a job-specific, source-grounded AI learning workspace that turns a candidate's experience and target role into a feasible curriculum, guided practice and evidence-linked readiness report.
 
-This kit is an **implementation brief**, not a runnable application. It contains the complete existing design pack, the selected technical direction, a coding-agent contract and a kickoff prompt. No newly implemented backend, frontend, database or runtime dependencies are included.
+## Current state (I0)
+
+This repository is being built from its specification pack in milestone I0. The backend skeleton has
+landed (task A2): project packaging, pinned dependencies with a lockfile, the `roleward` package
+layout, and an offline pytest harness with a network guard and a temporary-database fixture.
+
+Nothing else exists yet. There are no contracts, no database schema, no API routes, no model gateway,
+no fixtures and no web interface, and there is no analysis or other product feature to try. The
+React/TypeScript frontend arrives in A3. The design documents below are the specification of record;
+the code in `backend/` is the small, working foundation that later I0 tasks extend.
 
 ## Confirmed stack
 
@@ -20,6 +29,32 @@ This kit is an **implementation brief**, not a runnable application. It contains
 | Search provider | Undecided; separate adapter |
 | Graph/semantic memory | Optional experiments, not alpha dependencies |
 
+## Set up the backend
+
+Prerequisites: [uv](https://docs.astral.sh/uv/) (verified with 0.10.9). `uv` provisions Python 3.14
+from `.python-version`, so no separate interpreter install is needed on a machine that uv can manage.
+
+```bash
+cd backend
+uv sync --frozen              # recreate backend/.venv exactly from uv.lock
+uv run pytest                 # offline suite; live tests are excluded by default
+uv run ruff check .           # lint
+uv run ruff format --check .  # formatting
+uv run mypy roleward          # strict type check
+```
+
+`uv.lock` is the source of truth for the resolved dependency set; the exact pins and their
+constraints are recorded in `tasks/plan.md` §4.4. `uv sync` without `--frozen` is only for a
+deliberate dependency change followed by `uv lock`.
+
+The test suite never touches the network. An autouse fixture blocks outbound socket connections and
+DNS lookups; only loopback stays available. A live run must be opted into explicitly with
+`ROLEWARD_ALLOW_NETWORK=1`, and no live suite exists yet.
+
+Local settings are read from the environment. Copy `.env.example` to `.env` (gitignored) before
+configuring anything; `.env.example` holds placeholders only. No provider key is required for the
+default `fixture` mode, and no real `.env` file may be committed.
+
 ## Read in order
 
 1. [MVP PRD](docs/job-readiness-platform-mvp-prd.md) — product scope and acceptance criteria.
@@ -32,14 +67,6 @@ This kit is an **implementation brief**, not a runnable application. It contains
 8. [Kickoff Prompt](KICKOFF.md) — first planning handoff, no implementation until a plan is accepted.
 
 The five inherited specification filenames are intentionally unchanged so existing Obsidian links, requirement IDs and references remain valid. Open `docs/` as a vault or copy its Markdown files into a single vault folder. The original personalised curriculum skill ZIP under `reference/` is unchanged and includes its pre-existing validator and PDF helper; it is a design reference, not a runtime dependency of Roleward.
-
-## Getting started
-
-1. Extract the archive into a new repository named `roleward`.
-2. Open the repository in Codex or your preferred coding agent.
-3. Give the agent `KICKOFF.md`; have it read the relevant documents and return an I0 implementation plan.
-4. Approve the plan, then execute tasks in small increments with tests and change summaries.
-5. Start with synthetic fixtures, then add an explicitly configured live model/search adapter. Never commit actual CVs, secrets or private learning records.
 
 ## Delivery assumptions
 
