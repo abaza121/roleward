@@ -33,11 +33,11 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v5
 
-      # The interpreter is pinned to the 3.14 the root `.python-version` declares; setup-uv v6 exports
-      # `python-version` as UV_PYTHON and installs it (it has no python-version-file input). The cache
-      # key follows backend/uv.lock, the file that actually drives the resolved dependency set.
+      # The interpreter is pinned to the 3.14 the root `.python-version` declares. setup-uv exports
+      # `python-version` as UV_PYTHON (no python-version-file input exists), so uv downloads it on
+      # first use. The cache key follows backend/uv.lock, which fixes the resolved dependency set.
       - name: Set up uv and Python
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.14"
           enable-cache: true
@@ -65,7 +65,7 @@ jobs:
       # never turn a green job red, and a red job still keeps the failure detail.
       - name: Upload pytest results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: backend-pytest-junit
           path: backend/junit.xml
@@ -112,7 +112,7 @@ jobs:
 
       - name: Upload build output
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: frontend-dist
           path: frontend/dist
