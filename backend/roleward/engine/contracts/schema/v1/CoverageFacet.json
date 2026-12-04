@@ -1,0 +1,49 @@
+{
+  "$defs": {
+    "CoverageState": {
+      "description": "Coverage of one objective facet by a source pack (LKRES section 3).",
+      "enum": [
+        "covered",
+        "partial",
+        "missing",
+        "conflicting"
+      ],
+      "title": "CoverageState",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Coverage of one objective facet by the passages a pack selected.\n\nAttributes:\n    facet: The observable knowledge facet being checked (LKRES §3 `CoverageReport` \"objective\n        facets\"; §4 step 1 derives facets from the objective and rubric).\n    status: Closed coverage state, reused from B1's `CoverageState` rather than redeclared, so\n        the four members LKRES §3 names have one definition in the contract set.\n    passage_ids: Passages that match the facet, each listed once. LKRES §3 requires a `covered`\n        facet to name matching passages, and it keeps \"no evidence found\" (`missing`) distinct\n        from \"sources disagree\" (`conflicting`).",
+  "properties": {
+    "facet": {
+      "minLength": 1,
+      "title": "Facet",
+      "type": "string"
+    },
+    "passage_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^span:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Passage Ids",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "status": {
+      "$ref": "#/$defs/CoverageState"
+    }
+  },
+  "required": [
+    "facet",
+    "status"
+  ],
+  "title": "CoverageFacet",
+  "type": "object"
+}
