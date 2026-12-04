@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base } from "@playwright/test";
-import type { Page } from "@playwright/test";
+import type { ConsoleMessage, Locator, Page } from "@playwright/test";
 
 /**
  * Browser contract of the shell: routes, landmarks, the skip link, keyboard navigation, the
@@ -56,19 +56,277 @@ type AuditedRoute = {
   path: string;
   /** Readable name of the page, used in the test title. */
   name: string;
+  /** Session and data stubs the route needs; absent when the anonymous fixture is enough. */
+  prepare?: (page: Page) => Promise<void>;
 };
 
 /**
  * The routes the accessibility gate covers.
  *
  * Every page the shell serves is audited, because the layout renders around each one and a defect
- * in the shared landmarks would otherwise be reported only once.
+ * in the shared landmarks would otherwise be reported only once. The protected journey page is
+ * audited with a session and a saved journey, so the form's own controls are part of the scan.
  */
 const AUDITED_ROUTES: readonly AuditedRoute[] = [
   { path: "/", name: "the start page" },
   { path: "/contracts", name: "the contracts preview" },
   { path: "/settings/data", name: "the data and privacy page" },
+  { path: "/signin", name: "the sign-in page" },
+  { path: "/register", name: "the registration page" },
+  { path: "/journey", name: "the journey page", prepare: stubSavedJourney },
 ];
+
+/** The session view the signed-in stubs answer with; the token is synthetic. */
+const STUB_SESSION = {
+  schema_version: 1,
+  owner_id: "owner:01a24276-7600-71e9-a083-f932b7e2d623",
+  email: "learner@example.test",
+  csrf_token: "csrf-e2e-token",
+  expires_at: "2026-12-11T09:30:00Z",
+};
+
+/** The failure envelope an anonymous visitor's session read receives. */
+const STUB_ANONYMOUS = {
+  schema_version: 1,
+  status: "failed",
+  result: {
+    schema_version: 1,
+    code: "UNAUTHENTICATED",
+    message: "Authentication is required.",
+    details: {},
+    retryable: false,
+  },
+};
+
+/** Journey identifier every journey stub serves. */
+const STUB_JOURNEY_ID = "journey:01a24276-7600-71e9-a083-f932b7e2d623";
+
+/** Constraints as the stubs store them, shaped as the contract publishes them. */
+type StubConstraints = {
+  schema_version: 1;
+  mode: "career_transition" | "interview_sprint";
+  starts_on: string;
+  duration_weeks: number | null;
+  target_date: string | null;
+  week_capacity_minutes: number[];
+  total_cap_minutes: number | null;
+};
+
+/** One journey document the stubs serve and the resumed form reads. */
+type StubJourney = {
+  schema_version: 1;
+  journey_id: string;
+  title: string;
+  status: string;
+  constraints: StubConstraints;
+  updated_at: string;
+  version: number;
+};
+
+/** One entry of the journey list, as the summary route publishes it. */
+type StubSummary = {
+  schema_version: 1;
+  journey_id: string;
+  title: string;
+  status: string;
+  mode: "career_transition" | "interview_sprint";
+  target_date: string | null;
+  hours_per_week: number;
+  capacity_minutes: number[];
+  updated_at: string;
+  version: number;
+};
+
+/** The fields of a recorded create or replacement body the stubs act on. */
+type StubWrite = {
+  mode: "career_transition" | "interview_sprint";
+  starts_on: string;
+  duration_weeks: number | null;
+  target_date: string | null;
+  hours_per_week: number;
+  total_cap_minutes: number | null;
+  expected_version: number | null;
+};
+
+/** One write the page sent, kept so a test can assert on the bytes that left the browser. */
+type RecordedWrite = {
+  method: string;
+  headers: Record<string, string>;
+  body: unknown;
+};
+
+/** The saved journey the accessibility audit resumes. */
+const STUB_SAVED_JOURNEY: StubJourney = {
+  schema_version: 1,
+  journey_id: STUB_JOURNEY_ID,
+  title: "Career transition",
+  status: "active",
+  constraints: {
+    schema_version: 1,
+    mode: "career_transition",
+    starts_on: "2026-12-04",
+    duration_weeks: 6,
+    target_date: null,
+    week_capacity_minutes: [240, 240, 240, 240, 240, 240],
+    total_cap_minutes: null,
+  },
+  updated_at: "2026-12-04T10:14:00Z",
+  version: 1,
+};
+
+/** The list entry for the same saved journey. */
+const STUB_SAVED_SUMMARY: StubSummary = {
+  schema_version: 1,
+  journey_id: STUB_JOURNEY_ID,
+  title: "Career transition",
+  status: "active",
+  mode: "career_transition",
+  target_date: null,
+  hours_per_week: 4,
+  capacity_minutes: [240, 240, 240, 240, 240, 240],
+  updated_at: "2026-12-04T10:14:00Z",
+  version: 1,
+};
+
+/**
+ * Wraps a payload in the success envelope every operation route answers with.
+ * @param result Payload the route documents.
+ * @returns The enveloped document.
+ */
+function envelope(result: unknown): unknown {
+  return { schema_version: 1, status: "complete", result };
+}
+
+/**
+ * Reports whether a parsed body is a JSON object.
+ * @param value Parsed value, still untrusted.
+ * @returns True when members may be read from it.
+ */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Reads a recorded write body into the fields the journey stubs need.
+ * @param body Parsed request body of a create or replacement.
+ * @returns The typed write, with `null` where the body omitted a nullable member.
+ */
+function readWrite(body: unknown): StubWrite {
+  if (!isRecord(body)) {
+    throw new Error("the recorded request body was not a JSON object");
+  }
+  const startsOn = body.starts_on;
+  const hours = body.hours_per_week;
+  if (typeof startsOn !== "string" || typeof hours !== "number") {
+    throw new Error("the recorded request body carried no start date or weekly hours");
+  }
+  return {
+    mode: body.mode === "interview_sprint" ? "interview_sprint" : "career_transition",
+    starts_on: startsOn,
+    duration_weeks: typeof body.duration_weeks === "number" ? body.duration_weeks : null,
+    target_date: typeof body.target_date === "string" ? body.target_date : null,
+    hours_per_week: hours,
+    total_cap_minutes: typeof body.total_cap_minutes === "number" ? body.total_cap_minutes : null,
+    expected_version: typeof body.expected_version === "number" ? body.expected_version : null,
+  };
+}
+
+/**
+ * Builds the journey a duration-bound write commits.
+ * @param write The recorded form.
+ * @param version Version the write committed.
+ * @returns The journey document the detail route would return.
+ */
+function journeyFrom(write: StubWrite, version: number): StubJourney {
+  const weeks = write.duration_weeks;
+  if (weeks === null) {
+    throw new Error("this stub commits duration-bound journeys only");
+  }
+  return {
+    schema_version: 1,
+    journey_id: STUB_JOURNEY_ID,
+    title: "Career transition",
+    status: "active",
+    constraints: {
+      schema_version: 1,
+      mode: write.mode,
+      starts_on: write.starts_on,
+      duration_weeks: weeks,
+      target_date: null,
+      week_capacity_minutes: Array.from({ length: weeks }, () => write.hours_per_week * 60),
+      total_cap_minutes: write.total_cap_minutes,
+    },
+    updated_at: "2026-12-04T10:16:00Z",
+    version,
+  };
+}
+
+/**
+ * Builds the list entry that reports one stored journey.
+ * @param journey The stored journey.
+ * @param hoursPerWeek Weekly hours the write declared.
+ * @returns The list entry.
+ */
+function summaryFrom(journey: StubJourney, hoursPerWeek: number): StubSummary {
+  return {
+    schema_version: 1,
+    journey_id: journey.journey_id,
+    title: journey.title,
+    status: journey.status,
+    mode: journey.constraints.mode,
+    target_date: journey.constraints.target_date,
+    hours_per_week: hoursPerWeek,
+    capacity_minutes: journey.constraints.week_capacity_minutes,
+    updated_at: journey.updated_at,
+    version: journey.version,
+  };
+}
+
+/**
+ * Answers the session route as a signed-in account.
+ * @param page The browser page under test.
+ */
+async function stubSignedInSession(page: Page): Promise<void> {
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ json: envelope(STUB_SESSION) }),
+  );
+}
+
+/**
+ * Answers the journey routes with one saved journey and no writes.
+ * @param page The browser page under test.
+ */
+async function stubSavedJourney(page: Page): Promise<void> {
+  await stubSignedInSession(page);
+  await page.route("**/api/v1/journeys", (route) =>
+    route.fulfill({
+      json: envelope({ schema_version: 1, journeys: [STUB_SAVED_SUMMARY] }),
+    }),
+  );
+  await page.route("**/api/v1/journeys/journey*", (route) =>
+    route.fulfill({ json: envelope(STUB_SAVED_JOURNEY) }),
+  );
+}
+
+/**
+ * Presses Tab until one control has focus, failing when it is unreachable.
+ *
+ * The bound is a reachability assertion, not a timing workaround: a control that cannot be reached
+ * within the shell's own focus order is a keyboard defect, and pressing a fixed number of times
+ * would hide it.
+ * @param page The browser page under test.
+ * @param target Control that must receive focus.
+ */
+async function tabTo(page: Page, target: Locator): Promise<void> {
+  for (let presses = 0; presses < 30; presses += 1) {
+    const focused = await target.evaluate((element) => element === document.activeElement);
+    if (focused) {
+      return;
+    }
+    await page.keyboard.press("Tab");
+  }
+  throw new Error("the control was not reachable with the Tab key");
+}
 
 /**
  * Phrases the disclosure page must never render.
@@ -126,6 +384,30 @@ function isBlockingImpact(violation: { impact?: string | null }): boolean {
   return violation.impact === "critical" || violation.impact === "serious";
 }
 
+/** Chrome's console text for a 401 response; every other message still fails the gate. */
+const UNAUTHORIZED_RESOURCE_LOG =
+  "Failed to load resource: the server responded with a status of 401 (Unauthorized)";
+
+/** Path of the one route whose anonymous answer is a 401 by design. */
+const SESSION_PATH = "/api/v1/auth/session";
+
+/**
+ * Reports whether one console message is the browser logging the expected anonymous session read.
+ *
+ * The session route answers an anonymous visitor with 401, and Chrome logs every 4xx response as a
+ * console error. Only that exact message, from that exact route, is tolerated: a 401 anywhere else,
+ * any other status and every page error still fails the test, so the gate keeps its meaning.
+ * @param message Console message reported by the browser.
+ * @returns True when the message is the documented anonymous-session log line.
+ */
+function isExpectedAnonymousSessionLog(message: ConsoleMessage): boolean {
+  return (
+    message.type() === "error" &&
+    message.text() === UNAUTHORIZED_RESOURCE_LOG &&
+    message.location().url.endsWith(SESSION_PATH)
+  );
+}
+
 /**
  * Attaches the console gate and the API stubs before the page is used.
  *
@@ -141,7 +423,7 @@ async function preparePage(
   runTest: (value: ConsoleGate) => Promise<void>,
 ): Promise<void> {
   page.on("console", (message) => {
-    if (message.type() === "error") {
+    if (message.type() === "error" && !isExpectedAnonymousSessionLog(message)) {
       gate.errors.push(`console: ${message.text()}`);
     }
   });
@@ -150,6 +432,9 @@ async function preparePage(
   });
   await page.route("**/api/v1/meta", (route) => route.fulfill({ json: STUB_META }));
   await page.route("**/api/v1/dev/fixtures", (route) => route.fulfill({ json: STUB_FIXTURES }));
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: STUB_ANONYMOUS }),
+  );
   await runTest(gate);
   expect(gate.errors, "the page reported console or page errors").toEqual([]);
 }
@@ -302,6 +587,7 @@ test("an unknown address renders the not-found page inside the shell", async ({ 
 for (const route of AUDITED_ROUTES) {
   test(`${route.name} has no critical or serious axe violations`, async ({ page }) => {
     // Arrange: the route is rendered and its heading has settled before the audit runs.
+    await route.prepare?.(page);
     await page.goto(route.path);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 
@@ -329,3 +615,217 @@ for (const route of AUDITED_ROUTES) {
     ).toEqual([]);
   });
 }
+
+test("a learner signs in, creates a journey and resumes it after a reload", async ({ page }) => {
+  // Arrange: the session is anonymous until the sign-in request succeeds, and the journey server
+  // keeps what a write committed so a reload can resume it.
+  let signedIn = false;
+  const writes: RecordedWrite[] = [];
+  let journey: StubJourney | null = null;
+  let summary: StubSummary | null = null;
+
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill(
+      signedIn ? { json: envelope(STUB_SESSION) } : { status: 401, json: STUB_ANONYMOUS },
+    ),
+  );
+  await page.route("**/api/v1/auth/login", async (route) => {
+    signedIn = true;
+    await route.fulfill({ json: envelope(STUB_SESSION) });
+  });
+  await page.route("**/api/v1/journeys", async (route) => {
+    const request = route.request();
+    if (request.method() === "POST") {
+      const body: unknown = request.postDataJSON();
+      writes.push({ method: "POST", headers: request.headers(), body });
+      const write = readWrite(body);
+      journey = journeyFrom(write, 1);
+      summary = summaryFrom(journey, write.hours_per_week);
+      await route.fulfill({ status: 201, json: envelope(journey) });
+      return;
+    }
+    await route.fulfill({
+      json: envelope({ schema_version: 1, journeys: summary === null ? [] : [summary] }),
+    });
+  });
+  await page.route("**/api/v1/journeys/journey*", async (route) => {
+    const request = route.request();
+    if (request.method() === "PATCH") {
+      const body: unknown = request.postDataJSON();
+      writes.push({ method: "PATCH", headers: request.headers(), body });
+      const stored = journey;
+      if (stored === null) {
+        throw new Error("the replacement arrived before the journey existed");
+      }
+      const write = readWrite(body);
+      journey = journeyFrom(write, stored.version + 1);
+      summary = summaryFrom(journey, write.hours_per_week);
+      await route.fulfill({ json: envelope(journey) });
+      return;
+    }
+    if (journey === null) {
+      await route.fulfill({
+        status: 404,
+        json: {
+          schema_version: 1,
+          status: "failed",
+          result: {
+            schema_version: 1,
+            code: "NOT_FOUND",
+            message: "The requested record is not available.",
+            details: {},
+            retryable: false,
+          },
+        },
+      });
+      return;
+    }
+    await route.fulfill({ json: envelope(journey) });
+  });
+
+  // Act: an anonymous visit to the protected page is sent to sign in.
+  await page.goto("/journey");
+  await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
+  await page.getByLabel("Email address").fill("learner@example.test");
+  await page.getByLabel("Password").fill("synthetic passphrase 12");
+  await page.getByRole("button", { name: "Sign in" }).click();
+
+  // Assert: signing in returned to the page that sent the visitor here.
+  await expect(page.getByRole("heading", { level: 1, name: "Journey" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create journey" })).toBeVisible();
+
+  // Act: the learner fills the constraint form and creates the journey.
+  await page.getByLabel("Duration (weeks)").fill("6");
+  await page.getByLabel("Hours per week").fill("4");
+  await page.getByRole("button", { name: "Create journey" }).click();
+  await expect(page.getByText(/Saved at \d{2}:\d{2} \(version 1\)/)).toBeVisible();
+
+  // Assert: the create carried the documented body and both required headers.
+  const create = writes.find((write) => write.method === "POST");
+  expect(create).toBeDefined();
+  expect(create?.body).toEqual({
+    mode: "career_transition",
+    starts_on: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+    duration_weeks: 6,
+    target_date: null,
+    hours_per_week: 4,
+    total_cap_minutes: null,
+  });
+  expect(create?.headers["x-csrf-token"]).toBe(STUB_SESSION.csrf_token);
+  expect(create?.headers["idempotency-key"]).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  );
+
+  // Act: a reload restores the session through the session route and resumes the saved journey.
+  await page.reload();
+  await expect(page.getByText(/Resuming your journey/)).toBeVisible();
+  await expect(page.getByLabel("Duration (weeks)")).toHaveValue("6");
+  await expect(page.getByLabel("Hours per week")).toHaveValue("4");
+
+  // Act: one field changes, and the debounced autosave sends the whole form.
+  await page.getByLabel("Hours per week").fill("5");
+  await expect(page.getByText(/Saved at \d{2}:\d{2} \(version 2\)/)).toBeVisible();
+
+  // Assert: the replacement asserted the version it read and proved the session again.
+  const patch = writes.find((write) => write.method === "PATCH");
+  expect(patch).toBeDefined();
+  if (patch === undefined) {
+    throw new Error("the replacement was not recorded");
+  }
+  const replacement = readWrite(patch.body);
+  expect(replacement.expected_version).toBe(1);
+  expect(replacement.hours_per_week).toBe(5);
+  expect(patch.headers["x-csrf-token"]).toBe(STUB_SESSION.csrf_token);
+  expect(patch.headers["idempotency-key"]).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  );
+});
+
+test("signing out clears the session and protects the journey page again", async ({ page }) => {
+  // Arrange: a signed-in session that ends when the sign-out request arrives.
+  let signedIn = true;
+  let logoutHeaders: Record<string, string> | null = null;
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill(
+      signedIn ? { json: envelope(STUB_SESSION) } : { status: 401, json: STUB_ANONYMOUS },
+    ),
+  );
+  await page.route("**/api/v1/auth/logout", async (route) => {
+    logoutHeaders = route.request().headers();
+    signedIn = false;
+    await route.fulfill({ json: envelope({ schema_version: 1, logged_out: true }) });
+  });
+  await page.route("**/api/v1/journeys", (route) =>
+    route.fulfill({ json: envelope({ schema_version: 1, journeys: [STUB_SAVED_SUMMARY] }) }),
+  );
+  await page.route("**/api/v1/journeys/journey*", (route) =>
+    route.fulfill({ json: envelope(STUB_SAVED_JOURNEY) }),
+  );
+
+  // Act
+  await page.goto("/journey");
+  await expect(page.getByText(/Resuming your journey/)).toBeVisible();
+  await page.getByRole("button", { name: "Sign out" }).click();
+
+  // Assert: the logout proved the session, and the shell now shows the sign-in form.
+  await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
+  expect(logoutHeaders?.["x-csrf-token"]).toBe(STUB_SESSION.csrf_token);
+
+  // Act: the visitor asks for the protected page again.
+  await page.goto("/journey");
+
+  // Assert: the cleared session is refused, so the journey is not shown.
+  await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Journey" })).toHaveCount(0);
+});
+
+test("creates a journey with the keyboard alone", async ({ page }) => {
+  // Arrange: an anonymous session that signs in, and an empty journey list.
+  let signedIn = false;
+  let journey: StubJourney | null = null;
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill(
+      signedIn ? { json: envelope(STUB_SESSION) } : { status: 401, json: STUB_ANONYMOUS },
+    ),
+  );
+  await page.route("**/api/v1/auth/login", async (route) => {
+    signedIn = true;
+    await route.fulfill({ json: envelope(STUB_SESSION) });
+  });
+  await page.route("**/api/v1/journeys", async (route) => {
+    const request = route.request();
+    if (request.method() === "POST") {
+      journey = journeyFrom(readWrite(request.postDataJSON()), 1);
+      await route.fulfill({ status: 201, json: envelope(journey) });
+      return;
+    }
+    await route.fulfill({
+      json: envelope({ schema_version: 1, journeys: journey === null ? [] : [summaryFrom(journey, 4)] }),
+    });
+  });
+
+  // Act: every step is keyboard-only, starting from the protected page.
+  await page.goto("/journey");
+  await tabTo(page, page.getByLabel("Email address"));
+  await page.keyboard.type("learner@example.test");
+  await tabTo(page, page.getByLabel("Password"));
+  await page.keyboard.type("synthetic passphrase 12");
+  await tabTo(page, page.getByRole("button", { name: "Sign in" }));
+  await page.keyboard.press("Enter");
+
+  // Assert: the sign-in returned to the journey form.
+  await expect(page.getByRole("heading", { level: 1, name: "Journey" })).toBeVisible();
+
+  // Act
+  await tabTo(page, page.getByLabel("Duration (weeks)"));
+  await page.keyboard.type("6");
+  await tabTo(page, page.getByLabel("Hours per week"));
+  await page.keyboard.type("4");
+  await tabTo(page, page.getByRole("button", { name: "Create journey" }));
+  await page.keyboard.press("Enter");
+
+  // Assert: the keyboard path created the journey and reported the saved version.
+  await expect(page.getByText(/Saved at \d{2}:\d{2} \(version 1\)/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create journey" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Save now" })).toBeVisible();
+});

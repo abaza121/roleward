@@ -1,6 +1,27 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, getDevFixture, listDevFixtures } from "./client";
-import type { Fixture, FixtureList } from "./client";
+import {
+  failureBody,
+  jsonResponse,
+  journeyDetail,
+  journeySummary,
+  JOURNEY_ID,
+  SESSION_VIEW,
+  successBody,
+} from "../test/apiStubs";
+import {
+  ApiError,
+  createJourney,
+  getDevFixture,
+  getJourney,
+  getSession,
+  listDevFixtures,
+  listJourneys,
+  registerAccount,
+  signIn,
+  signOut,
+  updateJourney,
+} from "./client";
+import type { Fixture, FixtureList, JourneyCreatePayload, JourneyUpdatePayload } from "./client";
 
 /** A frozen scenario as the dev list route reports it, with no fixture content. */
 const LIST_PAYLOAD: FixtureList = {
@@ -49,25 +70,29 @@ const NOT_FOUND_BODY = {
 const fetchMock = vi.fn<typeof fetch>();
 
 /**
- * Builds a JSON response for the stubbed fetch.
- * @param status HTTP status the response carries.
- * @param body Value to serialise as the response body.
- * @returns A response the client can read without a network round trip.
+ * Reads one recorded request.
+ * @param index Position of the request in the recorded order.
+ * @returns The URL the client requested and the options it passed.
  */
-function jsonResponse(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
+function requestAt(index: number): { url: string; init: RequestInit | undefined } {
+  const call = fetchMock.mock.calls[index];
+  if (call === undefined) {
+    throw new Error(`no request was recorded at index ${index}`);
+  }
+  return { url: String(call[0]), init: call[1] };
 }
 
 /**
- * Wraps a typed payload in the success envelope the routes answer with.
- * @param result Payload the route documents for its `200` response.
- * @returns The enveloped document the server returns.
+ * Reads the JSON body one recorded request carried.
+ * @param index Position of the request in the recorded order.
+ * @returns The parsed body, still untyped until a test compares it.
  */
-function successBody(result: unknown): unknown {
-  return { schema_version: 1, status: "complete", result };
+function bodyAt(index: number): unknown {
+  const body = requestAt(index).init?.body;
+  if (typeof body !== "string") {
+    throw new Error(`the request at index ${index} carried no JSON text body`);
+  }
+  return JSON.parse(body);
 }
 
 /**
@@ -259,5 +284,260 @@ describe("getDevFixture", () => {
     // Assert
     expect(error.code).toBe("INTERNAL");
     expect(error.status).toBe(200);
+  });
+});
+
+/** The credential body both credential routes publish. */
+const CREDENTIALS = {
+  email: "learner@example.test",
+  password: "synthetic passphrase 12",
+};
+
+/** The US-04 body a create sends: no title, owner, status or version member. */
+const CREATE_PAYLOAD: JourneyCreatePayload = {
+  mode: "career_transition",
+  starts_on: "2026-12-04",
+  duration_weeks: 6,
+  target_date: null,
+  hours_per_week: 4,
+  total_cap_minutes: 1200,
+};
+
+/** The replacement body an update sends: the whole form plus the version it was read at. */
+const UPDATE_PAYLOAD: JourneyUpdatePayload = { ...CREATE_PAYLOAD, expected_version: 1 };
+
+/** The header values a write presents, held by the session provider in memory. */
+const WRITE_HEADERS = {
+  csrfToken: SESSION_VIEW.csrf_token,
+  idempotencyKey: "8b0f0a2c-9e1d-4c3a-9f2b-1d5e7a6c4b21",
+};
+
+describe("getSession", () => {
+  it("reads the session view from the documented envelope", async () => {
+    // Arrange
+    fetchMock.mockResolvedValue(jsonResponse(200, successBody(SESSION_VIEW)));
+
+    // Act
+    const session = await getSession();
+
+    // Assert
+    expect(session).toEqual(SESSION_VIEW);
+    expect(requestAt(0).url).toBe("/api/v1/auth/session");
+  });
+
+  it("surfaces a 401 as an UNAUTHENTICATED typed error instead of an empty session", async () => {
+    // Arrange
+    fetchMock.mockResolvedValue(
+      jsonResponse(401, failureBody("UNAUTHENTICATED", "Authentication is required.")),
+    );
+
+    // Act
+    const error = asApiError(await rejectionOf(getSession()));
+
+    // Assert
+    expect(error.status).toBe(401);
+    expect(error.code).toBe("UNAUTHENTICATED");
+    expect(error.message).toBe("Authentication is required.");
+  });
+
+  it("refuses a session view that carries no CSRF token", async () => {
+    // Arrange: a token is copied into a request header, so an absent one must not become "undefined".
+    fetchMock.mockResolvedValue(
+      jsonResponse(200, successBody({ ...SESSION_VIEW, csrf_token: "" })),
+    );
+
+    // Act
+    const error = asApiError(await rejectionOf(getSession()));
+
+    // Assert
+    expect(error.code).toBe("INTERNAL");
+    expect(error.status).toBe(200);
+  });
+});
+
+describe("signIn", () => {
+  it("posts the credentials as JSON and returns the session view", async () => {
+    // Arrange
+    fetchMock.mockResolvedValue(jsonResponse(200, successBody(SESSION_VIEW)));
+
+    // Act
+    const session = await signIn(CREDENTIALS);
+
+    // Assert
+    expect(session).toEqual(SESSION_VIEW);
+    expect(requestAt(0).url).toBe("/api/v1/auth/login");
+    expect(requestAt(0).init?.method).toBe("POST");
+    expect(new Headers(requestAt(0).init?.headers).get("Content-Type")).toBe("application/json");
+    expect(bodyAt(0)).toEqual(CREDENTIALS);
+  });
+
+  it("surfaces the generic 401 body the server answers for any rejected credential", async () => {
+    // Arrange
+    fetchMock.mockResolvedValue(
+      jsonResponse(401, failureBody("UNAUTHENTICATED", "Authentication is required.")),
+    );
+
+    // Act
+    const error = asApiError(await rejectionOf(signIn(CREDENTIALS)));
+
+    // Assert
+    expect(error.status).toBe(401);
+    expect(error.message).toBe("Authentication is required.");
+  });
+});
+
+describe("registerAccount", () => {
+  it("posts the registration and returns the session it opened", async () => {
+    // Arrange
+    fetchMock.mockResolvedValue(jsonResponse(201, successBody(SESSION_VIEW)));
+
+    // Act
+    const session = await registerAccount(CREDENTIALS);
+
+    // Assert
+    expect(session).toEqual(SESSION_VIEW);
+    expect(requestAt(0).url).toBe("/api/v1/auth/register");
+    expect(requestAt(0).init?.method).toBe("POST");
+    expect(bodyAt(0)).toEqual(CREDENTIALS);
+  });
+});
+
+describe("signOut", () => {
+  it("sends the session's CSRF token on the logout request", async () => {
+    // Arrange
+    fetchMock.mockResolvedValue(
+      jsonResponse(200, successBody({ schema_version: 1, logged_out: true })),
+    );
+
+    // Act
+    await signOut(SESSION_VIEW.csrf_token);
+
+    // Assert
+    expect(requestAt(0).url).toBe("/api/v1/auth/logout");
+    expect(requestAt(0).init?.method).toBe("POST");
+    expect(new Headers(requestAt(0).init?.headers).get("X-CSRF-Token")).toBe(
+      SESSION_VIEW.csrf_token,
+    );
+  });
+
+  it("reports a success envelope that did not acknowledge the sign-out", async () => {
+    // Arrange
+    fetchMock.mockResolvedValue(jsonResponse(200, successBody({ schema_version: 1 })));
+
+    // Act
+    const error = asApiError(await rejectionOf(signOut(SESSION_VIEW.csrf_token)));
+
+    // Assert
+    expect(error.code).toBe("INTERNAL");
+  });
+});
+
+describe("listJourneys", () => {
+  it("returns the entries of the list envelope", async () => {
+    // Arrange
+    const summary = journeySummary();
+    fetchMock.mockResolvedValue(
+      jsonResponse(200, successBody({ schema_version: 1, journeys: [summary] })),
+    );
+
+    // Act
+    const journeys = await listJourneys();
+
+    // Assert
+    expect(journeys).toEqual([summary]);
+    expect(requestAt(0).url).toBe("/api/v1/journeys");
+  });
+});
+
+describe("getJourney", () => {
+  it("reads one journey through its encoded identifier", async () => {
+    // Arrange
+    const detail = journeyDetail();
+    fetchMock.mockResolvedValue(jsonResponse(200, successBody(detail)));
+
+    // Act
+    const journey = await getJourney("journey:01a2/4");
+
+    // Assert
+    expect(journey).toEqual(detail);
+    expect(requestAt(0).url).toBe("/api/v1/journeys/journey%3A01a2%2F4");
+  });
+});
+
+describe("createJourney", () => {
+  it("posts the whole form with the CSRF token and the required idempotency key", async () => {
+    // Arrange
+    const detail = journeyDetail();
+    fetchMock.mockResolvedValue(jsonResponse(201, successBody(detail)));
+
+    // Act
+    const journey = await createJourney(CREATE_PAYLOAD, WRITE_HEADERS);
+
+    // Assert
+    expect(journey).toEqual(detail);
+    expect(requestAt(0).url).toBe("/api/v1/journeys");
+    expect(requestAt(0).init?.method).toBe("POST");
+    const headers = new Headers(requestAt(0).init?.headers);
+    expect(headers.get("Content-Type")).toBe("application/json");
+    expect(headers.get("X-CSRF-Token")).toBe(WRITE_HEADERS.csrfToken);
+    expect(headers.get("Idempotency-Key")).toBe(WRITE_HEADERS.idempotencyKey);
+    expect(bodyAt(0)).toEqual(CREATE_PAYLOAD);
+  });
+
+  it("surfaces a 401 as a typed UNAUTHENTICATED failure so the caller can end the session", async () => {
+    // Arrange
+    fetchMock.mockResolvedValue(
+      jsonResponse(401, failureBody("UNAUTHENTICATED", "Authentication is required.")),
+    );
+
+    // Act
+    const error = asApiError(await rejectionOf(createJourney(CREATE_PAYLOAD, WRITE_HEADERS)));
+
+    // Assert
+    expect(error.status).toBe(401);
+    expect(error.code).toBe("UNAUTHENTICATED");
+  });
+
+  it("keeps the allowlisted versions of a stale replacement", async () => {
+    // Arrange
+    fetchMock.mockResolvedValue(
+      jsonResponse(
+        409,
+        failureBody(
+          "STALE_VERSION",
+          "The record changed since it was read; reload the current version and retry.",
+          { retryable: true, details: { expected_version: 1, actual_version: 2 } },
+        ),
+      ),
+    );
+    const request = updateJourney(JOURNEY_ID, UPDATE_PAYLOAD, WRITE_HEADERS);
+
+    // Act
+    const error = asApiError(await rejectionOf(request));
+
+    // Assert
+    expect(error.status).toBe(409);
+    expect(error.code).toBe("STALE_VERSION");
+    expect(error.details).toEqual({ expected_version: 1, actual_version: 2 });
+  });
+});
+
+describe("updateJourney", () => {
+  it("patches the whole form with the expected version and both write headers", async () => {
+    // Arrange
+    const detail = journeyDetail({ version: 2 });
+    fetchMock.mockResolvedValue(jsonResponse(200, successBody(detail)));
+
+    // Act
+    const journey = await updateJourney(JOURNEY_ID, UPDATE_PAYLOAD, WRITE_HEADERS);
+
+    // Assert
+    expect(journey.version).toBe(2);
+    expect(requestAt(0).url).toBe(`/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}`);
+    expect(requestAt(0).init?.method).toBe("PATCH");
+    const headers = new Headers(requestAt(0).init?.headers);
+    expect(headers.get("X-CSRF-Token")).toBe(WRITE_HEADERS.csrfToken);
+    expect(headers.get("Idempotency-Key")).toBe(WRITE_HEADERS.idempotencyKey);
+    expect(bodyAt(0)).toEqual(UPDATE_PAYLOAD);
   });
 });
