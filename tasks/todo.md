@@ -23,15 +23,21 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   verify: review; ADR fields present. Passed: link check empty, 6 ADRs with all sections, index
   covers D-01…D-10, `docs/` diff outside `docs/decisions/` empty.
 
-- [ ] **A2 · Backend skeleton, packaging, local env** · 3 h · deps: A1
+- [x] **A2 · Backend skeleton, packaging, local env** · 3 h · actual 0.2 h · deps: A1
   `.gitignore`, `.editorconfig`, `.env.example`, `.python-version`, `backend/pyproject.toml`,
   `uv.lock` (incl. SQLAlchemy 2.1.9 + Alembic 1.20.1), package skeleton, pytest fixtures with network
-  guard, README setup, remove empty `src/`.
-  verify: `uv sync --frozen && uv run pytest`; `git status` clean.
+  guard, README setup, remove empty `src/`. Empty `src/` did not exist, so nothing was removed.
+  Merged `a48a1cc` (worker `4f25be9`).
+  verify: `uv sync --frozen && uv run pytest`; `git status` clean. Passed in the integration worktree:
+  5 passed, ruff check/format clean (14 files), mypy strict clean (12 files).
 
-- [ ] **A3 · Frontend scaffold and build** · 3 h · deps: A1
+- [x] **A3 · Frontend scaffold and build** · 3 h · actual 0.4 h · deps: A1
   Vite 7 + React 19 + TS 5.9, ESLint, Vitest/jsdom, `/api` proxy, placeholder app, scripts.
+  Merged `974aa26` (worker `26c5e11`).
   verify: `npm ci && npm run typecheck && npm run lint && npm run test -- --run && npm run build`.
+  Passed in the integration worktree: typecheck and lint clean, 1 test passed, build 223.39 kB JS.
+  The plan's literal bundle grep for `sk-` false-positives on React DOM's `mask-type`; the
+  credential-shaped pattern is clean (recorded in `docs/backlog-status.md`).
 
 - [ ] **A4 · CI pipeline** · 3 h · deps: A2, A3
   One workflow, backend + frontend jobs, caches, artefacts, no secrets, no live markers.
