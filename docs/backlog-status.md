@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: criterion 9 closed by `18de102`; the owner's CP5 decision is the only item open.
+[docs/decisions/index.md](decisions/index.md) · Last evidence: **I0 complete** — CP5 approved 2026-12-04 at `6a0f273`; Phase H authorised, not started.
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -60,7 +60,7 @@ human-equivalent effort; the plan's estimates in
 | CP2 — Contracts | B | Strict contracts, schema drift test, scripted gateway, boundary test | Yes: spot-check record shapes | **passed 2026-12-04** (internal) — 327 tests, ruff/format/mypy clean, `export-schemas --check` clean, boundary scan green |
 | CP3 — Persistence | C + E | T01/T21/T22/T29, migrations, deterministic manifests | Yes: inspect DDL and one commit trace | **passed 2026-12-04** (internal) — 53 invariant tests, `alembic upgrade/check/downgrade/upgrade` clean, revision checksum gate bites, pack hash deterministic |
 | CP4 — Fixtures | D | Frozen hashes, 24-pairing split, label isolation | Yes: technical review of backend-01 labels | **passed 2026-12-04** (internal) — 2 scenarios hash-clean, 24 pairings locked at hash `4257226c…`, label isolation proven; the backend-01 label spot-check stays available for the owner at CP5 |
-| CP5 — I0 exit | F + G | All 14 I0 criteria in [plan §3](../tasks/plan.md) | **Required go/no-go** | **criteria verified 2026-12-04 from a clean clone — awaiting the owner's go/no-go** (table below) |
+| CP5 — I0 exit | F + G | All 14 I0 criteria in [plan §3](../tasks/plan.md) | **Required go/no-go** | **passed 2026-12-04** — owner approved after the clean-clone run and the criterion-9 closure (test + CI gate). Phase H is authorised |
 | CP6 — Phase 1 exit | H | US-01/04/17 partial; secure journey shell; two-user denial | Yes: manual security walkthrough | not started |
 
 ## Evidence log
@@ -96,6 +96,7 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | Safe Markdown and citation rendering merged; all A–G tasks are now merged | `3eca797` | typecheck, lint, 55 unit tests, build 539.72 kB (169.31 kB gzip) with a chunk-size advisory, `playwright test` 7 passed, backend 637 passed, `export-schemas`/`export-openapi`/`check-fixtures` all clean |
 | 2026-12-04 | I0 exit criteria run from a clean clone of `milestone-I0` at `9ce1525` | `9ce1525` | 637 backend tests (1 platform skip), 55 frontend unit, 7 Playwright, migrations round-trip, schema/OpenAPI/fixture drift gates, bundle and OpenAPI secret scans — full table in **I0 exit criteria** |
 | 2026-12-04 | Secret handling consolidated and the bundle gated in CI, closing the two gaps found at the exit gate | `18de102` | `pytest tests/security` (8 passed), `pytest -q` (645 passed, 1 skip), CI step proven clean on the real build and non-zero with a planted key, ruff/mypy clean, backend CI job byte-identical |
+| 2026-12-04 | **CP5 approved by the owner**; I0 closed | `6a0f273` | GO. Handover to a fresh orchestrator documented in `tasks/handoff-prompt.md`; Phase H (H1–H5) authorised, CP6 still required before phase-1 exit |
 
 ## I0 exit criteria
 
