@@ -84,6 +84,11 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   `execute(operation, scope, input, options)`, registry, errors, AST import scan.
   verify: `uv run pytest tests/test_facade.py tests/architecture -q`.
 
+- [x] **M1 · Contract maintenance (not in the plan) · 0.2 h** · actual 0.2 h
+  Restored the D-04 ID grammar in the exported schemas (F-05) and cleared three standing pyright
+  findings (F-06). Merged `ac7e85d` (worker `1ab4db1`, `851d49f`); pyright now reports 0 errors.
+  verify: pointed the regression test at a reordered annotation and watched four rows fail.
+
 ### Checkpoint CP2 — Contracts
 - [ ] Strict contracts, schema drift gate, scripted gateway green, engine boundary test green.
 
