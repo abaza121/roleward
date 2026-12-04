@@ -59,17 +59,23 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   verify: `uv run pytest tests/contract -q`; export twice, `git diff --exit-code`. Passed after merge:
   72 contract tests, 77 total, second export writes nothing, `--check` clean, ruff/mypy clean.
 
-- [ ] **B2 · Knowledge and source contracts** · 3 h · deps: B1
+- [x] **B2 · Knowledge and source contracts** · 3 h · actual 0.4 h · deps: B1
   Skill/Concept/Technology/Relation/SourceSnapshot/SourceSpan; cycle + endpoint + span invariants.
-  verify: `uv run pytest tests/contract/test_knowledge.py tests/contract/test_sources.py`.
+  Merged `c74267d` (worker `473a74b`); 65 new contract tests, 7 new schemas. Relation endpoints use
+  `PersistedId`; four IDD §3.3 rows stay unrepresentable because D-04 has no `claim:` prefix.
+  verify: `uv run pytest tests/contract/test_knowledge.py tests/contract/test_sources.py`. Passed
+  after merge: 137 contract tests, full suite green, export idempotent, `--check` clean.
 
 - [ ] **B3 · Journey, profile, requirements, planning, evidence contracts** · 4 h · deps: B2
   Constraints, requirement spans, gap classes, integer-minute schedule validator, evidence enums.
   verify: `uv run pytest tests/contract/test_planning.py tests/contract/test_requirements.py`.
 
-- [ ] **B4 · Scripted model gateway and prompt manifest** · 4 h · deps: B1
+- [x] **B4 · Scripted model gateway and prompt manifest** · 4 h · actual 0.2 h · deps: B1
   Protocol, capabilities, scripted fixtures, one bounded repair, usage-unknown, redaction.
-  verify: `uv run pytest tests/adapters -q`.
+  Merged `6cb1a7c` (worker `0a8fa38`); 24 adapter tests. `ModelGatewayError` lives in the port until
+  B5 adds `engine/runtime/errors.py`.
+  verify: `uv run pytest tests/adapters -q`. Passed after merge: 24 passed, 166 total, no transport
+  module imported, ruff/mypy clean.
 
 - [ ] **B5 · Operation facade and boundary enforcement** · 2 h · deps: B4
   `execute(operation, scope, input, options)`, registry, errors, AST import scan.
