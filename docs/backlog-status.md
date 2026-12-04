@@ -70,6 +70,7 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | Coordinator preflight: Orca runtime ready, branch `milestone-I0`, both lane worktrees clean and idle | `30df904` | `orca status --json`, `git status --porcelain`, `git -C … status --porcelain` |
 | 2026-12-04 | `.gitignore` extended with `.orca/`, `playwright-report/`, `test-results/`, `*.egg-info/`, `build/`; plan, task list and orchestrator prompt committed | `30df904` | `git add` of the four explicit paths, no `git add -A` |
 | 2026-12-04 | A1 merged; ADR and decision-log acceptance re-verified in the integration worktree | `d03d98e` | link extractor `broken links: []`; 6 ADRs with no missing section; index covers D-01…D-10; no `docs/` spec changed |
+| 2026-12-04 | Owner added `.agents/skills/backend-testing`, `.agents/skills/frontend-testing`, `.pi/mcp.json` and the AGENTS.md testing-skill pointer; kept as author-supplied tooling | `28f56f4` | Owner confirmation; files reviewed and committed with the A1 status update instead of being discarded |
 
 ## Specification conflicts
 
