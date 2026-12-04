@@ -15,8 +15,10 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from roleward.api.app import create_app
@@ -46,7 +48,8 @@ def _settings() -> Settings:
         Validated settings for one test.
     """
     return Settings(
-        _env_file=None,
+        # pydantic-settings accepts `_env_file` at runtime, but its 2.16 stub does not declare it.
+        _env_file=None,  # pyright: ignore[reportCallIssue]
         env="test",
         llm_mode="fixture",
         db_path=Path("data") / "absent.sqlite3",
@@ -54,7 +57,34 @@ def _settings() -> Settings:
     )
 
 
-def _probe_client() -> TestClient:
+def _typed_client(client: TestClient) -> httpx.Client:
+    """Present a Starlette test client as the `httpx.Client` it is at runtime.
+
+    Args:
+        client: Client built by `TestClient` over the application under test.
+
+    Returns:
+        The same client, typed through the httpx base its response members come from, so strict
+        pyright can type a returned status, header, text and JSON document.
+
+    Notes:
+        Starlette 1.10 types `TestClient` against `httpx2`, which this project does not install: the
+        client falls back to the pinned `httpx` at runtime. The cast restores that base without
+        wrapping, copying or otherwise changing the client.
+    """
+    return cast("httpx.Client", client)
+
+
+def _client() -> httpx.Client:
+    """Build a typed client over an application created from fixture settings.
+
+    Returns:
+        Test client for the created application.
+    """
+    return _typed_client(TestClient(create_app(_settings())))
+
+
+def _probe_client() -> httpx.Client:
     """Build a client over an application with the probe routes the middleware tests need.
 
     Returns:
@@ -77,12 +107,12 @@ def _probe_client() -> TestClient:
         """Raise a defect that the catch-all handler must hide from the client."""
         raise RuntimeError("defect-detail-must-not-leak")
 
-    return TestClient(app, raise_server_exceptions=False)
+    return _typed_client(TestClient(app, raise_server_exceptions=False))
 
 
 def test_the_success_envelope_has_no_error_member_and_no_failure_status() -> None:
     """A successful route returns its own document; the failure shape is a separate model."""
-    client = TestClient(create_app(_settings()))
+    client = _client()
 
     health = client.get("/healthz").json()
     meta = client.get("/api/v1/meta").json()
@@ -96,7 +126,7 @@ def test_the_success_envelope_has_no_error_member_and_no_failure_status() -> Non
 
 def test_the_failure_envelope_has_the_documented_stable_shape() -> None:
     """The failure body is `{status, result, schema_version}` with the typed error in `result`."""
-    response = TestClient(create_app(_settings())).get("/no-such-route")
+    response = _client().get("/no-such-route")
 
     assert response.status_code == 404
     assert response.headers["content-type"].startswith("application/json")
@@ -114,12 +144,12 @@ def test_the_failure_envelope_has_the_documented_stable_shape() -> None:
 
 
 def test_a_well_formed_request_id_is_propagated_to_response_and_access_log(
-    caplog: logging.LogRecordCaptureFixture,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """An inbound `X-Request-ID` is echoed and appears on the one access-log record."""
     caplog.set_level(logging.INFO, logger=ACCESS_LOGGER_NAME)
     request_id = "req-0190f3a0.abc:123"
-    client = TestClient(create_app(_settings()))
+    client = _client()
 
     response = client.get("/healthz", headers={REQUEST_ID_HEADER: request_id})
 
@@ -132,7 +162,7 @@ def test_a_well_formed_request_id_is_propagated_to_response_and_access_log(
 
 def test_a_missing_request_id_is_minted_and_unique_per_request() -> None:
     """Each request without a correlation header gets its own well-formed identifier."""
-    client = TestClient(create_app(_settings()))
+    client = _client()
 
     first = client.get("/healthz").headers[REQUEST_ID_HEADER]
     second = client.get("/healthz").headers[REQUEST_ID_HEADER]
@@ -144,7 +174,7 @@ def test_a_missing_request_id_is_minted_and_unique_per_request() -> None:
 
 def test_an_unsafe_request_id_is_replaced_instead_of_echoed() -> None:
     """A malformed correlation header is replaced so it cannot reach a header or a log record."""
-    client = TestClient(create_app(_settings()))
+    client = _client()
 
     response = client.get("/healthz", headers={REQUEST_ID_HEADER: "not a request id"})
 
@@ -155,7 +185,7 @@ def test_an_unsafe_request_id_is_replaced_instead_of_echoed() -> None:
 
 
 def test_the_access_log_never_reads_the_query_string_a_header_or_the_body(
-    caplog: logging.LogRecordCaptureFixture,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Only method, path, status, duration and request ID are recorded."""
     caplog.set_level(logging.INFO, logger=ACCESS_LOGGER_NAME)
@@ -186,11 +216,11 @@ def test_the_access_log_never_reads_the_query_string_a_header_or_the_body(
 
 
 def test_a_control_character_in_the_request_target_cannot_forge_a_log_line(
-    caplog: logging.LogRecordCaptureFixture,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """An ANSI escape in a path reaches the log as inert text, not as a control sequence."""
     caplog.set_level(logging.INFO, logger=ACCESS_LOGGER_NAME)
-    client = TestClient(create_app(_settings()))
+    client = _client()
 
     response = client.get("/healthz%1B[31mred")
 
@@ -211,7 +241,7 @@ def test_loggable_text_is_bounded_and_replaces_control_characters() -> None:
 
 
 def test_the_error_log_sanitises_a_control_character_in_the_request_target(
-    caplog: logging.LogRecordCaptureFixture,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A caller-controlled path segment cannot smuggle a control sequence into the error log."""
     caplog.set_level(logging.ERROR, logger=ERROR_LOGGER_NAME)
@@ -222,7 +252,7 @@ def test_the_error_log_sanitises_a_control_character_in_the_request_target(
         """Raise an unhandled defect for a caller-controlled path segment."""
         raise RuntimeError(f"defect for {detail}")
 
-    client = TestClient(app, raise_server_exceptions=False)
+    client = _typed_client(TestClient(app, raise_server_exceptions=False))
     response = client.get("/probe/defect/%1B[31mred")
 
     assert response.status_code == 500
