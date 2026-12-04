@@ -4,12 +4,14 @@ import type { RouteObject } from "react-router";
 import { Layout } from "../components/Layout";
 import { RouteErrorBoundary } from "../components/RouteErrorBoundary";
 import { ContractsPreviewPage } from "../features/contracts/ContractsPreviewPage";
+import { SettingsDataPage } from "../features/settings/SettingsDataPage";
 import styles from "./App.module.css";
 
 /*
- * The two pages that need no data live here as static elements rather than as extra component
- * files: they are one heading and one paragraph each, and a component would add a module without
- * adding a seam. The contracts preview is a component because it owns a query and its states.
+ * The home and not-found pages live here as static elements rather than as extra component files:
+ * they are one heading and a short paragraph each, and a component would add a module without
+ * adding a seam. The contracts preview owns a query and its states, and the data page owns a
+ * disclosure with its sections, so each of those is a component.
  */
 
 /**
@@ -43,7 +45,8 @@ const notFoundContent: JSX.Element = (
   <section className={styles.page} aria-labelledby="not-found-title">
     <h1 id="not-found-title">Page not found</h1>
     <p className={styles.lede}>
-      No page exists at this address. This build serves the start page and the contracts preview.
+      No page exists at this address. This build serves the start page, the contracts preview and the
+      data and privacy page.
     </p>
     <p>
       <Link className={styles.textLink} to="/">
@@ -71,6 +74,11 @@ export const APP_ROUTES: RouteObject[] = [
       {
         path: "contracts",
         element: <ContractsPreviewPage />,
+        errorElement: <RouteErrorBoundary />,
+      },
+      {
+        path: "settings/data",
+        element: <SettingsDataPage />,
         errorElement: <RouteErrorBoundary />,
       },
       { path: "*", element: notFoundContent },

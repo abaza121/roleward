@@ -1,0 +1,78 @@
+/*
+ * Data and privacy settings: a static disclosure, not a control panel.
+ *
+ * The page has no interactive element of its own, so every style here is typographic: one notice
+ * card for the "no real data" rule, one panel per disclosure and a definition list for the three
+ * retention values. Meaning is always carried by text, never by colour alone, and every colour comes
+ * from the shell's tokens so contrast stays in one place.
+ */
+.page {
+  max-width: 48rem;
+}
+
+.lede {
+  max-width: 44rem;
+  line-height: 1.6;
+  color: var(--roleward-text-muted);
+}
+
+/* The one callout on the page: the rule a reader must not miss, marked by a rule as well as colour. */
+.notice {
+  max-width: 44rem;
+  margin-block: 1rem 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-text);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  line-height: 1.6;
+}
+
+.panel {
+  margin-block-start: var(--roleward-space-block);
+}
+
+.panelTitle {
+  margin-block: 0 0.75rem;
+  font-size: 1.25rem;
+}
+
+.body {
+  max-width: 44rem;
+  line-height: 1.6;
+}
+
+.body p {
+  margin-block: 0 0.75rem;
+}
+
+.list {
+  margin-block: 0 0.75rem;
+  padding-inline-start: 1.25rem;
+}
+
+.list li {
+  margin-block-end: 0.5rem;
+}
+
+/* Retention values: a term with its value beside it, so a screen reader reads them as one pair. */
+.facts {
+  display: grid;
+  gap: 0.5rem;
+  margin-block: 0 0.75rem;
+}
+
+.fact {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+}
+
+.factTerm {
+  color: var(--roleward-text-muted);
+  font-size: 0.9375rem;
+}
+
+.factValue {
+  margin: 0;
+}

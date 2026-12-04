@@ -78,6 +78,11 @@ export function Layout(): JSX.Element {
                 Contracts preview
               </NavLink>
             </li>
+            <li>
+              <NavLink className={styles.navLink} to="/settings/data">
+                Data and privacy
+              </NavLink>
+            </li>
           </ul>
         </nav>
         <main id="main-content" className={styles.main} ref={mainRef} tabIndex={-1}>
