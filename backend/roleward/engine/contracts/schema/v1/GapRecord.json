@@ -1,0 +1,99 @@
+{
+  "$defs": {
+    "GapClassification": {
+      "description": "Classification of one requirement against the candidate (IDD §5.2).\n\nAll five members are the IDD §5.2 list \"supported, transferable/needs validation, partially\nsupported, confirmed learning gap, or unknown\"; each value is the snake-case form of that name.\nThe vocabulary is deliberately parallel to, and separate from, `SkillState`: IDD §5.2 keeps gap\nclassification a separate projection, and no member here states a proficiency level.\n\nAttributes:\n    SUPPORTED: Candidate evidence covers the requirement.\n    TRANSFERABLE_NEEDS_VALIDATION: A plausible transfer from a related ability; requires a\n        stated scope and is never proof (IDD §3.3, T05).\n    PARTIALLY_SUPPORTED: Some candidate evidence covers part of the requirement.\n    CONFIRMED_LEARNING_GAP: Candidate evidence establishes the gap.\n    UNKNOWN: Nothing is asserted; the case where a CV never mentions the skill (IDD §5.1, T04).",
+      "enum": [
+        "supported",
+        "transferable_needs_validation",
+        "partially_supported",
+        "confirmed_learning_gap",
+        "unknown"
+      ],
+      "title": "GapClassification",
+      "type": "string"
+    },
+    "KnowledgeStatus": {
+      "description": "Review lifecycle of one shared entity or one relation edge.\n\nEvery member is named by a cited section; the graph lifecycle (IDD §3.5) is otherwise I1 work,\nwhich is why this vocabulary carries no quarantine or supersession member yet.\n\nAttributes:\n    PROPOSED: Recorded proposal, not yet reviewed (IDD §3.4 node and edge example, §3.5 step 3).\n    PENDING_REVIEW: Proposal routed for review before it may be used (Engine Spec §3.3\n        \"review-required\"; LKRES §3 review decision `pending_review`).\n    ACCEPTED: Reviewed and accepted into the graph (IDD §3.5 step 5; Engine Spec §3.3).\n    REJECTED: Reviewed and refused; retained only where a caller needs the decision (Engine Spec\n        §3.3).",
+      "enum": [
+        "proposed",
+        "pending_review",
+        "accepted",
+        "rejected"
+      ],
+      "title": "KnowledgeStatus",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One requirement classified against the candidate's evidence, with its unknowns.\n\nAttributes:\n    id: `gap:<uuid7>` instance identifier (D-04).\n    requirement_id: The requirement this gap is about.\n    objective_ids: Learning objectives that cover the requirement, when objectives exist yet.\n    evidence_ids: Candidate evidence records considered. Empty for `UNKNOWN` and allowed for a\n        transfer hypothesis, whose support is the candidate's related ability (IDD §5.1).\n    classification: The gap classification (IDD §5.2).\n    rationale: Why the classification holds, including the unknowns (Engine Spec §3.1).\n    transfer_scope: Stated scope of a transfer hypothesis; required exactly for\n        `TRANSFERABLE_NEEDS_VALIDATION` and refused for every other classification, so a\n        transfer can neither appear without its conditions nor hide behind a supported gap\n        (IDD §3.3; T05).\n    review_status: Review lifecycle of this gap record, reusing B2's `KnowledgeStatus`.",
+  "properties": {
+    "classification": {
+      "$ref": "#/$defs/GapClassification"
+    },
+    "evidence_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Evidence Ids",
+      "type": "array"
+    },
+    "id": {
+      "pattern": "^gap:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "objective_ids": {
+      "default": [],
+      "items": {
+        "maxLength": 64,
+        "type": "string"
+      },
+      "title": "Objective Ids",
+      "type": "array"
+    },
+    "rationale": {
+      "minLength": 1,
+      "title": "Rationale",
+      "type": "string"
+    },
+    "requirement_id": {
+      "pattern": "^requirement:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Requirement Id",
+      "type": "string"
+    },
+    "review_status": {
+      "$ref": "#/$defs/KnowledgeStatus"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "transfer_scope": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Transfer Scope"
+    }
+  },
+  "required": [
+    "id",
+    "requirement_id",
+    "classification",
+    "rationale",
+    "review_status"
+  ],
+  "title": "GapRecord",
+  "type": "object"
+}

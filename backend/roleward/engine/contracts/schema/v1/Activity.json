@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One scheduled unit of work inside a plan week.\n\nAttributes:\n    id: `activity:<uuid7>` instance identifier (D-04). Engine Spec §5.2's example uses the\n        call-scoped `a1`, which D-04 forbids in authoritative state, so a persisted activity\n        uses its own prefix.\n    title: Human-readable title for the weekly roadmap.\n    activity_type: Kind of work, an unenumerated documented string owned by I2-01.\n    objective_ids: Objectives this activity advances, at least one (Engine Spec §3.1).\n    minutes: Estimated effort in exact integer minutes; every reading, project, assessment and\n        revision counts against the budget (Engine Spec §5.2).\n    deliverable: What the learner produces, so the activity is checkable.\n    rationale: Why this activity is scheduled, including its priority reason.\n    resource_ids: Canonical resources the activity uses, when retrieval has resolved them; an\n        activity without resources is allowed and its source coverage is labelled at pack\n        preparation time (PRD US-08).\n    depends_on: Activities that must finish before this one starts (Engine Spec §5.2 \"activity\n        dependencies\", IDD §7.2 precedence).",
+  "properties": {
+    "activity_type": {
+      "minLength": 1,
+      "title": "Activity Type",
+      "type": "string"
+    },
+    "deliverable": {
+      "minLength": 1,
+      "title": "Deliverable",
+      "type": "string"
+    },
+    "depends_on": {
+      "default": [],
+      "items": {
+        "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Depends On",
+      "type": "array"
+    },
+    "id": {
+      "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "minutes": {
+      "minimum": 1,
+      "title": "Minutes",
+      "type": "integer"
+    },
+    "objective_ids": {
+      "items": {
+        "maxLength": 64,
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Objective Ids",
+      "type": "array"
+    },
+    "rationale": {
+      "minLength": 1,
+      "title": "Rationale",
+      "type": "string"
+    },
+    "resource_ids": {
+      "default": [],
+      "items": {
+        "maxLength": 64,
+        "type": "string"
+      },
+      "title": "Resource Ids",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "title": {
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "title",
+    "activity_type",
+    "objective_ids",
+    "minutes",
+    "deliverable",
+    "rationale"
+  ],
+  "title": "Activity",
+  "type": "object"
+}
