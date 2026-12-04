@@ -132,9 +132,11 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
 
 ## Phase D — Frozen fixtures, splits, review protocol (I0-03)
 
-- [ ] **D1 · Fixture layout, manifest schema, loader** · 3 h · deps: B3
+- [x] **D1 · Fixture layout, manifest schema, loader** · 3 h · actual 0.3 h · deps: B3
   `evaluations/manifests/scenario.v1.json`, read-only loader, hash verification, `check-fixtures`.
-  verify: `uv run python -m roleward.dev check-fixtures`.
+  Merged `ba21794` (worker `fcebc53`); 44 tests + 1 Windows-only skip. Unlisted files are hard drift.
+  verify: `uv run python -m roleward.dev check-fixtures`. Passed after merge: `{"scenarios": 0,
+  "problems": [], "status": "clean"}`, 403-test suite.
 
 - [ ] **D2 · Golden backend scenario content** · 5 h · deps: D1
   Job/candidate/constraints/corrections/three answers/passages/pack + annotations; no real data.
@@ -149,9 +151,12 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
 
 ## Phase E — Source, pack and citation contracts (L0-01)
 
-- [ ] **E1 · Notebook/pack/coverage/citation/research contracts** · 4 h · deps: B2
-  Pack states, facet statuses, citation-in-pack invariant, research-run budgets/usage.
-  verify: `uv run pytest tests/contract/test_notebook.py`.
+- [x] **E1 · Notebook/pack/coverage/citation/research contracts** · 4 h · actual 0.4 h · deps: B2
+  Pack states, facet statuses, citation-in-pack invariant, research-run budgets/usage. Also closed
+  F-04 (`SourceSnapshot.locator`/`version`, `source_refs`). No prefix invented: notebook keyed by
+  journey+plan, evaluation by snapshot, citation by pack+snapshot+span+claim.
+  Merged `98c3784` (workers `a25face`, `d0130c2`); 32 new tests, 10 new schemas.
+  verify: `uv run pytest tests/contract/test_notebook.py`. Passed after merge: 403-test suite.
 
 - [ ] **E2 · Fixture source corpus and deterministic manifests** · 4 h · deps: E1, D2
   Canonical JSON, pack/citation manifests, hash stability across processes. **LK-13 structural.**

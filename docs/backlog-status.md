@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: CP2 passed on 2026-12-04 at `ea0d7df` (327 tests, boundary scan green).
+[docs/decisions/index.md](decisions/index.md) · Last evidence: fixture loader and notebook contracts merged at `98c3784` (403 tests).
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -31,10 +31,10 @@ human-equivalent effort; the plan's estimates in
 | C3 | done | `89da9bd` (merge `ea0d7df`) | Journal append inside the caller's transaction, SQL-scoped ordered reads, pure projection rebuild. T21 proven: same-prefix replay hashes identical (`9237f61a…`), watermark-2 rebuild equals the truncated prefix, no clock or randomness in the module, duplicate `event_id` refused | 3 / 0.3 |
 | C4 | not started | — | — | 4 / — |
 | C5 | not started | — | — | 2 / — |
-| D1 | not started | — | — | 3 / — |
+| D1 | done | `fcebc53` (merge `ba21794`) | `evaluations/manifests/scenario.v1.json`, read-only loader (`dev/fixtures.py`), `check-fixtures`. Path escapes, backslashes, absolute paths, unlisted files and any `annotations/` entry are rejected; hashes byte-exact. 44 tests + 1 Windows-only symlink skip | 3 / 0.3 |
 | D2 | not started | — | — | 5 / — |
 | D3 | not started | — | — | 4 / — |
-| E1 | not started | — | — | 4 / — |
+| E1 | done | `a25face` + `d0130c2` (merge `98c3784`) | `contracts/notebook.py` (notebook, pack `ready|limited|blocked`, coverage facets on B1's states, citation with claim span, source evaluation, research run, note), pure `validate_pack_citations`. F-04 closed: `locator`/`version` on snapshots, `source_refs` on shared entities and relations. 32 tests, 10 schemas | 4 / 0.4 |
 | E2 | not started | — | — | 4 / — |
 | E3 | not started | — | — | 1 / — |
 | F1 | not started | — | — | 4 / — |
@@ -82,6 +82,7 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | B3 contracts and C1 persistence merged; full suite, schema export and the Alembic round-trip re-run in the integration worktree | `bb5c702`, `caa23a6` | `pytest -q` (258 passed), export `--check` clean, `alembic upgrade/check/downgrade/upgrade` all exit 0, `check-migrations` clean, ruff and mypy clean |
 | 2026-12-04 | Schema-pattern fix and the record store merged; suite, export and type gates re-run | `ac7e85d`, `6754d62` | `pytest -q` (292 passed), export `--check` clean, ruff + mypy clean, pyright `0 errors, 0 warnings` |
 | 2026-12-04 | Facade, journal and the CP2 gate | `f6f2ac6`, `ea0d7df` | `pytest -q` (327 passed), `pytest tests/architecture` (2 passed), `ruff check` + `format --check` clean (60 files), `mypy roleward` clean (39 files), `export-schemas --check` clean |
+| 2026-12-04 | Fixture loader and notebook contracts merged; suite, export and fixture checks re-run | `ba21794`, `98c3784` | `pytest -q` (403 passed, 1 platform skip), `export-schemas --check` clean, `check-fixtures` clean (0 scenarios), ruff/format/mypy clean |
 
 ## Findings that affect later tasks
 
@@ -90,7 +91,7 @@ human-equivalent effort; the plan's estimates in
 | F-01 | The plan's bundle secret check `grep -rIl "VITE_\|ROLEWARD_\|sk-\|api_key\|Bearer " dist` cannot pass with React 19.3.1: `sk-` matches the SVG attribute `mask-type` in React DOM's production bundle. | Use a credential-shaped pattern for exit criterion 9 and any CI bundle scan: `sk_live_\|sk_test_\|sk-proj-\|sk-[A-Za-z0-9]{20,}` plus the literal `VITE_`, `ROLEWARD_`, `api_key` and `Bearer ` terms. Verified clean on the A3 build. |
 | F-02 | This Windows checkout uses `core.autocrlf`, so a fresh checkout materialises the committed JSON Schema as CRLF while `export-schemas` writes LF. `git status` then lists the schema files until `git add` refreshes the stat cache; `git diff --exit-code` is empty either way. | Treat `git diff --exit-code` (the plan's gate) as authoritative and refresh with `git add` after regenerating. A repository `.gitattributes` (`*.json text eol=lf`) would remove the noise; it is not in any I0 task's allowlist, so it stays a follow-up. |
 | F-03 | D-04's instance grammar has no prefix for `CompetencyClaim` (IDD §3.2 defines the record), so `CLAIMS_COMPETENCY`, `ABOUT_SKILL`, `SUPPORTS` and `CONTRADICTS` cannot validate. | B2 rejects them with `INVALID_DOCUMENT` naming the missing kind and invents nothing. Escalated to the owner: adding a prefix is a contract-version event that changes `ids.py`, the grammar and ADR-004; B3 must not resolve it. |
-| F-04 | B2 matched its task card but left `SourceSnapshot.locator`/`version` and `Relation.source_refs` unmodelled; the specs name them (LKRES §3, Engine Spec §3.1) while the card did not require them. | E1 (the LKRES contract task) completes `SourceSnapshot`; the relation source references land with the task that first needs them. Neither is silently dropped — both are wire-shape additions with schema regeneration. |
+| F-04 | B2 matched its task card but left `SourceSnapshot.locator`/`version` and `Relation.source_refs` unmodelled; the specs name them (LKRES §3, Engine Spec §3.1) while the card did not require them. | **Resolved** by E1 (`d0130c2`, merge `98c3784`): `locator` and `version` are required on a snapshot, `source_refs` is optional on shared entities and relations, and the ten new schemas are committed. |
 | F-05 | Pydantic drops `pattern` from the exported JSON Schema for the D-04 ID types because `ids.py` wraps `StringConstraints` behind a `BeforeValidator`; the Python validators enforce the grammar but the wire schema shows a bare `string`. | **Resolved** by M1 (`1ab4db1`, merge `ac7e85d`): `StringConstraints` now precedes the normaliser, every ID field in all 38 schemas carries its pattern (union fields export one per branch), and a regression test walks the committed schemas and pins the regex. |
 | F-06 | Three standing pyright findings in files other tasks owned: `scripted.py:487` (unnecessary isinstance guard) and `test_sources.py:111` (raw string where `KnowledgeStatus` is expected). mypy strict and the CI gate were unaffected. | **Resolved** by M1 (`851d49f`, merge `ac7e85d`): the guard moved into a typed helper, the enum member replaced the raw string, and pyright now reports 0 errors. |
 
