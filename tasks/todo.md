@@ -123,9 +123,11 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   then `uv run python -m roleward.dev verify --db /tmp/verify.sqlite3` twice. Passed after merge: verify
   clean twice, `migrated` true then false, identical receipts.
 
-- [ ] **C5 · Two-actor isolation and safe errors** · 2 h · deps: C4
-  Records, events, journeys, runs, idempotency keys; redacted traces. **T22.**
-  verify: `uv run pytest tests/invariants/test_scope_isolation.py`.
+- [x] **C5 · Two-actor isolation and safe errors** · 2 h · actual 0.6 h · deps: C4
+  Records, events, journeys, runs, idempotency keys; redacted traces. **T22.** Found and fixed F-07
+  (foreign `run_id` leaked `IntegrityError`). Merged `e8d876b`; 61 focused tests. Post-merge caught a
+  stale `INTERNAL` assertion, fixed forward and re-verified.
+  verify: `uv run pytest tests/invariants/test_scope_isolation.py`. Passed after the fix: 590-test suite.
 
 ### Checkpoint CP3 — Persistence
 - [ ] T01/T21/T22/T29 pass; `alembic upgrade head` and `alembic check` clean; one commit trace
