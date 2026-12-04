@@ -37,7 +37,9 @@ class ErrorCode(StrEnum):
 
     The first ten members are the documented set in Engine Spec section 4.1. `NOT_FOUND` and
     `IDEMPOTENCY_CONFLICT` were added by the confirmed D-06 decision; they keep missing and unseen
-    records indistinguishable and make idempotency conflicts typed.
+    records indistinguishable and make idempotency conflicts typed. `INTERNAL` closes the set: plan
+    section 6.6 maps an unhandled failure to a 500, so the HTTP layer needs a code for it even
+    though no engine operation may raise one.
     """
 
     SOURCE_UNAVAILABLE = "SOURCE_UNAVAILABLE"  # Engine Spec section 4.1.
@@ -52,6 +54,7 @@ class ErrorCode(StrEnum):
     ACCESS_DENIED = "ACCESS_DENIED"  # Engine Spec section 4.1.
     NOT_FOUND = "NOT_FOUND"  # D-06, plan section 17.3.
     IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"  # D-06, plan section 17.3.
+    INTERNAL = "INTERNAL"  # Plan section 6.6: unhandled failure, mapped to HTTP 500 by the API.
 
 
 class RelationType(StrEnum):
