@@ -7,10 +7,12 @@ statement, an optimistic `put`, the typed `journeys` read model — together wit
 canonical JSON encoding and its SHA-256 content hash, which C4's request hash reuses instead of
 defining a second encoder.
 
-The three D-06 failures the store raises (`NotFoundFailure`, `ConflictFailure` and
-`InvalidDocumentFailure`) live in `store` until B5 adds `roleward.engine.runtime.errors` as their
-canonical home; that module then owns the classes and this package re-exports the same names, so a
-caller never has to change an import.
+The D-06 failures the store raises are owned by `roleward.engine.runtime.errors` (B5): that module
+holds `RolewardError`, its six families and the allowlisted detail keys, and this package re-exports
+the names callers already import — `NotFoundFailure` unchanged, and the store's two narrowed shapes
+`ConflictFailure` and `InvalidDocumentFailure` as members of their families. `ModelGatewayError` is
+a `ProviderFailure` with the model port's own redaction allowlist. Import them from here or from the
+module that raises them; the class is the same object either way.
 """
 
 from .model_gateway import (
