@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from typing import Annotated, Final, Literal
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import StringConstraints
 
 from roleward.api.auth import (
@@ -45,6 +45,7 @@ from roleward.api.auth import (
     unauthenticated_failure,
 )
 from roleward.api.errors import FailureEnvelope
+from roleward.api.telemetry import TelemetryEvent, emit_domain_event
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.contracts.scope import Scope
@@ -210,6 +211,7 @@ def _issue(response: Response, issued: IssuedSession, scope: Scope) -> SessionEn
 def register(
     payload: RegisterRequest,
     response: Response,
+    request: Request,
     service: Annotated[AuthService, Depends(auth_service)],
 ) -> SessionEnvelope:
     """Register one account and its first session.
@@ -217,6 +219,7 @@ def register(
     Args:
         payload: Validated address and password. The address is already trimmed and lowercase.
         response: Response the session cookie is attached to.
+        request: Request the domain event is correlated by; it carries no account detail.
         service: Authentication service bound to the application's engine.
 
     Returns:
@@ -233,7 +236,10 @@ def register(
     issued = service.register(payload.email, payload.password)
     if issued is None:
         raise ConflictFailure(ErrorCode.IDEMPOTENCY_CONFLICT, REGISTRATION_CONFLICT_MESSAGE)
-    return _issue(response, issued, owner_scope(issued.principal))
+    envelope = _issue(response, issued, owner_scope(issued.principal))
+    # Emitted after the transaction committed, so a refused registration writes no account event.
+    emit_domain_event(request, TelemetryEvent.ACCOUNT_REGISTERED, status_code=CREATED_STATUS)
+    return envelope
 
 
 @router.post(
@@ -259,6 +265,7 @@ def register(
 def login(
     payload: LoginRequest,
     response: Response,
+    request: Request,
     service: Annotated[AuthService, Depends(auth_service)],
 ) -> SessionEnvelope:
     """Verify one credential and open a session for it.
@@ -266,6 +273,7 @@ def login(
     Args:
         payload: Submitted address and password; the address is normalised, the password is not.
         response: Response the session cookie is attached to.
+        request: Request the domain event is correlated by; it carries no credential.
         service: Authentication service bound to the application's engine.
 
     Returns:
@@ -280,7 +288,10 @@ def login(
     issued = service.login(payload.email, payload.password)
     if issued is None:
         raise unauthenticated_failure()
-    return _issue(response, issued, owner_scope(issued.principal))
+    envelope = _issue(response, issued, owner_scope(issued.principal))
+    # Emitted after the session row committed, so a refused sign-in writes no session event.
+    emit_domain_event(request, TelemetryEvent.SESSION_STARTED, status_code=status.HTTP_200_OK)
+    return envelope
 
 
 @router.get(
@@ -347,6 +358,7 @@ def read_session(
 def logout(
     principal: Annotated[SessionPrincipal, Depends(require_session)],
     response: Response,
+    request: Request,
     service: Annotated[AuthService, Depends(auth_service)],
 ) -> LogoutEnvelope:
     """Delete the requesting session and expire its cookie.
@@ -354,6 +366,7 @@ def logout(
     Args:
         principal: Principal resolved from the session cookie, already CSRF-checked for `POST`.
         response: Response the expired cookie and no-store header are attached to.
+        request: Request the domain event is correlated by; it carries no session or CSRF value.
         service: Authentication service bound to the application's engine.
 
     Returns:
@@ -368,4 +381,6 @@ def logout(
     response.headers[CACHE_CONTROL_HEADER] = NO_STORE
     service.logout(principal.session_id)
     expire_session_cookie(response)
+    # Emitted after the row was deleted, so a refused sign-out writes no session event.
+    emit_domain_event(request, TelemetryEvent.SESSION_ENDED, status_code=status.HTTP_200_OK)
     return LogoutEnvelope(result=LogoutResult())

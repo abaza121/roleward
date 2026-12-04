@@ -1,6 +1,6 @@
-"""HTTP middleware: correlation ID, redacted access log and the strict API security headers.
+"""HTTP middleware: correlation ID, redacted access log, telemetry and the strict security headers.
 
-Three rules shape this module:
+Four rules shape this module:
 
 * **Everything is correlated.** Every request carries an `X-Request-ID`: a well-formed inbound value
   is propagated, anything else is replaced with a fresh random identifier. The identifier is stored
@@ -10,6 +10,12 @@ Three rules shape this module:
   status, the duration and the request identifier. Bodies, headers and the query string are never
   read, so a token in a query string or an `Authorization` header cannot reach a log record. The
   path is the URL path alone: `url.query` is deliberately not consulted.
+* **Telemetry is a closed vocabulary of server-chosen facts.** The same moment that produces the
+  access record produces one `request_completed` or `request_failed` event through
+  `roleward.api.telemetry`. That event carries the *matched route template* — never the requested
+  path — the method, the status, the rounded duration and the typed error code a failure handler
+  recorded; it carries no header, query, body, message or traceback. The sink is `off` unless the
+  configuration enables a local file, so this adds no side effect to a default deployment.
 * **The API origin is locked down.** `X-Content-Type-Options: nosniff`, `Referrer-Policy:
   no-referrer` and a CSP that allows no resource at all are applied to every response this
   application produces, including the one an unhandled exception generates. The policy is for a
@@ -37,6 +43,14 @@ from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from roleward.api.telemetry import (
+    emit,
+    recorded_error_code,
+    request_event,
+    route_template,
+)
+from roleward.engine.contracts.enums import ErrorCode
 
 #: Correlation header the API accepts and echoes.
 REQUEST_ID_HEADER: Final[str] = "X-Request-ID"
@@ -184,7 +198,7 @@ class RequestIdMiddleware:
 
 
 class AccessLogMiddleware:
-    """Emit one redacted access-log record per request: method, path, status, duration and ID."""
+    """Emit one redacted access record and one allowlisted telemetry event per request."""
 
     def __init__(self, app: ASGIApp) -> None:
         """Store the wrapped application.
@@ -195,7 +209,7 @@ class AccessLogMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Time the request and log its outcome without reading a body, header or query string.
+        """Time the request and record its outcome without reading a body, header or query string.
 
         Args:
             scope: ASGI scope; non-HTTP scopes pass through untouched.
@@ -210,6 +224,7 @@ class AccessLogMiddleware:
         path = sanitise_log_text(request.url.path, LOGGED_PATH_MAX_LENGTH)
         started = time.perf_counter()
         status = 500
+        escaped_error: ErrorCode | None = None
 
         async def send_with_status(message: Message) -> None:
             """Record the response status as it starts, then forward the message."""
@@ -220,6 +235,13 @@ class AccessLogMiddleware:
 
         try:
             await self.app(scope, receive, send_with_status)
+        except Exception:
+            # An unhandled exception is rendered by the catch-all handler, which Starlette runs in
+            # its outermost error middleware, *after* this one unwinds and after the access record
+            # is written. The typed code it records would therefore arrive too late for the event
+            # below, so the one code that path can produce is set here instead.
+            escaped_error = ErrorCode.INTERNAL
+            raise
         finally:
             # Logged in `finally` so a request that raised still produces an access record; the
             # recorded status then stays 500, which is what the client receives.
@@ -233,6 +255,17 @@ class AccessLogMiddleware:
                     "status": status,
                     "duration_ms": round(duration_ms, 1),
                 },
+            )
+            emit(
+                request_event(
+                    request_id=ensure_request_id(scope),
+                    method=method,
+                    route=route_template(scope),
+                    status_code=status,
+                    duration_ms=duration_ms,
+                    error_code=escaped_error or recorded_error_code(request),
+                ),
+                app=request.app,
             )
 
 
@@ -278,8 +311,10 @@ def add_http_middleware(app: FastAPI) -> None:
 
     Notes:
         Starlette wraps in reverse registration order: the last middleware added is the outermost.
-        The intended nesting is `RequestIdMiddleware` (outermost, so every response and log line has
-        an identifier), then `AccessLogMiddleware`, then `SecurityHeadersMiddleware`.
+        The intended nesting is `RequestIdMiddleware` (outermost, so every response, log line and
+        telemetry record has an identifier), then `AccessLogMiddleware`, then
+        `SecurityHeadersMiddleware`. `AccessLogMiddleware` reads the sink from the application
+        state `create_app` sets, so no middleware needs the settings object.
     """
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(AccessLogMiddleware)

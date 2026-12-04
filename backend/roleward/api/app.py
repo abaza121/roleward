@@ -19,7 +19,9 @@ Three boundaries are deliberately visible here:
 * **No secret reachable from a route.** The settings object is not stored on the application and is
   not passed to a route. `create_app` copies only the mode and environment name into the meta
   context, so the provider key, base URL and model are not reachable from request handling at all.
-  The database engine it does hold on `app.state` carries the configured file path and nothing else.
+  The database engine it does hold on `app.state` carries the configured file path and nothing else,
+  and the telemetry sink it holds carries the configured storage path that the local mode writes
+  under. Neither opens, creates or lists anything while the application is built.
 
 The interactive documentation pages are disabled: they are HTML that needs inline scripts, while
 every response on this origin carries a CSP that admits no script (plan section 8). The OpenAPI
@@ -49,6 +51,7 @@ from roleward.api.middleware import add_http_middleware
 from roleward.api.routes import auth, dev_fixtures, health, journeys, meta
 from roleward.api.routes.meta import MetaContext, build_identifier
 from roleward.api.settings import Settings
+from roleward.api.telemetry import build_sink
 from roleward.engine.contracts.ids import RunId
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.runtime.facade import OperationFacade
@@ -127,7 +130,8 @@ def create_app(settings: Settings) -> FastAPI:
     Returns:
         A configured application with the strict security headers, the request-ID and access-log
         middleware, the failure-envelope handlers, the liveness and meta routes and the four
-        authentication routes. No database connection is opened and no external call is made.
+        authentication routes. No database connection is opened, no telemetry file or directory is
+        created and no external call is made.
 
     Raises:
         MissingFixtureError: If the packaged prompt manifest is absent. That is a broken build, and
@@ -155,6 +159,10 @@ def create_app(settings: Settings) -> FastAPI:
         lifespan=_build_lifespan(engine),
     )
     application.state.engine = engine
+    # The sink is selected from the closed mode and holds only the directory it may write under. The
+    # `off` default installs a sink that discards every record, so this adds no file, directory or
+    # log line to a default deployment.
+    application.state.telemetry_sink = build_sink(settings.telemetry_mode, settings.storage_path)
     # The middleware stack is installed before the handlers so registration order stays visible in
     # one place; Starlette builds it on first use.
     add_http_middleware(application)
