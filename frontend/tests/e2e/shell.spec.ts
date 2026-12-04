@@ -87,6 +87,15 @@ const FORBIDDEN_PAGE_PHRASES = [
 ] as const;
 
 /**
+ * Configuration terms the built-bundle scan forbids, word for word.
+ *
+ * `tests/security/test_secret_handling.py` greps `frontend/dist` for these four strings, and the
+ * disclosure page is the one page that talks about server settings. The browser run asserts the
+ * rendered text, so a term that reached the page fails here as well as in the bundle scan.
+ */
+const FORBIDDEN_PAGE_TERMS = ["VITE_", "ROLEWARD_", "api_key", "Bearer "] as const;
+
+/**
  * Describes axe violations, one line each.
  * @param violations Axe results to report.
  * @returns A readable list including the rule, its impact and the affected node count.
@@ -262,12 +271,20 @@ test("the data and privacy page states its disclosures and offers no deletion co
   );
   await expect(page.getByText(/no purge job exists yet/i)).toBeVisible();
   await expect(page.getByText(/export is not available/i)).toBeVisible();
+  await expect(page.getByText(/one active journey/i)).toBeVisible();
   await expect(page.getByRole("button")).toHaveCount(0);
 
   // The rendered copy must not claim a legal status or a protection this build does not provide.
   const rendered = (await page.locator("body").innerText()).toLowerCase();
   for (const phrase of FORBIDDEN_PAGE_PHRASES) {
     expect(rendered, `the page must not render "${phrase}"`).not.toContain(phrase);
+  }
+
+  // Nor may it name a server setting or carry a credential shape the bundle scan forbids.
+  const markup = await page.locator("body").innerHTML();
+  for (const term of FORBIDDEN_PAGE_TERMS) {
+    expect(rendered, `the page must not render "${term}"`).not.toContain(term.toLowerCase());
+    expect(markup, `the page must not carry "${term}" in its markup`).not.toContain(term);
   }
 });
 

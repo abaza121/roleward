@@ -27,6 +27,16 @@ const FORBIDDEN_PHRASES = [
   "secure by design",
 ] as const;
 
+/**
+ * Configuration terms the built-bundle scan forbids, word for word.
+ *
+ * `tests/security/test_secret_handling.py` greps `frontend/dist` for these four strings, so the page
+ * may describe an operator setting but must never name it, hold a bearer credential or leak a build
+ * variable. Asserting here as well means a regression fails this unit test before the backend scan
+ * sees the bundle.
+ */
+const CONFIGURATION_TERMS = ["VITE_", "ROLEWARD_", "api_key", "Bearer "] as const;
+
 const fetchMock = vi.fn<typeof fetch>();
 
 /**
@@ -71,12 +81,48 @@ describe("SettingsDataPage", () => {
 
     // Assert
     expect(text).toContain("local SQLite file");
+    expect(text).toContain("server-side operator setting");
     expect(text).toContain("data/roleward.sqlite3");
     expect(text).toContain("email address");
     expect(text).toContain("a hash of your password");
     expect(text).toContain("a hash of the session cookie token");
-    expect(text).toContain("journey table exists");
     expect(text).toContain("Request bodies, headers, query strings and tokens are not logged");
+  });
+
+  it("describes the one active journey this build creates and resumes, and no more", () => {
+    // Arrange
+    const page = renderPage();
+
+    // Act
+    const text = page.textContent ?? "";
+
+    // Assert: H2's capability, stated with the fields the journey record and projection hold.
+    expect(text).toContain("create the account’s one active journey");
+    expect(text).toContain("resume it later");
+    expect(text).toContain("its title, its mode");
+    expect(text).toContain("duration in weeks or a target date");
+    expect(text).toContain("weekly hours declared");
+    expect(text).toContain("weekly capacity");
+    expect(text).toContain("its status");
+    expect(text).toContain("Export and deletion of a journey do not exist");
+    // The stale claims of a merged branch: nothing else may be presented as stored or analysed.
+    expect(text).not.toContain("journey table exists");
+    expect(text).not.toContain("journey creation arrives in the next milestone");
+  });
+
+  it("renders no configuration identifier the built-bundle scan forbids", () => {
+    // Arrange
+    const page = renderPage();
+
+    // Act: the text a reader sees and the markup around it, so an attribute cannot carry a term.
+    const surfaces = { text: page.textContent ?? "", markup: page.innerHTML };
+
+    // Assert
+    for (const [surface, rendered] of Object.entries(surfaces)) {
+      for (const term of CONFIGURATION_TERMS) {
+        expect(rendered, `the page ${surface} must not carry "${term}"`).not.toContain(term);
+      }
+    }
   });
 
   it("states that fixture mode makes no provider call and that live mode is only a future condition", () => {

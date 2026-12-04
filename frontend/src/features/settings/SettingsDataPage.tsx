@@ -34,8 +34,8 @@ export function SettingsDataPage(): JSX.Element {
         <div className={styles.body}>
           <p>
             The application keeps its data in a local SQLite file on the machine that runs the
-            server. The operator chooses the path with the <code>ROLEWARD_DB_PATH</code> setting; the
-            default in this repository is <code>data/roleward.sqlite3</code>.
+            server. The operator chooses the path with a server-side operator setting; the default in
+            this repository is <code>data/roleward.sqlite3</code>.
           </p>
           <ul className={styles.list}>
             <li>
@@ -48,8 +48,10 @@ export function SettingsDataPage(): JSX.Element {
               Signing out deletes it.
             </li>
             <li>
-              Your journey: the journey table exists, but no route writes it yet and journey creation
-              arrives in the next milestone, so a journey cannot be saved in this build.
+              Your journey: a signed-in learner can create the account&rsquo;s one active journey and
+              resume it later. This build stores its title, its mode, its start date with either a
+              duration in weeks or a target date, the weekly hours declared and the weekly capacity
+              derived from them, and its status. Export and deletion of a journey do not exist.
             </li>
             <li>
               Request log lines on the server: a request identifier, the method, the path, the
@@ -58,8 +60,10 @@ export function SettingsDataPage(): JSX.Element {
             </li>
             <li>
               The engine tables for versioned records, the event journal, operation runs and replay
-              keys exist in the database. Only a developer verification command writes synthetic rows
-              into them; no page or API route writes your content there yet.
+              keys exist in the database. Creating or replacing a journey writes the journey record,
+              the operation run that committed it and the replay key that makes a retry repeat the
+              same result; the event journal holds only synthetic rows from a developer verification
+              command, and no route writes analysis, plan, lesson, source or assessment content yet.
             </li>
           </ul>
           <p>
