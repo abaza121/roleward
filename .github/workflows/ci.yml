@@ -1,8 +1,8 @@
-# Roleward I0 CI gate (plan section 11 and tasks A4 and C1). Two independent jobs that reproduce the
-# local gate command for command, on push and pull request: no matrix, no live provider, no secrets
-# and no dependency the repository does not already install. Steps the plan schedules for a later
-# task are absent on purpose: Playwright e2e with G1, `gen:api` and the committed `openapi.json` diff
-# with F2, coverage with whichever task installs pytest-cov.
+# Roleward I0 CI gate (plan section 11 and tasks A4, C1, F2 and G1). Two independent jobs that
+# reproduce the local gate command for command, on push and pull request: no matrix, no live provider,
+# no secrets and no dependency the repository does not already install. Coverage is absent on purpose
+# until a task installs pytest-cov; the OpenAPI document and the generated client are drift-gated here
+# and the browser suite runs headless Chromium only.
 name: ci
 
 on:
@@ -73,6 +73,12 @@ jobs:
       - name: Check for schema drift
         run: uv run alembic check
 
+      # The committed `openapi.json` is the frontend's contract. Regenerating and comparing it here
+      # means a route or schema change that was not exported fails in the job that owns the server,
+      # instead of reaching the browser as a stale generated client.
+      - name: Check the committed OpenAPI document
+        run: uv run python -m roleward.dev export-openapi --check
+
       - name: Verify migration revision checksums
         run: uv run python -m roleward.dev check-migrations
 
@@ -110,6 +116,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # The generated client is derived from the OpenAPI document the backend job verifies. Running
+      # the generator and failing on a diff proves the committed types are current without keeping a
+      # second copy of the schema here. `-C ..` puts git at the repository root so the pathspec names
+      # the file exactly as it is committed, not relative to this job's working directory.
+      - name: Check the generated API client is current
+        run: |
+          npm run gen:api
+          git -C .. status --porcelain --exit-code -- frontend/src/api/generated.d.ts
+
       - name: Typecheck
         run: npm run typecheck
 
@@ -124,6 +139,33 @@ jobs:
       # compiles, which no earlier step does.
       - name: Build
         run: npm run build
+
+      # Browsers are not part of `npm ci`, and only Chromium is needed: the suite runs one project.
+      # Caching the browser bundle keeps the download off every run; `--with-deps` still resolves the
+      # Ubuntu libraries the browser needs, which apt does not cache across runners.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: End-to-end tests
+        run: npm run test:e2e
+
+      # Diagnostics only: a failed run keeps its trace and HTML report, a green one uploads nothing.
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-playwright-report
+          path: |
+            frontend/playwright-report
+            frontend/test-results
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload build output
         if: always()

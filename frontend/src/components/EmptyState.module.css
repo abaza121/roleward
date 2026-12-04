@@ -1,0 +1,23 @@
+/*
+ * Empty or disabled region: a muted panel whose border and heading state the absence, with the
+ * explanation in normal text colour so the message stays readable at any contrast setting.
+ */
+.empty {
+  padding: 1rem 1.25rem;
+  border: 1px dashed var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+.title {
+  margin-block: 0 0.5rem;
+  font-size: 1rem;
+}
+
+.body > :first-child {
+  margin-block-start: 0;
+}
+
+.body > :last-child {
+  margin-block-end: 0;
+}
