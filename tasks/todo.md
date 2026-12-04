@@ -80,9 +80,12 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   verify: `uv run pytest tests/adapters -q`. Passed after merge: 24 passed, 166 total, no transport
   module imported, ruff/mypy clean.
 
-- [ ] **B5 · Operation facade and boundary enforcement** · 2 h · deps: B4
-  `execute(operation, scope, input, options)`, registry, errors, AST import scan.
-  verify: `uv run pytest tests/test_facade.py tests/architecture -q`.
+- [x] **B5 · Operation facade and boundary enforcement** · 2 h · actual 0.3 h · deps: B4
+  `execute(operation, scope, input, options)`, registry, errors, AST import scan. Consolidated the
+  interim error types into `engine/runtime/errors.py` with re-exports.
+  Merged `f6f2ac6` (worker `7aca99b`); 26 focused tests, 318 suite.
+  verify: `uv run pytest tests/test_facade.py tests/architecture -q`. Passed after merge: 327 total,
+  boundary scan green, ruff/mypy clean.
 
 - [x] **M1 · Contract maintenance (not in the plan) · 0.2 h** · actual 0.2 h
   Restored the D-04 ID grammar in the exported schemas (F-05) and cleared three standing pyright
@@ -90,7 +93,8 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   verify: pointed the regression test at a reordered annotation and watched four rows fail.
 
 ### Checkpoint CP2 — Contracts
-- [ ] Strict contracts, schema drift gate, scripted gateway green, engine boundary test green.
+- [x] Passed 2026-12-04: 327 tests green, ruff + format clean (60 files), mypy strict clean (39 files),
+  schema drift `--check` clean, boundary scan green.
 
 ## Phase C — Scoped persistence and invariants (I0-02)
 
@@ -107,9 +111,10 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   Scope-filtered read/list, canonical payload, content hash, monotonic versions.
   verify: `uv run pytest tests/persistence/test_store_scope.py tests/persistence/test_versions.py`.
 
-- [ ] **C3 · Event journal and deterministic rebuild** · 3 h · deps: C2
+- [x] **C3 · Event journal and deterministic rebuild** · 3 h · actual 0.3 h · deps: C2
   Ordered append, watermark rebuild, no clock/randomness. **T21.**
-  verify: `uv run pytest tests/invariants/test_replay.py`.
+  Merged `ea0d7df` (worker `89da9bd`); 9 replay tests, same-prefix hashes identical.
+  verify: `uv run pytest tests/invariants/test_replay.py`. Passed after merge: 327 total.
 
 - [ ] **C4 · Idempotent commit, stale-version rejection and `verify`** · 4 h · deps: C3, B4
   Request hashing, receipt replay, conflict + stale errors, transaction guard, `roleward.dev verify`.

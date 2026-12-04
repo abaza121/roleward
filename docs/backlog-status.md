@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: the record store and the schema-pattern fix merged at `6754d62` (292 tests, pyright 0).
+[docs/decisions/index.md](decisions/index.md) · Last evidence: CP2 passed on 2026-12-04 at `ea0d7df` (327 tests, boundary scan green).
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -25,10 +25,10 @@ human-equivalent effort; the plan's estimates in
 | B2 | done | `473a74b` (merge `c74267d`) | `knowledge.py` (Skill/Concept/Technology, shared entity, typed IDD §3.3 relation over persisted IDs, pure graph validator) and `sources.py` (snapshot state, span excerpt/offset validation). 7 new schemas, 65 new tests. Four relation rows (`CLAIMS_COMPETENCY`, `ABOUT_SKILL`, `SUPPORTS`, `CONTRADICTS`) reject with `INVALID_DOCUMENT` because D-04 has no `claim:` prefix — see F-03 | 3 / 0.4 |
 | B3 | done | `b41dd93` (merge `bb5c702`) | Journey/constraints, profile/corrections, requirements with validated spans, gap classification, planning with a pure `validate_schedule()`, evidence policy state + transition table. 18 schemas, 79 tests. T12 returns explicit infeasibility (225 min in a 60-min week) rather than rejecting | 4 / 0.4 |
 | B4 | done | `0a8fa38` (merge `6cb1a7c`) | `engine/ports/model_gateway.py`, scripted adapter, static capabilities, versioned `contract-probe` prompt + 10 synthetic responses. Exact four-part fixture key, one bounded repair, unknown usage never zero, redaction proven against pydantic's own echo. 24 tests; no transport module loads | 4 / 0.2 |
-| B5 | not started | — | — | 2 / — |
+| B5 | done | `7aca99b` (merge `f6f2ac6`) | `engine/runtime/facade.py` (`execute(operation, scope, payload, options)`), registry with `describe_contracts`, `errors.py` with the six D-06 families, AST boundary scan. Interim error types consolidated into `errors.py` with port re-exports. 26 focused tests | 2 / 0.3 |
 | C1 | done | `ce147a1` (merge `caa23a6`) | Engine factory + pragmas + connection scope, Core metadata for the §6.2 tables with named constraints and four indexes, `0001_init` batch revision, SHA-256 revision manifest, `check-migrations`, 13 migration tests, backend CI steps. After merge: upgrade/check/downgrade/upgrade all exit 0 | 5 / 0.4 |
 | C2 | done | `64d8fea` (merge `6754d62`) | `RecordStore` protocol + record-type registry + canonical JSON encoder with SHA-256 payload hash + three interim D-06 failures; adapter implements SQL-scoped read/list, optimistic `put` with `superseded_by`, hash verification and the journeys read model behind the single `BEGIN IMMEDIATE` helper. 21 tests. Foreign and unknown IDs produce identical `NOT_FOUND` payloads; tampering fails as `INVALID_DOCUMENT` on `content_hash` | 4 / 0.4 |
-| C3 | not started | — | — | 3 / — |
+| C3 | done | `89da9bd` (merge `ea0d7df`) | Journal append inside the caller's transaction, SQL-scoped ordered reads, pure projection rebuild. T21 proven: same-prefix replay hashes identical (`9237f61a…`), watermark-2 rebuild equals the truncated prefix, no clock or randomness in the module, duplicate `event_id` refused | 3 / 0.3 |
 | C4 | not started | — | — | 4 / — |
 | C5 | not started | — | — | 2 / — |
 | D1 | not started | — | — | 3 / — |
@@ -57,7 +57,7 @@ human-equivalent effort; the plan's estimates in
 | Checkpoint | After | Gate evidence | Human review | Status |
 |---|---|---|---|---|
 | CP1 — Toolchain | A | CI green on an empty-but-valid repo; pins reproducible; ADRs approved | Yes: confirm pins and layout | **passed 2026-12-04** — owner approved; six ADRs set to `accepted`; pins exact and reproducible; runs [47378680486](https://github.com/abaza121/roleward/actions/runs/47378680486) and [47381331011](https://github.com/abaza121/roleward/actions/runs/47381331011) green, the second with no Node 20 deprecation warnings |
-| CP2 — Contracts | B | Strict contracts, schema drift test, scripted gateway, boundary test | Yes: spot-check record shapes | not started |
+| CP2 — Contracts | B | Strict contracts, schema drift test, scripted gateway, boundary test | Yes: spot-check record shapes | **passed 2026-12-04** (internal) — 327 tests, ruff/format/mypy clean, `export-schemas --check` clean, boundary scan green |
 | CP3 — Persistence | C + E | T01/T21/T22/T29, migrations, deterministic manifests | Yes: inspect DDL and one commit trace | not started |
 | CP4 — Fixtures | D | Frozen hashes, 24-pairing split, label isolation | Yes: technical review of backend-01 labels | not started |
 | CP5 — I0 exit | F + G | All 14 I0 criteria in [plan §3](../tasks/plan.md) | **Required go/no-go** | not started |
@@ -81,6 +81,7 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | Knowledge/source contracts and the scripted gateway merged; both acceptance sets re-run in the integration worktree | `c74267d`, `6cb1a7c` | `pytest tests/contract` (137 passed), `pytest tests/adapters` (24 passed), `pytest -q` (166 passed), export `--check` clean, ruff and mypy clean |
 | 2026-12-04 | B3 contracts and C1 persistence merged; full suite, schema export and the Alembic round-trip re-run in the integration worktree | `bb5c702`, `caa23a6` | `pytest -q` (258 passed), export `--check` clean, `alembic upgrade/check/downgrade/upgrade` all exit 0, `check-migrations` clean, ruff and mypy clean |
 | 2026-12-04 | Schema-pattern fix and the record store merged; suite, export and type gates re-run | `ac7e85d`, `6754d62` | `pytest -q` (292 passed), export `--check` clean, ruff + mypy clean, pyright `0 errors, 0 warnings` |
+| 2026-12-04 | Facade, journal and the CP2 gate | `f6f2ac6`, `ea0d7df` | `pytest -q` (327 passed), `pytest tests/architecture` (2 passed), `ruff check` + `format --check` clean (60 files), `mypy roleward` clean (39 files), `export-schemas --check` clean |
 
 ## Findings that affect later tasks
 
