@@ -1,6 +1,6 @@
 # ADR-004 — Identity, scope, versioning and errors
 
-- **Status:** proposed
+- **Status:** accepted (CP1, 2026-12-04)
 - **Decisions:** D-04 (identifier strategy), D-05 (auth), D-06 (error model), D-09 (retention defaults)
 - **Source:** [plan §4.3, §6, §17.1–§17.3](../../tasks/plan.md), [Engine Spec §3.3–§4.1](../job-readiness-platform-intelligence-engine-spec.md), [IDD §9](../job-readiness-platform-intelligence-design.md)
 
@@ -196,7 +196,9 @@ later without breaking clients.
 
 ## Status
 
-`proposed` — recorded from the confirmed decisions in plan §17.1–§17.3. It is approved at CP1 and
+`accepted` at CP1 on 2026-12-04 — the human review of layout, pinned versions and the green CI run. See [backlog status](../backlog-status.md).
+
+Originally recorded from the confirmed decisions in plan §17.1–§17.3. It is approved at CP1 and
 binds B1, B2, C2, C4, C5 and F1. ADR-007 (retention) is not created here; H4 owns it.
 
 ## Revisit trigger

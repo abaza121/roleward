@@ -1,6 +1,6 @@
 # ADR-003 — Toolchain and versions
 
-- **Status:** proposed
+- **Status:** accepted (CP1, 2026-12-04)
 - **Decisions:** D-03 (Python runtime), D-07 (frontend majors), D-08 (fixture root)
 - **Source:** [plan §4.4, §10.1 and §17.1](../../tasks/plan.md), [Technical Design §1 and §8](../roleward-technical-design.md)
 
@@ -144,9 +144,10 @@ configuration; Playwright 1.65 runs the e2e smoke, including the axe baseline.
 
 ## Status
 
-`proposed` — recorded from the confirmed decisions in plan §17.1 and the verified package set in
-plan §4.4. It is approved at CP1 together with the resolved lockfiles, and A2/A3 must report any
-forced deviation.
+`accepted` at CP1 on 2026-12-04 — the human review of layout, pinned versions and the green CI run. See [backlog status](../backlog-status.md).
+
+Originally recorded from the confirmed decisions in plan §17.1 and the verified package set in
+plan §4.4. The CP1 review approved it together with the resolved lockfiles; A2/A3 must report any forced deviation.
 
 ## Revisit trigger
 

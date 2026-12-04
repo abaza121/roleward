@@ -1,6 +1,6 @@
 # ADR-002 — Persistence
 
-- **Status:** proposed
+- **Status:** accepted (CP1, 2026-12-04)
 - **Decisions:** D-02 (persistence stack and migration path)
 - **Source:** [plan §6 and §17.1](../../tasks/plan.md), [Technical Design §4](../roleward-technical-design.md), [Engine Spec §3](../job-readiness-platform-intelligence-engine-spec.md)
 
@@ -146,8 +146,10 @@ library (L1-02), not in I0.
 
 ## Status
 
-`proposed` — recorded from the confirmed decision in plan §17.1 and the persistence baseline in plan
-§6. It is approved at CP1 and binds C1 onward; C1 is where the engine factory, metadata and
+`accepted` at CP1 on 2026-12-04 — the human review of layout, pinned versions and the green CI run. See [backlog status](../backlog-status.md).
+
+Originally recorded from the confirmed decision in plan §17.1 and the persistence baseline in plan
+§6. It binds C1 onward; C1 is where the engine factory, metadata and
 `0001_init` are created.
 
 ## Revisit trigger

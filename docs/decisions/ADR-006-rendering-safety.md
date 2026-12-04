@@ -1,6 +1,6 @@
 # ADR-006 — Rendering safety
 
-- **Status:** proposed
+- **Status:** accepted (CP1, 2026-12-04)
 - **Decisions:** rendering-safety baseline confirmed in plan §9; no `D-xx` identifier
 - **Source:** [plan §9–§10, §17.1](../../tasks/plan.md), [Technical Design §7](../roleward-technical-design.md)
 
@@ -102,7 +102,9 @@ reader from the first commit, not retrofitted after the rendering layer is built
 
 ## Status
 
-`proposed` — recorded from the confirmed rendering-safety baseline in plan §9 and §17.1. It is
+`accepted` at CP1 on 2026-12-04 — the human review of layout, pinned versions and the green CI run. See [backlog status](../backlog-status.md).
+
+Originally recorded from the confirmed rendering-safety baseline in plan §9 and §17.1. It is
 approved at CP1 and binds G1 and G2. The strict Mermaid renderer is implemented in S4-01 and streaming
 announcements in S4-02.
 

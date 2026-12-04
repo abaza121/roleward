@@ -1,6 +1,6 @@
 # ADR-001 — Repository layout
 
-- **Status:** proposed
+- **Status:** accepted (CP1, 2026-12-04)
 - **Decisions:** D-01 (repository layout), D-10 (approval scope)
 - **Source:** [plan §4.1–§4.2 and §17.1](../../tasks/plan.md), [Technical Design §2–§3](../roleward-technical-design.md)
 
@@ -95,8 +95,9 @@ creates any file. The same record fixes the scope of what has been approved: D-1
 
 ## Status
 
-`proposed` — recorded from the confirmed decision in plan §17.1. It becomes the approved baseline at
-CP1, where a human reviews the layout and the pinned toolchain, and it binds A2 onward.
+`accepted` at CP1 on 2026-12-04 — the human review of layout, pinned versions and the green CI run. See [backlog status](../backlog-status.md).
+
+Originally recorded from the confirmed decision in plan §17.1. The CP1 review approved the layout and the pinned toolchain, and the record binds A2 onward.
 
 ## Revisit trigger
 

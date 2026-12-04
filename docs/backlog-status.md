@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: A4 CI run green and actions bumped to Node 24 majors at `4cfc640`; CP1 awaits human approval.
+[docs/decisions/index.md](decisions/index.md) · Last evidence: CP1 passed on 2026-12-04; ADRs accepted; latest green run on `c3b1397`.
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -56,7 +56,7 @@ human-equivalent effort; the plan's estimates in
 
 | Checkpoint | After | Gate evidence | Human review | Status |
 |---|---|---|---|---|
-| CP1 — Toolchain | A | CI green on an empty-but-valid repo; pins reproducible; ADRs approved | Yes: confirm pins and layout | **awaiting human approval** — A1–A4 done; local gate green; GitHub run 47378680486 green; post-bump re-run pending a human push; ADRs still `proposed` until approved |
+| CP1 — Toolchain | A | CI green on an empty-but-valid repo; pins reproducible; ADRs approved | Yes: confirm pins and layout | **passed 2026-12-04** — owner approved; six ADRs set to `accepted`; pins exact and reproducible; runs [47378680486](https://github.com/abaza121/roleward/actions/runs/47378680486) and [47381331011](https://github.com/abaza121/roleward/actions/runs/47381331011) green, the second with no Node 20 deprecation warnings |
 | CP2 — Contracts | B | Strict contracts, schema drift test, scripted gateway, boundary test | Yes: spot-check record shapes | not started |
 | CP3 — Persistence | C + E | T01/T21/T22/T29, migrations, deterministic manifests | Yes: inspect DDL and one commit trace | not started |
 | CP4 — Fixtures | D | Frozen hashes, 24-pairing split, label isolation | Yes: technical review of backend-01 labels | not started |
@@ -75,6 +75,8 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | A4 merged; every workflow step re-run locally in the integration worktree | `d2834ea` | YAML parse (jobs `backend`, `frontend`), `grep -n 'secrets\.'` empty, backend steps green with 5 passed, frontend steps green with 1 test passed, induced failing test exited non-zero and was removed |
 | 2026-12-04 | Owner pushed `milestone-I0`; GitHub Actions run green | `a6c6139` | [run 47378680486](https://github.com/abaza121/roleward/actions/runs/47378680486): `conclusion: success`, both jobs success, every step success |
 | 2026-12-04 | Action deprecation fix merged; both flagged actions now declare `runs.using: node24` | `4cfc640` | `gh api …/contents/action.yml?ref=v7` for `astral-sh/setup-uv` and `actions/upload-artifact`; YAML parse shows `setup-uv@v7` and `upload-artifact@v7`; post-bump GitHub run pending a human push |
+| 2026-12-04 | Second CI run green with no action deprecation warnings | `c3b1397` | [run 47381331011](https://github.com/abaza121/roleward/actions/runs/47381331011): conclusion success |
+| 2026-12-04 | Owner approved CP1; the six ADRs moved from `proposed` to `accepted` | `c3b1397` | owner confirmation recorded here; `docs/decisions/ADR-001…006` status lines and `index.md` updated |
 
 ## Findings that affect later tasks
 

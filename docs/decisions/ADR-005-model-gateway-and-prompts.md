@@ -1,6 +1,6 @@
 # ADR-005 — Model gateway and prompts
 
-- **Status:** proposed
+- **Status:** accepted (CP1, 2026-12-04)
 - **Decisions:** gateway and prompt baseline confirmed in plan §7; no `D-xx` identifier
 - **Source:** [plan §5, §7 and §17.1](../../tasks/plan.md), [Technical Design §5](../roleward-technical-design.md), [Engine Spec §2.2 and §4.2](../job-readiness-platform-intelligence-engine-spec.md)
 
@@ -117,7 +117,9 @@ ROLEWARD_DB_PATH, ROLEWARD_STORAGE_PATH
 
 ## Status
 
-`proposed` — recorded from the confirmed gateway and prompt baseline in plan §7 and §17.1. It is
+`accepted` at CP1 on 2026-12-04 — the human review of layout, pinned versions and the green CI run. See [backlog status](../backlog-status.md).
+
+Originally recorded from the confirmed gateway and prompt baseline in plan §7 and §17.1. It is
 approved at CP1 and binds B4, F1 and the fixtures in D1–D3. The live adapter remains out of scope.
 
 ## Revisit trigger

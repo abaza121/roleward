@@ -7,19 +7,19 @@ decision, alternatives, consequences, status and revisit trigger of choices take
 implementation plan. Specification conflicts found during planning are listed below with their
 proposed resolution and current status; the specifications remain unchanged.
 
-All six ADRs are `proposed`. They become the approved baseline at CP1, where a human reviews the
-layout and the pinned toolchain. Retention is **not** recorded here: H4 creates ADR-007.
+All six ADRs were accepted at CP1 on 2026-12-04, where a human reviewed the layout, the pinned
+versions and the green CI run. Retention is **not** recorded here: H4 creates ADR-007.
 
 ## ADRs
 
 | ADR | Scope | Status | Summary |
 |---|---|---|---|
-| [ADR-001](ADR-001-repository-layout.md) | Repository layout and approval scope | `proposed` | `backend/` + `frontend/` monorepo; engine is `backend/roleward/engine` behind a CI-enforced import boundary; A–G approved now, H reviewed at the CP5 gate. |
-| [ADR-002](ADR-002-persistence.md) | Persistence and migrations | `proposed` | SQLAlchemy 2.1.9 Core + Alembic 1.20.1 over SQLite WAL; metadata and migrations are the schema truth; one `BEGIN IMMEDIATE` commit path. |
-| [ADR-003](ADR-003-toolchain-and-versions.md) | Toolchain, versions and fixture root | `proposed` | Python 3.14.3, React 19.3 / Vite 7.3 / TS 5.9, frozen lockfiles, `evaluations/` as the reviewed fixture root. |
-| [ADR-004](ADR-004-identity-scope-versioning-errors.md) | Identity, scope, versioning, errors and retention | `proposed` | Hybrid canonical slugs + UUIDv7 instances, dev-only principal, typed error enum with no existence oracle, provisional retention. |
-| [ADR-005](ADR-005-model-gateway-and-prompts.md) | Model gateway and prompts | `proposed` | Scripted OpenAI-compatible gateway, versioned prompt assets, one bounded repair, honest usage, no live spend. |
-| [ADR-006](ADR-006-rendering-safety.md) | Rendering safety | `proposed` | `rehype-sanitize` allowlist, no raw HTML, URL scheme allowlist, inert Mermaid fence, no streaming announcement until S4-02. |
+| [ADR-001](ADR-001-repository-layout.md) | Repository layout and approval scope | `accepted` | `backend/` + `frontend/` monorepo; engine is `backend/roleward/engine` behind a CI-enforced import boundary; A–G approved now, H reviewed at the CP5 gate. |
+| [ADR-002](ADR-002-persistence.md) | Persistence and migrations | `accepted` | SQLAlchemy 2.1.9 Core + Alembic 1.20.1 over SQLite WAL; metadata and migrations are the schema truth; one `BEGIN IMMEDIATE` commit path. |
+| [ADR-003](ADR-003-toolchain-and-versions.md) | Toolchain, versions and fixture root | `accepted` | Python 3.14.3, React 19.3 / Vite 7.3 / TS 5.9, frozen lockfiles, `evaluations/` as the reviewed fixture root. |
+| [ADR-004](ADR-004-identity-scope-versioning-errors.md) | Identity, scope, versioning, errors and retention | `accepted` | Hybrid canonical slugs + UUIDv7 instances, dev-only principal, typed error enum with no existence oracle, provisional retention. |
+| [ADR-005](ADR-005-model-gateway-and-prompts.md) | Model gateway and prompts | `accepted` | Scripted OpenAI-compatible gateway, versioned prompt assets, one bounded repair, honest usage, no live spend. |
+| [ADR-006](ADR-006-rendering-safety.md) | Rendering safety | `accepted` | `rehype-sanitize` allowlist, no raw HTML, URL scheme allowlist, inert Mermaid fence, no streaming announcement until S4-02. |
 | ADR-007 | Retention defaults | not created | Reserved for H4, which owns the data inventory, retention decision and disclosure. |
 
 ADR-005 and ADR-006 record confirmed positions from plan §7 and §9 that carry no `D-xx` identifier;
