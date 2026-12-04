@@ -25,6 +25,15 @@ Read README and the relevant requirements in `docs/`. For intelligence work, rea
 4. Report modified files, tests actually run, results, limitations, follow-up work, and any decision needing review. Do not claim an unrun test passed.
 5. Maintain decision records, prompt/schema/rubric versions and backlog status. Do not mark tasks complete without evidence.
 
+## Commit messages
+
+- The subject says what the change does to the repository, in the imperative: `Add contract primitives and a schema drift gate`, `Bump CI actions off the deprecated Node 20 runtime`. It never names the milestone, the branch or the plan's task identifier (`i0(B1):`, `I0-01`, `A2`) — the branch already scopes the milestone and `docs/backlog-status.md` maps tasks to commits.
+- Subject: sentence case, imperative mood, no trailing period, 72 characters or fewer. Use a body when the reason is not obvious: why the change was needed, the decision or trade-off taken, the migration or follow-up it implies. Wrap the body at 72 columns.
+- Reference an ADR, a specification section or a requirement ID in the body when it explains the reason; never as a prefix to the subject.
+- One logical change per commit. Keep formatting-only churn, dependency bumps and documentation updates in their own commits unless the change is inseparable from the code it describes.
+- Merge commits describe what was integrated, for example `Merge backend skeleton and local environment`, never `merge(i0): A2 …`.
+- Never rewrite published history to fix a message; correct it going forward and note the correction in the pull request or backlog status.
+
 ## Engineering defaults
 
 Use explicit workflow state, typed Python data, short SQLite transactions, recoverable operation state, server-side provider configuration, and replaceable transport/storage/research adapters. Do not introduce heavy infrastructure without a measured need. Prefer small commits and simple, readable implementation. No actual learner data before authorization and deletion controls are verified. Exact dependency versions are selected and pinned during I0.

@@ -144,7 +144,8 @@ Verification (run these and report exact results)
 <copy the plan's Verification commands, plus any focused additions>
 
 Commit
-Small commits, message `i0(<ID>): <what changed>`. Leave the worktree clean (no uncommitted files).
+Small commits whose subject states what changed, in the imperative, with no milestone or task ID
+(see AGENTS.md "Commit messages"). Leave the worktree clean (no uncommitted files).
 
 Report with worker_done
 1. task ID and commit SHA(s)
@@ -166,7 +167,7 @@ Never claim a test passed unless you ran it.
    `orca worktree ps --json`. Wait until **both** workers in the wave have settled before merging, so
    the base stays stable while they work.
 3. In your own worktree on `milestone-I0`, merge the lane branches one at a time:
-   `git merge --no-ff abaza121/<lane> -m "merge(i0): <ID> <title>"`
+   `git merge --no-ff abaza121/<lane> -m "Merge <what was integrated>"`
    Resolve only trivial conflicts yourself (whitespace, import order, adjacent test additions, lockfile
    regeneration). Anything semantic goes back to the worker with the exact conflict/test output.
 4. Run the task's verification commands in the integration worktree. Then run the affected suite.
