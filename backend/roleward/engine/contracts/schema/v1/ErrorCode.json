@@ -12,7 +12,8 @@
     "PROVIDER_UNAVAILABLE",
     "ACCESS_DENIED",
     "NOT_FOUND",
-    "IDEMPOTENCY_CONFLICT"
+    "IDEMPOTENCY_CONFLICT",
+    "INTERNAL"
   ],
   "title": "ErrorCode",
   "type": "string"
