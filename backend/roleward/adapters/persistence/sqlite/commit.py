@@ -60,6 +60,15 @@ The `response_hash` covers the request hash as well as the receipt, so editing e
 detected. `record_failed_run` is the recovery write the request path uses after a failed commit: it
 records the operation run as `failed` in its own short transaction, because the commit transaction
 that failed has already been rolled back and cannot carry it.
+
+Operation-run identity
+----------------------
+`operation_runs.run_id` is a global primary key, so a run identifier another scope already holds
+would otherwise collide as a driver error. `_insert_operation_run` is the one place that writes the
+row: it runs a scope-filtered lookup under the same `BEGIN IMMEDIATE` write lock, reports a
+same-scope duplicate as a caller defect, and translates an invisible collision into the identical
+`NotFoundFailure` a read raises. No owner, table or constraint name travels in the failure, and no
+driver exception escapes this module (D-06 rule 3, ADR-004 "No existence oracle").
 """
 
 from __future__ import annotations
@@ -117,6 +126,22 @@ IDEMPOTENCY_CONFLICT_MESSAGE: Final[str] = (
 RECEIPT_MISMATCH_MESSAGE: Final[str] = (
     "The stored commit receipt does not match what the commit path writes; the idempotency or "
     "operation-run row was changed outside the commit path."
+)
+
+#: Safe text a run identifier reused inside the caller's own scope carries.
+#:
+#: The identifier source mints one `run:<uuid7>` per attempt, so writing the same identifier twice
+#: in one scope is a caller or ID-source defect, not a domain outcome (D-06). A retry mints a new
+#: run identifier and replays the original idempotency key instead.
+DUPLICATE_RUN_ID_MESSAGE: Final[str] = (
+    "the operation run identifier is already recorded in this scope; a retry mints a new run "
+    "identifier and replays the original idempotency key instead"
+)
+
+#: Safe text a run insert refused by a constraint the scope check did not explain carries.
+RUN_INSERT_DEFECT_MESSAGE: Final[str] = (
+    "the operation run could not be recorded; the scope must name an existing owner and journey, "
+    "and the run provenance must satisfy the table's constraints"
 )
 
 #: Key of the expected-version mapping inside an operation run's `input_versions` JSON.
@@ -378,14 +403,17 @@ class SqliteCommitter:
                 written.
             ConflictFailure: `STALE_VERSION` if any expected version does not match the stored one,
                 with both versions in the allowlisted details. Nothing is written.
-            NotFoundFailure: If the scope names a journey this owner does not have, or a record
-                identifier belongs to another owner. Identical to what a read of the same record
-                raises (D-06).
+            NotFoundFailure: If the scope names a journey this owner does not have, a record
+                identifier belongs to another owner, or the run identifier is already recorded
+                outside this scope. Identical to what a read of the same identifier raises (D-06).
             InvalidDocumentFailure: If a payload has no registered record type, cannot be encoded
                 canonically, would change a record's record type, or a stored receipt no longer
                 matches its response hash.
             DuplicateEventFailure: If an event identifier is already journaled. The caller's
                 transaction is rolled back, and the receipt is the only legal replay.
+            RuntimeError: If this scope already holds the run identifier, or the run row violates a
+                constraint the scope-filtered check cannot explain. Both are defects, reported
+                with fixed text so no driver message reaches a caller.
             ValueError: If the request is malformed (see `request_hash`). A caller defect, not a
                 domain outcome.
         """
@@ -432,8 +460,12 @@ class SqliteCommitter:
             error_code: Typed code the operation failed with, for example `STALE_VERSION`.
 
         Raises:
-            NotFoundFailure: If the scope names a journey this owner does not have; the same
-                not-found a read raises (D-06).
+            NotFoundFailure: If the scope names a journey this owner does not have, or the run
+                identifier is already recorded outside this scope; the same not-found a read raises
+                (D-06).
+            RuntimeError: If this scope already holds the run identifier, or the row violates a
+                constraint the scope-filtered check cannot explain. Both are defects, reported with
+                fixed text so no driver message reaches a caller.
             ValueError: If the run is malformed or carries a naive timestamp.
 
         Notes:
@@ -447,12 +479,14 @@ class SqliteCommitter:
         with write_transaction(self._engine) as connection:
             if scope.journey_id is not None and not _journey_in_scope(connection, scope):
                 raise NotFoundFailure()
-            connection.execute(
-                insert(OPERATION_RUNS).values(
-                    **_run_columns(scope, run, idempotency_key, input_versions),
-                    status=OperationStatus.FAILED.value,
-                    error_code=error_code.value,
-                )
+            _insert_operation_run(
+                connection,
+                scope,
+                run,
+                idempotency_key=idempotency_key,
+                input_versions=input_versions,
+                status=OperationStatus.FAILED,
+                error_code=error_code,
             )
 
 
@@ -807,8 +841,13 @@ def _write_change_set(
     Raises:
         DuplicateEventFailure: If an event identifier is already journaled; the caller's transaction
             rolls the whole change set back.
-        RuntimeError: If the idempotency row collides inside `BEGIN IMMEDIATE`. The write lock makes
-            that impossible, so it is a defect rather than a domain outcome (D-06).
+        NotFoundFailure: If the run identifier is already recorded outside the caller's scope. The
+            collision is the same not-found an unknown run identifier raises, and the whole change
+            set is rolled back.
+        RuntimeError: If this scope already holds the run identifier, the idempotency row collides
+            inside `BEGIN IMMEDIATE`, or the run row violates another constraint. The write lock
+            makes these impossible on the normal path, so each is a defect rather than a domain
+            outcome (D-06).
     """
     written_at = change_set.run.finished_at
     committed_versions: dict[PersistedId, int] = {}
@@ -853,12 +892,14 @@ def _write_change_set(
         committed=committed_versions,
         event_ids=tuple(event_ids),
     )
-    connection.execute(
-        insert(OPERATION_RUNS).values(
-            **_run_columns(scope, change_set.run, idempotency_key, input_versions),
-            status=OperationStatus.COMPLETE.value,
-            error_code=None,
-        )
+    _insert_operation_run(
+        connection,
+        scope,
+        change_set.run,
+        idempotency_key=idempotency_key,
+        input_versions=input_versions,
+        status=OperationStatus.COMPLETE,
+        error_code=None,
     )
     return receipt
 
@@ -984,6 +1025,111 @@ def _run_columns(
         "trace_ref": run.trace_ref,
         "usage": None if run.usage is None else dict(run.usage),
     }
+
+
+def _insert_operation_run(
+    connection: Connection,
+    scope: Scope,
+    run: OperationRun,
+    *,
+    idempotency_key: str,
+    input_versions: Mapping[str, object],
+    status: OperationStatus,
+    error_code: ErrorCode | None,
+) -> None:
+    """Insert one `operation_runs` row, translating a collision into a typed outcome.
+
+    Args:
+        connection: Connection inside the commit's write transaction. The scope-filtered lookup,
+            the insert and any follow-up lookup all run under the one `BEGIN IMMEDIATE` write lock
+            `write_transaction` took, so no other writer can insert between them.
+        scope: Owner and optional journey the row is written with; never a payload value.
+        run: Provenance of the attempt being recorded.
+        idempotency_key: Key the caller used, stored for correlation only.
+        input_versions: The documented JSON mapping of expected versions, committed versions and
+            event identifiers.
+        status: Terminal status of the run: `complete` or `failed`.
+        error_code: Typed code a failed run ended with, or `None` for a completed run.
+
+    Raises:
+        NotFoundFailure: If another scope already holds `run.run_id`. The invisible row is reported
+            as the identical not-found a read raises (D-06/T22): empty details, the fixed message
+            and `retryable=False`, with no owner, table or constraint name in it.
+        RuntimeError: If this scope already holds the run identifier, or SQLite refused a constraint
+            the scope-filtered check did not explain. Both are defects rather than domain outcomes;
+            the message is fixed, so no driver text reaches a caller.
+
+    Notes:
+        `operation_runs.run_id` is a global primary key, so a run identifier minted for one scope
+        collides when another scope reuses it. Reporting that as a driver `IntegrityError` would be
+        an existence oracle across owners and would put a database message at the client boundary
+        (D-06 rule 3). The scope-filtered lookup before the insert reports the same-scope case as
+        the defect it is; the lookup after a refused insert decides who owns the identifier, never
+        the driver's error text alone.
+    """
+    if _visible_run(connection, scope, run.run_id) is not None:
+        # One run identifier per attempt is D-04's rule for the ID source; reusing it in the same
+        # scope is a caller defect, so it stays a non-domain failure instead of a typed not-found.
+        raise RuntimeError(DUPLICATE_RUN_ID_MESSAGE)
+    values = _run_columns(scope, run, idempotency_key, input_versions)
+    values["status"] = status.value
+    values["error_code"] = None if error_code is None else error_code.value
+    try:
+        connection.execute(insert(OPERATION_RUNS).values(**values))
+    except IntegrityError as error:
+        if not _is_run_id_collision(error):
+            raise RuntimeError(RUN_INSERT_DEFECT_MESSAGE) from error
+        if _visible_run(connection, scope, run.run_id) is not None:
+            # Only reachable if the lookup above and the insert disagreed, which the write lock
+            # makes impossible; reported as the same defect rather than silently accepted.
+            raise RuntimeError(DUPLICATE_RUN_ID_MESSAGE) from error
+        raise NotFoundFailure() from error
+
+
+def _visible_run(connection: Connection, scope: Scope, run_id: str) -> str | None:
+    """Return one run identifier when it is visible in the caller's scope.
+
+    Args:
+        connection: Connection inside the write transaction that is about to write the run row.
+        scope: Owner and optional journey the caller is authorised for; the statement filters on it.
+        run_id: Run identifier about to be written.
+
+    Returns:
+        The identifier when a row with it is visible in the scope, otherwise `None`.
+
+    Notes:
+        The lookup is scope-filtered exactly like `_replayed_receipt`'s, so it cannot by itself tell
+        a foreign row from a missing one; that answer comes from the insert colliding, which the
+        caller then decides with a second call to this helper. Both calls run inside one
+        `BEGIN IMMEDIATE`, so the answer cannot change between the check and the insert.
+    """
+    statement = select(OPERATION_RUNS.c.run_id).where(
+        OPERATION_RUNS.c.run_id == run_id,
+        OPERATION_RUNS.c.owner_id == scope.owner_id,
+    )
+    if scope.journey_id is not None:
+        # A journey-bound scope sees only its own runs, the same rule `_replayed_receipt` applies.
+        statement = statement.where(OPERATION_RUNS.c.journey_id == scope.journey_id)
+    row = connection.execute(statement.limit(1)).one_or_none()
+    return None if row is None else run_id
+
+
+def _is_run_id_collision(error: IntegrityError) -> bool:
+    """Report whether one integrity failure is the `operation_runs.run_id` primary-key collision.
+
+    Args:
+        error: Driver integrity error raised by the run insert.
+
+    Returns:
+        True when SQLite's constraint message names the `run_id` column of `operation_runs`.
+
+    Notes:
+        This is the module's one read of the driver's constraint text, and it only separates the
+        primary-key collision from another constraint such as a missing owner. It never decides
+        *whose* row holds the identifier: the scope-filtered lookup does that, and the text never
+        reaches a caller.
+    """
+    return "operation_runs.run_id" in str(error.orig)
 
 
 def _input_versions_json(
