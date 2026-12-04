@@ -1,5 +1,6 @@
 import type { JSX } from "react";
 import { RouterProvider, createBrowserRouter } from "react-router";
+import { SessionProvider } from "../features/auth/SessionProvider";
 import { AppProviders } from "./providers";
 import { APP_ROUTES } from "./routes";
 
@@ -16,13 +17,17 @@ const appRouter = createBrowserRouter(APP_ROUTES);
  * Application root: the client providers and the route tree.
  *
  * It renders no content of its own. The layout route supplies the landmarks, the skip link and the
- * metadata badges, and each child route supplies exactly one top-level heading.
+ * metadata badges, and each child route supplies exactly one top-level heading. The session
+ * provider sits above the router so that every route element — a redirect guard, a page, an error
+ * boundary — reads the same in-memory session, and a route can never mount a second one.
  * @returns The provider stack around the router.
  */
 export function App(): JSX.Element {
   return (
     <AppProviders>
-      <RouterProvider router={appRouter} />
+      <SessionProvider>
+        <RouterProvider router={appRouter} />
+      </SessionProvider>
     </AppProviders>
   );
 }

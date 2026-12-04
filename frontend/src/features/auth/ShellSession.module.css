@@ -1,0 +1,64 @@
+/*
+ * The shell's session controls, styled beside the auth feature that owns them.
+ *
+ * The layout is the only place these appear: one identity line, a sign-out entry that sits in the
+ * navigation like a link, and the alert a failed session check renders. Meaning never depends on
+ * colour alone — the alert carries a heavy inline-start border and text, and every control keeps the
+ * shell's shared focus ring.
+ */
+.identity {
+  margin: 0;
+  color: var(--roleward-text-muted);
+  font-size: 0.875rem;
+}
+
+/* A sign-out control sits in the navigation but is not a link; it borrows the link's layout. */
+.navButton {
+  display: block;
+  width: 100%;
+  padding: 0.375rem 0.5rem;
+  border: 0;
+  border-inline-start: 3px solid transparent;
+  border-radius: 0.25rem;
+  background: none;
+  color: var(--roleward-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.navButton:hover {
+  background-color: var(--roleward-surface-muted);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.sessionFailure {
+  flex-basis: 100%;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid #a40e26;
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  line-height: 1.5;
+}
+
+.sessionFailureText {
+  margin-block: 0 0.5rem;
+  font-size: 0.875rem;
+}
+
+.retryButton {
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--roleward-text);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.retryButton:hover {
+  background-color: var(--roleward-text);
+  color: var(--roleward-surface);
+}

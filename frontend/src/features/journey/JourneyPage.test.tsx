@@ -1,0 +1,677 @@
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { JourneyDetail, JourneySummary } from "../../api/client";
+import {
+  failureBody,
+  jsonResponse,
+  JOURNEY_ID,
+  journeyDetail,
+  journeySummary,
+  metaResponse,
+  SESSION_VIEW,
+  stubFetch,
+  successBody,
+} from "../../test/apiStubs";
+import type { ApiStub, StubbedRequest } from "../../test/apiStubs";
+import { renderRoute } from "../../test/renderRoute";
+import { todayIso } from "./journeyConstraints";
+
+/**
+ * In-memory journey server shared by the page tests.
+ *
+ * It answers the three journey routes from one state, so the page sees what a real server would
+ * after a commit: a create becomes the detail the next read returns, and a replacement advances the
+ * version. A test that needs a refusal installs one answer instead, which keeps the failure body
+ * under the test's control rather than hidden in the stub.
+ */
+type JourneyServer = {
+  /** The journey the account has, or `null` before one exists. */
+  detail: JourneyDetail | null;
+  /** The list entry for the same journey, which carries the declared weekly hours. */
+  summary: JourneySummary | null;
+  /** Every write the page sent, in order. */
+  writes: StubbedRequest[];
+  /** Overrides the create answer when a test needs a refusal. */
+  createAnswer: (() => Response) | null;
+  /** Overrides the replacement answer when a test needs a refusal. */
+  patchAnswer: ((request: StubbedRequest) => Response) | null;
+};
+
+/**
+ * Builds the API stubs for one in-memory journey server.
+ * @param server Mutable state the answers read and advance.
+ * @returns The stub table for `stubFetch`.
+ */
+function journeyStubs(server: JourneyServer): ApiStub[] {
+  const detailPath = `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}`;
+  return [
+    { path: "/api/v1/meta", respond: metaResponse },
+    {
+      path: "/api/v1/auth/session",
+      respond: () => jsonResponse(200, successBody(SESSION_VIEW)),
+    },
+    {
+      path: "/api/v1/journeys",
+      respond: () =>
+        jsonResponse(
+          200,
+          successBody({
+            schema_version: 1,
+            journeys: server.summary === null ? [] : [server.summary],
+          }),
+        ),
+    },
+    {
+      path: "/api/v1/journeys",
+      method: "POST",
+      respond: (request) => {
+        server.writes.push(request);
+        if (server.createAnswer !== null) {
+          return server.createAnswer();
+        }
+        const detail = journeyDetail({ constraints: constraintsOf(request.body) });
+        server.detail = detail;
+        server.summary = summaryOf(detail, numberMember(request.body, "hours_per_week"));
+        return jsonResponse(201, successBody(detail));
+      },
+    },
+    {
+      path: detailPath,
+      method: "PATCH",
+      respond: (request) => {
+        server.writes.push(request);
+        if (server.patchAnswer !== null) {
+          return server.patchAnswer(request);
+        }
+        const current = server.detail;
+        if (current === null) {
+          return jsonResponse(404, failureBody("NOT_FOUND", "The requested record is not available."));
+        }
+        const detail = journeyDetail({
+          constraints: constraintsOf(request.body),
+          version: current.version + 1,
+          updated_at: "2026-12-04T10:16:00Z",
+        });
+        server.detail = detail;
+        server.summary = summaryOf(detail, numberMember(request.body, "hours_per_week"));
+        return jsonResponse(200, successBody(detail));
+      },
+    },
+    {
+      path: detailPath,
+      respond: () =>
+        server.detail === null
+          ? jsonResponse(404, failureBody("NOT_FOUND", "The requested record is not available."))
+          : jsonResponse(200, successBody(server.detail)),
+    },
+  ];
+}
+
+/**
+ * Reports whether one parsed body is a JSON object.
+ * @param value Parsed request body, still untrusted.
+ * @returns True when members may be read from the value.
+ */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Reads one member that must be an object.
+ * @param body Parsed request body.
+ * @returns The body, typed as an object whose members can be read.
+ */
+function recordOf(body: unknown): Record<string, unknown> {
+  if (!isRecord(body)) {
+    throw new Error("the request body was not a JSON object");
+  }
+  return body;
+}
+
+/**
+ * Reads one numeric member of a request body.
+ * @param body Parsed request body.
+ * @param key Member name.
+ * @returns The number the request carried.
+ */
+function numberMember(body: unknown, key: string): number {
+  const member = recordOf(body)[key];
+  if (typeof member !== "number") {
+    throw new Error(`the request body member ${key} was not a number`);
+  }
+  return member;
+}
+
+/**
+ * Reads one nullable numeric member of a request body.
+ * @param body Parsed request body.
+ * @param key Member name.
+ * @returns The number, or `null` when the member was null.
+ */
+function nullableNumberMember(body: unknown, key: string): number | null {
+  const member = recordOf(body)[key];
+  if (member === null) {
+    return null;
+  }
+  if (typeof member !== "number") {
+    throw new Error(`the request body member ${key} was neither a number nor null`);
+  }
+  return member;
+}
+
+/**
+ * Reads one nullable string member of a request body.
+ * @param body Parsed request body.
+ * @param key Member name.
+ * @returns The string, or `null` when the member was null.
+ */
+function nullableStringMember(body: unknown, key: string): string | null {
+  const member = recordOf(body)[key];
+  if (member === null) {
+    return null;
+  }
+  if (typeof member !== "string") {
+    throw new Error(`the request body member ${key} was neither a string nor null`);
+  }
+  return member;
+}
+
+/**
+ * Derives the constraints a create or replacement commits from its body.
+ *
+ * Only the duration horizon is derived here: the deadline arithmetic is the server's, and every page
+ * test that creates a journey uses the duration horizon. A deadline body fails loudly instead of
+ * being answered with a made-up week count.
+ * @param body Parsed request body.
+ * @returns The constraints the server would freeze.
+ */
+function constraintsOf(body: unknown): JourneyDetail["constraints"] {
+  const durationWeeks = nullableNumberMember(body, "duration_weeks");
+  const targetDate = nullableStringMember(body, "target_date");
+  const hoursPerWeek = numberMember(body, "hours_per_week");
+  if (durationWeeks === null || targetDate !== null) {
+    throw new Error("this stub derives duration-bound journeys only");
+  }
+  const totalCapMinutes = nullableNumberMember(body, "total_cap_minutes");
+  return {
+    schema_version: 1,
+    mode: "career_transition",
+    starts_on: todayIso(new Date()),
+    duration_weeks: durationWeeks,
+    target_date: null,
+    week_capacity_minutes: Array.from(
+      { length: durationWeeks },
+      () => hoursPerWeek * 60,
+    ),
+    total_cap_minutes: totalCapMinutes,
+  };
+}
+
+/**
+ * Builds the list summary that reports the same journey.
+ * @param detail The committed journey.
+ * @param hoursPerWeek Weekly hours the request declared.
+ * @returns The list entry.
+ */
+function summaryOf(detail: JourneyDetail, hoursPerWeek: number): JourneySummary {
+  return journeySummary({
+    journey_id: detail.journey_id,
+    hours_per_week: hoursPerWeek,
+    capacity_minutes: detail.constraints.week_capacity_minutes,
+    target_date: null,
+    updated_at: detail.updated_at,
+    version: detail.version,
+  });
+}
+
+/**
+ * Builds a server with no journey yet.
+ * @returns Empty server state.
+ */
+function emptyServer(): JourneyServer {
+  return { detail: null, summary: null, writes: [], createAnswer: null, patchAnswer: null };
+}
+
+/**
+ * Builds a server holding one saved six-week journey at four hours a week.
+ * @returns Server state that is already resumed.
+ */
+function savedServer(): JourneyServer {
+  const detail = journeyDetail();
+  return {
+    detail,
+    summary: summaryOf(detail, 4),
+    writes: [],
+    createAnswer: null,
+    patchAnswer: null,
+  };
+}
+
+/**
+ * Installs one in-memory journey server as the page's fetch implementation.
+ * @param server Server state the answers read and advance.
+ * @returns The same state, for assertions in the test body.
+ */
+function serve(server: JourneyServer): JourneyServer {
+  vi.stubGlobal("fetch", stubFetch(journeyStubs(server)));
+  return server;
+}
+
+/**
+ * Reads one labelled control as an input.
+ * @param label Accessible name of the control.
+ * @returns The input element.
+ */
+function input(label: string): HTMLInputElement {
+  const element = screen.getByLabelText(label);
+  if (!(element instanceof HTMLInputElement)) {
+    throw new Error(`${label} is not an input control`);
+  }
+  return element;
+}
+
+/**
+ * Reads one radio of the horizon group by its accessible name.
+ * @param name Accessible name of the radio.
+ * @returns The radio input.
+ */
+function radio(name: string): HTMLInputElement {
+  const element = screen.getByRole("radio", { name });
+  if (!(element instanceof HTMLInputElement)) {
+    throw new Error(`${name} is not a radio control`);
+  }
+  return element;
+}
+
+/**
+ * Reads one labelled control as a select.
+ * @param label Accessible name of the control.
+ * @returns The select element.
+ */
+function select(label: string): HTMLSelectElement {
+  const element = screen.getByLabelText(label);
+  if (!(element instanceof HTMLSelectElement)) {
+    throw new Error(`${label} is not a select control`);
+  }
+  return element;
+}
+
+/**
+ * Types one value into a labelled control.
+ * @param label Accessible name of the control.
+ * @param value Text to type.
+ */
+function typeInto(label: string, value: string): void {
+  fireEvent.change(input(label), { target: { value } });
+}
+
+/**
+ * Waits for the form's writes to reach one count.
+ * @param server Server whose writes are observed.
+ * @param count Expected number of writes.
+ */
+async function expectWrites(server: JourneyServer, count: number): Promise<void> {
+  await waitFor(() => {
+    expect(server.writes).toHaveLength(count);
+  }, { timeout: 4000 });
+}
+
+/** Identifiers a write must present. */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("JourneyPage", () => {
+  it("shows the defaults for an account with no journey and creates nothing on load", async () => {
+    // Arrange
+    const server = serve(emptyServer());
+
+    // Act
+    renderRoute("/journey");
+    await screen.findByRole("button", { name: "Create journey" });
+
+    // Assert: today's date, the default mode and horizon, and no invented numbers.
+    expect(screen.getByRole("heading", { level: 1, name: "Journey" })).toBeDefined();
+    expect(input("Start date").value).toBe(todayIso(new Date()));
+    expect(select("Preparation mode").value).toBe("career_transition");
+    expect(radio("End after a number of weeks").checked).toBe(true);
+    expect(input("Duration (weeks)").value).toBe("");
+    expect(input("Hours per week").value).toBe("");
+    expect(input("Total study cap (hours, optional)").value).toBe("");
+    expect(screen.getByRole("status").textContent).toBe("Not saved yet");
+    expect(server.writes).toHaveLength(0);
+  });
+
+  it("creates the journey once with an idempotency key and the session's CSRF token", async () => {
+    // Arrange
+    const server = serve(emptyServer());
+    renderRoute("/journey");
+    await screen.findByRole("button", { name: "Create journey" });
+
+    // Act
+    typeInto("Duration (weeks)", "6");
+    typeInto("Hours per week", "4");
+    fireEvent.click(screen.getByRole("button", { name: "Create journey" }));
+
+    // Assert: one POST, the documented body, both required headers.
+    await expectWrites(server, 1);
+    const [create] = server.writes;
+    if (create === undefined) {
+      throw new Error("the create request was not recorded");
+    }
+    expect(create.method).toBe("POST");
+    expect(create.url).toBe("/api/v1/journeys");
+    expect(create.body).toEqual({
+      mode: "career_transition",
+      starts_on: todayIso(new Date()),
+      duration_weeks: 6,
+      target_date: null,
+      hours_per_week: 4,
+      total_cap_minutes: null,
+    });
+    expect(create.headers.get("X-CSRF-Token")).toBe(SESSION_VIEW.csrf_token);
+    expect(create.headers.get("Idempotency-Key")).toMatch(UUID_PATTERN);
+    expect(create.headers.get("Content-Type")).toBe("application/json");
+
+    // The status line reports the version the server committed.
+    expect(await screen.findByText(/Saved at \d{2}:\d{2} \(version 1\)/)).toBeDefined();
+  });
+
+  it("resumes the saved journey from the stored constraints, including a partial final week", async () => {
+    // Arrange: a deadline-bound journey whose last week the server derived as partial.
+    const detail = journeyDetail({
+      version: 3,
+      updated_at: "2026-12-04T09:05:00Z",
+      constraints: {
+        schema_version: 1,
+        mode: "interview_sprint",
+        starts_on: "2026-12-07",
+        duration_weeks: null,
+        target_date: "2027-01-06",
+        week_capacity_minutes: [300, 300, 300, 300, 120],
+        total_cap_minutes: 900,
+      },
+    });
+    const server = serve({
+      detail,
+      summary: journeySummary({
+        hours_per_week: 5,
+        target_date: "2027-01-06",
+        capacity_minutes: [300, 300, 300, 300, 120],
+        version: 3,
+        updated_at: detail.updated_at,
+      }),
+      writes: [],
+      createAnswer: null,
+      patchAnswer: null,
+    });
+
+    // Act
+    renderRoute("/journey");
+    await screen.findByText(/Resuming your journey/);
+
+    // Assert: every value came from the record, and the derived horizon is reported as server output.
+    expect(select("Preparation mode").value).toBe("interview_sprint");
+    expect(input("Start date").value).toBe("2026-12-07");
+    expect(radio("End on a target date").checked).toBe(true);
+    expect(input("Target date").value).toBe("2027-01-06");
+    expect(input("Hours per week").value).toBe("5");
+    expect(input("Total study cap (hours, optional)").value).toBe("15");
+    expect(screen.getByText(/5 study weeks, and the final week is partial/)).toBeDefined();
+    expect(screen.getByRole("status").textContent).toMatch(/Saved at \d{2}:\d{2} \(version 3\)/);
+    expect(server.writes).toHaveLength(0);
+  });
+
+  it("autosaves one changed field after the debounce and reports the advanced version", async () => {
+    // Arrange
+    const server = serve(savedServer());
+    renderRoute("/journey");
+    await screen.findByText(/Resuming your journey/);
+
+    // Act
+    typeInto("Hours per week", "5");
+
+    // Assert: exactly one replacement, after the pause, with the version it read.
+    await expectWrites(server, 1);
+    const [patch] = server.writes;
+    if (patch === undefined) {
+      throw new Error("the replacement was not recorded");
+    }
+    expect(patch.method).toBe("PATCH");
+    expect(patch.url).toBe(`/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}`);
+    expect(recordOf(patch.body).expected_version).toBe(1);
+    expect(recordOf(patch.body).hours_per_week).toBe(5);
+    expect(patch.headers.get("X-CSRF-Token")).toBe(SESSION_VIEW.csrf_token);
+    expect(patch.headers.get("Idempotency-Key")).toMatch(UUID_PATTERN);
+    expect(await screen.findByText(/Saved at \d{2}:\d{2} \(version 2\)/)).toBeDefined();
+    expect(screen.getByRole("status").textContent).toContain("version 2");
+  });
+
+  it("keeps the edit and offers a retry when the save fails", async () => {
+    // Arrange
+    const server = savedServer();
+    server.patchAnswer = () =>
+      jsonResponse(503, failureBody("PROVIDER_UNAVAILABLE", "The service is unavailable.", { retryable: true }));
+    serve(server);
+    renderRoute("/journey");
+    await screen.findByText(/Resuming your journey/);
+
+    // Act
+    typeInto("Hours per week", "6");
+
+    // Assert: the status line says the save failed and the server's message is shown.
+    expect(await screen.findByText("Save failed")).toBeDefined();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The service is unavailable.");
+    expect(input("Hours per week").value).toBe("6");
+
+    // Act
+    server.patchAnswer = null;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    // Assert
+    await expectWrites(server, 2);
+    expect(await screen.findByText(/Saved at \d{2}:\d{2} \(version 2\)/)).toBeDefined();
+  });
+
+  it("reuses the idempotency key when the retry follows a dropped connection", async () => {
+    // Arrange: the first attempt never reaches the server, so the key it presented may be unknown.
+    const server = savedServer();
+    server.patchAnswer = () => {
+      throw new Error("the connection was reset");
+    };
+    serve(server);
+    renderRoute("/journey");
+    await screen.findByText(/Resuming your journey/);
+
+    // Act
+    typeInto("Hours per week", "5");
+    expect(await screen.findByText("Save failed")).toBeDefined();
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "The save did not reach the server",
+    );
+
+    // Act: the retry of the same payload presents the same key, so a commit would replay.
+    server.patchAnswer = null;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    // Assert
+    await expectWrites(server, 2);
+    const first = server.writes[0]?.headers.get("Idempotency-Key");
+    const second = server.writes[1]?.headers.get("Idempotency-Key");
+    expect(first).toMatch(UUID_PATTERN);
+    expect(second).toBe(first);
+  });
+
+  it("stops at a stale version, keeps the edits and reloads on request", async () => {
+    // Arrange: another writer moved the journey to version 2 while this form was open.
+    const server = savedServer();
+    const newer = journeyDetail({
+      version: 2,
+      constraints: {
+        schema_version: 1,
+        mode: "career_transition",
+        starts_on: "2026-12-04",
+        duration_weeks: 6,
+        target_date: null,
+        week_capacity_minutes: [480, 480, 480, 480, 480, 480],
+        total_cap_minutes: null,
+      },
+    });
+    server.patchAnswer = () => {
+      server.detail = newer;
+      server.summary = summaryOf(newer, 8);
+      return jsonResponse(
+        409,
+        failureBody(
+          "STALE_VERSION",
+          "The record changed since it was read; reload the current version and retry.",
+          { retryable: true, details: { expected_version: 1, actual_version: 2 } },
+        ),
+      );
+    };
+    serve(server);
+    renderRoute("/journey");
+    await screen.findByText(/Resuming your journey/);
+
+    // Act
+    typeInto("Hours per week", "5");
+
+    // Assert: the conflict is announced, the edit survives and autosave has stopped.
+    expect(await screen.findByText("This journey changed after you opened it")).toBeDefined();
+    expect(input("Hours per week").value).toBe("5");
+    expect(screen.getByRole("status").textContent).toBe(
+      "Save stopped: the journey changed elsewhere",
+    );
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1200);
+    });
+    expect(server.writes).toHaveLength(1);
+
+    // Act: the reader chooses the saved version.
+    server.patchAnswer = null;
+    fireEvent.click(screen.getByRole("button", { name: "Reload the saved journey" }));
+
+    // Assert: the form is prefilled from the reloaded journey and the conflict is gone.
+    await waitFor(() => {
+      expect(input("Hours per week").value).toBe("8");
+    }, { timeout: 4000 });
+    expect(screen.queryByText("This journey changed after you opened it")).toBeNull();
+    expect(screen.getByRole("status").textContent).toMatch(/version 2/);
+  });
+
+  it("loads the existing journey when a create is refused as a policy rejection", async () => {
+    // Arrange: the account already has a journey the list did not report yet.
+    const server = emptyServer();
+    const existing = journeyDetail({
+      version: 4,
+      constraints: {
+        schema_version: 1,
+        mode: "career_transition",
+        starts_on: "2026-12-04",
+        duration_weeks: 10,
+        target_date: null,
+        week_capacity_minutes: [120, 120, 120, 120, 120, 120, 120, 120, 120, 120],
+        total_cap_minutes: null,
+      },
+    });
+    server.createAnswer = () => {
+      server.detail = existing;
+      server.summary = summaryOf(existing, 2);
+      return jsonResponse(
+        422,
+        failureBody("POLICY_REJECTED", "An active journey already exists for this account."),
+      );
+    };
+    serve(server);
+    renderRoute("/journey");
+    await screen.findByRole("button", { name: "Create journey" });
+    typeInto("Duration (weeks)", "6");
+    typeInto("Hours per week", "4");
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: "Create journey" }));
+
+    // Assert: the saved journey is loaded and the reader is told why, not left on a dead form.
+    expect(
+      await screen.findByText(/An active journey already exists for this account, so the saved one/),
+    ).toBeDefined();
+    await waitFor(() => {
+      expect(input("Duration (weeks)").value).toBe("10");
+    }, { timeout: 4000 });
+    expect(input("Hours per week").value).toBe("2");
+    expect(screen.getByText(/Resuming your journey/)).toBeDefined();
+  });
+
+  it("keeps the form and stops autosave when the security token is rejected", async () => {
+    // Arrange
+    const server = savedServer();
+    server.patchAnswer = () =>
+      jsonResponse(
+        403,
+        failureBody("ACCESS_DENIED", "The request could not be verified."),
+      );
+    serve(server);
+    renderRoute("/journey");
+    await screen.findByText(/Resuming your journey/);
+
+    // Act
+    typeInto("Hours per week", "7");
+
+    // Assert: the session is kept, the edit is kept, and the alert asks for a new sign-in.
+    expect(await screen.findByText("The request was refused")).toBeDefined();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Sign out and sign in again");
+    expect(input("Hours per week").value).toBe("7");
+    expect(screen.getByRole("heading", { level: 1, name: "Journey" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("explains the expired session and leaves the form when a save is refused with 401", async () => {
+    // Arrange
+    const server = savedServer();
+    server.patchAnswer = () =>
+      jsonResponse(401, failureBody("UNAUTHENTICATED", "Authentication is required."));
+    serve(server);
+    renderRoute("/journey");
+    await screen.findByText(/Resuming your journey/);
+
+    // Act
+    typeInto("Hours per week", "3");
+
+    // Assert
+    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeDefined();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Your session expired; sign in again.",
+    );
+  });
+
+  it("announces every invalid field, focuses the summary and sends nothing", async () => {
+    // Arrange
+    const server = serve(emptyServer());
+    renderRoute("/journey");
+    await screen.findByRole("button", { name: "Create journey" });
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: "Create journey" }));
+
+    // Assert: the summary is one alert, focused, with one entry per invalid field.
+    const summary = await screen.findByRole("alert");
+    expect(document.activeElement).toBe(summary);
+    expect(summary.textContent).toContain("Enter the number of study weeks.");
+    expect(summary.textContent).toContain("Enter your weekly study hours.");
+    const entries = summary.querySelectorAll("a");
+    expect(entries).toHaveLength(2);
+    expect(input("Duration (weeks)").getAttribute("aria-invalid")).toBe("true");
+    expect(input("Hours per week").getAttribute("aria-invalid")).toBe("true");
+    const describedBy = input("Hours per week").getAttribute("aria-describedby");
+    expect(document.getElementById(describedBy?.split(" ")[1] ?? "")?.textContent).toBe(
+      "Enter your weekly study hours.",
+    );
+    expect(
+      server.writes.filter((write) => write.method === "POST"),
+    ).toHaveLength(0);
+  });
+});

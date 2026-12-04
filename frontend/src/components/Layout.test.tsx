@@ -1,85 +1,61 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { RouterProvider, createMemoryRouter } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AppProviders } from "../app/providers";
-import { APP_ROUTES } from "../app/routes";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  failureBody,
+  jsonResponse,
+  metaResponse,
+  SESSION_VIEW,
+  stubFetch,
+  successBody,
+} from "../test/apiStubs";
+import type { ApiStub } from "../test/apiStubs";
+import { renderRoute } from "../test/renderRoute";
 
-/** The meta document the route publishes, with the members the shell's badges read. */
-const META_DOCUMENT = {
-  schema_version: 1,
-  build_id: "roleward/test",
-  mode: "fixture",
-  environment: "test",
-  feature_flags: {
-    schema_version: 1,
-    dev_fixtures: false,
-    live_provider: false,
-    streaming_chat: false,
-  },
-};
+/** The failure envelope an anonymous visitor's session read receives. */
+const ANONYMOUS = failureBody("UNAUTHENTICATED", "Authentication is required.");
 
-const fetchMock = vi.fn<typeof fetch>();
-
-/**
- * Builds a JSON response for the stubbed fetch.
- * @param status HTTP status the response carries.
- * @param body Value to serialise as the response body.
- * @returns A response the client can read without a network round trip.
- */
-function jsonResponse(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
+/** The answers a shell test needs unless it says otherwise: metadata and an anonymous session. */
+const DEFAULT_STUBS: readonly ApiStub[] = [
+  { path: "/api/v1/meta", respond: metaResponse },
+  { path: "/api/v1/auth/session", respond: () => jsonResponse(401, ANONYMOUS) },
+];
 
 /**
- * Mounts the real route table on a memory history at one address.
- * @param path Address to render, for example `/contracts`.
+ * Installs the API answers for one shell test.
+ * @param stubs Answers to serve; the shell's default answers when omitted.
  */
-function renderAt(path: string): void {
-  const router = createMemoryRouter(APP_ROUTES, { initialEntries: [path] });
-  render(
-    <AppProviders>
-      <RouterProvider router={router} />
-    </AppProviders>,
-  );
+function serve(stubs: readonly ApiStub[] = DEFAULT_STUBS): void {
+  vi.stubGlobal("fetch", stubFetch(stubs));
 }
-
-beforeEach(() => {
-  fetchMock.mockReset();
-  // A fresh response per call: a body can be read once, and the shell may read meta twice.
-  fetchMock.mockImplementation(() => Promise.resolve(jsonResponse(200, META_DOCUMENT)));
-  vi.stubGlobal("fetch", fetchMock);
-});
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
 describe("Layout", () => {
-  it("renders one banner, one named navigation, one main landmark and one top-level heading", () => {
+  it("renders one banner, one named navigation, one main landmark and one top-level heading", async () => {
     // Arrange
-    renderAt("/");
+    serve();
 
     // Act
-    const headings = screen.getAllByRole("heading", { level: 1 });
-    const main = screen.getByRole("main");
+    renderRoute("/");
+    await screen.findByRole("link", { name: "Sign in" });
 
     // Assert
     expect(screen.getByRole("banner")).toBeDefined();
     expect(screen.getByRole("navigation", { name: "Main" })).toBeDefined();
-    expect(main).toBeDefined();
-    expect(headings).toHaveLength(1);
-    expect(main.textContent).toContain("Roleward foundation build");
+    expect(screen.getByRole("main").textContent).toContain("Roleward foundation build");
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 
   it("shows the mode, environment and build identifier the metadata route reports", async () => {
     // Arrange
-    renderAt("/");
+    serve();
 
     // Act
+    renderRoute("/");
     const mode = await screen.findByText("fixture");
+    await screen.findByRole("link", { name: "Sign in" });
 
     // Assert
     expect(mode).toBeDefined();
@@ -88,35 +64,92 @@ describe("Layout", () => {
     expect(screen.queryByText("unknown")).toBeNull();
   });
 
-  it("states that the metadata is unknown when the route fails instead of inventing a mode", async () => {
+  it("offers one sign-in entry to an anonymous visitor and no journey or sign-out control", async () => {
     // Arrange
-    fetchMock.mockImplementation(() =>
-      Promise.resolve(
-        jsonResponse(500, {
-          schema_version: 1,
-          status: "failed",
-          result: {
-            schema_version: 1,
-            code: "INTERNAL",
-            message: "The server returned a response this client cannot read.",
-            details: {},
-            retryable: false,
-          },
-        }),
-      ),
-    );
+    serve();
 
     // Act
-    renderAt("/");
+    renderRoute("/");
+    await screen.findByRole("link", { name: "Sign in" });
+
+    // Assert
+    expect(screen.getAllByRole("link", { name: "Sign in" })).toHaveLength(1);
+    expect(screen.queryByRole("link", { name: "Journey" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+    expect(screen.queryByText(/signed in as/i)).toBeNull();
+  });
+
+  it("shows the journey and a sign-out control to a signed-in learner", async () => {
+    // Arrange
+    serve([
+      { path: "/api/v1/meta", respond: metaResponse },
+      { path: "/api/v1/auth/session", respond: () => jsonResponse(200, successBody(SESSION_VIEW)) },
+    ]);
+
+    // Act
+    renderRoute("/");
+    const signOut = await screen.findByRole("button", { name: "Sign out" });
+
+    // Assert
+    expect(signOut).toBeDefined();
+    expect(screen.getAllByRole("link", { name: "Journey" })).toHaveLength(1);
+    expect(screen.getByText(/signed in as learner@example\.test/i)).toBeDefined();
+    expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
+  });
+
+  it("sends the session's CSRF token when the learner signs out", async () => {
+    // Arrange
+    const fetchMock = vi.fn(
+      stubFetch([
+        { path: "/api/v1/meta", respond: metaResponse },
+        { path: "/api/v1/auth/session", respond: () => jsonResponse(200, successBody(SESSION_VIEW)) },
+        {
+          path: "/api/v1/auth/logout",
+          method: "POST",
+          respond: () => jsonResponse(200, successBody({ schema_version: 1, logged_out: true })),
+        },
+      ]),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    renderRoute("/");
+    const signOut = await screen.findByRole("button", { name: "Sign out" });
+
+    // Act
+    fireEvent.click(signOut);
+
+    // Assert: the layout leaves for the sign-in page, and the request proved the session.
+    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeDefined();
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.filter((call) => String(call[0]) === "/api/v1/auth/logout"))
+        .toHaveLength(1);
+    });
+    const logoutCall = fetchMock.mock.calls.find(
+      (call) => String(call[0]) === "/api/v1/auth/logout",
+    );
+    expect(new Headers(logoutCall?.[1]?.headers).get("X-CSRF-Token")).toBe(SESSION_VIEW.csrf_token);
+    expect(screen.queryByText(/signed in as/i)).toBeNull();
+  });
+
+  it("states that the metadata is unknown when the route fails instead of inventing a mode", async () => {
+    // Arrange
+    serve([
+      { path: "/api/v1/meta", respond: () => jsonResponse(503, failureBody("INTERNAL", "Unavailable.")) },
+      { path: "/api/v1/auth/session", respond: () => jsonResponse(401, ANONYMOUS) },
+    ]);
+
+    // Act
+    renderRoute("/");
     const unknown = await screen.findAllByText("unknown");
 
     // Assert
     expect(unknown).toHaveLength(3);
   });
 
-  it("puts the skip link first and moves focus to main when it is activated", () => {
+  it("puts the skip link first and moves focus to main when it is activated", async () => {
     // Arrange
-    renderAt("/");
+    serve();
+    renderRoute("/");
+    await screen.findByRole("link", { name: "Sign in" });
     const links = screen.getAllByRole("link");
     const main = screen.getByRole("main");
 

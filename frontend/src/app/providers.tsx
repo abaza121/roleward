@@ -39,12 +39,15 @@ export type AppProvidersProps = {
 };
 
 /**
- * Provides the client-side services every route depends on.
+ * Provides the query cache the shell runs on.
  *
  * One `QueryClient` is created per mounted application and kept in state, so a re-render cannot
- * split the cache between two providers. The route-level error boundary is not installed here: it
- * belongs to the route table, where React Router can replace only the failing route and keep the
- * shell's landmarks and skip link rendered.
+ * split the cache between two providers. The session provider is composed by the application root
+ * instead, because it reads the session route on mount: a page that does not need a session can be
+ * rendered with this provider alone, and the session read happens only where the shell exists. The
+ * route-level error boundary is not installed here either: it belongs to the route table, where
+ * React Router can replace only the failing route and keep the shell's landmarks and skip link
+ * rendered.
  * @param props Children to render inside the provider.
  * @returns The provider element tree.
  */

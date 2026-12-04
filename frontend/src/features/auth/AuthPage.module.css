@@ -1,0 +1,172 @@
+/*
+ * Sign-in, registration and the journey constraint form share this page vocabulary: one column of
+ * labelled controls, a dark rule for an error summary, and a border as well as colour on every
+ * invalid control. `--roleward-danger` is #a40e26, which keeps 7:1 contrast on white, so an error
+ * is readable and never marked by colour alone.
+ */
+.page {
+  --roleward-danger: #a40e26;
+
+  max-width: 48rem;
+}
+
+.lede {
+  max-width: 40rem;
+  line-height: 1.6;
+  color: var(--roleward-text-muted);
+}
+
+.notice {
+  max-width: 40rem;
+  margin-block: 1rem 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-danger);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  line-height: 1.6;
+}
+
+.notice p {
+  margin: 0;
+}
+
+.form {
+  max-width: 32rem;
+  margin-block-start: var(--roleward-space-block);
+}
+
+.field {
+  margin-block-end: 1rem;
+}
+
+.label {
+  display: block;
+  margin-block-end: 0.25rem;
+  font-weight: 600;
+}
+
+.input {
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+}
+
+/* Two pixels as well as the danger colour: an invalid control is not distinguished by hue alone. */
+.input[aria-invalid="true"] {
+  border: 2px solid var(--roleward-danger);
+}
+
+.hint {
+  margin-block: 0.25rem 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--roleward-text-muted);
+}
+
+.error {
+  margin-block: 0.25rem 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  font-weight: 600;
+  color: var(--roleward-danger);
+}
+
+.summary {
+  max-width: 32rem;
+  margin-block-start: var(--roleward-space-block);
+  padding: 1rem 1.25rem;
+  border: 2px solid var(--roleward-danger);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+}
+
+.summaryTitle {
+  margin-block: 0 0.5rem;
+  font-weight: 700;
+}
+
+.summaryList {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  line-height: 1.6;
+}
+
+.summaryLink {
+  color: var(--roleward-danger);
+  text-underline-offset: 0.15em;
+}
+
+.failure {
+  max-width: 32rem;
+  margin-block-start: var(--roleward-space-block);
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-danger);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+.failure p {
+  margin-block: 0 0.5rem;
+  line-height: 1.6;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block-start: 1.25rem;
+}
+
+.button {
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--roleward-text);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background-color: var(--roleward-text);
+  color: var(--roleward-surface);
+}
+
+.button:disabled {
+  border-color: var(--roleward-border);
+  color: var(--roleward-text-muted);
+  cursor: not-allowed;
+}
+
+.secondaryButton {
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.secondaryButton:hover {
+  border-color: var(--roleward-text);
+}
+
+.alternate {
+  max-width: 32rem;
+  margin-block-start: 1.5rem;
+  line-height: 1.6;
+}
+
+.link {
+  color: var(--roleward-focus);
+  text-underline-offset: 0.15em;
+}
