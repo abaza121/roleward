@@ -1,0 +1,5 @@
+{
+  "headline": "This response would validate and must never be read",
+  "items": ["json-object"],
+  "schema_version": 1
+}

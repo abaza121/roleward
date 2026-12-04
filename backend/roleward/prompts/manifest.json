@@ -1,0 +1,101 @@
+{
+  "manifest_version": 1,
+  "description": "Authoritative index of the versioned prompt assets and scripted model responses. Entries are sorted by (task, prompt_version, output_schema, call_index); call index 0 is the first attempt and index 1 is the single permitted validation repair, so no caller may read index 2. A response without a usage object recorded no usage, which the gateway reports as unknown with a null cost rather than as zero cost. Costs are decimal strings so the recorded amount is exact.",
+  "entries": [
+    {
+      "task": "contract-probe",
+      "prompt_version": "v1",
+      "output_schema": "ContractProbe",
+      "call_index": 0,
+      "response_file": "tasks/contract-probe/v1/response-contract-probe.json",
+      "usage": {
+        "input_tokens": 12,
+        "output_tokens": 8,
+        "cost": "0.0042"
+      }
+    },
+    {
+      "task": "contract-probe",
+      "prompt_version": "v1",
+      "output_schema": "InjectedProbe",
+      "call_index": 0,
+      "response_file": "tasks/contract-probe/v1/response-injected-instruction.json"
+    },
+    {
+      "task": "contract-probe",
+      "prompt_version": "v1",
+      "output_schema": "RejectedProbe",
+      "call_index": 0,
+      "response_file": "tasks/contract-probe/v1/response-rejected-invalid.json"
+    },
+    {
+      "task": "contract-probe",
+      "prompt_version": "v1",
+      "output_schema": "RejectedProbe",
+      "call_index": 1,
+      "response_file": "tasks/contract-probe/v1/response-rejected-still-invalid.json"
+    },
+    {
+      "task": "contract-probe",
+      "prompt_version": "v1",
+      "output_schema": "RejectedProbe",
+      "call_index": 2,
+      "response_file": "tasks/contract-probe/v1/response-rejected-third-not-consulted.json"
+    },
+    {
+      "task": "contract-probe",
+      "prompt_version": "v1",
+      "output_schema": "RepairedProbe",
+      "call_index": 0,
+      "response_file": "tasks/contract-probe/v1/response-repaired-invalid.json",
+      "usage": {
+        "input_tokens": 11,
+        "output_tokens": 5,
+        "cost": "0.0010"
+      }
+    },
+    {
+      "task": "contract-probe",
+      "prompt_version": "v1",
+      "output_schema": "RepairedProbe",
+      "call_index": 1,
+      "response_file": "tasks/contract-probe/v1/response-repaired-valid.json",
+      "usage": {
+        "input_tokens": 12,
+        "output_tokens": 6,
+        "cost": "0.0020"
+      }
+    },
+    {
+      "task": "contract-probe",
+      "prompt_version": "v1",
+      "output_schema": "RuleCheckedProbe",
+      "call_index": 0,
+      "response_file": "tasks/contract-probe/v1/response-rule-violating.json",
+      "usage": {
+        "input_tokens": 7,
+        "output_tokens": 3,
+        "cost": "0.0005"
+      }
+    },
+    {
+      "task": "contract-probe",
+      "prompt_version": "v1",
+      "output_schema": "RuleCheckedProbe",
+      "call_index": 1,
+      "response_file": "tasks/contract-probe/v1/response-rule-satisfied.json",
+      "usage": {
+        "input_tokens": 8,
+        "output_tokens": 4,
+        "cost": "0.0006"
+      }
+    },
+    {
+      "task": "contract-probe",
+      "prompt_version": "v1",
+      "output_schema": "UsageAbsentProbe",
+      "call_index": 0,
+      "response_file": "tasks/contract-probe/v1/response-usage-absent.json"
+    }
+  ]
+}

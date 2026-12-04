@@ -1,4 +1,28 @@
 """Protocols describing what the engine needs from its surroundings.
 
-Model gateway, store, clock and identifier ports land with B1/B4/C1. No port is declared yet.
+`model_gateway` declares what every model backend must offer: one typed `generate`, a streaming
+member reserved for S4-02 and a static capability record. Store, clock and identifier ports land
+with C1, which owns the persistence seam.
 """
+
+from .model_gateway import (
+    ERROR_DETAIL_KEYS,
+    Capabilities,
+    FailureKind,
+    GenerationLimits,
+    ModelGateway,
+    ModelGatewayError,
+    ModelResult,
+    TutorStream,
+)
+
+__all__ = [
+    "ERROR_DETAIL_KEYS",
+    "Capabilities",
+    "FailureKind",
+    "GenerationLimits",
+    "ModelGateway",
+    "ModelGatewayError",
+    "ModelResult",
+    "TutorStream",
+]
