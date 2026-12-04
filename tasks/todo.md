@@ -199,9 +199,11 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
 
 ## Phase G — Web shell and safe rendering (S1-01)
 
-- [ ] **G1 · App shell, routing, providers, fixtures page** · 3 h · deps: A3, F2
+- [x] **G1 · App shell, routing, providers, fixtures page** · 3 h · actual 0.8 h · deps: A3, F2
   Landmarks, route error boundary, skip link, mode/env badges, `/contracts` page, Playwright + axe.
-  verify: `npm run build && npm run test:e2e`.
+  Merged `f74fa96` (workers `93f7e0c`, `240f443`, `210e1a5`, `65e0f20`); 21 unit + 7 e2e tests, axe 0.
+  The first worker crashed mid-task; the lane was recovered from the spec, not reset.
+  verify: `npm run build && npm run test:e2e`. Passed after merge: 7 e2e passed including axe.
 
 - [ ] **G2 · Safe Markdown and citation renderer** · 3 h · deps: G1
   `react-markdown` + `remark-gfm` + `rehype-sanitize` (no raw HTML), URL allowlist, citation

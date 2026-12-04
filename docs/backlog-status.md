@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: dev routes and the typed client merged at `ca9994e` (637 tests).
+[docs/decisions/index.md](decisions/index.md) · Last evidence: the app shell, browser suite and axe gate merged at `f74fa96`.
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -39,7 +39,7 @@ human-equivalent effort; the plan's estimates in
 | E3 | done | `f5afa1a` (merge `52f7a7f`) | `engine/library/citations.py`: pure structural checks (pack id/version, selected-snapshot membership, span existence, offset/excerpt slice, claim span) returning `validated/unsupported/unavailable`, with `NotImplementedError` for semantic support (L3-02). 17 tests read the frozen fixture through the loader | 1 / 0.2 |
 | F1 | done | `54582c9` + `ffd26ae` (merge `889e0d8`) | `create_app(settings)` factory, typed fail-fast settings with `SecretStr`, request-ID + redacted access log + security headers/CSP middleware, failure envelope and exhaustive `CODE_TO_STATUS` (13 codes incl. the added `INTERNAL`), `/healthz`, `/api/v1/meta`. 64 API tests; health answers with no DB; live mode fails safely without echoing values | 4 / 0.5 |
 | F2 | done | `b0dd4fb` (merge `ca9994e`) | Env-gated dev fixture routes returning IDs/hashes only and the identical `NOT_FOUND` outside dev, deterministic `export-openapi` with `--check`, committed `openapi.json` (no secret-bearing schema, 404/422 reference the failure envelope), generated `generated.d.ts` and a typed `client.ts` with `ApiError`. 24 backend + 9 frontend tests | 3 / 0.5 |
-| G1 | not started | — | — | 3 / — |
+| G1 | done | `93f7e0c`, `240f443`, `210e1a5`, `65e0f20` (merge `f74fa96`) | QueryClient + route error boundary, `/` and `/contracts` with a not-found route, landmarks and skip link, mode/env badges from `/meta`, fixture preview page. 21 unit + 7 Playwright tests; axe 0 violations of any impact on both routes; CI gains the Playwright suite and the OpenAPI drift gate. Recovered after the first worker crashed mid-task | 3 / 0.8 |
 | G2 | not started | — | — | 3 / — |
 
 ## S1 completion (H, only after CP5)
@@ -92,6 +92,7 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | Deterministic pack manifests merged; fixtures, suite and type gates re-run | `4a5591e` | `check-fixtures` → 2 scenarios clean, `hash-pack` → `79fe8546…` clean, `pytest tests/invariants/test_manifest_determinism.py` (6 passed), `pytest -q` (596 passed, 1 skip), ruff/mypy clean, pyright 0 errors |
 | 2026-12-04 | Structural citation validation merged | `52f7a7f` | `pytest -q` (613 passed, 1 skip), `check-fixtures` 2 scenarios clean, ruff/mypy clean |
 | 2026-12-04 | Dev fixture routes and typed client merged; a `dev/cli.py` import conflict was resolved (both subcommands kept) | `ca9994e` | `pytest -q` (637 passed, 1 skip), `export-openapi --check` clean, `hash-pack` clean, `npm run gen:api` idempotent, typecheck/lint, 10 frontend tests |
+| 2026-12-04 | App shell and axe gate merged after a worker crash and spec-driven recovery | `f74fa96` | `npm ci`, typecheck, lint, 21 unit tests, build 359.28 kB (113.73 kB gzip), `playwright test` 7 passed incl. axe 0 violations on both routes, backend 637 passed |
 
 ## Findings that affect later tasks
 
@@ -105,6 +106,7 @@ human-equivalent effort; the plan's estimates in
 | F-06 | Three standing pyright findings in files other tasks owned: `scripted.py:487` (unnecessary isinstance guard) and `test_sources.py:111` (raw string where `KnowledgeStatus` is expected). mypy strict and the CI gate were unaffected. | **Resolved** by M1 (`851d49f`, merge `ac7e85d`): the guard moved into a typed helper, the enum member replaced the raw string, and pyright now reports 0 errors. |
 | F-07 | `SqliteCommitter.commit()` and `record_failed_run()` leaked `sqlalchemy.exc.IntegrityError` when a change set reused another owner's `run_id` — an existence oracle plus driver text at the client boundary, contradicting D-06 rule 3 and T22's operation-runs boundary. | **Resolved** by C5 (`9e7a1e9`, merge `e8d876b`) under a coordinator-approved allowlist extension: a scope-filtered lookup inside the same `BEGIN IMMEDIATE` maps an invisible row to the identical `NOT_FOUND`, keeps a same-scope duplicate a fixed-text `RuntimeError`, and reads the constraint text in one documented place. Residual: the global unique index still tells an actor that an identifier they already know is taken, never whose row it is or what it contains. |
 | F-08 | Strict pyright reported 230 errors at the integration tip after F1: 5 in `api/errors.py` and 225 across `tests/api/*`. F1 met the CI gate (ruff/mypy) but not the repository's stated Python source of truth, and my own pyright runs had been failing on a transient Windows file-handle error, so it was not caught at merge time. | **Resolved** by M2 (`46db8c0`, merge `c7e1585`): Starlette types `TestClient` against an uninstalled httpx2, so each test module casts once through a documented `_typed_client` helper; the only suppressions are four single-line `reportCallIssue` ignores for pydantic-settings' missing `_env_file` stub; `errors.py` narrows `RequestValidationError.errors()` through a TypedDict that reads only `loc`, leaving the untrusted input unread. Revisit both stub gaps at the next dependency upgrade. |
+| F-09 | `frontend/tsconfig.json` includes only `src` and `vite.config.ts`, so `npm run typecheck` does not check `frontend/tests/e2e/**`; the Playwright specs are transpiled but never typechecked. | Recorded, not fixed: adding `tests` to the include list is a one-line A3-owned config change and G2 must not touch it. Revisit before the S4 e2e growth or in the first post-I0 maintenance pass. |
 
 ## Specification conflicts
 
