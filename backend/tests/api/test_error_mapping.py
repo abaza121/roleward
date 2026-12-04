@@ -47,6 +47,9 @@ from roleward.engine.runtime.errors import (
 )
 
 #: The documented mapping from plan section 6.6, written out so a table edit must face review.
+#:
+#: H1 adds one additive row: `UNAUTHENTICATED` maps to 401. It is not a rename or a removal, so no
+#: other row changes and the contract version stays 1.
 EXPECTED_MAPPING: Final[dict[ErrorCode, tuple[int, bool]]] = {
     ErrorCode.INVALID_DOCUMENT: (HTTPStatus.UNPROCESSABLE_CONTENT, False),
     ErrorCode.UNKNOWN_REFERENCE: (HTTPStatus.UNPROCESSABLE_CONTENT, False),
@@ -54,6 +57,7 @@ EXPECTED_MAPPING: Final[dict[ErrorCode, tuple[int, bool]]] = {
     ErrorCode.POLICY_REJECTED: (HTTPStatus.UNPROCESSABLE_CONTENT, False),
     ErrorCode.NOT_FOUND: (HTTPStatus.NOT_FOUND, False),
     ErrorCode.ACCESS_DENIED: (HTTPStatus.FORBIDDEN, False),
+    ErrorCode.UNAUTHENTICATED: (HTTPStatus.UNAUTHORIZED, False),
     ErrorCode.STALE_VERSION: (HTTPStatus.CONFLICT, False),
     ErrorCode.IDEMPOTENCY_CONFLICT: (HTTPStatus.CONFLICT, False),
     ErrorCode.BUDGET_EXCEEDED: (HTTPStatus.TOO_MANY_REQUESTS, False),
@@ -292,6 +296,23 @@ def test_the_failure_envelope_is_strict_and_the_success_envelope_has_no_error_me
         )
     assert "error" not in OperationResult.model_fields
     assert "code" not in OperationResult.model_fields
+
+
+def test_a_401_carries_the_session_challenge_and_no_other_code_does() -> None:
+    """The challenge header belongs to `UNAUTHENTICATED` alone; every other code is unchanged."""
+    challenged = _client_with_domain_route(
+        RolewardError(ErrorCode.UNAUTHENTICATED, "Authentication is required.")
+    ).get("/probe/domain")
+
+    assert challenged.status_code == HTTPStatus.UNAUTHORIZED
+    assert challenged.headers.get("WWW-Authenticate") == "Session"
+    for code in ErrorCode:
+        if code is ErrorCode.UNAUTHENTICATED:
+            continue
+        response = _client_with_domain_route(
+            RolewardError(code, "The operation was refused for a documented reason.")
+        ).get("/probe/domain")
+        assert "WWW-Authenticate" not in response.headers, code
 
 
 def test_a_method_mismatch_keeps_the_framework_status_because_no_code_maps_to_405() -> None:

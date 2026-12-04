@@ -4,6 +4,86 @@
  */
 
 export interface paths {
+    "/api/v1/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign in and open a new session
+         * @description Verify a stored credential and mint a fresh server-side session. An unknown address and a wrong password are answered by the identical 401 body, headers and message.
+         */
+        post: operations["signIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign out and delete the session
+         * @description Delete the session row and expire the cookie. Requires the session's X-CSRF-Token header; the old cookie is refused from then on.
+         */
+        post: operations["signOut"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register a local account and sign in
+         * @description Create the owner, the credential and the first server-side session in one transaction. The response sets the session cookie and returns the same session view a reload reports.
+         */
+        post: operations["registerAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the current session
+         * @description Resolve the session cookie to its principal and report the session view. This is the safe route that proves principal-to-scope plumbing: it answers with the owner of the request's own authorisation scope.
+         */
+        get: operations["readSession"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dev/fixtures": {
         parameters: {
             query?: never;
@@ -299,12 +379,15 @@ export interface components {
          *
          *     The first ten members are the documented set in Engine Spec section 4.1. `NOT_FOUND` and
          *     `IDEMPOTENCY_CONFLICT` were added by the confirmed D-06 decision; they keep missing and unseen
-         *     records indistinguishable and make idempotency conflicts typed. `INTERNAL` closes the set: plan
-         *     section 6.6 maps an unhandled failure to a 500, so the HTTP layer needs a code for it even
-         *     though no engine operation may raise one.
+         *     records indistinguishable and make idempotency conflicts typed. H1 adds `UNAUTHENTICATED` so a
+         *     refused session has a typed code instead of reusing `ACCESS_DENIED`, which D-06 reserves for an
+         *     authenticated caller that may not perform an action. `INTERNAL` closes the set: plan section
+         *     6.6 maps an unhandled failure to a 500, so the HTTP layer needs a code for it even though no
+         *     engine operation may raise one. Every addition so far is additive; removing or renaming a member
+         *     is a contract version event.
          * @enum {string}
          */
-        ErrorCode: "SOURCE_UNAVAILABLE" | "INVALID_DOCUMENT" | "INVALID_MODEL_OUTPUT" | "UNKNOWN_REFERENCE" | "AMBIGUOUS_ENTITY" | "POLICY_REJECTED" | "STALE_VERSION" | "BUDGET_EXCEEDED" | "PROVIDER_UNAVAILABLE" | "ACCESS_DENIED" | "NOT_FOUND" | "IDEMPOTENCY_CONFLICT" | "INTERNAL";
+        ErrorCode: "SOURCE_UNAVAILABLE" | "INVALID_DOCUMENT" | "INVALID_MODEL_OUTPUT" | "UNKNOWN_REFERENCE" | "AMBIGUOUS_ENTITY" | "POLICY_REJECTED" | "STALE_VERSION" | "BUDGET_EXCEEDED" | "PROVIDER_UNAVAILABLE" | "ACCESS_DENIED" | "UNAUTHENTICATED" | "NOT_FOUND" | "IDEMPOTENCY_CONFLICT" | "INTERNAL";
         ErrorDetailValue: string | number | {
             [key: string]: string | number | boolean | null;
         };
@@ -447,6 +530,72 @@ export interface components {
          */
         LlmMode: "fixture" | "live";
         /**
+         * LoginRequest
+         * @description Body of `POST /api/v1/auth/login`: the credential shapes a sign-in may present.
+         *
+         *     Deliberately looser than `RegisterRequest`. A sign-in validates nothing but the types and one
+         *     upper bound, so any credential-shaped submission reaches the same comparison and produces the
+         *     same 401. A stricter rule here would answer 422 for a short or malformed guess while answering
+         *     401 for a well-formed one, and that difference is a hint about the account rather than about the
+         *     request.
+         *
+         *     Attributes:
+         *         email: Address to sign in with; normalised but not required to be registrable, because an
+         *             address that could never be registered simply matches no account.
+         *         password: Submitted password, bounded only to keep one body from being unbounded. It is
+         *             never required to satisfy the registration policy.
+         */
+        LoginRequest: {
+            /** Email */
+            email: string;
+            /** Password */
+            password: string;
+        };
+        /**
+         * LogoutEnvelope
+         * @description Success document of the logout route.
+         *
+         *     Attributes:
+         *         result: The logout acknowledgement.
+         */
+        LogoutEnvelope: {
+            result: components["schemas"]["LogoutResult"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * LogoutResult
+         * @description Payload of the logout route.
+         *
+         *     Attributes:
+         *         logged_out: Always `true`. The route answers after the session row is deleted and the cookie
+         *             expired, so a `false` here would have to describe a failure as a success.
+         */
+        LogoutResult: {
+            /**
+             * Logged Out
+             * @default true
+             * @constant
+             */
+            logged_out: true;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
          * MetaResponse
          * @description The whole `/api/v1/meta` document.
          *
@@ -544,6 +693,77 @@ export interface components {
              */
             schema_version: 1;
         };
+        /**
+         * RegisterRequest
+         * @description Body of `POST /api/v1/auth/register`: a new address and a password meeting the policy.
+         *
+         *     Attributes:
+         *         email: Address to register; normalised to trimmed lowercase before the shape rule.
+         *         password: Password that must satisfy `require_valid_password`. Spaces and Unicode are
+         *             allowed inside it; it is never trimmed.
+         */
+        RegisterRequest: {
+            /** Email */
+            email: string;
+            /** Password */
+            password: string;
+        };
+        /**
+         * SessionEnvelope
+         * @description Success document of register, login and the session read.
+         *
+         *     Attributes:
+         *         result: The session view.
+         */
+        SessionEnvelope: {
+            result: components["schemas"]["SessionResult"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * SessionResult
+         * @description The session view: what a client needs to act as itself and to prove an unsafe request.
+         *
+         *     It is deliberately the same document for registration, sign-in and the session read, so a
+         *     reload reports exactly what the sign-in did.
+         *
+         *     Attributes:
+         *         owner_id: Authenticated principal identifier, taken from the request's authorisation scope.
+         *             A client may display it; it is not a credential and cannot be presented in place of the
+         *             cookie.
+         *         email: Address the account signs in with, already trimmed and lowercase.
+         *         csrf_token: Token the client must echo in `X-CSRF-Token` on a state-changing request. It is
+         *             returned here rather than set as a cookie, because a cookie would be sent by a
+         *             cross-site request and would therefore prove nothing.
+         *         expires_at: ISO-8601 UTC instant the session stops being valid. There is no sliding
+         *             renewal, so this value never moves.
+         */
+        SessionResult: {
+            /** Csrf Token */
+            csrf_token: string;
+            /** Email */
+            email: string;
+            /** Expires At */
+            expires_at: string;
+            /** Owner Id */
+            owner_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
     };
     responses: never;
     parameters: never;
@@ -553,6 +773,157 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    signIn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionEnvelope"];
+                };
+            };
+            /** @description The submitted credentials match no account. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The submitted credential does not satisfy the documented shape. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    signOut: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogoutEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    registerAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionEnvelope"];
+                };
+            };
+            /** @description The address already has an account; nothing was written. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The submitted credential does not satisfy the documented shape. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
     listDevFixtures: {
         parameters: {
             query?: never;

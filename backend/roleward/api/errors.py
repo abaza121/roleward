@@ -36,6 +36,12 @@ site may widen it for one failure — a `ConflictFailure` that asks the caller t
 — so the wire value is `table.retryable or error.retryable`. It is never narrowed: a code the plan
 marks transient is always reported retryable.
 
+**One additive code.** H1 adds `UNAUTHENTICATED` (401) beside the D-06 set rather than reusing
+`ACCESS_DENIED`, because "no session" and "this session may not" are different answers a client acts
+on differently. Adding a member is additive, like F1's `INTERNAL`; renaming or removing one is a
+contract version bump. A 401 is also the only status here that carries `WWW-Authenticate`, which
+names the one scheme this API accepts.
+
 **Safe text.** A `RolewardError` message is safe by construction (B5); a request-validation failure
 is reduced to an identifier-shaped `field` detail and never echoes the submitted value, which may
 be a secret or another actor's content. An unhandled exception is logged with its traceback
@@ -91,6 +97,15 @@ INVALID_REQUEST_MESSAGE: Final[str] = "The request does not satisfy the API cont
 #: Logger carrying server-side defects, including the traceback a client never sees.
 ERROR_LOGGER_NAME: Final[str] = "roleward.api.error"
 
+#: Challenge header a 401 carries, per RFC 9110 section 11.6.1. Without it a client cannot tell
+#: which scheme the server would accept, and the value is deliberately the bare scheme name: the
+#: session scheme has no parameter to publish, and nothing in it names an account or a token.
+WWW_AUTHENTICATE_HEADER: Final[str] = "WWW-Authenticate"
+
+#: Authentication scheme a 401 challenges for. `Session` names the cookie the API actually uses;
+#: `Basic` or `Bearer` would advertise a scheme no route here implements.
+SESSION_AUTH_SCHEME: Final[str] = "Session"
+
 _ERROR_LOGGER: Final[logging.Logger] = logging.getLogger(ERROR_LOGGER_NAME)
 
 
@@ -123,6 +138,7 @@ CODE_TO_STATUS: Final[Mapping[ErrorCode, ErrorMapping]] = MappingProxyType(
         ErrorCode.POLICY_REJECTED: ErrorMapping(HTTPStatus.UNPROCESSABLE_CONTENT, False),
         ErrorCode.NOT_FOUND: ErrorMapping(HTTPStatus.NOT_FOUND, False),
         ErrorCode.ACCESS_DENIED: ErrorMapping(HTTPStatus.FORBIDDEN, False),
+        ErrorCode.UNAUTHENTICATED: ErrorMapping(HTTPStatus.UNAUTHORIZED, False),
         ErrorCode.STALE_VERSION: ErrorMapping(HTTPStatus.CONFLICT, False),
         ErrorCode.IDEMPOTENCY_CONFLICT: ErrorMapping(HTTPStatus.CONFLICT, False),
         ErrorCode.BUDGET_EXCEEDED: ErrorMapping(HTTPStatus.TOO_MANY_REQUESTS, False),
@@ -209,7 +225,8 @@ def failure_response(error: RolewardError, request: Request) -> JSONResponse:
         A JSON response carrying `FailureEnvelope` and the HTTP status `CODE_TO_STATUS` maps the
         code to, with the correlation header and the strict API headers applied explicitly. The
         headers are set here because an unhandled failure is rendered by Starlette's outermost error
-        middleware, outside the user middleware chain.
+        middleware, outside the user middleware chain. A 401 additionally carries
+        `WWW-Authenticate: Session`, the challenge a client needs before it can present a cookie.
     """
     mapping = CODE_TO_STATUS[error.code]
     envelope = FailureEnvelope(
@@ -225,6 +242,10 @@ def failure_response(error: RolewardError, request: Request) -> JSONResponse:
         content=envelope.model_dump(mode="json"),
     )
     response.headers[REQUEST_ID_HEADER] = ensure_request_id(request.scope)
+    if mapping.status_code == HTTPStatus.UNAUTHORIZED:
+        # Added here rather than at the raising site so every 401 challenge is the same one line and
+        # no other status gains a header it never carried.
+        response.headers[WWW_AUTHENTICATE_HEADER] = SESSION_AUTH_SCHEME
     apply_security_headers(response)
     return response
 

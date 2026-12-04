@@ -221,7 +221,13 @@ def test_scope_rejects_an_empty_owner_and_a_non_journey_id() -> None:
 
 
 def test_error_codes_are_the_engine_spec_set_plus_the_two_d06_codes_and_internal() -> None:
-    """The closed vocabulary is the ten documented codes, the two D-06 codes and `INTERNAL`."""
+    """The closed vocabulary is the ten documented codes, the two D-06 codes and `INTERNAL`.
+
+    H1 adds `UNAUTHENTICATED` to the same set: a refused session needs a typed code and D-06
+    reserves `ACCESS_DENIED` for an authenticated caller that may not perform an action. The
+    addition is additive, so the asserted set grows by exactly one member and no existing member
+    changes.
+    """
     assert {code.value for code in enums.ErrorCode} == {
         "SOURCE_UNAVAILABLE",
         "INVALID_DOCUMENT",
@@ -233,11 +239,12 @@ def test_error_codes_are_the_engine_spec_set_plus_the_two_d06_codes_and_internal
         "BUDGET_EXCEEDED",
         "PROVIDER_UNAVAILABLE",
         "ACCESS_DENIED",
+        "UNAUTHENTICATED",
         "NOT_FOUND",
         "IDEMPOTENCY_CONFLICT",
         "INTERNAL",
     }
-    assert len(enums.ErrorCode) == 13
+    assert len(enums.ErrorCode) == 14
 
 
 def test_relation_vocabulary_matches_idd_section_3() -> None:

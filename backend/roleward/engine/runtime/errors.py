@@ -239,10 +239,13 @@ class NotFoundFailure(RolewardError):
 
 
 class PermissionFailure(RolewardError):
-    """An authenticated caller may not perform this action (`ACCESS_DENIED`, `POLICY_REJECTED`).
+    """A caller may not perform this action, or has not authenticated at all.
 
     `ACCESS_DENIED` is reserved for policy denials that do not depend on a record existing (a closed
-    journey, a disabled feature) so it can never confirm that a foreign record exists.
+    journey, a disabled feature, a request whose CSRF token does not match) so it can never confirm
+    that a foreign record exists. `UNAUTHENTICATED` reports that no valid session was presented;
+    it maps to 401 and carries the generic sentence that never says whether an account exists, so it
+    is the one code an unauthenticated client may receive for any credential problem.
     `POLICY_REJECTED` reports a request that the operation catalogue or a policy refuses, such as an
     unregistered operation name. `operation` is the detail key both cases use.
     """
