@@ -1,9 +1,11 @@
 """SQLAlchemy Core schema metadata: the single truth Alembic diffs against.
 
-The tables here describe the seven-table baseline in plan section 6.2 and ADR-002. Alembic's
-``env.py`` imports :data:`METADATA` as ``target_metadata``, ``alembic check`` compares the live
-database with it, and revision ``0001_init`` is the SQL that creates it. A schema change therefore
-arrives as both a metadata edit and a new revision; a metadata change with no revision fails CI.
+The tables here describe the seven-table baseline in plan section 6.2 and ADR-002, plus the two
+tables revision ``0002`` adds for local authentication (H1). Alembic's ``env.py`` imports
+:data:`METADATA` as ``target_metadata``, ``alembic check`` compares the live database with it, and
+revisions ``0001_init`` and ``0002_accounts_and_sessions`` are the SQL that creates it. A schema
+change therefore arrives as both a metadata edit and a new revision; a metadata change with no
+revision fails CI.
 
 Constraint naming
 -----------------
@@ -68,13 +70,67 @@ NAMING_CONVENTION: Final[dict[str, str]] = {
 #: Authoritative Core metadata. Alembic diffs this and nothing else.
 METADATA: Final[MetaData] = MetaData(naming_convention=NAMING_CONVENTION)
 
-#: Demo principal anchor (table set, plan section 6.2). Replaced by real accounts in H1.
+#: Principal anchor (table set, plan section 6.2). Every scoped row names its owner, and H1's
+#: `accounts` row hangs off it, so one owner identifier is the only principal key in the schema.
 OWNERS: Final[Table] = Table(
     "owners",
     METADATA,
     Column("owner_id", Text, primary_key=True),
     Column("created_at", Text, nullable=False),
     comment="Demo principal anchor; every scoped row names its owner.",
+)
+
+#: Local credential of one owner (H1, ADR-004 D-05).
+#:
+#: One row per person who may sign in: the owner the row hangs off, the email they sign in with and
+#: the Argon2id hash of their password. The password itself is never stored, logged or exported, and
+#: `uq_accounts_email` is what makes "one account per address" a database rule rather than a
+#: check in application code. Deleting the owner removes the credential with it, because a
+#: credential for a principal that no longer exists could still authenticate nobody.
+ACCOUNTS: Final[Table] = Table(
+    "accounts",
+    METADATA,
+    Column(
+        "owner_id",
+        Text,
+        ForeignKey("owners.owner_id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    # Stored trimmed and lowercase, so `learner@example.test` and `Learner@Example.Test` cannot both
+    # exist and the unique constraint is the whole account-existence rule.
+    Column("email", Text, nullable=False),
+    Column("password_hash", Text, nullable=False),
+    Column("created_at", Text, nullable=False),
+    UniqueConstraint("email"),
+    comment="Local principal credential: email plus an Argon2id password hash, one per owner.",
+)
+
+#: Server-side session of one account (H1).
+#:
+#: The cookie carries an opaque token; only its SHA-256 is stored, so a database read cannot be
+#: replayed as a session. `csrf_token` is deliberately stored in the clear: the authenticated
+#: session view returns it to the client that owns the session, and a hash could not be compared
+#: with the `X-CSRF-Token` header the client sends back. `expires_at` is an absolute instant with no
+#: sliding renewal, and its index serves the expiry sweep; the check constraint is what stops a row
+#: whose expiry does not follow its issue time from ever being written.
+SESSIONS: Final[Table] = Table(
+    "sessions",
+    METADATA,
+    Column("session_id", Text, primary_key=True),
+    Column(
+        "owner_id",
+        Text,
+        ForeignKey("accounts.owner_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("token_hash", Text, nullable=False),
+    Column("csrf_token", Text, nullable=False),
+    Column("issued_at", Text, nullable=False),
+    Column("expires_at", Text, nullable=False),
+    UniqueConstraint("token_hash"),
+    CheckConstraint("expires_at > issued_at", name="expires_at_after_issued_at"),
+    Index(None, "expires_at"),
+    comment="Server-side session: SHA-256 of the opaque cookie token, CSRF token and expiry.",
 )
 
 #: Typed read model for the application shell and the first journey story (S1).

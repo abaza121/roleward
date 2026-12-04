@@ -1,10 +1,12 @@
-"""Migration tests for the I0 schema baseline, its connection pragmas and its revision manifest.
+"""Migration tests for the schema baseline, its additive revisions, its pragmas and its manifest.
 
-Each test proves one acceptance criterion of task C1 (plan section 12):
+Each test proves one acceptance criterion of tasks C1 and H1 (plan section 12):
 
-* `alembic upgrade head` on an empty file creates every documented table and index;
-* `alembic check` reports no pending metadata diff, so `metadata.py` and `0001_init.py` agree;
+* `alembic upgrade head` on an empty file creates every documented table and index, including the
+  `0002` account and session tables;
+* `alembic check` reports no pending metadata diff, so `metadata.py` and the revision set agree;
 * `downgrade base` then `upgrade head` reproduces the same schema;
+* the account and session tables carry the documented keys, unique constraints and expiry check;
 * foreign keys are enforced on a real connection, so an orphan insert fails;
 * the connection reports WAL, the busy timeout, `foreign_keys` and `synchronous=NORMAL`;
 * deleting a journey cascades to its journey-scoped rows and leaves the owner alone;
@@ -50,6 +52,7 @@ from roleward.adapters.persistence.sqlite.engine import (
     create_sqlite_engine,
 )
 from roleward.adapters.persistence.sqlite.metadata import (
+    ACCOUNTS,
     EVENTS,
     IDEMPOTENCY_KEYS,
     JOURNEYS,
@@ -58,13 +61,15 @@ from roleward.adapters.persistence.sqlite.metadata import (
     OPERATION_RUNS,
     OWNERS,
     RECORDS,
+    SESSIONS,
 )
 from roleward.dev import cli
 
 #: Alembic configuration for this checkout: `backend/tests/persistence/` -> `backend/`.
 ALEMBIC_CONFIG_PATH: Final[Path] = Path(__file__).resolve().parents[2] / "alembic.ini"
 
-#: Application tables revision `0001_init` must create (plan section 6.2).
+#: Application tables revision `0001_init` and revision `0002_accounts_and_sessions` must create
+#: (plan section 6.2 plus H1's two auth tables).
 EXPECTED_TABLES: Final[frozenset[str]] = frozenset(
     {
         "owners",
@@ -73,10 +78,13 @@ EXPECTED_TABLES: Final[frozenset[str]] = frozenset(
         "events",
         "operation_runs",
         "idempotency_keys",
+        "accounts",
+        "sessions",
     }
 )
 
-#: The four documented query-path indexes, with the columns each one covers (plan section 6.2).
+#: The five documented query-path indexes, with the columns each one covers (plan section 6.2 plus
+#: the session-expiry index H1 adds).
 EXPECTED_INDEXES: Final[dict[str, tuple[str, tuple[str, ...]]]] = {
     "ix_journeys_owner_id_status": ("journeys", ("owner_id", "status")),
     "ix_records_owner_id_journey_id_record_type": (
@@ -85,7 +93,11 @@ EXPECTED_INDEXES: Final[dict[str, tuple[str, tuple[str, ...]]]] = {
     ),
     "ix_events_owner_id_journey_id_event_seq": ("events", ("owner_id", "journey_id", "event_seq")),
     "ix_operation_runs_owner_id_status": ("operation_runs", ("owner_id", "status")),
+    "ix_sessions_expires_at": ("sessions", ("expires_at",)),
 }
+
+#: Head revision the whole revision set produces; H1 appends `0002` to `0001`.
+EXPECTED_HEAD: Final[str] = "0002"
 
 #: Tables owned by Alembic or SQLite rather than by a revision, so a downgrade leaves them.
 SYSTEM_TABLES: Final[frozenset[str]] = frozenset({"alembic_version", "sqlite_sequence"})
@@ -254,7 +266,7 @@ def _stored_ddl(database_path: Path) -> dict[str, str]:
 def test_upgrade_from_an_empty_file_creates_the_documented_schema(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Migrating an empty file creates every table, the four indexes and the version row."""
+    """Migrating an empty file creates every table, the five indexes and the version row."""
     database_path = tmp_path / "empty.sqlite3"
     config = _alembic_config(monkeypatch, database_path)
 
@@ -273,7 +285,7 @@ def test_upgrade_from_an_empty_file_creates_the_documented_schema(
             head = str(
                 connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
             )
-    assert head == "0001"
+    assert head == EXPECTED_HEAD
 
 
 def test_alembic_check_reports_no_pending_metadata_diff(
@@ -300,6 +312,152 @@ def test_downgrade_then_upgrade_reproduces_the_same_schema(
 
     command.upgrade(config, "head")
     assert _schema_snapshot(database_path) == first
+
+
+def test_upgrade_from_0001_adds_the_auth_tables_without_rebuilding_the_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A database already at `0001` gains exactly the two auth tables and the session index."""
+    database_path = tmp_path / "from-0001.sqlite3"
+    config = _alembic_config(monkeypatch, database_path)
+
+    command.upgrade(config, "0001")
+    baseline_tables = _application_tables(database_path)
+    baseline_ddl = _stored_ddl(database_path)
+
+    command.upgrade(config, "head")
+
+    assert baseline_tables == EXPECTED_TABLES - {"accounts", "sessions"}
+    assert _application_tables(database_path) == EXPECTED_TABLES
+    upgraded_ddl = _stored_ddl(database_path)
+    # Additive means additive: `0002` adds two tables and one index and recreates none of `0001`'s.
+    assert set(upgraded_ddl) - set(baseline_ddl) == {
+        "table:accounts",
+        "table:sessions",
+        "index:ix_sessions_expires_at",
+    }
+    assert {node: sql for node, sql in upgraded_ddl.items() if node in baseline_ddl} == baseline_ddl
+    with _engine(database_path) as engine, connection_scope(engine) as connection:
+        assert (
+            str(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one())
+            == EXPECTED_HEAD
+        )
+
+
+def test_the_account_and_session_tables_carry_the_documented_constraints(
+    migrated_db_path: Path,
+) -> None:
+    """Both keys, the unique email and token constraints and the expiry check are present."""
+    with _engine(migrated_db_path) as engine:
+        inspector = sa.inspect(engine)
+        assert tuple(inspector.get_pk_constraint("accounts")["constrained_columns"]) == (
+            "owner_id",
+        )
+        assert tuple(inspector.get_pk_constraint("sessions")["constrained_columns"]) == (
+            "session_id",
+        )
+        accounts_unique = {
+            str(constraint["name"]): tuple(constraint["column_names"])
+            for constraint in inspector.get_unique_constraints("accounts")
+        }
+        sessions_unique = {
+            str(constraint["name"]): tuple(constraint["column_names"])
+            for constraint in inspector.get_unique_constraints("sessions")
+        }
+
+    assert accounts_unique == {"uq_accounts_email": ("email",)}
+    assert sessions_unique == {"uq_sessions_token_hash": ("token_hash",)}
+    # SQLite reflection does not report a check constraint, so the stored DDL is the assertion that
+    # the invariant exists rather than a promise in a docstring.
+    ddl = _stored_ddl(migrated_db_path)
+    assert (
+        "CONSTRAINT ck_sessions_expires_at_after_issued_at CHECK (expires_at > issued_at)"
+        in ddl["table:sessions"]
+    )
+    assert "ON DELETE CASCADE" in ddl["table:accounts"]
+    assert "ON DELETE CASCADE" in ddl["table:sessions"]
+
+
+def test_the_auth_tables_refuse_a_duplicate_email_token_and_non_positive_lifetime(
+    migrated_db_path: Path,
+) -> None:
+    """The three auth invariants are enforced by the database, not only by application code."""
+    with _engine(migrated_db_path) as engine:
+        with connection_scope(engine) as connection:
+            connection.execute(
+                insert(OWNERS).values(owner_id="owner:auth", created_at=FIXED_TIMESTAMP)
+            )
+            connection.execute(
+                insert(ACCOUNTS).values(
+                    owner_id="owner:auth",
+                    email="learner@example.test",
+                    password_hash="$argon2id$synthetic",
+                    created_at=FIXED_TIMESTAMP,
+                )
+            )
+            connection.commit()
+
+        # One account per address, proven against the unique constraint rather than the service.
+        with (
+            connection_scope(engine) as connection,
+            pytest.raises(IntegrityError, match="UNIQUE"),
+        ):
+            connection.execute(
+                insert(OWNERS).values(owner_id="owner:second", created_at=FIXED_TIMESTAMP)
+            )
+            connection.execute(
+                insert(ACCOUNTS).values(
+                    owner_id="owner:second",
+                    email="learner@example.test",
+                    password_hash="$argon2id$synthetic",
+                    created_at=FIXED_TIMESTAMP,
+                )
+            )
+
+        with connection_scope(engine) as connection:
+            connection.execute(
+                insert(SESSIONS).values(
+                    session_id="session:0190f3a0-1111-7000-8000-abcdefabcdef",
+                    owner_id="owner:auth",
+                    token_hash="0" * 64,
+                    csrf_token="synthetic-csrf",
+                    issued_at=FIXED_TIMESTAMP,
+                    expires_at="2026-12-04T12:00:00.000000Z",
+                )
+            )
+            connection.commit()
+
+        # A session may not outlive nothing: the expiry must follow the issue time.
+        with (
+            connection_scope(engine) as connection,
+            pytest.raises(IntegrityError, match="CHECK constraint failed"),
+        ):
+            connection.execute(
+                insert(SESSIONS).values(
+                    session_id="session:0190f3a0-2222-7000-8000-abcdefabcdef",
+                    owner_id="owner:auth",
+                    token_hash="1" * 64,
+                    csrf_token="synthetic-csrf",
+                    issued_at="2026-12-04T12:00:00.000000Z",
+                    expires_at="2026-12-04T12:00:00.000000Z",
+                )
+            )
+
+        # Two sessions may not share a token digest: the digest is what a lookup filters on.
+        with (
+            connection_scope(engine) as connection,
+            pytest.raises(IntegrityError, match="UNIQUE"),
+        ):
+            connection.execute(
+                insert(SESSIONS).values(
+                    session_id="session:0190f3a0-3333-7000-8000-abcdefabcdef",
+                    owner_id="owner:auth",
+                    token_hash="0" * 64,
+                    csrf_token="synthetic-csrf",
+                    issued_at="2026-12-04T12:00:00.000000Z",
+                    expires_at="2026-12-05T00:00:00.000000Z",
+                )
+            )
 
 
 def test_an_orphan_insert_violates_the_foreign_key(migrated_db_path: Path) -> None:
