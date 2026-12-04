@@ -1,0 +1,64 @@
+{
+  "gaps": [
+    {
+      "classification": "confirmed_learning_gap",
+      "evidence_spans": [
+        {
+          "document": "candidate",
+          "end": 891,
+          "start": 806,
+          "text": "I have not designed or delivered an HTTP API that other teams depend on in production"
+        }
+      ],
+      "id": "gap:01a24276-7600-71e9-a083-f939c1db43f4",
+      "rationale": "The candidate states that no HTTP API was delivered in production, so the gap is established by candidate evidence rather than inferred.",
+      "requirement_id": "requirement:01a24276-7600-71e9-a083-f935e8428921",
+      "review_status": "accepted",
+      "transfer_scope": null
+    },
+    {
+      "classification": "supported",
+      "evidence_spans": [
+        {
+          "document": "candidate",
+          "end": 568,
+          "start": 529,
+          "text": "Wrote the match-session allocator in C#"
+        }
+      ],
+      "id": "gap:01a24276-7600-71e9-a083-f93a96d5baae",
+      "rationale": "The candidate's own text documents C# service work. This is documented experience, not independently verified competency.",
+      "requirement_id": "requirement:01a24276-7600-71e9-a083-f936670e1115",
+      "review_status": "accepted",
+      "transfer_scope": null
+    },
+    {
+      "classification": "transferable_needs_validation",
+      "evidence_spans": [
+        {
+          "document": "candidate",
+          "end": 218,
+          "start": 185,
+          "text": "multiplayer state synchronisation"
+        }
+      ],
+      "id": "gap:01a24276-7600-71e9-a083-f93b6995c19e",
+      "rationale": "Multiplayer state synchronisation is concurrent, stateful client-server work, which is a plausible transfer to distributed service design and is not proof of it.",
+      "requirement_id": "requirement:01a24276-7600-71e9-a083-f937eba1b410",
+      "review_status": "accepted",
+      "transfer_scope": "Concurrency and statefulness in a tick-based game server; the candidate has no production request/response service experience, so the transfer is a hypothesis to validate, never evidence of the requirement."
+    },
+    {
+      "classification": "unknown",
+      "evidence_spans": [],
+      "id": "gap:01a24276-7600-71e9-a083-f93c1acea900",
+      "rationale": "The candidate text neither claims nor denies idempotent write handling, and the requirement is inferred, so nothing is asserted about the candidate.",
+      "requirement_id": "requirement:01a24276-7600-71e9-a083-f938a911854c",
+      "review_status": "accepted",
+      "transfer_scope": null
+    }
+  ],
+  "notes": "Classifications use the IDD §5.2 vocabulary. A transfer hypothesis carries its scope and stays not-proof; an unmentioned, inferred topic stays unknown rather than being written up as a gap.",
+  "scenario_id": "backend-01",
+  "synthetic": true
+}

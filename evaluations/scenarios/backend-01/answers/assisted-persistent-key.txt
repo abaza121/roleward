@@ -1,0 +1,7 @@
+A database table with a unique constraint on the request key is the simple fix. When a request
+arrives I insert the key and the outcome of the handler in the same transaction. If the insert fails
+because the key already exists, I read the stored outcome and return it instead of running the
+handler again.
+
+That survives a restart because the key lives in the database, so a duplicate that arrives later is
+caught.

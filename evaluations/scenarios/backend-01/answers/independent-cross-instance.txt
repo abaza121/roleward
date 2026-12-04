@@ -1,0 +1,18 @@
+A durable request key has to be owned by the client and stored where every instance can see it, so I
+would put the key in a table with a unique constraint on the key and insert the key and the outcome
+of the handler in one transaction.
+
+When two instances receive the same key at the same moment both attempt the insert and the database
+serialises them: one commits, and the other gets a unique-constraint violation and does not run the
+handler. The loser reads the row the winner committed and replays the stored status code and body;
+if the winner has not finished, the loser waits for that transaction and then reads the outcome
+rather than running the handler itself.
+
+The failure boundary is the shared store. If the database is unavailable the service rejects the
+request with 503 and records nothing, because an effect without a stored outcome could not be
+replayed safely. A retry with a known key and a different body is answered with 409 Conflict instead
+of being executed, and keys are retained at least as long as a client may retry.
+
+When the stored outcome exists, the service replays it instead of running the handler again. The
+record and the effect commit together, so a stored outcome never describes a write that did not
+happen.
