@@ -529,3 +529,20 @@ class RecordStore(Protocol):
                 weekly capacity.
         """
         ...
+
+    def list_journeys(self, scope: Scope) -> tuple[JourneyRecord, ...]:
+        """List the journeys one owner holds, newest change first.
+
+        Args:
+            scope: Owner the caller is authorised for. `journey_id` narrows the list to that one
+                journey when it is set; an owner-scoped call lists every journey of the owner.
+
+        Returns:
+            The typed projection rows, ordered by `updated_at` descending with ties broken by
+            `journey_id` ascending, so the same stored state always produces the same order. An
+            owner with no journey receives an empty tuple rather than a failure.
+
+        Raises:
+            InvalidDocumentFailure: If a stored column of a listed journey cannot be typed.
+        """
+        ...
