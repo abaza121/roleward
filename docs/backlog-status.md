@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: the safe Markdown renderer merged at `3eca797`; the I0 task set A–G is complete.
+[docs/decisions/index.md](decisions/index.md) · Last evidence: I0 exit criteria verified from a clean clone at `9ce1525`; the owner's CP5 decision is the only item open.
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -58,9 +58,9 @@ human-equivalent effort; the plan's estimates in
 |---|---|---|---|---|
 | CP1 — Toolchain | A | CI green on an empty-but-valid repo; pins reproducible; ADRs approved | Yes: confirm pins and layout | **passed 2026-12-04** — owner approved; six ADRs set to `accepted`; pins exact and reproducible; runs [47378680486](https://github.com/abaza121/roleward/actions/runs/47378680486) and [47381331011](https://github.com/abaza121/roleward/actions/runs/47381331011) green, the second with no Node 20 deprecation warnings |
 | CP2 — Contracts | B | Strict contracts, schema drift test, scripted gateway, boundary test | Yes: spot-check record shapes | **passed 2026-12-04** (internal) — 327 tests, ruff/format/mypy clean, `export-schemas --check` clean, boundary scan green |
-| CP3 — Persistence | C + E | T01/T21/T22/T29, migrations, deterministic manifests | Yes: inspect DDL and one commit trace | not started |
+| CP3 — Persistence | C + E | T01/T21/T22/T29, migrations, deterministic manifests | Yes: inspect DDL and one commit trace | **passed 2026-12-04** (internal) — 53 invariant tests, `alembic upgrade/check/downgrade/upgrade` clean, revision checksum gate bites, pack hash deterministic |
 | CP4 — Fixtures | D | Frozen hashes, 24-pairing split, label isolation | Yes: technical review of backend-01 labels | **passed 2026-12-04** (internal) — 2 scenarios hash-clean, 24 pairings locked at hash `4257226c…`, label isolation proven; the backend-01 label spot-check stays available for the owner at CP5 |
-| CP5 — I0 exit | F + G | All 14 I0 criteria in [plan §3](../tasks/plan.md) | **Required go/no-go** | not started |
+| CP5 — I0 exit | F + G | All 14 I0 criteria in [plan §3](../tasks/plan.md) | **Required go/no-go** | **criteria verified 2026-12-04 from a clean clone — awaiting the owner's go/no-go** (table below) |
 | CP6 — Phase 1 exit | H | US-01/04/17 partial; secure journey shell; two-user denial | Yes: manual security walkthrough | not started |
 
 ## Evidence log
@@ -94,6 +94,33 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | Dev fixture routes and typed client merged; a `dev/cli.py` import conflict was resolved (both subcommands kept) | `ca9994e` | `pytest -q` (637 passed, 1 skip), `export-openapi --check` clean, `hash-pack` clean, `npm run gen:api` idempotent, typecheck/lint, 10 frontend tests |
 | 2026-12-04 | App shell and axe gate merged after a worker crash and spec-driven recovery | `f74fa96` | `npm ci`, typecheck, lint, 21 unit tests, build 359.28 kB (113.73 kB gzip), `playwright test` 7 passed incl. axe 0 violations on both routes, backend 637 passed |
 | 2026-12-04 | Safe Markdown and citation rendering merged; all A–G tasks are now merged | `3eca797` | typecheck, lint, 55 unit tests, build 539.72 kB (169.31 kB gzip) with a chunk-size advisory, `playwright test` 7 passed, backend 637 passed, `export-schemas`/`export-openapi`/`check-fixtures` all clean |
+| 2026-12-04 | I0 exit criteria run from a clean clone of `milestone-I0` at `9ce1525` | `9ce1525` | 637 backend tests (1 platform skip), 55 frontend unit, 7 Playwright, migrations round-trip, schema/OpenAPI/fixture drift gates, bundle and OpenAPI secret scans — full table in **I0 exit criteria** |
+
+## I0 exit criteria
+
+Run from a clean clone of `milestone-I0` at `9ce1525`, with no credentials and no provider or search
+call. Package installs (`uv sync --frozen`, `npm ci`) were the only network use.
+
+| # | Criterion | Evidence | Result |
+|---|---|---|---|
+| 1 | `uv sync --frozen && uv run pytest` green | clean clone: 637 passed, 1 platform skip (Windows cannot create a symlink) | pass |
+| 2 | ruff, ruff format, mypy clean | `All checks passed!`, 93 files formatted, mypy clean on 54 files | pass |
+| 3 | `npm ci`, typecheck, lint, test, build green | 6 files / 55 tests; build 539.72 kB (169.31 kB gzip) with a chunk-size advisory (F-10) | pass |
+| 4 | Playwright smoke against the built app | 7 passed, including axe 0 violations on both routes | pass |
+| 5 | Empty DB to head, `alembic check` clean, edited migration fails the checksum | upgrade/check/downgrade/upgrade all clean; editing `0001_init.py` made `check-migrations` exit 1 with the revision named | pass |
+| 6 | T01, T21, T22, T29 | 53 invariant tests covering idempotency, replay, two-actor isolation and concurrency | pass |
+| 7 | Schema export deterministic, error mapping exhaustive, drift test bites | export twice → no diff; 41 contract/API tests; probe in the drift test fails on a changed enum | pass |
+| 8 | Model proposals reject unknown fields, one repair, usage unknown | 24 adapter tests including the malformed-then-valid repair and `unknown=True, cost=None` | pass |
+| 9 | No secret reaches logs, errors, OpenAPI or the bundle | bundle scan with the credential-shaped pattern is clean; committed OpenAPI carries no key/base-URL field; planted-key tests cover logs, meta and error payloads. Note: the plan's named `test_secret_handling.py` was never created as a module — the checks live in `test_settings.py`, `test_health.py`, `test_openapi.py` and `test_redaction.py` | pass, with the filename noted |
+| 10 | Engine cannot import FastAPI, Starlette, SQLite, HTTP clients, providers or adapters/API | 2 boundary tests; the AST scan fails on an empty scan too | pass |
+| 11 | Fixtures hash-frozen, 24 pairings locked, labels unreachable | 84 fixture/split/label tests; registry hash pinned twice; AST + audit-hook isolation | pass |
+| 12 | `/healthz`, `/api/v1/meta`, `/api/v1/dev/fixtures` work; OpenAPI snapshot committed; TS client compiles | 30 API tests, `export-openapi --check` clean, `npm run gen:api` idempotent, `tsc --noEmit` clean | pass |
+| 13 | UI renders GFM and citations and neutralises raw HTML | 34-case Markdown matrix plus the Playwright accessibility/smoke run | pass |
+| 14 | ADRs recorded, backlog updated, effort logged | ADR-001…006 accepted, index complete, 24 task rows done with commits and actual hours | pass |
+
+Two recorded limitations, neither blocking: F-10 (the Markdown stack lifts the main chunk over Rollup's
+500 kB advisory) and F-09 (`tests/e2e` is transpiled but not typechecked because `tsconfig.json` includes
+only `src`).
 
 ## Findings that affect later tasks
 

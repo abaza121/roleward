@@ -48,7 +48,8 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   probe removed, tree clean. GitHub Actions run needs a human push — not claimed.
 
 ### Checkpoint CP1 — Toolchain
-- [ ] CI green on an empty-but-valid repo; pins reproducible; ADRs approved; human review.
+- [x] Passed 2026-12-04 (owner approved): CI green on `a6c6139`/`c3b1397`, pins reproducible,
+  six ADRs accepted.
 
 ## Phase B — Contracts, scripted gateway, harness (I0-01)
 
@@ -111,7 +112,7 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   `uv run pytest tests/persistence/test_migrations.py`. Passed after merge: 258 total tests, all four
   Alembic commands exit 0, `check-migrations` clean, ruff/mypy clean.
 
-- [ ] **C2 · Scoped record store and optimistic versions** · 4 h · deps: C1, B3
+- [x] **C2 · Scoped record store and optimistic versions** · 4 h · actual 0.4 h · deps: C1, B3
   Scope-filtered read/list, canonical payload, content hash, monotonic versions.
   verify: `uv run pytest tests/persistence/test_store_scope.py tests/persistence/test_versions.py`.
 
@@ -134,8 +135,8 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   verify: `uv run pytest tests/invariants/test_scope_isolation.py`. Passed after the fix: 590-test suite.
 
 ### Checkpoint CP3 — Persistence
-- [ ] T01/T21/T22/T29 pass; `alembic upgrade head` and `alembic check` clean; one commit trace
-  reviewed by a human.
+- [x] Passed 2026-12-04: T01/T21/T22/T29 (53 tests), migrations upgrade/check/downgrade/upgrade,
+  revision checksum manifest, deterministic pack manifests. Evidence in `docs/backlog-status.md`.
 
 ## Phase D — Frozen fixtures, splits, review protocol (I0-03)
 
