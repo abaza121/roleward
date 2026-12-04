@@ -1,0 +1,58 @@
+/*
+ * Minimal styling for the placeholder shell. Design tokens stay in one place
+ * so the G1 shell can reuse them instead of repeating literals. Classes are
+ * local to this module and every colour pairs with a non-colour signal.
+ */
+:root {
+  --roleward-font-sans:
+    "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --roleward-text: #1f2328;
+  --roleward-text-muted: #57606a;
+  --roleward-surface: #ffffff;
+  --roleward-focus: #0969da;
+}
+
+.app {
+  max-width: 42rem;
+  margin: 0 auto;
+  padding: 2rem 1.5rem;
+  font-family: var(--roleward-font-sans);
+  color: var(--roleward-text);
+  background-color: var(--roleward-surface);
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--roleward-text-muted);
+  padding-bottom: 0.75rem;
+}
+
+.wordmark {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.buildBadge {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--roleward-text-muted);
+}
+
+.main {
+  padding-top: 1.5rem;
+}
+
+.lede {
+  line-height: 1.6;
+  max-width: 34rem;
+}
+
+.app :focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
