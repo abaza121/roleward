@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "enum": [
+    "met",
+    "partially_met",
+    "not_met",
+    "insufficient_evidence"
+  ],
+  "title": "RubricOutcome",
+  "type": "string"
+}
