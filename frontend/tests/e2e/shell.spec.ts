@@ -559,6 +559,13 @@ test("the data and privacy page states its disclosures and offers no deletion co
   await expect(page.getByText(/one active journey/i)).toBeVisible();
   await expect(page.getByRole("button")).toHaveCount(0);
 
+  // H5's opt-in local sink is disclosed as it exists: off by default, one allowlisted JSON line per
+  // event, and a 30-day helper no scheduler calls. The stale "nothing is recorded" copy must be gone.
+  await expect(page.getByText(/no event file is created/i)).toBeVisible();
+  await expect(page.getByText(/one JSON object per line/i)).toBeVisible();
+  await expect(page.getByText(/no scheduler calls it/i)).toBeVisible();
+  await expect(page.getByText(/telemetry is not recorded at all yet/i)).toHaveCount(0);
+
   // The rendered copy must not claim a legal status or a protection this build does not provide.
   const rendered = (await page.locator("body").innerText()).toLowerCase();
   for (const phrase of FORBIDDEN_PAGE_PHRASES) {

@@ -157,6 +157,45 @@ describe("SettingsDataPage", () => {
     expect(text).toContain("not behaviour you can rely on");
   });
 
+  it("discloses the opt-in local telemetry file and the allowlisted content of one line", () => {
+    // Arrange
+    const page = renderPage();
+
+    // Act
+    const text = page.textContent ?? "";
+
+    // Assert: H5's sink writes exactly this file, with exactly these fields and nothing else.
+    expect(text).toContain("Telemetry is off by default, and with it off no event file is created");
+    expect(text).toContain("turns local mode on");
+    expect(text).toContain("one JSON object per line");
+    expect(text).toContain("<storage path>/telemetry/events-YYYY-MM-DD.jsonl");
+    expect(text).toContain("the event name, the UTC time, the request identifier, the method");
+    expect(text).toContain("the matched route template");
+    expect(text).toContain("the response status, the duration");
+    expect(text).toContain("on a failure, the typed error code");
+    expect(text).toContain("holds no email address, password, token, CSRF value");
+    expect(text).toContain("journey identifier, title, query string, request body or response body");
+    // The claim the sink replaced: no copy may still promise the stream for a later milestone.
+    expect(text).not.toContain("Telemetry is not recorded at all yet");
+    expect(text).not.toContain("allowlisted event stream planned for a later milestone");
+  });
+
+  it("says the 30-day helper exists while no scheduler calls it", () => {
+    // Arrange
+    const page = renderPage();
+
+    // Act
+    const text = page.textContent ?? "";
+
+    // Assert
+    expect(text).toContain("the 30-day value is implemented as a purge_expired helper");
+    expect(text).toContain("no scheduler calls it");
+    expect(text).toContain("event files stay until an operator removes them");
+    // Nothing may claim the purge runs, and no compliance claim replaces the honest position.
+    expect(text).not.toContain("is deleted after 30 days");
+    expect(text).not.toContain("purge runs automatically");
+  });
+
   it("says export and deletion do not exist, accepts no real data and offers no control", () => {
     // Arrange
     const page = renderPage();
