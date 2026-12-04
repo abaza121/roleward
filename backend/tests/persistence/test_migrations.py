@@ -3,7 +3,7 @@
 Each test proves one acceptance criterion of tasks C1 and H1 (plan section 12):
 
 * `alembic upgrade head` on an empty file creates every documented table and index, including the
-  `0002` account and session tables;
+  `0002` account and session tables and the `0003` one-active-journey index;
 * `alembic check` reports no pending metadata diff, so `metadata.py` and the revision set agree;
 * `downgrade base` then `upgrade head` reproduces the same schema;
 * the account and session tables carry the documented keys, unique constraints and expiry check;
@@ -83,8 +83,10 @@ EXPECTED_TABLES: Final[frozenset[str]] = frozenset(
     }
 )
 
-#: The five documented query-path indexes, with the columns each one covers (plan section 6.2 plus
-#: the session-expiry index H1 adds).
+#: The five documented query-path indexes plus the one-active-journey rule, with the columns each
+#: one covers (plan section 6.2, the session-expiry index H1 adds and the partial unique index H2
+#: adds). The last entry is partial (`WHERE status = 'active'`), which is why `0003` names it
+#: explicitly instead of letting the naming convention derive an `ix_` name.
 EXPECTED_INDEXES: Final[dict[str, tuple[str, tuple[str, ...]]]] = {
     "ix_journeys_owner_id_status": ("journeys", ("owner_id", "status")),
     "ix_records_owner_id_journey_id_record_type": (
@@ -94,13 +96,21 @@ EXPECTED_INDEXES: Final[dict[str, tuple[str, tuple[str, ...]]]] = {
     "ix_events_owner_id_journey_id_event_seq": ("events", ("owner_id", "journey_id", "event_seq")),
     "ix_operation_runs_owner_id_status": ("operation_runs", ("owner_id", "status")),
     "ix_sessions_expires_at": ("sessions", ("expires_at",)),
+    "uq_journeys_one_active": ("journeys", ("owner_id",)),
 }
 
-#: Head revision the whole revision set produces; H1 appends `0002` to `0001`.
-EXPECTED_HEAD: Final[str] = "0002"
+#: Head revision the whole revision set produces; H2 appends `0003` to `0002`.
+EXPECTED_HEAD: Final[str] = "0003"
 
 #: Tables owned by Alembic or SQLite rather than by a revision, so a downgrade leaves them.
 SYSTEM_TABLES: Final[frozenset[str]] = frozenset({"alembic_version", "sqlite_sequence"})
+
+#: Indexes named deliberately instead of by the `ix_` convention, with the prefix each carries.
+#:
+#: A uniqueness rule is named `uq_` so the name states the rule; `metadata.JOURNEYS` and
+#: `0003_one_active_journey` agree on this name, which is what keeps `alembic check` clean. Every
+#: other index still follows the derived `ix_<table>_<columns>` form.
+EXPLICIT_INDEX_NAMES: Final[dict[str, str]] = {"uq_journeys_one_active": "uq"}
 
 #: Expected name prefix per constraint type; the naming convention is what batch rebuilds rely on.
 CONSTRAINT_PREFIXES: Final[dict[type[object], str]] = {
@@ -330,11 +340,13 @@ def test_upgrade_from_0001_adds_the_auth_tables_without_rebuilding_the_baseline(
     assert baseline_tables == EXPECTED_TABLES - {"accounts", "sessions"}
     assert _application_tables(database_path) == EXPECTED_TABLES
     upgraded_ddl = _stored_ddl(database_path)
-    # Additive means additive: `0002` adds two tables and one index and recreates none of `0001`'s.
+    # Additive means additive: `0002` adds two tables and one index, `0003` adds the one-active
+    # index, and neither recreates any of `0001`'s tables or indexes.
     assert set(upgraded_ddl) - set(baseline_ddl) == {
         "table:accounts",
         "table:sessions",
         "index:ix_sessions_expires_at",
+        "index:uq_journeys_one_active",
     }
     assert {node: sql for node, sql in upgraded_ddl.items() if node in baseline_ddl} == baseline_ddl
     with _engine(database_path) as engine, connection_scope(engine) as connection:
@@ -657,6 +669,9 @@ def test_every_metadata_constraint_and_index_follows_the_naming_convention() -> 
             assert isinstance(name, str), f"{table.name} has an unnamed {type(constraint).__name__}"
             assert name.startswith(CONSTRAINT_PREFIXES[type(constraint)]), name
         for index in table.indexes:
+            if index.name in EXPLICIT_INDEX_NAMES:
+                assert str(index.name).startswith(f"{EXPLICIT_INDEX_NAMES[index.name]}_")
+                continue
             expected = f"ix_{table.name}_" + "_".join(column.name for column in index.columns)
             assert index.name == expected
     # The replay guard of `idempotency_keys` uses all three key columns, not just the owner.

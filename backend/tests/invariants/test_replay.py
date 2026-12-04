@@ -105,13 +105,17 @@ def _seed_owner(engine: Engine, owner_id: str) -> None:
         )
 
 
-def _seed_journey(engine: Engine, owner_id: str, journey_id: str) -> None:
+def _seed_journey(
+    engine: Engine, owner_id: str, journey_id: str, *, status: str = "active"
+) -> None:
     """Insert one `journeys` row for an owner that already exists.
 
     Args:
         engine: This test's engine.
         owner_id: Owner the journey belongs to.
         journey_id: Journey identifier.
+        status: Stored status. `uq_journeys_one_active` allows one active journey per owner, so a
+            second journey of one owner is seeded as `archived`.
     """
     with write_transaction(engine) as connection:
         connection.execute(
@@ -119,7 +123,7 @@ def _seed_journey(engine: Engine, owner_id: str, journey_id: str) -> None:
                 journey_id=journey_id,
                 owner_id=owner_id,
                 mode="interview_sprint",
-                status="active",
+                status=status,
                 title="Backend interview sprint",
                 target_date=None,
                 hours_per_week=10,
@@ -428,7 +432,7 @@ def test_reading_is_scoped_and_ordered_inside_the_statement(engine: Engine) -> N
     """An owner read sees both journeys in sequence order and a journey read only its own."""
     owner_scope = _scope(OWNER_A, None)
     journey_scope = _seed_one_journey(engine)
-    _seed_journey(engine, OWNER_A, JOURNEY_A2)
+    _seed_journey(engine, OWNER_A, JOURNEY_A2, status="archived")
     _seed_owner(engine, OWNER_B)
     _seed_journey(engine, OWNER_B, JOURNEY_B1)
     second_journey_scope = _scope(OWNER_A, JOURNEY_A2)

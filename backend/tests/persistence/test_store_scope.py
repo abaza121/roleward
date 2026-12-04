@@ -115,6 +115,7 @@ def _seed_journey(
     *,
     mode: str = "interview_sprint",
     capacity_minutes: Sequence[int | float] = (600, 300),
+    status: str = "active",
     target_date: str | None = None,
 ) -> None:
     """Insert one `journeys` projection row for an owner that already exists.
@@ -125,6 +126,8 @@ def _seed_journey(
         journey_id: Journey identifier.
         mode: Stored mode value, an enum value by default.
         capacity_minutes: Stored JSON array; a test may store a malformed entry on purpose.
+        status: Stored status. `uq_journeys_one_active` allows one active journey per owner, so a
+            second journey of one owner is seeded as `archived`.
         target_date: Stored ISO-8601 deadline, or `None`.
     """
     with write_transaction(engine) as connection:
@@ -133,7 +136,7 @@ def _seed_journey(
                 journey_id=journey_id,
                 owner_id=owner_id,
                 mode=mode,
-                status="active",
+                status=status,
                 title="Backend interview sprint",
                 target_date=target_date,
                 hours_per_week=10,
@@ -294,7 +297,7 @@ def test_list_returns_only_the_scopes_current_records(
     _seed_owner(engine, OWNER_A)
     _seed_owner(engine, OWNER_B)
     _seed_journey(engine, OWNER_A, JOURNEY_A1)
-    _seed_journey(engine, OWNER_A, JOURNEY_A2)
+    _seed_journey(engine, OWNER_A, JOURNEY_A2, status="archived")
     _seed_journey(engine, OWNER_B, JOURNEY_B1)
     for profile_id in (PROFILE_A1, PROFILE_A2):
         store.put(
