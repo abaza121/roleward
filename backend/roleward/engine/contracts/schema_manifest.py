@@ -26,7 +26,9 @@ from .enums import (
     WorkflowStatus,
 )
 from .envelope import CommitReceipt, OperationRefs, OperationResult, Usage, Warning
+from .knowledge import Concept, Relation, SharedEntity, Skill, Technology
 from .scope import Scope
+from .sources import SourceSnapshot, SourceSpan
 
 #: JSON Schema dialect every exported file declares; matches pydantic's default dialect.
 JSON_SCHEMA_DIALECT: Final[str] = "https://json-schema.org/draft/2020-12/schema"
@@ -37,11 +39,17 @@ SCHEMA_V1_DIRECTORY: Final[Path] = Path(__file__).resolve().parent / "schema" / 
 #: A contract that is exported as one JSON Schema file.
 type SchemaTarget = type[StrictModel] | type[StrEnum]
 
-#: Every contract exported to `schema/v1/`: the seven closed enums, then the scope and envelope
-#: models.
+#: Every contract exported to `schema/v1/`: the seven closed enums, then the scope, envelope,
+#: knowledge and source models.
 #:
 #: Adding a model or enum to the contract package means adding it here in the same change; the drift
-#: test proves the manifest, the committed files and a fresh export all agree.
+#: test proves the manifest, the committed files and a fresh export all agree. The knowledge and
+#: source vocabularies are defined in their own modules, not in `enums.py`, so they are mirrored to
+#: JSON Schema through the models that use them instead of as standalone enum files.
+#:
+#: `SharedEntity` is exported although it is the shared base of the three entity types: it is the
+#: one schema that validates "any canonical shared entity", and it shares the closed field set the
+#: concrete types refine.
 SCHEMA_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     CoverageState,
     ErrorCode,
@@ -56,6 +64,13 @@ SCHEMA_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     OperationResult,
     Usage,
     Warning,
+    SharedEntity,
+    Skill,
+    Concept,
+    Technology,
+    Relation,
+    SourceSnapshot,
+    SourceSpan,
 )
 
 
