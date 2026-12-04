@@ -39,9 +39,13 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   The plan's literal bundle grep for `sk-` false-positives on React DOM's `mask-type`; the
   credential-shaped pattern is clean (recorded in `docs/backlog-status.md`).
 
-- [ ] **A4 · CI pipeline** · 3 h · deps: A2, A3
+- [x] **A4 · CI pipeline** · 3 h · actual 0.2 h · deps: A2, A3
   One workflow, backend + frontend jobs, caches, artefacts, no secrets, no live markers.
-  verify: workflow green; induced failure fails the job; runtime < ~8 min.
+  Merged `d2834ea` (worker `373511f`). Alembic (C1), Playwright (G1) and `gen:api`/openapi (F2)
+  steps are deliberately absent until their owning task adds them.
+  verify: workflow green; induced failure fails the job; runtime < ~8 min. Locally: YAML parses,
+  `grep secrets\.` empty, every backend and frontend step green, induced failing test exits non-zero,
+  probe removed, tree clean. GitHub Actions run needs a human push — not claimed.
 
 ### Checkpoint CP1 — Toolchain
 - [ ] CI green on an empty-but-valid repo; pins reproducible; ADRs approved; human review.
