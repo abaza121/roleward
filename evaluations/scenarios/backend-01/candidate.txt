@@ -1,0 +1,22 @@
+Synthetic fixture - invented candidate, profile and employment history. Not a real person or CV.
+
+Summary
+Senior Unity and C# engineer moving toward backend platform work.
+Six years of multiplayer state synchronisation in Unity, mostly on a squad-based shooter for a small
+independent studio (invented studio name: Lantern Field Interactive).
+
+Experience
+- Owned the netcode for a squad-based shooter: authoritative server tick loop, client prediction and
+  reconciliation, and state synchronisation for up to sixteen players.
+- Wrote the match-session allocator in C#, with tests around reconnect handling.
+- Profiled and fixed a desynchronisation fault that only appeared under packet loss.
+- Reviewed peers' changes to the tick loop and wrote the notes the team used for release checks.
+
+Not yet done
+- I have not designed or delivered an HTTP API that other teams depend on in production; my services
+  were internal and were reached through the game client only.
+- I have not operated a public endpoint with retry handling, rate limits or an on-call rota.
+
+Next
+- I want to work on backend services where reliability is reviewed rather than discovered.
+- I am comfortable with C#, concurrency and profiling, and less comfortable with HTTP semantics.
