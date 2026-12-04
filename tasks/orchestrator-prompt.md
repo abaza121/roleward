@@ -20,9 +20,10 @@ Read `AGENTS.md`, `README.md`, `KICKOFF.md`, `tasks/plan.md`, `tasks/todo.md` an
 1. **Orchestrate only through Orca.** Start by loading the version-matched guide:
    `orca skills get orchestration` (and `--reference references/parallel-start.md`,
    `--reference references/coordinator-loop.md` when needed). Resolve the CLI once and reuse it.
-2. **At most 2 workers alive at any moment, and at most one per worktree.** Never a third, even if
+2. **At most 3 workers alive at any moment, and at most one per worktree.** Never a fourth, even if
    Orca shows more ready tasks. "Alive" means not yet settled by `worker_done` or closed. If one is
-   stuck, steer/stop it before starting another.
+   stuck, steer/stop it before starting another. The cap was raised from 2 to 3 by the owner on
+   2026-12-04, when the `skate` worktree became available as a third lane.
 3. **Every worker is Pi on `Deepseek-v4.1-flash` at max effort:**
    `--agent pi --model opencode-go/deepseek-v4.1-flash --effort max`
    plus `--environment local`. No other model, no lower effort. If the model id is rejected, stop and
