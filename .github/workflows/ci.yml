@@ -1,0 +1,120 @@
+# Roleward I0 CI gate (plan section 11 and task A4). Two independent jobs that reproduce the local
+# gate command for command, on push and pull request: no matrix, no live provider, no secrets and no
+# dependency the repository does not already install. Steps the plan schedules for a later task are
+# absent on purpose: Alembic upgrade/check arrives with C1, Playwright e2e with G1, `gen:api` and the
+# committed `openapi.json` diff with F2, coverage with whichever task installs pytest-cov.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+# Only reading the checked-out tree is needed; this keeps a fork PR from gaining more.
+permissions:
+  contents: read
+
+# A new push to the same branch or PR supersedes the run it replaces, so a stale queue entry never
+# reports on code that no longer exists.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend:
+    name: backend (uv, ruff, mypy, pytest)
+    runs-on: ubuntu-latest
+    # Generous ceiling: the local gate is well under a minute, and a hung install must fail rather
+    # than occupy a runner until the platform default.
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+
+      # The interpreter is pinned to the 3.14 the root `.python-version` declares; setup-uv v6 exports
+      # `python-version` as UV_PYTHON and installs it (it has no python-version-file input). The cache
+      # key follows backend/uv.lock, the file that actually drives the resolved dependency set.
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      # `--frozen` fails the job when pyproject.toml and uv.lock disagree, which is the drift gate.
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Check formatting
+        run: uv run ruff format --check .
+
+      - name: Typecheck
+        run: uv run mypy roleward
+
+      # Offline by construction: tests/conftest.py installs an autouse socket guard and the job never
+      # sets ROLEWARD_ALLOW_NETWORK, so a test that reaches the network fails instead of passing.
+      - name: Test
+        run: uv run pytest --junitxml=junit.xml
+
+      # Diagnostics only: `if: always()` plus `if-no-files-found: ignore` means a missing report can
+      # never turn a green job red, and a red job still keeps the failure detail.
+      - name: Upload pytest results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-pytest-junit
+          path: backend/junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  frontend:
+    name: frontend (npm ci, typecheck, lint, vitest, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+
+      # Node 24 matches package.json `engines`; the npm cache follows frontend/package-lock.json so a
+      # dependency change invalidates it and nothing else does.
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      # Vitest starts in watch mode by default; `--run` is what makes the gate exit, so it stays.
+      - name: Test
+        run: npm run test -- --run
+
+      # `build` also runs `tsc --noEmit`; it stays a separate gate because it proves the bundle itself
+      # compiles, which no earlier step does.
+      - name: Build
+        run: npm run build
+
+      - name: Upload build output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: ignore
+          retention-days: 7
