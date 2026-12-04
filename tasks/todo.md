@@ -52,9 +52,12 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
 
 ## Phase B — Contracts, scripted gateway, harness (I0-01)
 
-- [ ] **B1 · Contract primitives, schema manifest, drift test** · 4 h · deps: A2
+- [x] **B1 · Contract primitives, schema manifest, drift test** · 4 h · actual 0.3 h · deps: A2
   `StrictModel`, ID/scope/enums/envelope, schema export + committed JSON Schema, drift test.
-  verify: `uv run pytest tests/contract -q`; export twice, `git diff --exit-code`.
+  Merged `59978dc` (worker `70f0be4`); `dev/__main__.py` approved mid-task so `python -m roleward.dev`
+  resolves.
+  verify: `uv run pytest tests/contract -q`; export twice, `git diff --exit-code`. Passed after merge:
+  72 contract tests, 77 total, second export writes nothing, `--check` clean, ruff/mypy clean.
 
 - [ ] **B2 · Knowledge and source contracts** · 3 h · deps: B1
   Skill/Concept/Technology/Relation/SourceSnapshot/SourceSpan; cycle + endpoint + span invariants.
