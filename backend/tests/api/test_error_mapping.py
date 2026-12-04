@@ -20,8 +20,9 @@ from __future__ import annotations
 import logging
 from http import HTTPStatus
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -72,8 +73,9 @@ def _settings() -> Settings:
     Returns:
         Validated settings for one test.
     """
+    # pydantic-settings accepts `_env_file` at runtime, but its 2.16 stub does not declare it.
     return Settings(
-        _env_file=None,
+        _env_file=None,  # pyright: ignore[reportCallIssue]
         env=TEST_ENVIRONMENT,
         llm_mode="fixture",
         db_path=Path("data") / "absent.sqlite3",
@@ -81,7 +83,34 @@ def _settings() -> Settings:
     )
 
 
-def _client_with_domain_route(error: RolewardError) -> TestClient:
+def _typed_client(client: TestClient) -> httpx.Client:
+    """Present a Starlette test client as the `httpx.Client` it is at runtime.
+
+    Args:
+        client: Client built by `TestClient` over the application under test.
+
+    Returns:
+        The same client, typed through the httpx base its response members come from, so strict
+        pyright can type a returned status, header and JSON document.
+
+    Notes:
+        Starlette 1.10 types `TestClient` against `httpx2`, which this project does not install: the
+        client falls back to the pinned `httpx` at runtime. The cast restores that base without
+        wrapping, copying or otherwise changing the client.
+    """
+    return cast("httpx.Client", client)
+
+
+def _client() -> httpx.Client:
+    """Build a typed client over an application created from fixture settings.
+
+    Returns:
+        Test client for the created application.
+    """
+    return _typed_client(TestClient(create_app(_settings())))
+
+
+def _client_with_domain_route(error: RolewardError) -> httpx.Client:
     """Build a client over an application exposing one route that raises a typed failure.
 
     Args:
@@ -97,7 +126,7 @@ def _client_with_domain_route(error: RolewardError) -> TestClient:
         """Raise the typed failure under test."""
         raise error
 
-    return TestClient(app)
+    return _typed_client(TestClient(app))
 
 
 def test_every_error_code_has_exactly_one_mapping() -> None:
@@ -155,7 +184,7 @@ def test_unhandled_exception_is_a_generic_internal_envelope_with_a_server_side_t
         """Raise an exception no handler declares, as an engine defect would."""
         raise RuntimeError("boom-internal-detail")
 
-    client = TestClient(app, raise_server_exceptions=False)
+    client = _typed_client(TestClient(app, raise_server_exceptions=False))
 
     response = client.get("/probe/defect")
 
@@ -225,7 +254,7 @@ def test_allowlisted_details_are_serialised_and_nothing_else_is_available() -> N
 
 def test_an_unknown_route_and_an_invisible_record_have_the_identical_not_found_body() -> None:
     """D-06's no-existence-oracle rule holds at the transport: both failures are one body."""
-    unknown_route = TestClient(create_app(_settings()))
+    unknown_route = _client()
     invisible_record = _client_with_domain_route(NotFoundFailure())
 
     first = unknown_route.get("/no-such-route")
@@ -271,7 +300,7 @@ def test_a_method_mismatch_keeps_the_framework_status_because_no_code_maps_to_40
     This pins the current boundary: inventing a 405 mapping would break the one-table rule. F2 must
     revisit it if a non-GET route makes a method mismatch reachable in a client flow.
     """
-    response = TestClient(create_app(_settings())).post("/healthz")
+    response = _client().post("/healthz")
 
     assert response.status_code == HTTPStatus.METHOD_NOT_ALLOWED
     assert "Traceback" not in response.text

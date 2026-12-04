@@ -12,7 +12,9 @@ the same `SCHEMA_EXPORTS` manifest the engine's `describe_contracts` operation r
 from __future__ import annotations
 
 from pathlib import Path
+from typing import cast
 
+import httpx
 from fastapi.testclient import TestClient
 
 from roleward.api.app import create_app
@@ -47,10 +49,29 @@ def _settings(**overrides: object) -> Settings:
         "storage_path": Path("data") / "absent-private",
     }
     values.update(overrides)
-    return Settings(_env_file=None, **values)
+    # pydantic-settings accepts `_env_file` at runtime, but its 2.16 stub does not declare it.
+    return Settings(_env_file=None, **values)  # pyright: ignore[reportCallIssue]
 
 
-def _client(**overrides: object) -> TestClient:
+def _typed_client(client: TestClient) -> httpx.Client:
+    """Present a Starlette test client as the `httpx.Client` it is at runtime.
+
+    Args:
+        client: Client built by `TestClient` over the application under test.
+
+    Returns:
+        The same client, typed through the httpx base its response members come from, so strict
+        pyright can type a returned status, header, text and JSON document.
+
+    Notes:
+        Starlette 1.10 types `TestClient` against `httpx2`, which this project does not install: the
+        client falls back to the pinned `httpx` at runtime. The cast restores that base without
+        wrapping, copying or otherwise changing the client.
+    """
+    return cast("httpx.Client", client)
+
+
+def _client(**overrides: object) -> httpx.Client:
     """Build a test client over an application created from fixture settings.
 
     Args:
@@ -59,7 +80,7 @@ def _client(**overrides: object) -> TestClient:
     Returns:
         A test client for the created application.
     """
-    return TestClient(create_app(_settings(**overrides)))
+    return _typed_client(TestClient(create_app(_settings(**overrides))))
 
 
 def test_health_reports_liveness_while_the_database_and_storage_are_absent(tmp_path: Path) -> None:

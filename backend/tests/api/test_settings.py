@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import cast
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -33,6 +35,41 @@ from roleward.api.settings import (
 SECRET = "sk-live-do-not-expose-0001"
 
 
+def _settings(**values: object) -> Settings:
+    """Build settings from explicit values only, never from a `.env` file.
+
+    Args:
+        **values: Field values to construct the settings with; the environment still applies.
+
+    Returns:
+        Validated settings for one test.
+
+    Notes:
+        `_env_file=None` is what makes a test independent of a developer's local `.env`; keeping the
+        call in one place means no test can forget it.
+    """
+    # pydantic-settings accepts `_env_file` at runtime, but its 2.16 stub does not declare it.
+    return Settings(_env_file=None, **values)  # pyright: ignore[reportCallIssue]
+
+
+def _typed_client(client: TestClient) -> httpx.Client:
+    """Present a Starlette test client as the `httpx.Client` it is at runtime.
+
+    Args:
+        client: Client built by `TestClient` over the application under test.
+
+    Returns:
+        The same client, typed through the httpx base its response members come from, so strict
+        pyright can type a returned status and body.
+
+    Notes:
+        Starlette 1.10 types `TestClient` against `httpx2`, which this project does not install: the
+        client falls back to the pinned `httpx` at runtime. The cast restores that base without
+        wrapping, copying or otherwise changing the client.
+    """
+    return cast("httpx.Client", client)
+
+
 def _clear_roleward_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """Remove every `ROLEWARD_*` setting from the process environment.
 
@@ -49,7 +86,7 @@ def test_defaults_match_the_plan_and_the_environment_example(
     """With nothing configured, the service starts in offline fixture mode."""
     _clear_roleward_environment(monkeypatch)
 
-    settings = Settings(_env_file=None)
+    settings = _settings()
 
     assert settings.env == "dev"
     assert settings.is_dev is True
@@ -78,7 +115,7 @@ def test_every_documented_setting_is_read_through_the_roleward_prefix(
     monkeypatch.setenv("ROLEWARD_DB_PATH", "tmp/roleward.sqlite3")
     monkeypatch.setenv("ROLEWARD_STORAGE_PATH", "tmp/private")
 
-    settings = Settings(_env_file=None)
+    settings = _settings()
 
     assert settings.env == "staging"
     assert settings.llm_mode is LlmMode.LIVE
@@ -93,7 +130,7 @@ def test_every_documented_setting_is_read_through_the_roleward_prefix(
 
 def test_the_secret_is_masked_by_every_rendering() -> None:
     """`repr`, `str` and JSON rendering never contain the provider key."""
-    settings = Settings(_env_file=None, llm_api_key=SECRET)
+    settings = _settings(llm_api_key=SECRET)
 
     assert SECRET not in repr(settings)
     assert SECRET not in str(settings)
@@ -107,7 +144,7 @@ def test_the_secret_is_masked_by_every_rendering() -> None:
 def test_live_mode_without_a_base_url_or_model_fails_fast_with_a_safe_message() -> None:
     """Live mode needs its endpoint facts and names them without echoing any value."""
     with pytest.raises(SettingsError) as raised:
-        Settings(_env_file=None, llm_mode="live", llm_api_key=SECRET)
+        _settings(llm_mode="live", llm_api_key=SECRET)
 
     message = str(raised.value)
     assert "ROLEWARD_LLM_BASE_URL" in message
@@ -119,8 +156,7 @@ def test_live_mode_without_a_base_url_or_model_fails_fast_with_a_safe_message() 
 def test_live_mode_without_a_model_names_the_missing_model_only() -> None:
     """A configured base URL is not restated when the model is the setting that is missing."""
     with pytest.raises(SettingsError) as raised:
-        Settings(
-            _env_file=None,
+        _settings(
             llm_mode="live",
             llm_base_url="https://provider.example/v1",
             llm_api_key=SECRET,
@@ -135,8 +171,7 @@ def test_live_mode_without_a_model_names_the_missing_model_only() -> None:
 
 def test_live_mode_with_a_base_url_and_model_is_accepted() -> None:
     """A complete live configuration validates and keeps the closed mode value."""
-    settings = Settings(
-        _env_file=None,
+    settings = _settings(
         llm_mode="live",
         llm_base_url="https://provider.example/v1",
         llm_model="example-model",
@@ -167,8 +202,7 @@ def test_load_settings_reports_live_mode_failure_without_the_environment_values(
 def test_a_base_url_with_embedded_credentials_is_refused_without_echoing_it() -> None:
     """A URL that hides a credential in its user-information is rejected and not restated."""
     with pytest.raises(SettingsError) as raised:
-        Settings(
-            _env_file=None,
+        _settings(
             llm_base_url="ftp://operator:hunter2@provider.example/v1",
         )
 
@@ -197,7 +231,7 @@ def test_a_field_failure_is_reduced_to_the_rejected_setting_name(
 
 def test_settings_are_frozen_after_startup() -> None:
     """A request handler cannot reinterpret a setting that startup already validated."""
-    settings = Settings(_env_file=None)
+    settings = _settings()
 
     with pytest.raises(ValidationError, match="frozen"):
         settings.llm_mode = LlmMode.LIVE
@@ -208,7 +242,7 @@ def test_constructing_settings_opens_no_database_and_creates_no_directory(tmp_pa
     database_path = tmp_path / "absent-db" / "roleward.sqlite3"
     storage_path = tmp_path / "absent-storage"
 
-    Settings(_env_file=None, db_path=database_path, storage_path=storage_path)
+    _settings(db_path=database_path, storage_path=storage_path)
 
     assert not database_path.exists()
     assert not database_path.parent.exists()
@@ -216,19 +250,18 @@ def test_constructing_settings_opens_no_database_and_creates_no_directory(tmp_pa
 
 
 def test_meta_health_openapi_and_logs_never_contain_the_secret(
-    caplog: logging.LogRecordCaptureFixture,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The secret rule holds end to end, including the access log and the OpenAPI document."""
     caplog.set_level(logging.INFO)
-    settings = Settings(
-        _env_file=None,
+    settings = _settings(
         env="test",
         llm_mode="live",
         llm_base_url="https://provider.example/v1",
         llm_model="example-model",
         llm_api_key=SECRET,
     )
-    client = TestClient(create_app(settings))
+    client = _typed_client(TestClient(create_app(settings)))
 
     for path in ("/healthz", "/api/v1/meta", "/openapi.json"):
         response = client.get(path)

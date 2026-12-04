@@ -51,7 +51,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from http import HTTPStatus
 from types import MappingProxyType
-from typing import Annotated, Final, Literal
+from typing import Annotated, Final, Literal, TypedDict, cast
 
 from fastapi import FastAPI
 from fastapi.exception_handlers import http_exception_handler
@@ -168,6 +168,22 @@ class FailureEnvelope(StrictModel):
     result: OperationFailure
 
 
+class _RejectionEntry(TypedDict, total=False):
+    """The subset of one FastAPI request-validation entry this module reads.
+
+    FastAPI types `RequestValidationError.errors()` as `Sequence[Any]`, and each entry carries more
+    than the accepted location: `input` holds the submitted value, which may be a secret or another
+    actor's content. Declaring the one key the handler reads keeps that untrusted shape out of the
+    typing of the rest of the function.
+
+    Attributes:
+        loc: Location of the rejected value, as pydantic reports it (for example
+            `("body", "title")`). Its parts are validated at runtime before any is formatted.
+    """
+
+    loc: Sequence[object]
+
+
 def _retryable(error: RolewardError, mapping: ErrorMapping) -> bool:
     """Report whether a client may retry, using the code's floor and the failure's own advice.
 
@@ -233,7 +249,7 @@ def _rejected_field(error: RequestValidationError) -> ErrorDetails | None:
     # FastAPI types its error list as `Sequence[Any]`; narrow it here rather than trust it.
     if not isinstance(first, Mapping):
         return None
-    location = first.get("loc")
+    location = cast("_RejectionEntry", first).get("loc")
     if not isinstance(location, Sequence) or isinstance(location, str):
         return None
     text = ".".join(str(part) for part in location)
