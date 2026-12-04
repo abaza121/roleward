@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:roleward:evaluations:scenario-manifest:1",
+  "title": "Roleward scenario manifest, version 1",
+  "description": "Shape of evaluations/scenarios/<scenario-id>/manifest.json. A scenario is identified by its directory name, so the manifest never names itself and cannot hash itself. Every file in the scenario directory except this manifest is listed in `files`: a file present but unlisted, or listed but absent, is drift. The loader in backend/roleward/dev/fixtures.py validates this shape before reading any fixture content, then verifies sha256 and bytes byte-for-byte.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "created_at",
+    "files",
+    "notes",
+    "synthetic"
+  ],
+  "properties": {
+    "created_at": {
+      "description": "When the fixture set was frozen, as an RFC 3339 date-time. The loader additionally requires a timezone offset, which the date-time format alone permits to be absent, so the frozen instant is never ambiguous.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "files": {
+      "description": "Every fixture file in the scenario, keyed by its canonical scenario-relative POSIX path. A key is relative, uses forward slashes, has no empty, '.' or '..' component, and does not name the manifest. The loader rejects an absolute path, a backslash, a control character, a path resolving outside the scenario directory or evaluations/scenarios/, and any key naming an annotations component. Hidden files and .gitkeep are not exempt.",
+      "additionalProperties": {
+        "$ref": "#/$defs/file"
+      },
+      "minProperties": 1,
+      "type": "object"
+    },
+    "notes": {
+      "description": "Free-text reviewer note about the fixture set. It may be empty and never carries real personal data, a secret or a URL.",
+      "type": "string"
+    },
+    "synthetic": {
+      "const": true,
+      "description": "Every fixture set is synthetic: no real person, employer, learner, CV or job advert. The literal true is required so copied real content cannot pass review unnoticed."
+    }
+  },
+  "$defs": {
+    "file": {
+      "additionalProperties": false,
+      "description": "Frozen identity of one fixture file, computed over the bytes exactly as stored: no newline translation, no decoding, no normalisation. A Windows checkout that rewrites line endings therefore fails the hash check, which is why evaluations/** must be pinned to -text in .gitattributes before the first fixture content lands.",
+      "properties": {
+        "bytes": {
+          "description": "Exact length of the file in bytes, never a character count.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sha256": {
+          "description": "Lowercase hex SHA-256 of the file bytes exactly as stored.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bytes",
+        "sha256"
+      ],
+      "type": "object"
+    }
+  }
+}

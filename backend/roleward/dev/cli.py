@@ -3,6 +3,7 @@
 Usage:
     uv run python -m roleward.dev export-schemas [--check]
     uv run python -m roleward.dev check-migrations
+    uv run python -m roleward.dev check-fixtures [--evaluations-root PATH]
 
 `export-schemas` regenerates `roleward/engine/contracts/schema/v1/` from the authoritative manifest;
 `--check` writes nothing and exits non-zero when a committed file is missing, stale or unexpected.
@@ -13,6 +14,11 @@ a revision file is not recorded. Alembic tracks revision identifiers, not file c
 manifest is what makes an edit to an already-released revision visible. The manifest is updated by
 hand with the revision that changes it, so approving a changed hash stays a reviewed decision rather
 than a command anyone can run.
+
+`check-fixtures` verifies every frozen evaluation scenario with the read-only loader in
+`roleward.dev.fixtures`: manifest shape first, then path safety, the file set and the hashes. It
+writes nothing — a changed fixture hash stays a reviewed decision — and `--evaluations-root` points
+it at a copy so a reviewer can inspect a candidate change.
 
 This is developer tooling only: it is not a learner interface, it opens no database and it never
 contacts a provider.
@@ -28,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, cast
 
+from roleward.dev.fixtures import check_fixtures
 from roleward.engine.contracts import schema_manifest
 
 #: Exit code a `--check`-style command returns when a committed artefact is stale.
@@ -210,6 +217,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="verify the recorded SHA-256 of every Alembic revision",
         description="Verify that no Alembic revision file changed since its SHA-256 was recorded.",
     )
+    fixtures_parser = subcommands.add_parser(
+        "check-fixtures",
+        help="verify every frozen evaluation scenario against its manifest",
+        description="Recompute the manifest hash of every scenario and exit non-zero on drift.",
+    )
+    fixtures_parser.add_argument(
+        "--evaluations-root",
+        metavar="PATH",
+        type=Path,
+        default=None,
+        help="evaluations root to check; defaults to this checkout's evaluations directory",
+    )
     return parser
 
 
@@ -263,6 +282,26 @@ def _check_migrations() -> int:
     return EXIT_STALE if outcome.problems else 0
 
 
+def _check_fixtures(evaluations_root: Path | None) -> int:
+    """Run the `check-fixtures` subcommand and print its machine-readable summary.
+
+    Args:
+        evaluations_root: Evaluations root to verify, or `None` for this checkout's fixtures.
+
+    Returns:
+        `0` when every scenario is frozen and intact, `EXIT_STALE` when one drifted.
+    """
+    outcome = check_fixtures(evaluations_root)
+    summary = {
+        "command": "check-fixtures",
+        "problems": list(outcome.problems),
+        "scenarios": outcome.scenarios,
+        "status": outcome.status,
+    }
+    print(json.dumps(summary, sort_keys=True))
+    return EXIT_STALE if outcome.problems else 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one developer command and return its process exit code.
 
@@ -279,6 +318,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _export_schemas(check=bool(arguments.check))
     if arguments.command == "check-migrations":
         return _check_migrations()
+    if arguments.command == "check-fixtures":
+        return _check_fixtures(cast("Path | None", arguments.evaluations_root))
     # `required=True` on the subparsers means no other command can reach this branch.
     raise AssertionError(f"unhandled developer command {arguments.command!r}")
 
