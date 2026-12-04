@@ -238,9 +238,13 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   after merge: 58 focused, full suite 731 passed / 1 platform skip after M4, migration `0003`
   round-trip and three-revision manifest clean, isolation/replay/concurrency proofs, 65 unit + 10 e2e.
 
-- [ ] **H3 · Journey constraint form and resume** · 12 h · deps: H2
+- [x] **H3 · Journey constraint form and resume** · 12 h · actual 0.4 h · deps: H2
   Mode, weeks/date, hours/week, total cap, autosave draft, resume, accessible validation.
-  verify: `npm run test -- --run && npm run test:e2e`.
+  Merged `032e045` (worker `354e2ea`), with the minimum session UX required to use the form:
+  register/sign-in/sign-out/restore, in-memory session view, CSRF on writes, `/journey` guard.
+  verify: `npm run test -- --run && npm run test:e2e`. Passed after merge: 135 unit in 12 files,
+  16 Playwright with axe 0 at every impact on six routes, build 576.89 kB, backend 740 passed / 1 skip.
+  No live-backend browser run; CP6's manual walkthrough remains.
 
 - [x] **H4 · Data inventory, retention defaults, disclosure** · 10 h · actual 0.3 h · deps: H1
   Inventory, provisional retention, ADR-007, `/settings/data` copy, sign-off checklist.
@@ -250,9 +254,13 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   with axe 0 on `/`, `/contracts` and `/settings/data`, forbidden-phrase scan empty. M4 fixed one
   configuration term the bundle gate caught after this merge (F-14).
 
-- [ ] **H5 · Privacy-safe analytics and error tracing** · 8 h · deps: H4, F1
+- [x] **H5 · Privacy-safe analytics and error tracing** · 8 h · actual 0.3 h · deps: H4, F1
   Allowlisted events/properties, local sink, request IDs, redaction; no document/answer text.
-  verify: `uv run pytest tests/security/test_telemetry.py`.
+  Merged `5632412` (worker `3afc0f2` + `a589f0a`): closed vocabulary, per-event allowlist, local JSONL
+  sink (`ROLEWARD_TELEMETRY_MODE`, default off), typed error code tracing, five domain events.
+  verify: `uv run pytest tests/security/test_telemetry.py`. Passed after merge: 9 telemetry tests,
+  full suite 740 passed / 1 platform skip, secret scan clean, off mode writes no file or directory.
+  Follow-up F-16: a replayed journey action counts its domain event again.
 
 ### Checkpoint CP6 — Phase 1 exit
 - [ ] Secure empty journey survives login/logout/restart; two-user denial proven; privacy inventory

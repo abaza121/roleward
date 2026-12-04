@@ -15,8 +15,8 @@ verified.
 
 ## How this inventory was derived
 
-- Tables: `backend/roleward/adapters/persistence/sqlite/metadata.py` and the two revisions in
-  `backend/migrations/versions/` (`0001_init`, `0002_accounts_and_sessions`).
+- Tables: `backend/roleward/adapters/persistence/sqlite/metadata.py` and the three revisions in
+  `backend/migrations/versions/` (`0001_init`, `0002_accounts_and_sessions`, `0003_one_active_journey`).
 - Credential and session handling: `backend/roleward/api/auth.py` and
   `backend/roleward/adapters/persistence/sqlite/accounts.py`.
 - Log content: `backend/roleward/api/middleware.py` (request identifier and access log).
@@ -24,9 +24,14 @@ verified.
   `backend/roleward/api/journeys.py`, `backend/roleward/api/routes/journeys.py` and revision `0003`.
   H2 creates, lists, reads and replaces one active journey per account; the commit path writes the
   authoritative `journey` record, the `journeys` read-model row, the operation run and the replay key.
+- Telemetry: `backend/roleward/api/telemetry.py` defines the closed vocabulary and the local JSONL
+  sink; `backend/roleward/api/middleware.py`, `errors.py`, `routes/auth.py` and `routes/journeys.py`
+  are its only emitters. The sink is `off` by default and has no transport, scheduler or database
+  table.
 - Absences were checked, not assumed: `backend/roleward/adapters/llm/` contains a scripted adapter and
-  no live transport, no telemetry sink or retention module exists, and no purge or deletion job exists
-  (a search for `purge` finds one docstring note that retention purges are later revisions).
+  no live transport, no remote analytics or telemetry transport exists, no purge or deletion job
+  exists (a search for `purge` finds the retention helper and docstring notes that purges are later
+  revisions), and no background worker exists.
 - The dependency and retention positions are recorded in
   [ADR-002](../decisions/ADR-002-persistence.md) and
   [ADR-004](../decisions/ADR-004-identity-scope-versioning-errors.md) (D-05, D-09).
@@ -40,7 +45,7 @@ verified.
 | Journey read model | Journey identifier, owner, mode, status, title, target date, hours per week, per-week capacity minutes, update time and version, beside the authoritative `journey` record (id, constraints, creation time) | Create and resume the account's one active preparation journey; supply the constraints a plan version is validated against | SQLite file: `journeys` and `records`, written in one commit by `POST /api/v1/journeys` and `PATCH /api/v1/journeys/{id}` | No value is set for journeys. The journey-content default (90 days after last activity, provisional) is the intended bound, but no purge job enforces it and a journey stays until an operator removes it | No export. No deletion control; replacing the journey does not remove the prior record version |
 | Versioned records, event journal, operation runs and replay keys | Record payloads with content hashes, journal events, operation state with model and prompt versions plus usage, and request/response hashes of replay keys | Authoritative versioned state, append-only history, operation provenance and an idempotent commit path | SQLite file: `records`, `events`, `operation_runs`, `idempotency_keys` | Journey-scoped records (including every journey version) fall under the 90-day journey default (provisional). Owner-scoped rows have no confirmed value. The event journal currently holds only synthetic rows from the developer verification command; journey create/update writes records, runs and replay keys, not events | No export. No delete |
 | Operational request log | Request identifier, method, path, response status and duration in milliseconds. No bodies, headers, query strings or tokens | Diagnose failures and latency | Log stream of the server process, not the database | D-09 names no value for this stream, so none is asserted here. An open item for legal review | No access, export or delete through the product |
-| Telemetry | Nothing yet. H5 adds an allowlisted event sink with typed properties | Product measurement planned in H5 (backlog S1-05) | None today | 30-day target (provisional) once H5 writes a sink. Nothing is retained today because nothing is written | Not applicable |
+| Telemetry | Closed event name, UTC time, request identifier, method, matched route template, status, duration and, on a failure, the typed error code. No email, password, token, CSRF value, owner or journey identifier, title, query string, body or response body | Diagnose requests and the five fixed account/journey actions; never product profiling | Off by default. In local mode, `<storage path>/telemetry/events-YYYY-MM-DD.jsonl` on the server | 30-day value (provisional). `purge_expired` implements it as a callable helper; no scheduler calls it, so files stay until an operator removes them | No access, export or delete through the product; an operator removes files by hand |
 | Job advert, CV, source pack, assessment, evidence and notes | Nothing. No route, table access or file handling accepts them | Future delivery phases (S2 onwards) | None | The journey-content default (90 days after last activity, provisional) is the intended bound once these categories exist | Not applicable |
 
 Two clarifications matter for reading the table.
@@ -55,13 +60,13 @@ Two clarifications matter for reading the table.
 ## Retention: provisional obligations, not behaviour
 
 D-09 fixed the following values as provisional pending legal review. Restating them here does not turn
-them into approved policy, and none of them is enforced by code today. They are obligations to
-implement.
+them into approved policy, and only the telemetry helper enforces any of them; the rest are obligations
+to implement.
 
 | Obligation | Provisional value | What enforces it today |
 |---|---|---|
 | Journey content | 90 days after the last activity | Nothing. No purge job exists. |
-| Telemetry | 30 days | Nothing. No telemetry sink exists yet (H5), and no purge job exists. |
+| Telemetry | 30 days | `purge_expired` exists in the local sink and deletes event files older than 30 days, but no scheduler or startup action calls it. |
 | Backups | 14 days | Nothing. The only documented backup is a manual `VACUUM INTO` command; there is no schedule and no expiry. |
 | Provider retention | None assumed | Nothing. Fixture mode makes no provider call, and live mode has no transport. |
 
@@ -82,10 +87,11 @@ Three statements follow from that table.
   is declared but the deletion workflow that uses it arrives in S6-03 (backlog S6), together with the
   export and deletion controls in S6/I4.
 - **Removal today is a manual arrangement.** A learner can send the operator a written request naming
-  the account's email address. The operator removes the account row, its owner anchor, its session rows
-  and any journey rows by hand from the SQLite file, and confirms in writing what was removed. A backup
-  copy taken with `VACUUM INTO` is outside the running product and must be removed by the operator
-  separately. This is an operator arrangement for the alpha, not a product feature.
+  the account's email address. The operator removes the account row, its owner anchor, its session rows,
+  any journey rows and any local telemetry files by hand from the server, and confirms in writing what
+  was removed. A backup copy taken with `VACUUM INTO` is outside the running product and must be
+  removed by the operator separately. This is an operator arrangement for the alpha, not a product
+  feature.
 - **What must change before real data.** Deletion must remove private payloads and their derived
   material (ADR-002 and the Technical Design §4), export must exist, and both must be verified rather
   than described. That verification is a checklist item, not a claim of this document.
@@ -104,6 +110,9 @@ Three statements follow from that table.
   never chooses a destination and never holds the key.
 - **No provider retention is assumed.** Nothing here depends on a provider deleting what it receives,
   and the provider's own terms are an item on the sign-off checklist.
+- **Telemetry never leaves the machine.** The only sink is a local JSONL file; there is no remote
+  analytics transport, SDK or endpoint, and the closed record has no field that could carry request
+  content.
 
 ## What may not enter the system yet
 
@@ -115,9 +124,10 @@ designed to hold, and they are marked synthetic.
 ## Keeping this inventory true
 
 - The inventory changes in the same commit as the code it describes: a new table, column, route,
-  log field or processor makes a row change here. H2's journey routes are already reflected.
+  log field or processor makes a row change here. H2's journey routes and H5's local telemetry are
+  already reflected.
 - The retention decision belongs to ADR-007; this file supplies the inventory and the current
   behaviour that decision is written against.
-- H3 adds the form over H2's routes without changing what is stored; H5 adds the telemetry row's real
-  location and allowlist; S2 adds upload rows; S6 adds the deletion and export rows once those
-  controls exist.
+- H3 adds the form over H2's routes without changing what is stored; S2 adds upload rows; S6 adds the
+  deletion and export rows once those controls exist. A future remote telemetry transport would add a
+  processor row and reopen ADR-007.
