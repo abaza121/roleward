@@ -24,6 +24,7 @@ from pydantic import AwareDatetime, Field, StringConstraints, model_validator
 
 from .base import StrictModel
 from .enums import ErrorCode
+from .envelope import RecordVersion
 from .ids import SourceId
 from .knowledge import ContractValidationError
 
@@ -36,8 +37,16 @@ SourcePublisher = Annotated[str, StringConstraints(min_length=1, strip_whitespac
 #: Free-text description of what a source applies to, for example a target framework version.
 SourceApplicability = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
 
-#: Optional section or page locator of a passage, for display only (LKRES §3).
+#: Section or page locator of a passage, for display only (LKRES §3).
 SourceLocator = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
+
+#: Canonical URL or private file locator a snapshot was read from (LKRES §3 "canonical URL or
+#: private file locator"; Engine Spec §3.1 `locator`).
+#:
+#: A documented non-empty string, not a URL type: LKRES §3 names two kinds of locator and no
+#: specification fixes a URL grammar, so a private file locator must not be rejected for not parsing
+#: as a URL. The locator is display and re-fetch provenance only; the engine never resolves it.
+SnapshotLocator = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
 
 #: Exact passage text; its content is proven against the snapshot's normalised text.
 SourceExcerpt = Annotated[str, StringConstraints(min_length=1)]
@@ -100,6 +109,10 @@ class SourceSnapshot(StrictModel):
         id: Snapshot identifier (`source:<uuid7>`). D-04 keeps the identifier independent of
             content, because normalisation and extraction changes legitimately change the hash; a
             material change creates a new snapshot (LKRES §4.1).
+        version: Monotonic version of the source this snapshot captured. LKRES §3 lists `version`
+            beside `sourceId` and Engine Spec §3.1 calls the snapshot an "immutable version". D-04
+            never embeds a version inside an identifier, so it is a separate integer rather than a
+            fragment of `id` (plan §17.2; finding F-04).
         kind: Record kind, for example `job_text` (Engine Spec §3.2) or `documentation` (IDD §3.2).
             LKRES §3 and Engine Spec §3.1 name the field but no specification enumerates its values,
             so it stays a non-empty string rather than an invented closed vocabulary: by plan §5 a
@@ -107,6 +120,8 @@ class SourceSnapshot(StrictModel):
             here as a version bump, not as an incidental edit.
         title: Human-readable title, shown on a citation (LKRES §3).
         publisher: Publisher or site name when known (LKRES §3), otherwise `None`.
+        locator: Canonical URL or private file locator the snapshot was read from (LKRES §3;
+            Engine Spec §3.1 `locator`; finding F-04).
         access_state: Whether the content could be read (Engine Spec §3.2, LKRES §5, §7).
         reuse_policy: What may be stored and shown (IDD §4.3, LKRES §4).
         extraction_status: Extraction state of the snapshot. LKRES §3 names the field but
@@ -125,9 +140,11 @@ class SourceSnapshot(StrictModel):
     """
 
     id: SourceId
+    version: RecordVersion
     kind: Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
     title: SourceTitle
     publisher: SourcePublisher | None = None
+    locator: SnapshotLocator
     access_state: SourceAccessState
     reuse_policy: SourceReusePolicy
     extraction_status: Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]

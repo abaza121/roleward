@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One private note a learner wrote in the notebook (LKRES §3, §8).\n\nLKRES §3 makes a note \"never automatically competency evidence\" and §8 repeats that notes are\n\"optional private conveniences, not assessment evidence\". That is enforced structurally: the\nrecord has no method, assistance or claim-direction field, its `note:<uuid7>` identifier cannot\nsatisfy B3's `Evidence`, and `Evidence` rejects the record's fields as unknown. A note therefore\ncannot be read as, converted to or validated as an evidence record by accident.\n\nAttributes:\n    id: `note:<uuid7>` identifier (D-04).\n    text: The learner's own text, stored exactly as written and never used for extraction into a\n        claim or an evidence record (LKRES §3, §8).\n    source_id: Optional source the note is attached to (LKRES §3 \"optional ... source\n        reference\"), from the same `source:<uuid7>` space as every other source reference.\n    objective_id: Optional objective the note was written against, standing in for the optional\n        *lesson* reference LKRES §3 names: D-04 defines no `lesson:` prefix, so no valid lesson\n        identifier exists (finding F-03) and the note records the objective a lesson teaches\n        instead of an invented identifier.",
+  "properties": {
+    "id": {
+      "pattern": "^note:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "objective_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Objective Id"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "source_id": {
+      "anyOf": [
+        {
+          "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source Id"
+    },
+    "text": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "text"
+  ],
+  "title": "NotebookNote",
+  "type": "object"
+}

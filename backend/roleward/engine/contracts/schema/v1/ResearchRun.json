@@ -1,0 +1,311 @@
+{
+  "$defs": {
+    "CoverageFacet": {
+      "additionalProperties": false,
+      "description": "Coverage of one objective facet by the passages a pack selected.\n\nAttributes:\n    facet: The observable knowledge facet being checked (LKRES §3 `CoverageReport` \"objective\n        facets\"; §4 step 1 derives facets from the objective and rubric).\n    status: Closed coverage state, reused from B1's `CoverageState` rather than redeclared, so\n        the four members LKRES §3 names have one definition in the contract set.\n    passage_ids: Passages that match the facet, each listed once. LKRES §3 requires a `covered`\n        facet to name matching passages, and it keeps \"no evidence found\" (`missing`) distinct\n        from \"sources disagree\" (`conflicting`).",
+      "properties": {
+        "facet": {
+          "minLength": 1,
+          "title": "Facet",
+          "type": "string"
+        },
+        "passage_ids": {
+          "default": [],
+          "items": {
+            "pattern": "^span:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "title": "Passage Ids",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/CoverageState"
+        }
+      },
+      "required": [
+        "facet",
+        "status"
+      ],
+      "title": "CoverageFacet",
+      "type": "object"
+    },
+    "CoverageReport": {
+      "additionalProperties": false,
+      "description": "Facet-by-facet coverage of one objective by the passages a pack selected (LKRES §3).\n\nAttributes:\n    facets: One entry per facet derived from the objective, at least one and never the same\n        facet twice, so the report cannot cover a facet twice or leave the objective\n        unexamined (LKRES §3, §4 step 1).\n    unresolved_questions: Questions the selected sources could not answer (LKRES §3\n        `CoverageReport` \"unresolved questions\"); each is recorded so the pack can say what it\n        does not know instead of answering from a guess.\n    version_conflicts: Known conflicts between selected source versions (LKRES §3\n        `CoverageReport` \"version conflicts\"; §4.1 \"do not blend them into a false consensus\").",
+      "properties": {
+        "facets": {
+          "items": {
+            "$ref": "#/$defs/CoverageFacet"
+          },
+          "minItems": 1,
+          "title": "Facets",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "unresolved_questions": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Unresolved Questions",
+          "type": "array"
+        },
+        "version_conflicts": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Version Conflicts",
+          "type": "array"
+        }
+      },
+      "required": [
+        "facets"
+      ],
+      "title": "CoverageReport",
+      "type": "object"
+    },
+    "CoverageState": {
+      "description": "Coverage of one objective facet by a source pack (LKRES section 3).",
+      "enum": [
+        "covered",
+        "partial",
+        "missing",
+        "conflicting"
+      ],
+      "title": "CoverageState",
+      "type": "string"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "ResearchBudget": {
+      "additionalProperties": false,
+      "description": "Limits one bounded research run may spend (LKRES §9).\n\nThe defaults are the provisional per-run limits LKRES §9 states: \"up to 3 public queries, 5\nfetched sources and 3 missing topics per research run ... 10 search results per query, 2 MiB\nextracted text per source, 30 seconds per fetch, subject to stricter provider/rights limits\".\nThey are transcribed once here; a caller or an operator policy may narrow them, never widen them\nsilently. The operator's cumulative cost ceiling is set before live calls and belongs to the\nprovider configuration, not to one run record (LKRES §9).\n\nAttributes:\n    max_queries: Public-safe queries one run may issue.\n    max_fetched_sources: Sources one run may fetch and extract.\n    max_missing_topics: Missing topics one run may research.\n    max_results_per_query: Search results considered per query.\n    max_extracted_bytes_per_source: Extracted text bytes stored per source; 2 MiB.\n    max_fetch_seconds: Wall-clock limit of one fetch.",
+      "properties": {
+        "max_extracted_bytes_per_source": {
+          "default": 2097152,
+          "minimum": 1,
+          "title": "Max Extracted Bytes Per Source",
+          "type": "integer"
+        },
+        "max_fetch_seconds": {
+          "default": 30,
+          "minimum": 1,
+          "title": "Max Fetch Seconds",
+          "type": "integer"
+        },
+        "max_fetched_sources": {
+          "default": 5,
+          "minimum": 1,
+          "title": "Max Fetched Sources",
+          "type": "integer"
+        },
+        "max_missing_topics": {
+          "default": 3,
+          "minimum": 1,
+          "title": "Max Missing Topics",
+          "type": "integer"
+        },
+        "max_queries": {
+          "default": 3,
+          "minimum": 1,
+          "title": "Max Queries",
+          "type": "integer"
+        },
+        "max_results_per_query": {
+          "default": 10,
+          "minimum": 1,
+          "title": "Max Results Per Query",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        }
+      },
+      "title": "ResearchBudget",
+      "type": "object"
+    },
+    "ResearchErrorState": {
+      "description": "Recoverable state a bounded research run ended in (LKRES §9).\n\nLKRES §9 names exactly these five recoverable states for a failed search, index or model call:\n\"return recoverable `limited`, `needs_input`, `budget_exhausted`, `provider_unavailable` or\n`blocked` state\".\n\nAttributes:\n    LIMITED: The run produced partial coverage and says which facets are missing (LKRES §9).\n    NEEDS_INPUT: The run needs a learner decision, for example a source selection (LKRES §9).\n    BUDGET_EXHAUSTED: A query, fetch or cost budget was spent before coverage was reached (LKRES\n        §9).\n    PROVIDER_UNAVAILABLE: The search, extraction or index provider failed (LKRES §9; B1\n        `PROVIDER_UNAVAILABLE`).\n    BLOCKED: Research cannot deliver a responsible pack for this objective (LKRES §9).",
+      "enum": [
+        "limited",
+        "needs_input",
+        "budget_exhausted",
+        "provider_unavailable",
+        "blocked"
+      ],
+      "title": "ResearchErrorState",
+      "type": "string"
+    },
+    "Usage": {
+      "additionalProperties": false,
+      "description": "Provider usage actually reported for one operation.\n\nAttributes:\n    input_tokens: Prompt tokens the provider reported, or `None` when it reported none.\n    output_tokens: Completion tokens the provider reported, or `None` when it reported none.\n    cost: Provider-reported cost as a non-negative decimal amount, or `None` when unreported.\n    unknown: True when at least one usage figure was not reported. Callers must treat the\n        missing figures as unknown, never as zero.",
+      "properties": {
+        "cost": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cost"
+        },
+        "input_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Tokens"
+        },
+        "output_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Tokens"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "unknown": {
+          "title": "Unknown",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "unknown"
+      ],
+      "title": "Usage",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One bounded, public-safe research run for an objective (LKRES §3, §4, §9).\n\nA run records what was asked, of which provider, within which budget, what it spent and what\ncoverage it started and ended with. LKRES §9 makes \"unknown is not zero\" a rule, and T30 is the\nevidence for it: usage that nothing measured is `unknown=True` with no cost, so a zero token\ncount or a zero cost can never be mistaken for a free run.\n\nAttributes:\n    id: `run:<uuid7>` identifier (D-04).\n    objective_id: Objective the run researched (LKRES §3 \"objective/version\").\n    objective_version: Version of that objective the coverage was computed against.\n    queries: Public-safe query strings, in the order they were issued. Empty is legitimate for a\n        run that researched nothing (LKRES §3, §4 step 3).\n    public_scope: The public-safe topic scope the queries are confined to. LKRES §4 step 3\n        forbids candidate names, CV excerpts, employer-private material, private notes and\n        submitted answers in a query, so the scope is recorded beside them.\n    provider: Search or extraction provider the run used, for provenance (LKRES §5).\n    budget: Limits this run was given (LKRES §9).\n    usage: Measured provider usage, or the unknown record when nothing was measured (LKRES §9;\n        T30). The default is `unknown_usage()`, never an all-zero record.\n    error_states: Recoverable states the run ended in, each once (LKRES §9).\n    coverage_before: Coverage of the objective before the run, when it was computed (LKRES §3\n        \"coverage before/after\").\n    coverage_after: Coverage of the objective after the run, when it was computed.",
+  "properties": {
+    "budget": {
+      "$ref": "#/$defs/ResearchBudget"
+    },
+    "coverage_after": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CoverageReport"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "coverage_before": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CoverageReport"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "error_states": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ResearchErrorState"
+      },
+      "title": "Error States",
+      "type": "array"
+    },
+    "id": {
+      "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "objective_id": {
+      "maxLength": 64,
+      "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Objective Id",
+      "type": "string"
+    },
+    "objective_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "provider": {
+      "minLength": 1,
+      "title": "Provider",
+      "type": "string"
+    },
+    "public_scope": {
+      "minLength": 1,
+      "title": "Public Scope",
+      "type": "string"
+    },
+    "queries": {
+      "default": [],
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Queries",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "usage": {
+      "$ref": "#/$defs/Usage"
+    }
+  },
+  "required": [
+    "id",
+    "objective_id",
+    "objective_version",
+    "public_scope",
+    "provider"
+  ],
+  "title": "ResearchRun",
+  "type": "object"
+}

@@ -4,7 +4,11 @@
 grammars, `scope` the runtime-owned authorisation scope, `enums` the closed vocabularies and
 `envelope` the operation result. `knowledge` adds the canonical shared entities, the typed relation
 edge and the pure relation-graph validator; `sources` adds the source snapshot and the citation span
-with its normalised-text offsets. The journey-scoped set follows: `journey` the journey record and
+with its normalised-text offsets. `notebook` adds the LKRES §3 learning-knowledge set: the
+learning notebook, the lesson source pack with its `ready|limited|blocked` status, the coverage
+report and its facets, the pack-version citation with its claim span, the source evaluation, the
+bounded research run and the private notebook note, plus the pure `validate_pack_citations` check.
+The journey-scoped set follows: `journey` the journey record and
 its integer-minute constraints, `profile` the reviewed profile version with its experience claims
 and corrections, `requirements` the job snapshot, explicit-or-inferred requirement and gap
 classification, `planning` objectives, plan versions and the pure `validate_schedule`, and

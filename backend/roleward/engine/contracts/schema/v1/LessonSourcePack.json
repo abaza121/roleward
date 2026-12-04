@@ -1,0 +1,221 @@
+{
+  "$defs": {
+    "CoverageFacet": {
+      "additionalProperties": false,
+      "description": "Coverage of one objective facet by the passages a pack selected.\n\nAttributes:\n    facet: The observable knowledge facet being checked (LKRES §3 `CoverageReport` \"objective\n        facets\"; §4 step 1 derives facets from the objective and rubric).\n    status: Closed coverage state, reused from B1's `CoverageState` rather than redeclared, so\n        the four members LKRES §3 names have one definition in the contract set.\n    passage_ids: Passages that match the facet, each listed once. LKRES §3 requires a `covered`\n        facet to name matching passages, and it keeps \"no evidence found\" (`missing`) distinct\n        from \"sources disagree\" (`conflicting`).",
+      "properties": {
+        "facet": {
+          "minLength": 1,
+          "title": "Facet",
+          "type": "string"
+        },
+        "passage_ids": {
+          "default": [],
+          "items": {
+            "pattern": "^span:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "title": "Passage Ids",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/CoverageState"
+        }
+      },
+      "required": [
+        "facet",
+        "status"
+      ],
+      "title": "CoverageFacet",
+      "type": "object"
+    },
+    "CoverageReport": {
+      "additionalProperties": false,
+      "description": "Facet-by-facet coverage of one objective by the passages a pack selected (LKRES §3).\n\nAttributes:\n    facets: One entry per facet derived from the objective, at least one and never the same\n        facet twice, so the report cannot cover a facet twice or leave the objective\n        unexamined (LKRES §3, §4 step 1).\n    unresolved_questions: Questions the selected sources could not answer (LKRES §3\n        `CoverageReport` \"unresolved questions\"); each is recorded so the pack can say what it\n        does not know instead of answering from a guess.\n    version_conflicts: Known conflicts between selected source versions (LKRES §3\n        `CoverageReport` \"version conflicts\"; §4.1 \"do not blend them into a false consensus\").",
+      "properties": {
+        "facets": {
+          "items": {
+            "$ref": "#/$defs/CoverageFacet"
+          },
+          "minItems": 1,
+          "title": "Facets",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "unresolved_questions": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Unresolved Questions",
+          "type": "array"
+        },
+        "version_conflicts": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Version Conflicts",
+          "type": "array"
+        }
+      },
+      "required": [
+        "facets"
+      ],
+      "title": "CoverageReport",
+      "type": "object"
+    },
+    "CoverageState": {
+      "description": "Coverage of one objective facet by a source pack (LKRES section 3).",
+      "enum": [
+        "covered",
+        "partial",
+        "missing",
+        "conflicting"
+      ],
+      "title": "CoverageState",
+      "type": "string"
+    },
+    "LessonSourcePackStatus": {
+      "description": "Whether a frozen source pack can carry a lesson (LKRES §3, §4 step 8).\n\nThe three members are the specification's own status values, in its own order; `ready` is the\nonly one that carries no caveat.\n\nAttributes:\n    READY: Mandatory coverage is adequate, so the pack may carry a lesson (LKRES §3 status\n        `ready`; §4 step 8 \"Publish pack when mandatory coverage is adequate\").\n    LIMITED: The lesson can be delivered only with explicit missing facets (LKRES §3 status\n        `limited`; §4 step 8 \"else publish `limited` with explicit missing facets\").\n    BLOCKED: The minimum lesson cannot responsibly be delivered (LKRES §3 status `blocked`;\n        §4 step 8; §9 \"blocked\" state).",
+      "enum": [
+        "ready",
+        "limited",
+        "blocked"
+      ],
+      "title": "LessonSourcePackStatus",
+      "type": "string"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One immutable, versioned selection of sources for one activity (LKRES §3, §4 step 8).\n\nA pack is the unit a lesson reads: it names the objective and activity versions it was built\nfor, the snapshots a learner authorised, the coverage it reached, and whether it is `ready`,\n`limited` or `blocked`. LKRES §4 step 8 makes a non-ready status explainable and a ready status\nsilent:\n\n* `limited` and `blocked` must carry a non-empty explanation and at least one unresolved facet\n  or reason, so a pack cannot be quietly short of evidence.\n* `ready` must carry none of them, so a complete pack cannot also claim a gap.\n\nAttributes:\n    id: `pack:<uuid7>` identifier (D-04). Selection or refresh changes create a new version,\n        never new contents under an old identifier (LKRES §3).\n    version: Monotonic pack version; every citation names the version it was validated against.\n    activity_id: Activity the pack is prepared for (LKRES §3 \"activity/objective IDs\").\n    objective_id: Objective the pack teaches (LKRES §3; Engine Spec §3.1 LearningObjective).\n    objective_version: Version of that objective the coverage was computed against, so a later\n        objective revision cannot be read as covered by this pack (LKRES §3).\n    selected_snapshot_ids: Snapshots the pack selected, each once. Empty is legitimate for a\n        `blocked` pack that found nothing it may use (LKRES §4 step 8).\n    coverage: Facet coverage of the objective by those snapshots (LKRES §3).\n    policy_version: Selection policy the pack was built under (LKRES §3; plan §5).\n    user_exclusions: Sources the learner excluded, each once (LKRES §3 \"user exclusions\"; §6\n        \"Explicitly deselected sources stay excluded\").\n    status: Whether the pack may carry a lesson (LKRES §3, §4 step 8).\n    unresolved_facets: Facets this pack could not resolve (LKRES §3, §4 step 8).\n    reasons: Why the pack is `limited` or `blocked` (LKRES §3, §4 step 8 \"Save reasons\").\n    explanation: The explanation a learner reads, required for `limited` and `blocked`.\n    research_run_ids: Research runs that contributed sources, each once (LKRES §5\n        `prepare_source_pack` returns \"research run refs\").",
+  "properties": {
+    "activity_id": {
+      "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Activity Id",
+      "type": "string"
+    },
+    "coverage": {
+      "$ref": "#/$defs/CoverageReport"
+    },
+    "explanation": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Explanation"
+    },
+    "id": {
+      "pattern": "^pack:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "objective_id": {
+      "maxLength": 64,
+      "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Objective Id",
+      "type": "string"
+    },
+    "objective_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "policy_version": {
+      "minLength": 1,
+      "title": "Policy Version",
+      "type": "string"
+    },
+    "reasons": {
+      "default": [],
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Reasons",
+      "type": "array"
+    },
+    "research_run_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Research Run Ids",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "selected_snapshot_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Selected Snapshot Ids",
+      "type": "array"
+    },
+    "status": {
+      "$ref": "#/$defs/LessonSourcePackStatus"
+    },
+    "unresolved_facets": {
+      "default": [],
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Unresolved Facets",
+      "type": "array"
+    },
+    "user_exclusions": {
+      "default": [],
+      "items": {
+        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "User Exclusions",
+      "type": "array"
+    },
+    "version": {
+      "$ref": "#/$defs/RecordVersion"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "activity_id",
+    "objective_id",
+    "objective_version",
+    "coverage",
+    "policy_version",
+    "status"
+  ],
+  "title": "LessonSourcePack",
+  "type": "object"
+}

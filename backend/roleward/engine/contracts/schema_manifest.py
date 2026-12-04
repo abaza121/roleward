@@ -29,6 +29,18 @@ from .envelope import CommitReceipt, OperationRefs, OperationResult, Usage, Warn
 from .evidence import Evidence
 from .journey import Journey, JourneyConstraints
 from .knowledge import Concept, Relation, SharedEntity, Skill, Technology
+from .notebook import (
+    Citation,
+    CoverageFacet,
+    CoverageReport,
+    LearningNotebook,
+    LessonSourcePack,
+    NotebookNote,
+    ResearchBudget,
+    ResearchRun,
+    SourceEvaluation,
+    SourcePackRef,
+)
 from .planning import (
     Activity,
     LearningObjective,
@@ -55,13 +67,13 @@ SCHEMA_V1_DIRECTORY: Final[Path] = Path(__file__).resolve().parent / "schema" / 
 type SchemaTarget = type[StrictModel] | type[StrEnum]
 
 #: Every contract exported to `schema/v1/`: the closed enums of `enums.py`, then the scope,
-#: envelope, knowledge, source and journey-scoped models.
+#: envelope, knowledge, source, notebook and journey-scoped models.
 #:
 #: Adding a model or enum to the contract package means adding it here in the same change; the
 #: drift test proves the manifest, the committed files and a fresh export all agree. The
-#: knowledge, source, journey, profile, requirement, planning and evidence vocabularies are defined
-#: in their own modules, not in `enums.py`, so they are mirrored to JSON Schema through the models
-#: that use them instead of as standalone enum files.
+#: knowledge, source, notebook, journey, profile, requirement, planning and evidence vocabularies
+#: are defined in their own modules, not in `enums.py`, so they are mirrored to JSON Schema through
+#: the models that use them instead of as standalone enum files.
 #:
 #: `SharedEntity` is exported although it is the shared base of the three entity types: it is the
 #: one schema that validates "any canonical shared entity", and it shares the closed field set the
@@ -89,6 +101,16 @@ SCHEMA_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     Relation,
     SourceSnapshot,
     SourceSpan,
+    CoverageFacet,
+    CoverageReport,
+    LessonSourcePack,
+    SourcePackRef,
+    LearningNotebook,
+    NotebookNote,
+    Citation,
+    SourceEvaluation,
+    ResearchBudget,
+    ResearchRun,
     JourneyConstraints,
     Journey,
     Experience,

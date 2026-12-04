@@ -47,6 +47,15 @@
       "title": "Schema Version",
       "type": "integer"
     },
+    "source_refs": {
+      "default": [],
+      "items": {
+        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Source Refs",
+      "type": "array"
+    },
     "status": {
       "$ref": "#/$defs/KnowledgeStatus"
     },

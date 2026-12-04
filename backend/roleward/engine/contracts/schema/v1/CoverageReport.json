@@ -1,0 +1,92 @@
+{
+  "$defs": {
+    "CoverageFacet": {
+      "additionalProperties": false,
+      "description": "Coverage of one objective facet by the passages a pack selected.\n\nAttributes:\n    facet: The observable knowledge facet being checked (LKRES §3 `CoverageReport` \"objective\n        facets\"; §4 step 1 derives facets from the objective and rubric).\n    status: Closed coverage state, reused from B1's `CoverageState` rather than redeclared, so\n        the four members LKRES §3 names have one definition in the contract set.\n    passage_ids: Passages that match the facet, each listed once. LKRES §3 requires a `covered`\n        facet to name matching passages, and it keeps \"no evidence found\" (`missing`) distinct\n        from \"sources disagree\" (`conflicting`).",
+      "properties": {
+        "facet": {
+          "minLength": 1,
+          "title": "Facet",
+          "type": "string"
+        },
+        "passage_ids": {
+          "default": [],
+          "items": {
+            "pattern": "^span:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "title": "Passage Ids",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/CoverageState"
+        }
+      },
+      "required": [
+        "facet",
+        "status"
+      ],
+      "title": "CoverageFacet",
+      "type": "object"
+    },
+    "CoverageState": {
+      "description": "Coverage of one objective facet by a source pack (LKRES section 3).",
+      "enum": [
+        "covered",
+        "partial",
+        "missing",
+        "conflicting"
+      ],
+      "title": "CoverageState",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Facet-by-facet coverage of one objective by the passages a pack selected (LKRES §3).\n\nAttributes:\n    facets: One entry per facet derived from the objective, at least one and never the same\n        facet twice, so the report cannot cover a facet twice or leave the objective\n        unexamined (LKRES §3, §4 step 1).\n    unresolved_questions: Questions the selected sources could not answer (LKRES §3\n        `CoverageReport` \"unresolved questions\"); each is recorded so the pack can say what it\n        does not know instead of answering from a guess.\n    version_conflicts: Known conflicts between selected source versions (LKRES §3\n        `CoverageReport` \"version conflicts\"; §4.1 \"do not blend them into a false consensus\").",
+  "properties": {
+    "facets": {
+      "items": {
+        "$ref": "#/$defs/CoverageFacet"
+      },
+      "minItems": 1,
+      "title": "Facets",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "unresolved_questions": {
+      "default": [],
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Unresolved Questions",
+      "type": "array"
+    },
+    "version_conflicts": {
+      "default": [],
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Version Conflicts",
+      "type": "array"
+    }
+  },
+  "required": [
+    "facets"
+  ],
+  "title": "CoverageReport",
+  "type": "object"
+}
