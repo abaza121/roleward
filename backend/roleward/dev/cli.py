@@ -2,6 +2,7 @@
 
 Usage:
     uv run python -m roleward.dev export-schemas [--check]
+    uv run python -m roleward.dev export-openapi [--check]
     uv run python -m roleward.dev check-migrations
     uv run python -m roleward.dev check-fixtures [--evaluations-root PATH]
     uv run python -m roleward.dev hash-pack --scenario ID [--evaluations-root PATH]
@@ -9,6 +10,13 @@ Usage:
 
 `export-schemas` regenerates `roleward/engine/contracts/schema/v1/` from the authoritative manifest;
 `--check` writes nothing and exits non-zero when a committed file is missing, stale or unexpected.
+
+`export-openapi` regenerates the committed `backend/openapi.json` from the application the dev
+environment serves; `--check` writes nothing and exits non-zero when the committed document is
+missing or stale. The rendering is byte-deterministic — sorted keys, two-space indent, UTF-8 and
+exactly one trailing newline — and the document is built from fixed settings rather than this
+shell's environment, so two runs on two machines produce the same bytes. The committed file is what
+`npm run gen:api` reads, so a stale document is a client that no longer matches the server.
 
 `check-migrations` verifies `backend/migrations/manifest.json`: it records the SHA-256 of every
 Alembic revision file, and the command exits non-zero when a revision changed or disappeared or when
@@ -61,6 +69,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from pydantic import SecretStr
 from sqlalchemy import Engine, func, insert, select
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -88,6 +97,16 @@ from roleward.adapters.persistence.sqlite.store import (
     SqliteRecordStore,
     read_transaction,
     write_transaction,
+)
+from roleward.api.app import create_app
+from roleward.api.settings import (
+    DEFAULT_DB_PATH,
+    DEFAULT_LLM_MAX_RETRIES,
+    DEFAULT_LLM_TIMEOUT_SECONDS,
+    DEFAULT_STORAGE_PATH,
+    DEV_ENVIRONMENT,
+    LlmMode,
+    Settings,
 )
 from roleward.dev import packs
 from roleward.dev.fixtures import check_fixtures
@@ -119,6 +138,13 @@ MANIFEST_ALGORITHM: Final[str] = "sha256"
 #: Alembic configuration for this checkout, resolved from this file so no working directory is
 #: assumed (`roleward/dev/cli.py` -> `backend/alembic.ini`), as the test fixture also resolves it.
 ALEMBIC_CONFIG_PATH: Final[Path] = Path(__file__).resolve().parents[2] / "alembic.ini"
+
+#: Name of the committed OpenAPI document inside `backend/`.
+OPENAPI_FILENAME: Final[str] = "openapi.json"
+
+#: Committed OpenAPI document, resolved from this file so the command works from any working
+#: directory and `npm run gen:api` reads exactly the file an export writes.
+OPENAPI_PATH: Final[Path] = Path(__file__).resolve().parents[2] / OPENAPI_FILENAME
 
 #: Owner the `verify` probes write as; a dedicated namespace keeps them out of any real principal.
 VERIFY_OWNER: Final[str] = "owner-verify"
@@ -744,6 +770,16 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="exit non-zero when a committed schema file is missing, stale or unexpected",
     )
+    openapi_parser = subcommands.add_parser(
+        "export-openapi",
+        help="regenerate the committed OpenAPI document",
+        description="Regenerate the committed OpenAPI document from the dev application.",
+    )
+    openapi_parser.add_argument(
+        "--check",
+        action="store_true",
+        help="exit non-zero when the committed document is missing or stale",
+    )
     subcommands.add_parser(
         "check-migrations",
         help="verify the recorded SHA-256 of every Alembic revision",
@@ -800,6 +836,89 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _openapi_settings() -> Settings:
+    """Build the fixed settings the OpenAPI document is exported from.
+
+    Returns:
+        Fixture-mode settings in the `dev` environment with every field supplied explicitly, so the
+        document depends on neither this shell's environment nor a `.env` file: a configured key
+        cannot leave a trace in it, and two machines render the same bytes.
+
+    Notes:
+        The document always describes the dev build, because that is the build whose routes the
+        generated client calls. Exporting under whatever `ROLEWARD_ENV` happens to be set would make
+        the committed file depend on the exporting machine and drop the dev routes on a CI runner,
+        which is the drift the snapshot test could never explain.
+    """
+    return Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        env=DEV_ENVIRONMENT,
+        llm_mode=LlmMode.FIXTURE,
+        llm_base_url="",
+        llm_api_key=SecretStr(""),
+        llm_model="",
+        llm_timeout_seconds=DEFAULT_LLM_TIMEOUT_SECONDS,
+        llm_max_retries=DEFAULT_LLM_MAX_RETRIES,
+        db_path=DEFAULT_DB_PATH,
+        storage_path=DEFAULT_STORAGE_PATH,
+    )
+
+
+def render_openapi() -> str:
+    """Render the committed OpenAPI document to its canonical text.
+
+    Returns:
+        Sorted-key, two-space-indented UTF-8 JSON ending in exactly one newline. The document is
+        built from `create_app`, so it describes every route and schema the dev application mounts
+        and cannot drift from the routing it documents.
+    """
+    document = create_app(_openapi_settings()).openapi()
+    return (
+        json.dumps(document, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    )
+
+
+def openapi_drift(path: Path = OPENAPI_PATH) -> tuple[str, ...]:
+    """Compare a committed OpenAPI document with a fresh in-memory export.
+
+    Args:
+        path: Committed document to compare; defaults to this checkout's `backend/openapi.json`.
+
+    Returns:
+        One problem description when the file is missing or differs from a fresh export, and an
+        empty tuple when it is exactly what an export writes. A CRLF checkout of the same content
+        is not drift: Git's line-ending policy is not a schema change.
+    """
+    if not path.is_file():
+        return (f"missing {path.name}",)
+    committed = path.read_bytes().replace(b"\r\n", b"\n")
+    if committed != render_openapi().encode("utf-8"):
+        return (f"stale {path.name}",)
+    return ()
+
+
+def write_openapi(path: Path = OPENAPI_PATH) -> bool:
+    """Write the fresh document when it differs from the committed one.
+
+    Args:
+        path: Document to write; its parent directory is created when absent.
+
+    Returns:
+        True when the file was rewritten, False when it already held the fresh bytes. Skipping the
+        write keeps a no-op export from touching the working tree.
+
+    Raises:
+        OSError: If the file cannot be written; the caller lets it propagate so the command exits
+            non-zero instead of reporting a successful export of nothing.
+    """
+    content = render_openapi().encode("utf-8")
+    if path.is_file() and path.read_bytes() == content:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return True
+
+
 def _export_schemas(check: bool) -> int:
     """Run the `export-schemas` subcommand and print its machine-readable summary.
 
@@ -827,6 +946,39 @@ def _export_schemas(check: bool) -> int:
         "status": "exported",
         "unchanged": list(report.unchanged),
         "written": list(report.written),
+    }
+    print(json.dumps(summary, sort_keys=True))
+    return 0
+
+
+def _export_openapi(check: bool) -> int:
+    """Run the `export-openapi` subcommand and print its machine-readable summary.
+
+    Args:
+        check: When true, compare instead of writing and fail on drift.
+
+    Returns:
+        `0` on success, `EXIT_STALE` when `check` finds the committed document missing or stale.
+    """
+    summary: dict[str, object]
+    if check:
+        problems = openapi_drift()
+        summary = {
+            "command": "export-openapi",
+            "file": OPENAPI_FILENAME,
+            "mode": "check",
+            "problems": list(problems),
+            "status": "stale" if problems else "clean",
+        }
+        print(json.dumps(summary, sort_keys=True))
+        return EXIT_STALE if problems else 0
+    written = write_openapi()
+    summary = {
+        "command": "export-openapi",
+        "file": OPENAPI_FILENAME,
+        "mode": "write",
+        "status": "exported",
+        "written": written,
     }
     print(json.dumps(summary, sort_keys=True))
     return 0
@@ -941,6 +1093,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = _build_parser().parse_args(argv)
     if arguments.command == "export-schemas":
         return _export_schemas(check=bool(arguments.check))
+    if arguments.command == "export-openapi":
+        return _export_openapi(check=bool(arguments.check))
     if arguments.command == "check-migrations":
         return _check_migrations()
     if arguments.command == "check-fixtures":

@@ -34,7 +34,7 @@ from fastapi import FastAPI
 from roleward.adapters.llm.scripted import load_prompt_manifest
 from roleward.api.errors import register_error_handlers
 from roleward.api.middleware import add_http_middleware
-from roleward.api.routes import health, meta
+from roleward.api.routes import dev_fixtures, health, meta
 from roleward.api.routes.meta import MetaContext, build_identifier
 from roleward.api.settings import Settings
 from roleward.engine.contracts.ids import RunId
@@ -104,6 +104,11 @@ def create_app(settings: Settings) -> FastAPI:
     add_http_middleware(application)
     register_error_handlers(application)
     application.include_router(health.router)
+    # The dev fixture routes are registered only in the `dev` environment, so elsewhere the paths
+    # do not exist at all: the unknown-route handler answers with the same NOT_FOUND failure
+    # envelope as any other missing resource, and nothing in the document hints at them.
+    if settings.is_dev:
+        application.include_router(dev_fixtures.router)
     application.include_router(
         meta.build_router(
             MetaContext(
