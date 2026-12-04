@@ -1,7 +1,7 @@
 # Backlog status — I0 and S1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: I0 exit criteria verified from a clean clone at `9ce1525`; the owner's CP5 decision is the only item open.
+[docs/decisions/index.md](decisions/index.md) · Last evidence: criterion 9 closed by `18de102`; the owner's CP5 decision is the only item open.
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
@@ -95,6 +95,7 @@ human-equivalent effort; the plan's estimates in
 | 2026-12-04 | App shell and axe gate merged after a worker crash and spec-driven recovery | `f74fa96` | `npm ci`, typecheck, lint, 21 unit tests, build 359.28 kB (113.73 kB gzip), `playwright test` 7 passed incl. axe 0 violations on both routes, backend 637 passed |
 | 2026-12-04 | Safe Markdown and citation rendering merged; all A–G tasks are now merged | `3eca797` | typecheck, lint, 55 unit tests, build 539.72 kB (169.31 kB gzip) with a chunk-size advisory, `playwright test` 7 passed, backend 637 passed, `export-schemas`/`export-openapi`/`check-fixtures` all clean |
 | 2026-12-04 | I0 exit criteria run from a clean clone of `milestone-I0` at `9ce1525` | `9ce1525` | 637 backend tests (1 platform skip), 55 frontend unit, 7 Playwright, migrations round-trip, schema/OpenAPI/fixture drift gates, bundle and OpenAPI secret scans — full table in **I0 exit criteria** |
+| 2026-12-04 | Secret handling consolidated and the bundle gated in CI, closing the two gaps found at the exit gate | `18de102` | `pytest tests/security` (8 passed), `pytest -q` (645 passed, 1 skip), CI step proven clean on the real build and non-zero with a planted key, ruff/mypy clean, backend CI job byte-identical |
 
 ## I0 exit criteria
 
@@ -111,7 +112,7 @@ call. Package installs (`uv sync --frozen`, `npm ci`) were the only network use.
 | 6 | T01, T21, T22, T29 | 53 invariant tests covering idempotency, replay, two-actor isolation and concurrency | pass |
 | 7 | Schema export deterministic, error mapping exhaustive, drift test bites | export twice → no diff; 41 contract/API tests; probe in the drift test fails on a changed enum | pass |
 | 8 | Model proposals reject unknown fields, one repair, usage unknown | 24 adapter tests including the malformed-then-valid repair and `unknown=True, cost=None` | pass |
-| 9 | No secret reaches logs, errors, OpenAPI or the bundle | bundle scan with the credential-shaped pattern is clean; committed OpenAPI carries no key/base-URL field; planted-key tests cover logs, meta and error payloads. Note: the plan's named `test_secret_handling.py` was never created as a module — the checks live in `test_settings.py`, `test_health.py`, `test_openapi.py` and `test_redaction.py` | pass, with the filename noted |
+| 9 | No secret reaches logs, errors, OpenAPI or the bundle | `tests/security/test_secret_handling.py` (8 cross-surface tests: every documented route in both feature-flag states, log fields including the defect traceback, settings renderings, the committed OpenAPI export, the local build) plus a **CI step that scans `dist/` after the build** with F-01's credential pattern. Guard proved by a probe that echoed the key and failed, and by a planted key in a copied `dist` failing the CI script | pass |
 | 10 | Engine cannot import FastAPI, Starlette, SQLite, HTTP clients, providers or adapters/API | 2 boundary tests; the AST scan fails on an empty scan too | pass |
 | 11 | Fixtures hash-frozen, 24 pairings locked, labels unreachable | 84 fixture/split/label tests; registry hash pinned twice; AST + audit-hook isolation | pass |
 | 12 | `/healthz`, `/api/v1/meta`, `/api/v1/dev/fixtures` work; OpenAPI snapshot committed; TS client compiles | 30 API tests, `export-openapi --check` clean, `npm run gen:api` idempotent, `tsc --noEmit` clean | pass |
@@ -126,7 +127,7 @@ only `src`).
 
 | ID | Finding | Consequence |
 |---|---|---|
-| F-01 | The plan's bundle secret check `grep -rIl "VITE_\|ROLEWARD_\|sk-\|api_key\|Bearer " dist` cannot pass with React 19.3.1: `sk-` matches the SVG attribute `mask-type` in React DOM's production bundle. | Use a credential-shaped pattern for exit criterion 9 and any CI bundle scan: `sk_live_\|sk_test_\|sk-proj-\|sk-[A-Za-z0-9]{20,}` plus the literal `VITE_`, `ROLEWARD_`, `api_key` and `Bearer ` terms. Verified clean on the A3 build. |
+| F-01 | The plan's bundle secret check `grep -rIl "VITE_\|ROLEWARD_\|sk-\|api_key\|Bearer " dist` cannot pass with React 19.3.1: `sk-` matches the SVG attribute `mask-type` in React DOM's production bundle. | **Resolved and enforced** by M3 (`2bc437e`, merge `18de102`): the credential-shaped pattern `sk_live_\|sk_test_\|sk-proj_\|sk-[A-Za-z0-9]{20,}` plus the literal `VITE_`, `ROLEWARD_`, `api_key` and `Bearer ` terms is now both the test constant and the CI step in the frontend job, which runs after `npm run build` and fails on a match. |
 | F-02 | This Windows checkout uses `core.autocrlf`, so a fresh checkout materialises the committed JSON Schema as CRLF while `export-schemas` writes LF. `git status` then lists the schema files until `git add` refreshes the stat cache; `git diff --exit-code` is empty either way. | Treat `git diff --exit-code` (the plan's gate) as authoritative and refresh with `git add` after regenerating. A repository `.gitattributes` (`*.json text eol=lf`) would remove the noise; it is not in any I0 task's allowlist, so it stays a follow-up. |
 | F-03 | D-04's instance grammar has no prefix for `CompetencyClaim` (IDD §3.2 defines the record), so `CLAIMS_COMPETENCY`, `ABOUT_SKILL`, `SUPPORTS` and `CONTRADICTS` cannot validate. | B2 rejects them with `INVALID_DOCUMENT` naming the missing kind and invents nothing. Escalated to the owner: adding a prefix is a contract-version event that changes `ids.py`, the grammar and ADR-004; B3 must not resolve it. |
 | F-04 | B2 matched its task card but left `SourceSnapshot.locator`/`version` and `Relation.source_refs` unmodelled; the specs name them (LKRES §3, Engine Spec §3.1) while the card did not require them. | **Resolved** by E1 (`d0130c2`, merge `98c3784`): `locator` and `version` are required on a snapshot, `source_refs` is optional on shared entities and relations, and the ten new schemas are committed. |

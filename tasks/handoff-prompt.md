@@ -14,10 +14,10 @@ This document is self-contained: read it, then `AGENTS.md`, `tasks/plan.md`, `ta
 | Item | Value |
 |---|---|
 | Repository | `C:/Python Projects/roleward` (your worktree, branch `milestone-I0`) |
-| Integration head | `4d25908` plus the M3 merge — check `git log --oneline -3` |
-| Tasks merged | **All 24 I0 tasks A–G**, plus maintenance tasks M1 (schema ID patterns + pyright), M2 (API pyright), M3 (secret handling + bundle CI gate, in flight at handoff) |
+| Integration head | `18de102` (plus the record commit that follows it) — check `git log --oneline -3` |
+| Tasks merged | **All 24 I0 tasks A–G**, plus maintenance M1 (schema ID patterns + pyright), M2 (API pyright) and M3 (consolidated secret test + CI bundle gate) |
 | Gates | CP1 approved by the owner; CP2, CP3, CP4 passed (internal); **CP5 criteria verified from a clean clone, awaiting the owner's go/no-go** |
-| Test counts at CP5 | 637 backend (1 Windows-only symlink skip), 55 frontend unit, 7 Playwright incl. axe 0 violations |
+| Test counts | 645 backend (1 Windows-only symlink skip), 55 frontend unit, 7 Playwright incl. axe 0 violations |
 | Phase H | Not started. **Do not start it without the owner's explicit CP5 approval.** |
 
 Evidence for every claim is in `docs/backlog-status.md` (task table, evidence log, findings F-01…F-10,
@@ -133,8 +133,8 @@ integrated. Never rewrite published history.
 
 ## 6. What to do next
 
-1. **Finish M3** (`task_057e1b4c1373`): verify the merged secret-handling test and the bundle CI gate,
-   then record criterion 9 as met by tests **and** CI in `docs/backlog-status.md`.
+1. **M3 is done** (`18de102`): the consolidated secret test and the CI bundle gate are merged and
+   recorded; criterion 9 is closed.
 2. **Ask the owner for the CP5 go/no-go** and record the decision with the commit that carries it. The
    14 criteria already pass from a clean clone; do not re-run the whole gate unless something changed.
 3. **Only then start Phase H**, in the plan's order, respecting hot-file ownership
