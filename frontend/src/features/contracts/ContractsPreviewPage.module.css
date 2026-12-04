@@ -93,3 +93,32 @@
   background-color: var(--roleward-text);
   color: var(--roleward-surface);
 }
+
+/*
+ * Source panel under the rendered answer: a quieter card than a scenario, marked with the same rule
+ * as a citation list so the reader can tell the passage it shows belongs to the answer above. The
+ * focus ring matters here because activating a marker moves focus into this panel.
+ */
+.sourcePanel {
+  margin-block-start: 1rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-focus);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+.sourcePanel:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+.sourcePanelTitle {
+  margin-block: 0 0.5rem;
+  font-size: 1rem;
+}
+
+.sourceExcerpt {
+  margin-block: 0.75rem 0;
+  line-height: 1.6;
+}

@@ -1,10 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import type { UseQueryResult } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 import { ApiError, getMeta, isNotFoundError, listDevFixtures } from "../../api/client";
 import type { ApiErrorCode, FixtureList, FixtureSummary, MetaSummary } from "../../api/client";
+import type { CitationEntry, CitationRecord } from "../../components/CitationAnchor";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingState } from "../../components/LoadingState";
+import { MarkdownView } from "../../components/MarkdownView";
 import styles from "./ContractsPreviewPage.module.css";
 
 /**
@@ -20,6 +23,63 @@ type FixturesPanelState =
   | { kind: "failed"; message: string; code: ApiErrorCode | null }
   | { kind: "empty" }
   | { kind: "ready"; scenarios: readonly FixtureSummary[] };
+
+/**
+ * The frozen answer the renderer preview shows, copied verbatim from
+ * `evaluations/scenarios/backend-01/answers/independent-cross-instance.txt`.
+ *
+ * The copy is the file's text without its trailing line feed, which carries no Markdown meaning.
+ * It is embedded instead of fetched because the preview demonstrates the renderer, not a data flow:
+ * the frozen answer route is not what this task adds, a second read would make the page depend on
+ * the dev fixture route and log a failed request wherever that route is not served, and the browser
+ * suite stubs the scenario list only. The copy stays honest because
+ * `src/components/__tests__/markdown.test.tsx` reads the frozen file from the repository and fails
+ * when this constant and the fixture disagree.
+ */
+export const PREVIEW_ANSWER = `A durable request key has to be owned by the client and stored where every instance can see it, so I
+would put the key in a table with a unique constraint on the key and insert the key and the outcome
+of the handler in one transaction.
+
+When two instances receive the same key at the same moment both attempt the insert and the database
+serialises them: one commits, and the other gets a unique-constraint violation and does not run the
+handler. The loser reads the row the winner committed and replays the stored status code and body;
+if the winner has not finished, the loser waits for that transaction and then reads the outcome
+rather than running the handler itself.
+
+The failure boundary is the shared store. If the database is unavailable the service rejects the
+request with 503 and records nothing, because an effect without a stored outcome could not be
+replayed safely. A retry with a known key and a different body is answered with 409 Conflict instead
+of being executed, and keys are retained at least as long as a client may retry.
+
+When the stored outcome exists, the service replays it instead of running the handler again. The
+record and the effect commit together, so a stored outcome never describes a write that did not
+happen.`;
+
+/**
+ * The two citations the preview declares.
+ *
+ * The first is the validated citation the scenario's `citations.json` records: the snapshot title,
+ * its `display_locator` and the passage excerpt, copied from that document. The second identifier
+ * appears in no row of it on purpose, so the unavailable state is visible beside the resolved one
+ * instead of being described only in a test.
+ */
+const PREVIEW_CITATIONS: readonly CitationEntry[] = [
+  {
+    citationId: "span:01a24276-7600-71e9-a083-f932b7e2d623",
+    citation: {
+      sourceTitle: "Synthetic operations note: request keys and duplicate writes",
+      locator: "Section 3, Recording the outcome",
+      excerpt:
+        "When a request arrives with a key that already has a stored outcome, the service replays the stored\n" +
+        "status code and body and does not run the handler again.",
+    },
+  },
+  {
+    // Deliberately absent from the citation document: an unknown identifier must stay visible.
+    citationId: "span:00000000-0000-7000-8000-000000000000",
+    citation: null,
+  },
+];
 
 /**
  * Reads the closed error code of a failed request.
@@ -173,11 +233,15 @@ function panelContent({ state, onRetry }: PanelContentProps): JSX.Element {
 /**
  * Preview of the frozen scenario metadata the dev fixture route publishes.
  *
- * The page reads through the typed client only: `/api/v1/meta` decides whether the fixture route
- * may be called at all, and the list is metadata — identifiers, manifest digests and the synthetic
- * marker. No fixture text, annotation or gold label is fetched or shown. Loading, empty, disabled
- * and error states are all visible states rather than a blank page, and this page does no analysis,
- * Markdown rendering or citation work; that is later milestone scope.
+ * The scenarios panel reads through the typed client only: `/api/v1/meta` decides whether the
+ * fixture route may be called at all, and the list is metadata — identifiers, manifest digests and
+ * the synthetic marker. Loading, empty, disabled and error states are all visible states rather
+ * than a blank page.
+ *
+ * The answer preview below it renders one frozen answer through `MarkdownView`, the single pipeline
+ * that turns untrusted text into rendered content. It declares two citations: one resolves to the
+ * passage the scenario's citation document records and opens it in the panel, the other is unknown
+ * and says so, so the reader sees both states this milestone defines.
  * @returns The contracts preview page.
  */
 export function ContractsPreviewPage(): JSX.Element {
@@ -190,6 +254,18 @@ export function ContractsPreviewPage(): JSX.Element {
     enabled: fixturesEnabled,
   });
   const state = derivePanelState(metadata, fixtures);
+
+  const [selectedCitation, setSelectedCitation] = useState<CitationRecord | null>(null);
+  const sourcePanelRef = useRef<HTMLElement | null>(null);
+
+  // The panel appears where the reader is not looking, so focus moves to it: without that, keyboard
+  // and screen-reader users would have activated a button and been told nothing. Focus is managed
+  // rather than announced, because no live region presents content before S4-02.
+  useEffect(() => {
+    if (selectedCitation !== null) {
+      sourcePanelRef.current?.focus();
+    }
+  }, [selectedCitation]);
 
   /**
    * Refetches whichever read failed, leaving the other cache entry untouched.
@@ -217,6 +293,41 @@ export function ContractsPreviewPage(): JSX.Element {
           Frozen scenarios
         </h2>
         {panelContent({ state, onRetry: retry })}
+      </section>
+      <section className={styles.panel} aria-labelledby="render-preview-title">
+        <h2 className={styles.panelTitle} id="render-preview-title">
+          Rendered answer preview
+        </h2>
+        <p className={styles.lede}>
+          One frozen answer text, rendered through the single pipeline the application uses: GFM, no
+          raw HTML and links restricted to http, https, mailto and relative targets. The first
+          citation resolves to the passage the scenario records; the second identifier is not in
+          that record on purpose, so the unavailable state is visible as well.
+        </p>
+        <MarkdownView
+          markdown={PREVIEW_ANSWER}
+          citations={PREVIEW_CITATIONS}
+          onCitationSelect={setSelectedCitation}
+        />
+        {selectedCitation === null ? null : (
+          <section
+            className={styles.sourcePanel}
+            aria-labelledby="source-panel-title"
+            ref={sourcePanelRef}
+            tabIndex={-1}
+          >
+            <h3 className={styles.sourcePanelTitle} id="source-panel-title">
+              Cited source
+            </h3>
+            <dl className={styles.facts}>
+              <dt className={styles.factTerm}>Source</dt>
+              <dd className={styles.factValue}>{selectedCitation.sourceTitle}</dd>
+              <dt className={styles.factTerm}>Locator</dt>
+              <dd className={styles.factValue}>{selectedCitation.locator}</dd>
+            </dl>
+            <p className={styles.sourceExcerpt}>{selectedCitation.excerpt}</p>
+          </section>
+        )}
       </section>
     </section>
   );
