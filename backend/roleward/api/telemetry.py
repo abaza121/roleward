@@ -32,6 +32,16 @@ The typed error code is the only fact a failure record adds beyond the request e
 `record_error_code` stores it on the request state from `roleward.api.errors`, and
 `recorded_error_code` reads it back in the middleware. The message, the traceback, the body and the
 rejected values never reach a record; they belong to the failure envelope and the existing log.
+
+Card X.05 extends the vocabulary to the I2–I4 domain actions without changing the rules above. Each
+operation that commits something worth counting has one event, and the events carry only
+server-chosen facts: the matched route template, the status the route answers with, the registered
+operation name (a lowercase identifier from the closed catalogue) and — on the retrieval event — a
+non-negative integer count. There is still no text field: no learner message, answer, query,
+title, rationale, source excerpt, email, owner or journey identifier, and no provider or source
+content. A budget refusal reuses the typed `error_code`, so X.11 can count refusals without
+content. `get_next_action` and `get_readiness` are pure reads and write only their request event,
+exactly as `/healthz` does.
 """
 
 from __future__ import annotations
@@ -62,6 +72,7 @@ from starlette.types import Scope
 
 from roleward.api.settings import TelemetryMode
 from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.runtime.operation_registry import OPERATION_NAME_RULE
 
 #: Logger carrying the one warning a failed sink write produces.
 TELEMETRY_LOGGER_NAME: Final[str] = "roleward.api.telemetry"
@@ -109,24 +120,31 @@ METHOD_MAX_LENGTH: Final[int] = 16
 REQUEST_ID_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
 
 #: Field names a record may carry besides its three required ones. `ALLOWED_FIELDS` says which of
-#: them each event may actually carry.
+#: them each event may actually carry. `operation` is a registered name from the closed catalogue,
+#: never caller text, and `count` is a bounded whole number whose meaning the event's row documents.
 OPTIONAL_FIELD_NAMES: Final[tuple[str, ...]] = (
     "method",
     "route",
     "status_code",
     "duration_ms",
     "error_code",
+    "operation",
+    "count",
 )
 
+#: Largest integer a `count` field may carry. It is a server-chosen fact, not caller input, but the
+#: bound keeps one crafted value from growing a line and makes the field's type unambiguous.
+MAX_EVENT_COUNT: Final[int] = 1_000_000
 _TELEMETRY_LOGGER: Final[logging.Logger] = logging.getLogger(TELEMETRY_LOGGER_NAME)
 
 
 class TelemetryEvent(StrEnum):
-    """Closed set of events this build writes (backlog S1-05).
+    """Closed set of events this build writes (backlog S1-05; card X.05).
 
-    `request_completed` and `request_failed` describe one finished HTTP request; the other five are
-    the fixed domain actions an account can perform. Adding a member is an inventory change: the
-    data inventory, the allowlist below and the sign-off review move with it.
+    `request_completed` and `request_failed` describe one finished HTTP request; the other events
+    are the fixed domain actions an account, a journey or a study loop can perform. Adding a member
+    is an inventory change: the data inventory, the allowlist below and the sign-off review move
+    with it.
     """
 
     REQUEST_COMPLETED = "request_completed"  # A request answered with a status below 400.
@@ -136,10 +154,27 @@ class TelemetryEvent(StrEnum):
     SESSION_ENDED = "session_ended"  # A sign-out deleted its session.
     JOURNEY_CREATED = "journey_created"  # A journey create committed.
     JOURNEY_UPDATED = "journey_updated"  # A journey replace committed.
+    # I2–I4 domain actions (plan §7.3). Each is emitted after its operation committed; a read that
+    # changes nothing emits no domain event.
+    PLAN_GENERATED = "plan_generated"  # A plan draft and its document were committed.
+    PLAN_APPROVED = "plan_approved"  # A plan version became the active one.
+    SOURCE_PACK_PREPARED = "source_pack_prepared"  # A source pack version was committed.
+    NOTEBOOK_SOURCES_SELECTED = "notebook_sources_selected"  # A notebook revision committed.
+    RETRIEVAL_COMPLETED = "retrieval_completed"  # A retrieval manifest was built; counts passages.
+    LESSON_MATERIALISED = "lesson_materialised"  # A lesson version was frozen.
+    STUDY_SESSION_STARTED = "study_session_started"  # A study session was opened or resumed.
+    TUTOR_TURN_COMMITTED = "tutor_turn_committed"  # A validated tutor turn was committed.
+    ATTEMPT_SUBMITTED = "attempt_submitted"  # An immutable attempt was saved.
+    ATTEMPT_ASSESSED = "attempt_assessed"  # An evaluation of one attempt was committed.
+    EVALUATION_REVIEWED = "evaluation_reviewed"  # A dispute or correction was recorded.
+    EXPOSURE_RECORDED = "exposure_recorded"  # Reading-only exposure evidence was committed.
+    JOURNEY_EXPORTED = "journey_exported"  # A journey export was committed.
+    JOURNEY_DELETED = "journey_deleted"  # A journey deletion committed.
+    BUDGET_REFUSED = "budget_refused"  # A per-owner or live budget stopped an operation.
 
 
-#: Events a route emits once its authoritative action succeeded. A request event is never emitted
-#: from a route: only the middleware knows the final status of the response.
+#: Events a route or operation emits once its authoritative action succeeded. A request event is
+#: never emitted from a route: only the middleware knows the final status of the response.
 DOMAIN_EVENTS: Final[frozenset[TelemetryEvent]] = frozenset(
     {
         TelemetryEvent.ACCOUNT_REGISTERED,
@@ -147,6 +182,21 @@ DOMAIN_EVENTS: Final[frozenset[TelemetryEvent]] = frozenset(
         TelemetryEvent.SESSION_ENDED,
         TelemetryEvent.JOURNEY_CREATED,
         TelemetryEvent.JOURNEY_UPDATED,
+        TelemetryEvent.PLAN_GENERATED,
+        TelemetryEvent.PLAN_APPROVED,
+        TelemetryEvent.SOURCE_PACK_PREPARED,
+        TelemetryEvent.NOTEBOOK_SOURCES_SELECTED,
+        TelemetryEvent.RETRIEVAL_COMPLETED,
+        TelemetryEvent.LESSON_MATERIALISED,
+        TelemetryEvent.STUDY_SESSION_STARTED,
+        TelemetryEvent.TUTOR_TURN_COMMITTED,
+        TelemetryEvent.ATTEMPT_SUBMITTED,
+        TelemetryEvent.ATTEMPT_ASSESSED,
+        TelemetryEvent.EVALUATION_REVIEWED,
+        TelemetryEvent.EXPOSURE_RECORDED,
+        TelemetryEvent.JOURNEY_EXPORTED,
+        TelemetryEvent.JOURNEY_DELETED,
+        TelemetryEvent.BUDGET_REFUSED,
     }
 )
 
@@ -155,8 +205,12 @@ _REQUEST_EVENT_FIELDS: Final[frozenset[str]] = frozenset(
     {"method", "route", "status_code", "duration_ms"}
 )
 
-#: Fields a domain event carries: only its route template and the status the route answers with.
+#: Fields an account or journey domain event carries: only its route template and the status.
 _DOMAIN_EVENT_FIELDS: Final[frozenset[str]] = frozenset({"route", "status_code"})
+
+#: Fields an operation domain event carries: the route template, the status and the registered
+#: operation name, so a count can be attributed without a request path or any content.
+_OPERATION_EVENT_FIELDS: Final[frozenset[str]] = _DOMAIN_EVENT_FIELDS | {"operation"}
 
 #: The one per-event allowlist: exactly one row per `TelemetryEvent`. A record carrying a field
 #: outside its row is refused at construction, and `tests/security/test_telemetry.py` fails if a new
@@ -172,6 +226,24 @@ ALLOWED_FIELDS: Final[Mapping[TelemetryEvent, frozenset[str]]] = MappingProxyTyp
         TelemetryEvent.SESSION_ENDED: _DOMAIN_EVENT_FIELDS,
         TelemetryEvent.JOURNEY_CREATED: _DOMAIN_EVENT_FIELDS,
         TelemetryEvent.JOURNEY_UPDATED: _DOMAIN_EVENT_FIELDS,
+        TelemetryEvent.PLAN_GENERATED: _OPERATION_EVENT_FIELDS,
+        TelemetryEvent.PLAN_APPROVED: _OPERATION_EVENT_FIELDS,
+        TelemetryEvent.SOURCE_PACK_PREPARED: _OPERATION_EVENT_FIELDS,
+        TelemetryEvent.NOTEBOOK_SOURCES_SELECTED: _OPERATION_EVENT_FIELDS,
+        # A retrieval is the one read whose size is worth counting: the count is the passages kept.
+        TelemetryEvent.RETRIEVAL_COMPLETED: _OPERATION_EVENT_FIELDS | {"count"},
+        TelemetryEvent.LESSON_MATERIALISED: _OPERATION_EVENT_FIELDS,
+        TelemetryEvent.STUDY_SESSION_STARTED: _OPERATION_EVENT_FIELDS,
+        TelemetryEvent.TUTOR_TURN_COMMITTED: _OPERATION_EVENT_FIELDS,
+        TelemetryEvent.ATTEMPT_SUBMITTED: _OPERATION_EVENT_FIELDS,
+        TelemetryEvent.ATTEMPT_ASSESSED: _OPERATION_EVENT_FIELDS,
+        TelemetryEvent.EVALUATION_REVIEWED: _OPERATION_EVENT_FIELDS,
+        TelemetryEvent.EXPOSURE_RECORDED: _OPERATION_EVENT_FIELDS,
+        TelemetryEvent.JOURNEY_EXPORTED: _OPERATION_EVENT_FIELDS,
+        TelemetryEvent.JOURNEY_DELETED: _OPERATION_EVENT_FIELDS,
+        # A refusal is the one operation event that records why, so X.11 can count refusals by
+        # event without storing a request path, a ceiling or any content.
+        TelemetryEvent.BUDGET_REFUSED: _OPERATION_EVENT_FIELDS | {"error_code"},
     }
 )
 
@@ -199,6 +271,10 @@ class TelemetryRecord(BaseModel):
         status_code: Final HTTP status the client received.
         duration_ms: Whole milliseconds the request took.
         error_code: Typed D-06 code of a failure the error handlers mapped.
+        operation: Registered operation name an operation-level event belongs to, from the closed
+            catalogue. It is server vocabulary, never caller text.
+        count: Non-negative whole number whose meaning the event's allowlist row states; the
+            retrieval event uses it for the passages one manifest kept.
 
     Raises:
         pydantic.ValidationError: If an event outside the enum, a field name the model does not
@@ -217,6 +293,14 @@ class TelemetryRecord(BaseModel):
     status_code: Annotated[int, Field(ge=100, le=599, strict=True)] | None = None
     duration_ms: Annotated[int, Field(ge=0, strict=True)] | None = None
     error_code: ErrorCode | None = None
+    operation: (
+        Annotated[
+            str,
+            StringConstraints(min_length=1, max_length=64, pattern=OPERATION_NAME_RULE),
+        ]
+        | None
+    ) = None
+    count: Annotated[int, Field(ge=0, le=MAX_EVENT_COUNT, strict=True)] | None = None
 
     @field_validator("occurred_at")
     @classmethod
@@ -542,6 +626,8 @@ def emit_domain_event(
     *,
     status_code: int,
     replayed: bool = False,
+    operation: str | None = None,
+    count: int | None = None,
 ) -> None:
     """Emit one fixed domain event after its authoritative action succeeded.
 
@@ -553,11 +639,18 @@ def emit_domain_event(
         replayed: True when the service answered from a receipt that already committed this
             request instead of performing a new action. A replay writes no record and is not an
             error: the caller received the same answer the first attempt produced.
+        operation: Registered operation name the event belongs to, or `None` for an account or
+            journey route event, whose row allows only the route and the status.
+        count: Non-negative whole number the event's row derives, for example the passages a
+            retrieval kept. `None` when the row allows no count.
 
     Raises:
         ValueError: If `event` is not a domain event. Raising is deliberate: only the middleware
             knows a request's final status, so a route asking for a request event is a defect that
             must fail loudly rather than write a record that guesses.
+        pydantic.ValidationError: If a fact is supplied that the event's allowlist row excludes. A
+            mistake is a failing test rather than a value in a file; every caller passes facts its
+            own event's row states.
 
     Notes:
         Nothing that identifies the actor or the record travels: no email, owner or journey
@@ -588,6 +681,8 @@ def emit_domain_event(
             request_id=request_id,
             route=route_template(request.scope),
             status_code=status_code,
+            operation=operation,
+            count=count,
         ),
         app=request.app,
     )
