@@ -29,8 +29,11 @@ function errorCode(error: unknown): ApiErrorCode | null {
  * Only once a journey has been read does the form resume it; a new account gets the empty form with
  * a Create action. Nothing is rendered from a guess: while a read is pending the page says so, and
  * a failed read offers a retry rather than an empty form that would quietly create a second journey.
- * The one link beside the form opens the intake page, which saves the job advert and experience the
- * journey is later built from; it sits outside the form so the autosave it wraps is untouched.
+ * The two links beside the form open the intake page, which saves the job advert and experience the
+ * journey is later built from, and the review page, which analyses them. Both are ordinary links
+ * outside the form, so they are reachable with Tab and leave the autosave the form wraps untouched;
+ * neither waits for a saved journey, because the intake and review pages report that state
+ * themselves.
  * @returns The journey page.
  */
 export function JourneyPage(): JSX.Element {
@@ -233,6 +236,9 @@ export function JourneyPage(): JSX.Element {
       <p>
         <Link className={shellStyles.textLink} to="/journey/inputs">
           Add your job and experience
+        </Link>{" "}
+        <Link className={shellStyles.textLink} to="/journey/review">
+          Review the analysis of your job and experience
         </Link>
       </p>
       {activeJourneyLoaded ? (
