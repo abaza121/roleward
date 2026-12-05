@@ -85,12 +85,17 @@ driver exception escapes this module (D-06 rule 3, ADR-004 "No existence oracle"
 Single-version records and run provenance
 -----------------------------------------
 A captured source has exactly one immutable version (Engine Spec §3.1), so `records` never grows a
-second version for a `source:<uuid7>` identifier. `require_single_version` states that rule on this
-path, after the expected-version checks, so the partial unique index
-`uq_records_source_single_version` stays a backstop instead of surfacing as a driver error. The
-run's optional output-schema identity is written with the run and is deliberately excluded from the
-request hash, like the prompt, model and policy versions: it records how an operation validated its
-result, not what the caller asked for, so a retry with the same request still replays its receipt.
+second version for a `source:<uuid7>` identifier. `require_single_version` is the port's one
+statement of that rule; this path calls it after the expected-version checks, and
+`SqliteRecordStore.put` calls it too, so the partial unique index
+`uq_records_source_single_version` stays a backstop instead of surfacing as a driver error.
+`stored_source_commit` and `commit_source` are the captured-source half of this class: they read the
+snapshot an idempotency key already committed and write one immutable snapshot under the same
+receipt, so an ingest retry reuses the first attempt's identity and retrieval time instead of
+needing a second write path. The run's optional output-schema identity is written with the run and
+is deliberately excluded from the request hash, like the prompt, model and policy versions: it
+records how an operation validated its result, not what the caller asked for, so a retry with the
+same request still replays its receipt.
 """
 
 from __future__ import annotations
@@ -117,6 +122,7 @@ from roleward.adapters.persistence.sqlite.metadata import (
 # written and how a timestamp is stored, and the commit path only runs those statements on its own
 # connection. Copying them here would be a second write path that could drift from the store's.
 from roleward.adapters.persistence.sqlite.store import (
+    SqliteRecordStore,
     _current_record,  # pyright: ignore[reportPrivateUsage]
     _journey_in_scope,  # pyright: ignore[reportPrivateUsage]
     _mark_superseded,  # pyright: ignore[reportPrivateUsage]
@@ -132,11 +138,19 @@ from roleward.engine.contracts.ids import PersistedId, RunId
 from roleward.engine.contracts.journey import Journey
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import (
+    CapturedSourceRecord,
+    CommittedSource,
     ConflictFailure,
     InvalidDocumentFailure,
     NotFoundFailure,
+    SourceCommitRequest,
     payload_content_hash,
     record_type_of,
+)
+from roleward.engine.ports.store import (
+    # Re-exported on purpose: the frozen migration test imports the single-version rule from this
+    # module, where it lived before the rule moved to the port.
+    require_single_version as require_single_version,
 )
 from roleward.engine.runtime import errors as runtime_errors
 from roleward.engine.runtime.errors import RolewardError
@@ -170,19 +184,16 @@ RUN_INSERT_DEFECT_MESSAGE: Final[str] = (
     "and the run provenance must satisfy the table's constraints"
 )
 
-#: Stored record types that carry exactly one immutable version (D-04 `source` prefix).
+#: Prefix of a captured-source snapshot identifier (D-04's instance grammar).
 #:
-#: A captured source is read once and then fixed: its `records` row is the snapshot, and changing
-#: the content is a *new* `source:<uuid7>` identifier rather than version 2 of the same one (Engine
-#: Spec §3.1, "immutable version"). The set is expressed in stored record-type strings because that
-#: is what `records.record_type` holds and what `uq_records_source_single_version` is predicated on;
-#: an enum member would name the same value one indirection away.
-SINGLE_VERSION_RECORD_TYPES: Final[frozenset[str]] = frozenset({"source"})
+#: A source commit writes exactly one `source:<uuid7>` record, so this is how the commit path
+#: recognises the snapshot inside a receipt's record-version mapping.
+SOURCE_ID_PREFIX: Final[str] = "source:"
 
-#: Safe text an attempt to append a second version of a captured source carries.
-SINGLE_VERSION_MESSAGE: Final[str] = (
-    "a captured source has exactly one immutable version; changed content is recorded as a new "
-    "snapshot with its own source:<uuid7> identifier, never as a second version of this one"
+#: Safe text a receipt that does not name exactly one captured source carries.
+SOURCE_RECEIPT_MISMATCH_MESSAGE: Final[str] = (
+    "the stored commit receipt does not name exactly one captured source snapshot; the "
+    "idempotency or operation-run row was changed outside the commit path"
 )
 
 #: Stored status of the one journey an account may be working on at a time (PRD US-01).
@@ -490,38 +501,13 @@ def request_hash(
     return payload_content_hash(_normalised_request(scope, change_set, expected_versions))
 
 
-def require_single_version(record_type: str, record_id: str, *, stored_version: int) -> None:
-    """Refuse a second version of a record type that is captured once and never superseded.
-
-    Args:
-        record_type: Stored record type of the payload about to be written.
-        record_id: Record the caller wants to version again; an allowlisted detail value the caller
-            already holds, so it never reveals another actor's identifier.
-        stored_version: Version already stored for that identifier.
-
-    Raises:
-        InvalidDocumentFailure: If `record_type` is in `SINGLE_VERSION_RECORD_TYPES` and a version
-            already exists. The partial unique index `uq_records_source_single_version` would refuse
-            the insert anyway, but as a driver error no caller may see (D-06 rule 3); refusing here
-            writes nothing and states the rule the index enforces.
-
-    Notes:
-        The check belongs to the write path rather than to a caller: `_plan_records` runs it after
-        the expected-version checks, so a stale attempt on an immutable record still receives the
-        retryable `STALE_VERSION` it can act on, and only a well-formed attempt to append version 2
-        is refused as the document defect it is. `stored_version` is a version `records` already
-        holds, so it is positive by construction and is not re-validated here.
-    """
-    if record_type in SINGLE_VERSION_RECORD_TYPES:
-        raise InvalidDocumentFailure(SINGLE_VERSION_MESSAGE, record_id=record_id, field="version")
-
-
 class SqliteCommitter:
     """The single commit path over C1's schema, bound to one engine.
 
     One instance wraps one engine and owns no state, so it is safe to build per request while the
     engine and its pool are shared. `commit` is the only method that writes authoritative state;
-    `record_failed_run` records the recovery row a failed commit leaves behind.
+    `commit_source` is the captured-source form of it, and `record_failed_run` records the recovery
+    row a failed commit leaves behind.
     """
 
     def __init__(self, engine: Engine) -> None:
@@ -629,6 +615,102 @@ class SqliteCommitter:
                 return None
             return _rebuild_receipt(connection, scope, stored, expected_versions=None)
 
+    def stored_source_commit(
+        self, scope: Scope, operation: str, idempotency_key: str
+    ) -> CommittedSource | None:
+        """Read the captured source one idempotency key already committed, if any.
+
+        Args:
+            scope: Owner and optional journey the key belongs to; both the key lookup and the
+                snapshot read are filtered on it.
+            operation: Registered operation name the key was used with.
+            idempotency_key: Caller-supplied replay key.
+
+        Returns:
+            The stored snapshot with its receipt values, or `None` when this key has not committed
+            in the scope yet. Reading changes nothing and opens no write transaction.
+
+        Raises:
+            NotFoundFailure: If the stored receipt names a snapshot that is no longer visible in
+                the scope; the same failure a read of that identifier raises (D-06).
+            InvalidDocumentFailure: If the stored receipt does not name exactly one source record,
+                or the stored document no longer decodes as a captured source.
+
+        Notes:
+            This is the captured-source counterpart of `stored_receipt`: a retry has to rebuild the
+            original request, and the snapshot identifier plus its retrieval time are only stored in
+            the committed row. The `commit_source` call that follows still decides replay versus
+            `IDEMPOTENCY_CONFLICT` by comparing request hashes, so this lookup adds no second
+            idempotency rule.
+        """
+        receipt = self.stored_receipt(scope, operation, idempotency_key)
+        if receipt is None:
+            return None
+        source_id, version = _single_committed_source(receipt)
+        record = SqliteRecordStore(self._engine).read(scope, source_id, version)
+        payload = _captured_source_payload(record.payload, record_id=record.record_id)
+        return CommittedSource(
+            run_id=receipt.run_id,
+            snapshot=payload.snapshot,
+            version=record.version,
+            created_at=record.created_at,
+            replayed=True,
+        )
+
+    def commit_source(self, scope: Scope, request: SourceCommitRequest) -> CommittedSource:
+        """Commit one captured source snapshot through the one idempotent commit path.
+
+        Args:
+            scope: Owner and optional journey the snapshot is scoped to. The row's scope columns
+                are written from here; the document carries no owner or journey field.
+            request: Prepared operation metadata and the captured source document.
+
+        Returns:
+            The committed snapshot, or the identical stored result when this key and request
+            already committed. A replay writes nothing.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` if the identifier already has a version; the snapshot
+                is immutable and a create request for an existing one is stale.
+                `IDEMPOTENCY_CONFLICT` if the key already committed a different request. Nothing is
+                written.
+            NotFoundFailure: If the scope names a journey this owner does not have, or the
+                identifier belongs to another owner. Identical to what a read raises (D-06).
+            InvalidDocumentFailure: If the receipt does not name the snapshot the request names,
+                or the stored payload cannot be decoded.
+            ValueError: If a timestamp is naive or the request is malformed; caller defects (D-06).
+
+        Notes:
+            The whole write is one `ChangeSet` under the existing commit path, so the version check,
+            record insert, idempotency row and operation-run row share one `BEGIN IMMEDIATE`
+            transaction and a failure rolls every row back. `request.record.snapshot.fetched_at` is
+            part of the request hash, and a retry rebuilds it from `stored_source_commit`, which is
+            what lets the same key and text replay instead of conflicting.
+        """
+        source_id = request.record.snapshot.id
+        change_set = ChangeSet(
+            run=OperationRun(
+                run_id=request.run_id,
+                operation=request.operation,
+                started_at=request.started_at,
+                finished_at=request.finished_at,
+            ),
+            records=(RecordChange(record_id=source_id, payload=request.record),),
+        )
+        receipt = self.commit(scope, change_set, {source_id: None}, request.idempotency_key)
+        committed_id, version = _single_committed_source(receipt)
+        if committed_id != source_id:
+            raise InvalidDocumentFailure(
+                SOURCE_RECEIPT_MISMATCH_MESSAGE, record_id=source_id, field="record_versions"
+            )
+        return CommittedSource(
+            run_id=receipt.run_id,
+            snapshot=request.record.snapshot,
+            version=version,
+            created_at=request.finished_at,
+            replayed=receipt.run_id != request.run_id,
+        )
+
     def record_failed_run(
         self,
         scope: Scope,
@@ -678,6 +760,58 @@ class SqliteCommitter:
                 status=OperationStatus.FAILED,
                 error_code=error_code,
             )
+
+
+def _single_committed_source(receipt: CommitReceipt) -> tuple[str, int]:
+    """Return the one source identifier a receipt committed, with its record version.
+
+    Args:
+        receipt: Receipt a commit returned or a replay rebuilt from storage.
+
+    Returns:
+        The `source:<uuid7>` identifier and the version the receipt assigned to it.
+
+    Raises:
+        InvalidDocumentFailure: If the mapping does not name exactly one source record. A source
+            commit writes one snapshot, so any other shape means the idempotency or operation-run
+            row was changed outside the commit path.
+
+    Notes:
+        A receipt for some other operation may legitimately carry no source at all; this helper is
+        only called by the captured-source methods, where exactly one is the documented shape.
+    """
+    source_versions = {
+        record_id: version
+        for record_id, version in receipt.record_versions.items()
+        if record_id.startswith(SOURCE_ID_PREFIX)
+    }
+    if len(source_versions) != 1:
+        raise InvalidDocumentFailure(SOURCE_RECEIPT_MISMATCH_MESSAGE, field="record_versions")
+    return next(iter(source_versions.items()))
+
+
+def _captured_source_payload(payload: StrictModel, *, record_id: str) -> CapturedSourceRecord:
+    """Narrow one decoded record payload to the captured-source document.
+
+    Args:
+        payload: Payload the store decoded through the model registered for the stored type.
+        record_id: Record the payload belongs to, already visible in the caller's scope.
+
+    Returns:
+        The captured-source document, unchanged.
+
+    Raises:
+        InvalidDocumentFailure: If the payload is another record type's model. A record's stored
+            type and its document cannot disagree on the commit path; if they do, the row was
+            changed outside this module.
+    """
+    if not isinstance(payload, CapturedSourceRecord):
+        raise InvalidDocumentFailure(
+            "the committed record is not a captured source document",
+            record_id=record_id,
+            field="payload",
+        )
+    return payload
 
 
 def _require_well_formed(
