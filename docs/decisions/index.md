@@ -75,9 +75,11 @@ versioned export, synthetic analyst outputs and F-03 receipt passed. See the
 
 **CP9 input boundary (2026-12-05).** The owner approved two additive D-06 codes,
 `PAYLOAD_TOO_LARGE` (413) and `UNSUPPORTED_MEDIA_TYPE` (415), routed through the central error mapper
-instead of the route-local envelope. The 503 publication and the lineage read surface are fix-forward
-items from the input pre-review; the data inventory now covers the synthetic input flow and the
-audit log.
+instead of the route-local envelope. The live enum grows to 16 members; the committed
+`schema/v1/ErrorCode.json` is rendered from an explicit frozen 14-value snapshot and stays
+byte-identical, while the live vocabulary publishes as `schema/v2/ErrorCodeV2.json` so no v2 file
+reuses a v1 name. The 503 publication and the lineage read surface are fix-forward items from the
+input pre-review; the data inventory now covers the synthetic input flow and the audit log.
 
 ## Specification conflicts
 
