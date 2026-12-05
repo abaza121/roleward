@@ -1,10 +1,11 @@
 """The application factory: the API composition root and nothing more.
 
 `create_app(settings)` wires the transport to the engine and returns a configured FastAPI
-application. It opens no database, creates no directory and contacts no provider, so building an
-application for a test, an OpenAPI export or a process start has no side effect beyond reading the
+application. Building it opens no database, creates no directory and contacts no provider, so
+building one for a test, an OpenAPI export or a process start has no side effect beyond reading the
 prompt manifest, which is a packaged asset validated once at startup, and configuring how the input
-audit record is delivered (see `i1_inputs.configure_audit_delivery`).
+audit record is delivered (see `i1_inputs.configure_audit_delivery`). What a *start* does is stated
+below: the lifespan records the committed reviewed catalog before the first request is served.
 
 Three boundaries are deliberately visible here:
 
@@ -43,20 +44,38 @@ it opens no connection and creates no file, which is what keeps `create_app` sid
 lets `/healthz` and `/api/v1/meta` answer on a host whose configured database does not exist. A
 test that enters `with TestClient(...) as client` runs the lifespan and therefore releases the file
 handle on every platform when the block exits.
+
+The reviewed catalog is seeded by the lifespan, not by a request
+----------------------------------------------------------------
+The shared vocabulary every analyst attempt reads is the stored reviewed catalog, and nothing on a
+request path writes it. The lifespan therefore records the committed seed document once, through
+the catalog adapter's existing write seam and before the application serves its first request, so a
+migrated database serves an analysis surface with a reviewed vocabulary whether or not a test ever
+seeded it. The write is idempotent — the adapter reports an unchanged version instead of writing a
+second one — so a restart over the same file adds nothing.
+
+One failure is tolerated: a database that is not migrated. A process whose configured database file
+does not exist, or records no migration revision, skips the seed with one structured record and
+starts exactly as before, so `/healthz` and `/api/v1/meta` still answer on a host the migration gate
+has not seen yet. Nothing else is caught: a present schema that refuses the seed fails the start
+instead of serving a surface whose first analysis would be refused for want of a vocabulary.
 """
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from pathlib import Path
 from typing import Final, cast
 
 from fastapi import FastAPI
-from sqlalchemy import Engine
+from sqlalchemy import Engine, inspect
 
 from roleward.adapters.llm.scripted import load_prompt_manifest
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
+from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
 from roleward.api.auth import SignInThrottle
 from roleward.api.errors import register_error_handlers
 from roleward.api.middleware import add_http_middleware
@@ -75,6 +94,7 @@ from roleward.api.settings import Settings
 from roleward.api.telemetry import build_sink
 from roleward.engine.contracts.ids import RunId
 from roleward.engine.contracts.scope import Scope
+from roleward.engine.ports.knowledge_catalog import CatalogSeedReceipt, CatalogWrite
 from roleward.engine.runtime.facade import OperationFacade
 
 #: Development-only owner identifier for the meta probe (ADR-004, D-05).
@@ -98,6 +118,33 @@ INLINE_DEFINITIONS_REF_PREFIX: Final[str] = "#/$defs/"
 
 #: Pointer prefix a published component is referenced by.
 COMPONENT_REF_PREFIX: Final[str] = "#/components/schemas/"
+
+#: Table the migration gate reads its recorded revision from.
+#:
+#: Alembic creates and owns it, so its presence is the one fact that separates a migrated database
+#: from a file the gate has never seen. The start-up seed asks for the same record the gate reports
+#: rather than guessing from the database's size or from the tables it happens to find.
+MIGRATION_RECORD_TABLE: Final[str] = "alembic_version"
+
+#: Logger the one start-up catalog record is written to.
+CATALOG_LOGGER_NAME: Final[str] = "roleward.api.catalog"
+
+#: Event of the record a start writes when it stored the committed catalog for the first time.
+CATALOG_SEEDED_EVENT: Final[str] = "catalog_seeded"
+
+#: Event of the record a start writes when the committed catalog was already stored unchanged.
+CATALOG_SEEDED_UNCHANGED_EVENT: Final[str] = "catalog_seeded_unchanged"
+
+#: Event of the record a start writes when it skipped seeding an unmigrated database.
+CATALOG_SEED_SKIPPED_EVENT: Final[str] = "catalog_seeded_skipped"
+
+#: Fixed reason the skipped record carries.
+#:
+#: It names the one tolerated case, so an operator reads why the vocabulary is absent without the
+#: record holding a database path, a statement or any reviewed text.
+CATALOG_SEED_SKIP_REASON: Final[str] = "the database holds no migrated schema"
+
+_CATALOG_LOGGER: Final[logging.Logger] = logging.getLogger(CATALOG_LOGGER_NAME)
 
 
 def _schema_objects_with_inline_definitions(value: object) -> list[dict[str, object]]:
@@ -224,36 +271,121 @@ def new_run_id() -> RunId:
     return f"run:{uuid.uuid7()}"
 
 
+def _migrated_schema_present(engine: Engine, database_path: Path) -> bool:
+    """Report whether the configured database holds the migrated schema.
+
+    Args:
+        engine: Engine over the configured database. It is only opened for a file that already
+            exists, because opening a SQLite path that names no file creates it.
+        database_path: Configured database file, including `:memory:` or a path whose directory is
+            absent.
+
+    Returns:
+        True when the file exists and records a migration revision. False for a database that is not
+        migrated: a missing file, a file that is not a database yet, and the in-memory sentinel all
+        report no schema.
+
+    Notes:
+        The probe reads the same record the migration gate reports and writes nothing: the inspector
+        asks the schema whether `alembic_version` exists. A file that exists but holds no schema is
+        therefore skipped as an unmigrated database instead of being seeded into an implicit file,
+        and no directory or database file is created for a process that starts without one. A
+        schema recorded at an older revision is reported as migrated — the tables the seed writes
+        arrive in one revision — so an incomplete schema fails the seed rather than being skipped.
+    """
+    if not database_path.is_file():
+        return False
+    return inspect(engine).has_table(MIGRATION_RECORD_TABLE)
+
+
+def _receipt_fields(receipt: CatalogSeedReceipt) -> dict[str, int]:
+    """Build the closed field set of one start-up catalog record.
+
+    Args:
+        receipt: Receipt the seeding call returned for the committed document.
+
+    Returns:
+        The catalog version and the entry and claim counts of that version, so an operator can see
+        what the start recorded without any database path, statement or reviewed text.
+    """
+    return {
+        "catalog_version": receipt.catalog_version,
+        "entry_count": receipt.entry_count,
+        "alias_count": receipt.alias_count,
+    }
+
+
+def _seed_reviewed_catalog(engine: Engine, database_path: Path) -> None:
+    """Record the committed reviewed catalog once, before the process serves a request.
+
+    Args:
+        engine: Engine the application holds for the configured database.
+        database_path: Configured database file, used to recognise an unmigrated database without
+            opening and thereby creating it.
+
+    Raises:
+        CatalogSeedConflict: If the stored version holds different content from the committed
+            document. A reviewed version is immutable, so the start fails instead of overwriting it.
+        CatalogWriteFailure: If the schema refuses a catalog row, in which case nothing of the
+            version was stored.
+        KnowledgeSeedError: If the committed seed document is missing, unreadable or invalid. That
+            is a broken build, and a process must not serve an analysis surface without it.
+
+    Notes:
+        The write is only skipped when the migration gate has no record for the database, and the
+        skip is one record that names the fixed reason. A second start over the same database asks
+        the adapter for the same version, receives the no-op receipt, and writes nothing; the entry
+        and claim counts are unchanged and the tables still hold one version.
+    """
+    if not _migrated_schema_present(engine, database_path):
+        _CATALOG_LOGGER.info(CATALOG_SEED_SKIPPED_EVENT, extra={"reason": CATALOG_SEED_SKIP_REASON})
+        return
+    receipt = SqliteKnowledgeCatalog(engine).seed_committed_catalog()
+    event = (
+        CATALOG_SEEDED_EVENT
+        if receipt.outcome is CatalogWrite.WRITTEN
+        else CATALOG_SEEDED_UNCHANGED_EVENT
+    )
+    _CATALOG_LOGGER.info(event, extra=_receipt_fields(receipt))
+
+
 def _build_lifespan(
     engine: Engine,
+    database_path: Path,
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
-    """Build the application lifespan that releases the database engine.
+    """Build the application lifespan that seeds the catalog and releases the engine.
 
     Args:
         engine: The engine `create_app` created and stored on the application.
+        database_path: Configured database file the engine was built for; the start-up seed reads
+            it to tell an unmigrated database from a migrated one without creating a file.
 
     Returns:
-        A lifespan whose shutdown disposes the engine. Disposal closes the pooled connections, which
-        releases the SQLite file handle and checkpoints the WAL sidecar; it is a no-op for an engine
-        that never opened a connection.
+        A lifespan that records the committed reviewed catalog at start-up and disposes the engine
+        at shutdown. Disposal closes the pooled connections, which releases the SQLite file handle
+        and checkpoints the WAL sidecar; it is a no-op for an engine that never opened a connection.
 
     Notes:
-        Startup does nothing on purpose: a migration is a developer command, never an application
-        startup step, so a process with an unmigrated database still starts and still answers
-        `/healthz`. The lifespan exists only so the file handle is released deterministically.
+        The seed runs before the first request is served, because every analyst attempt reads the
+        stored vocabulary and a request path must never write it. It is idempotent, so a restart
+        over the same database is a no-op receipt rather than a second version. The one tolerated
+        failure is an unmigrated database, which is skipped with one record so the process still
+        answers `/healthz`; any other failure propagates out of startup.
     """
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
-        """Serve requests, then dispose the engine.
+        """Record the reviewed catalog, serve requests, then dispose the engine.
 
         Args:
             application: Application being served; unused, because the engine is captured here.
 
         Yields:
-            Control while the process serves requests.
+            Control while the process serves requests, only after the catalog write or its
+            documented skip has completed.
         """
         del application
+        _seed_reviewed_catalog(engine, database_path)
         try:
             yield
         finally:
@@ -275,8 +407,10 @@ def create_app(settings: Settings) -> FastAPI:
         middleware, the failure-envelope handlers, the liveness and meta routes, the four
         authentication routes, the four journey routes, the four authenticated input routes — whose
         audit record is delivered under the default logging configuration — and the three analysis
-        and two review routes. No database connection is opened, no telemetry file or directory is
-        created and no external call is made.
+        and two review routes. Building it opens no database connection, creates no telemetry file
+        or directory and makes no external call; the lifespan it carries records the committed
+        reviewed catalog once when the process starts serving, and skips that write on an
+        unmigrated database.
 
     Raises:
         MissingFixtureError: If the packaged prompt manifest is absent. That is a broken build, and
@@ -288,8 +422,9 @@ def create_app(settings: Settings) -> FastAPI:
     prompt_manifest = load_prompt_manifest()
     facade = OperationFacade(new_run_id=new_run_id)
     build_id = build_identifier()
-    # Building the engine opens no connection and creates no file; the first statement a request
-    # runs does that. Holding it on the application is what lets one lifespan dispose it.
+    # Building the engine opens no connection and creates no file; the lifespan's catalog seed is
+    # the first statement the process runs. Holding it on the application is what lets one lifespan
+    # dispose it.
     engine = create_sqlite_engine(settings.db_path)
     application = _PublishingApplication(
         title="Roleward API",
@@ -301,7 +436,7 @@ def create_app(settings: Settings) -> FastAPI:
         docs_url=None,
         redoc_url=None,
         debug=False,
-        lifespan=_build_lifespan(engine),
+        lifespan=_build_lifespan(engine, settings.db_path),
     )
     application.state.engine = engine
     # One throttle per application: every request to this app shares the counters, and a caller that
