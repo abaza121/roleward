@@ -40,7 +40,9 @@ marks transient is always reported retryable.
 `ACCESS_DENIED`, because "no session" and "this session may not" are different answers a client acts
 on differently. Adding a member is additive, like F1's `INTERNAL`; renaming or removing one is a
 contract version bump. A 401 is also the only status here that carries `WWW-Authenticate`, which
-names the one scheme this API accepts.
+names the one scheme this API accepts. A 429 is the only status that carries `Retry-After`: the
+failure's allowlisted `retry_after_seconds` detail is echoed as the header, so a client or a proxy
+that never reads the body still learns how long to wait, and the body keeps the same value.
 
 **Safe text.** A `RolewardError` message is safe by construction (B5); a request-validation failure
 is reduced to an identifier-shaped `field` detail and never echoes the submitted value, which may
@@ -112,6 +114,11 @@ WWW_AUTHENTICATE_HEADER: Final[str] = "WWW-Authenticate"
 #: Authentication scheme a 401 challenges for. `Session` names the cookie the API actually uses;
 #: `Basic` or `Bearer` would advertise a scheme no route here implements.
 SESSION_AUTH_SCHEME: Final[str] = "Session"
+
+#: Header a throttled response carries, per RFC 9110 section 10.2.3: the wait in whole seconds
+#: before the caller may try again. It is set only for `BUDGET_EXCEEDED`, whose raise site supplies
+#: the wait as the allowlisted `retry_after_seconds` detail.
+RETRY_AFTER_HEADER: Final[str] = "Retry-After"
 
 _ERROR_LOGGER: Final[logging.Logger] = logging.getLogger(ERROR_LOGGER_NAME)
 
@@ -221,6 +228,31 @@ def _retryable(error: RolewardError, mapping: ErrorMapping) -> bool:
     return mapping.retryable or error.retryable
 
 
+def _retry_after_seconds(error: RolewardError) -> int | None:
+    """Return the wait a refused request must advertise as `Retry-After`.
+
+    Args:
+        error: Typed failure about to be rendered.
+
+    Returns:
+        The allowlisted `retry_after_seconds` detail as a whole number of seconds, or `None` when
+        the code cannot carry a wait or the detail is absent, not an integer or not positive. An
+        invalid value omits the header rather than publishing a `Retry-After` a client would
+        misread; the body still reports the failure through the same envelope.
+
+    Notes:
+        Only `BUDGET_EXCEEDED` advertises a wait: every other code's retry is decided by the request
+        or the payload, not by a clock, so emitting the header elsewhere would invent advice no
+        handler computed.
+    """
+    if error.code is not ErrorCode.BUDGET_EXCEEDED:
+        return None
+    value = error.details.get("retry_after_seconds")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
 def failure_response(error: RolewardError, request: Request) -> JSONResponse:
     """Render one typed failure as the failure envelope with its mapped status and headers.
 
@@ -260,6 +292,11 @@ def failure_response(error: RolewardError, request: Request) -> JSONResponse:
         # Added here rather than at the raising site so every 401 challenge is the same one line and
         # no other status gains a header it never carried.
         response.headers[WWW_AUTHENTICATE_HEADER] = SESSION_AUTH_SCHEME
+    retry_after = _retry_after_seconds(error)
+    if retry_after is not None:
+        # The wait goes in the header as well as the body, because a proxy or a client that stops at
+        # the status still needs it; both values come from the one allowlisted detail.
+        response.headers[RETRY_AFTER_HEADER] = str(retry_after)
     apply_security_headers(response)
     return response
 

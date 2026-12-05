@@ -51,6 +51,7 @@ from roleward.adapters.persistence.sqlite.metadata import (
     RECORDS,
 )
 from roleward.api.app import create_app
+from roleward.api.auth import SESSION_COOKIE_NAME
 from roleward.api.settings import Settings, TelemetryMode
 from roleward.api.telemetry import EVENT_FILE_PREFIX, EVENT_FILE_SUFFIX, TelemetryEvent
 
@@ -450,7 +451,7 @@ def test_two_concurrent_creates_leave_one_journey(migrated_db_path: Path) -> Non
     with _client(migrated_db_path) as client:
         view = _register(client)
         csrf = _csrf(view)
-        token = client.cookies.get("roleward_session")
+        token = client.cookies.get(SESSION_COOKIE_NAME)
     assert token, "registration must set the session cookie"
 
     barrier = threading.Barrier(2)
@@ -468,7 +469,7 @@ def test_two_concurrent_creates_leave_one_journey(migrated_db_path: Path) -> Non
                     headers={
                         "Idempotency-Key": key,
                         "X-CSRF-Token": csrf,
-                        "Cookie": f"roleward_session={token}",
+                        "Cookie": f"{SESSION_COOKIE_NAME}={token}",
                     },
                 )
             outcome: RacingOutcome = (response.status_code, response.content)
@@ -790,7 +791,7 @@ def test_two_concurrent_creates_with_one_key_emit_one_domain_event(
     """Both racing creates answer with one journey and telemetry counts one action (F-15, F-16)."""
     with _client(migrated_db_path) as client:
         csrf = _csrf(_register(client))
-        token = client.cookies.get("roleward_session")
+        token = client.cookies.get(SESSION_COOKIE_NAME)
     assert token, "registration must set the session cookie"
 
     barrier = threading.Barrier(2)

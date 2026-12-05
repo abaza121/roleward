@@ -45,6 +45,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from roleward.api.app import create_app
+from roleward.api.auth import SESSION_COOKIE_NAME
 from roleward.api.errors import INTERNAL_MESSAGE, INVALID_REQUEST_MESSAGE
 from roleward.api.settings import Settings, TelemetryMode
 from roleward.api.telemetry import (
@@ -541,7 +542,7 @@ def test_no_synthetic_secret_or_personal_value_reaches_a_sink_file(
 
     with _client(create_app(planted)) as client:
         view = _register(client)
-        token = client.cookies.get("roleward_session")
+        token = client.cookies.get(SESSION_COOKIE_NAME)
         csrf = _csrf(view)
         journey = _create_journey(client, csrf, title=JOURNEY_TITLE)
         _update_journey(client, csrf, journey, title=JOURNEY_TITLE)

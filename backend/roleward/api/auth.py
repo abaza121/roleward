@@ -22,9 +22,47 @@ Five rules are load-bearing.
 * **A failed sign-in is one failure.** An unknown address and a wrong password produce the same
   `None` and therefore the same 401 body, headers and message; nothing reports which condition
   failed.
+* **A failing address earns a bounded budget.** `SignInThrottle` counts failed sign-ins per
+  normalised address and refuses a further attempt for a cooling-off period once the count reaches
+  its limit. A refusal is `BUDGET_EXCEEDED` (429) with a `Retry-After`, and it is decided on the
+  counter alone: no account lookup and no Argon2 verification happens for a request that will be
+  refused.
 * **Failures fail closed and cheaply.** A request with no cookie raises before a database connection
   is opened or created, which is what lets `/api/v1/auth/session` and `/api/v1/auth/logout` answer
   401 on a host where the configured database file does not exist.
+
+The session cookie is named `__Host-roleward_session`. The `__Host-` prefix is an origin binding a
+browser enforces, not a decoration: a browser stores such a cookie only when it is `Secure`, scoped
+to `Path=/` and carries no `Domain` attribute, so no subdomain and no plain-HTTP origin can set or
+overwrite it. Chromium and Firefox treat `http://localhost` as a secure context, which keeps the
+local walkthrough working; a plain-HTTP deployment on any other host would not receive the cookie at
+all. That is the intended failure mode for an origin-bound cookie, and it is why the prefix is
+unconditional rather than gated on an environment: `Secure` was already unconditional.
+
+Throttle defaults and reasoning (backlog F-11). No specification fixes a sign-in budget, so the
+values below are implementation defaults chosen to be conservative rather than a policy decision:
+five failed sign-ins inside a fifteen-minute window refuse that address for fifteen minutes. They
+are typed settings (`ROLEWARD_AUTH_MAX_FAILURES`, `ROLEWARD_AUTH_FAILURE_WINDOW_SECONDS`,
+`ROLEWARD_AUTH_LOCKOUT_SECONDS`) read once at startup, so an operator can change them without a code
+edit; S4-04 owns global rate limiting, which this per-address counter is not.
+
+The counter cannot become an existence oracle. It is keyed on the normalised address, so an address
+with no account accumulates exactly the same failures as a registered one and receives the same
+429 headers and body. A refused attempt costs no database read and no Argon2 verification, which
+makes it faster than a first attempt; that difference is a function of how many failures the caller
+already made against the address it submitted, not of whether an account exists, so it reveals
+nothing the caller did not supply.
+
+The state is in memory and therefore per process: a restart clears a lockout and a second worker
+counts separately. That is acceptable at this phase because it still bounds one process's guessing
+rate, and it is not a substitute for S4-04. The state is a collaborator (`SignInThrottle`) injected
+into `AuthService` and held once per application, so a test drives a fake clock instead of sleeping.
+
+One trade-off is deliberate. Because the budget is per address, a caller who deliberately exhausts
+someone else's budget can delay that person's sign-in for one cooling-off period. That is the cost
+of a per-account lockout, it is bounded (fifteen minutes by default), and it is the reason the
+window and the cooling-off are settings an operator can shorten; S4-04's shared limiter, which can
+key on more than an address, is where the wider fix belongs.
 
 Layering: this module imports FastAPI because it is the transport-side service and owns the
 dependencies; the SQL lives in `roleward.adapters.persistence.sqlite.accounts`, and the routes live
@@ -35,11 +73,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import math
 import secrets
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cache
+from threading import Lock
 from typing import Annotated, Final
 
 from argon2 import PasswordHasher, Type
@@ -58,13 +99,17 @@ from roleward.adapters.persistence.sqlite.accounts import (
     SqliteAccountStore,
     timestamp_text,
 )
+from roleward.api.settings import Settings
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.ids import SessionId
 from roleward.engine.contracts.scope import Scope
-from roleward.engine.runtime.errors import PermissionFailure
+from roleward.engine.runtime.errors import BudgetFailure, PermissionFailure
 
 #: Name of the session cookie. The token it carries is the only credential a safe request presents.
-SESSION_COOKIE_NAME: Final[str] = "roleward_session"
+#: The `__Host-` prefix is enforced by the browser, which is what binds the cookie to this exact
+#: origin: it is stored only when it is `Secure`, scoped to `Path=/` and has no `Domain` attribute,
+#: and each of those is set below, so the three can never drift apart unnoticed.
+SESSION_COOKIE_NAME: Final[str] = "__Host-roleward_session"
 
 #: Header an authenticated unsafe request must echo the session's CSRF token in.
 CSRF_HEADER_NAME: Final[str] = "X-CSRF-Token"
@@ -113,6 +158,40 @@ SESSION_ID_PREFIX: Final[str] = "session:"
 #: Generic text every authentication failure carries. It never says whether an address exists,
 #: whether the password was close or which condition failed.
 AUTHENTICATION_REQUIRED_MESSAGE: Final[str] = "Authentication is required."
+
+#: Text a throttled sign-in carries. It says the wait applies to the address just submitted and
+#: names no account, no count and no configuration value.
+SIGN_IN_THROTTLED_MESSAGE: Final[str] = (
+    "Too many failed sign-in attempts for this address; wait before trying again."
+)
+
+#: Application state attribute holding the one `SignInThrottle` the application shares between
+#: requests. `create_app` sets it from the validated settings; it holds no secret.
+SIGN_IN_THROTTLE_ATTRIBUTE: Final[str] = "sign_in_throttle"
+
+#: Failure text reported when the application holds no sign-in throttle. `create_app` always sets
+#: one, so reaching this is a wiring defect rather than a request outcome: falling back to defaults
+#: here would silently disable a protection an operator configured.
+MISSING_THROTTLE_MESSAGE: Final[str] = (
+    "the application holds no sign-in throttle; it was not created by create_app"
+)
+
+#: Failed sign-ins one address may make inside the failure window before it is refused. A person
+#: mistyping a passphrase three or four times is not disturbed; sustained guessing is.
+DEFAULT_AUTH_MAX_FAILURES: Final[int] = 5
+
+#: Seconds the failures must fall inside to count together. Fifteen minutes is long enough that a
+#: scripted attack always reaches the limit, and short enough that an ordinary mistake is forgotten.
+DEFAULT_AUTH_FAILURE_WINDOW_SECONDS: Final[int] = 15 * 60
+
+#: Seconds a refused address must wait. It outlasts the window on purpose: the point is to make a
+#: guessing run cost wall-clock time rather than request count.
+DEFAULT_AUTH_LOCKOUT_SECONDS: Final[int] = 15 * 60
+
+#: Upper bound on tracked addresses in one process. A flood of distinct addresses cannot make the
+#: counter an unbounded allocation; the oldest entries are dropped first, which weakens the budget
+#: for those addresses and is why S4-04's shared limiter is still required.
+MAX_TRACKED_ADDRESSES: Final[int] = 4096
 
 #: Fixed text a request without a matching CSRF token carries. The session stays valid: the request
 #: was refused, not the sign-in.
@@ -493,26 +572,217 @@ class IssuedSession:
     principal: SessionPrincipal
 
 
+@dataclass(frozen=True, slots=True)
+class _FailureRecord:
+    """Failures counted for one normalised address, and the cooling-off they may have earned.
+
+    Attributes:
+        failures: Failed sign-ins counted inside the current window.
+        window_started_at: Instant the first counted failure happened; the window is measured from
+            here, so frequent guessing cannot extend it indefinitely.
+        locked_until: Instant the refusal ends, or `None` while the address may still try.
+    """
+
+    failures: int
+    window_started_at: datetime
+    locked_until: datetime | None
+
+
+class SignInThrottle:
+    """Per-address failed sign-in budget shared by every request a process serves.
+
+    Counting is keyed on the normalised submitted address, never on an account: an address with no
+    account accumulates, resets and is refused exactly like a registered one. The class holds no
+    database handle and never hashes, which is what makes a refusal cheap and what keeps it from
+    telling a caller whether an account exists.
+
+    Attributes:
+        _max_failures: Failures allowed inside one window before the address is refused.
+        _failure_window: Longest span the counted failures may be apart and still add up.
+        _lockout: Cooling-off a refused address must observe.
+        _clock: Source of the current instant; injectable so a test never sleeps.
+        _lock: Guards the records, because one application serves requests on several threads.
+        _records: Live counters, keyed by normalised address.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_failures: int,
+        failure_window: timedelta,
+        lockout: timedelta,
+        clock: Callable[[], datetime] = _utc_now,
+    ) -> None:
+        """Build one throttle from explicit bounds.
+
+        Args:
+            max_failures: Failures inside `failure_window` that trigger a refusal; at least one.
+            failure_window: Longest span the counted failures may be apart and still add up.
+            lockout: Cooling-off served once the limit is reached.
+            clock: Source of the current instant. The default is the process clock; tests pass a
+                settable one so a cooling-off period is exercised without waiting.
+
+        Raises:
+            ValueError: If a bound is not positive. That is a configuration defect, caught at
+                startup rather than turned into a throttle that never refuses.
+        """
+        if max_failures < 1:
+            raise ValueError("a sign-in throttle needs at least one failure to refuse")
+        if failure_window <= timedelta(0):
+            raise ValueError("a sign-in throttle needs a positive failure window")
+        if lockout <= timedelta(0):
+            raise ValueError("a sign-in throttle needs a positive cooling-off period")
+        self._max_failures = max_failures
+        self._failure_window = failure_window
+        self._lockout = lockout
+        self._clock = clock
+        self._lock = Lock()
+        self._records: dict[str, _FailureRecord] = {}
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> SignInThrottle:
+        """Build the application's throttle from the validated settings.
+
+        Args:
+            settings: Frozen settings read once at startup. Only the three auth fields are read;
+                the provider credential on the same model is never touched or copied.
+
+        Returns:
+            A throttle using the process clock and the configured bounds.
+        """
+        return cls(
+            max_failures=settings.auth_max_failures,
+            failure_window=timedelta(seconds=settings.auth_failure_window_seconds),
+            lockout=timedelta(seconds=settings.auth_lockout_seconds),
+        )
+
+    def refuse_for_seconds(self, email: str) -> int | None:
+        """Report how long the address must wait, without changing the counter.
+
+        Args:
+            email: Submitted address; normalised here so case and whitespace variants cannot
+                multiply the budget.
+
+        Returns:
+            Whole seconds of the remaining cooling-off, at least one, or `None` when the address may
+            attempt a sign-in. An expired window or cooling-off is forgotten on the way, so a record
+            that no longer refuses anything is not kept.
+        """
+        key = normalise_email(email)
+        now = self._clock()
+        with self._lock:
+            record = self._live_record(key, now)
+            if record is None or record.locked_until is None:
+                return None
+            remaining = (record.locked_until - now).total_seconds()
+            return max(1, math.ceil(remaining))
+
+    def record_failure(self, email: str) -> None:
+        """Count one failed sign-in for the address and refuse it once the limit is reached.
+
+        Args:
+            email: Submitted address, normalised as in `refuse_for_seconds`. A registered and an
+                unregistered address are counted by the same rule, which is what keeps the throttle
+                from revealing which one it was.
+        """
+        key = normalise_email(email)
+        now = self._clock()
+        with self._lock:
+            self._drop_expired(now)
+            record = self._live_record(key, now)
+            if record is None:
+                self._records[key] = _FailureRecord(1, now, None)
+                return
+            failures = record.failures + 1
+            locked_until = now + self._lockout if failures >= self._max_failures else None
+            self._records[key] = _FailureRecord(failures, record.window_started_at, locked_until)
+
+    def record_success(self, email: str) -> None:
+        """Forget the address's failures after a successful sign-in.
+
+        Args:
+            email: Address that just signed in. Forgetting it here rather than at the next attempt
+                is what makes a correct password clear the budget immediately, for a registered
+                address, without a second lookup.
+        """
+        key = normalise_email(email)
+        with self._lock:
+            self._records.pop(key, None)
+
+    def _live_record(self, key: str, now: datetime) -> _FailureRecord | None:
+        """Return the record that still refuses or counts, forgetting one that no longer does.
+
+        Args:
+            key: Normalised address.
+            now: Current instant, read once by the caller so a decision cannot straddle a clock
+                tick.
+
+        Returns:
+            The live record, or `None` when the address has no record, its window has elapsed or its
+            cooling-off has been served. The caller already holds the lock.
+        """
+        record = self._records.get(key)
+        if record is None:
+            return None
+        if record.locked_until is not None:
+            if now < record.locked_until:
+                return record
+            # The cooling-off is over: the address starts again with a clean budget.
+            del self._records[key]
+            return None
+        if now - record.window_started_at > self._failure_window:
+            # The counted failures are too old to add up, so they stop costing the address anything.
+            del self._records[key]
+            return None
+        return record
+
+    def _drop_expired(self, now: datetime) -> None:
+        """Keep the counter bounded by dropping records that no longer refuse anything.
+
+        Args:
+            now: Current instant, so every record is judged against the same tick.
+
+        Notes:
+            Expiry alone does not bound a flood of distinct addresses inside one window, so the
+            oldest insertions are dropped once the map exceeds `MAX_TRACKED_ADDRESSES`. That trades
+            part of the budget under a spray attack for a hard memory bound; S4-04's shared limiter
+            is what refuses such a flood properly. The caller already holds the lock.
+        """
+        if len(self._records) <= MAX_TRACKED_ADDRESSES:
+            return
+        for key in tuple(self._records):
+            self._live_record(key, now)
+        for key in tuple(self._records):
+            if len(self._records) <= MAX_TRACKED_ADDRESSES:
+                return
+            del self._records[key]
+
+
 class AuthService:
     """Registration, sign-in, session resolution and logout over one database engine.
 
-    One instance wraps one engine for the duration of one request-shaped unit of work and holds
-    no state beyond that, so it may be constructed per request while the engine and its pool are
-    shared.
+    One instance wraps one engine for the duration of one request-shaped unit of work and holds no
+    state beyond that, so it may be constructed per request while the engine, its pool and the
+    throttle are shared.
 
     Attributes:
         _store: SQLite account store the service delegates every statement to.
+        _throttle: Per-address failed sign-in budget, injected so the application shares one and a
+            test can drive a fake clock.
     """
 
-    def __init__(self, engine: Engine) -> None:
-        """Bind the service to one engine.
+    def __init__(self, engine: Engine, *, throttle: SignInThrottle) -> None:
+        """Bind the service to one engine and one throttle.
 
         Args:
             engine: Engine returned by `create_sqlite_engine`. Building the store opens no
                 connection, so a caller may construct the service before it knows whether a request
                 presents a cookie.
+            throttle: Budget the sign-in path consults. It is a required collaborator on purpose:
+                a default here would let a caller construct a service that cannot throttle.
         """
         self._store = SqliteAccountStore(engine)
+        self._throttle = throttle
 
     def register(self, email: str, password: str) -> IssuedSession | None:
         """Create an account and its first session.
@@ -565,18 +835,33 @@ class AuthService:
             password or an unusable stored hash. All three are the same `None` on purpose: the route
             renders one 401 for every case.
 
+        Raises:
+            BudgetFailure: `BUDGET_EXCEEDED` (429) when the address has already failed too often and
+                is inside its cooling-off period. The failure carries the remaining seconds as both
+                the `Retry-After` header and the allowlisted `retry_after_seconds` detail.
+
         Notes:
-            An unknown address still costs one Argon2 verification against the cached dummy hash, so
-            the two paths cannot be told apart by whether a hash was computed. A successful sign-in
+            The throttle is consulted before the account lookup, so a refused attempt reads no row
+            and verifies no password; the counter and the response are the same for a registered and
+            an unregistered address. A counted failure is recorded for every rejected credential,
+            and a success clears the address's record. An unknown address still costs one Argon2
+            verification against the cached dummy hash on a request that is *not* refused, so the
+            401 paths cannot be told apart by whether a hash was computed. A successful sign-in
             whose stored hash uses older parameters is rehashed and rewritten in its own short
             transaction before the session is opened.
         """
+        refused_for = self._throttle.refuse_for_seconds(email)
+        if refused_for is not None:
+            raise throttled_failure(refused_for)
         account = self._store.account_by_email(email)
         if account is None:
             verify_password(password, _dummy_password_hash())
+            self._throttle.record_failure(email)
             return None
         if not verify_password(password, account.password_hash):
+            self._throttle.record_failure(email)
             return None
+        self._throttle.record_success(email)
         self._rehash_if_needed(account, password)
         session = self._open_session(account.owner_id)
         return IssuedSession(
@@ -718,6 +1003,24 @@ def unauthenticated_failure() -> PermissionFailure:
     return PermissionFailure(ErrorCode.UNAUTHENTICATED, AUTHENTICATION_REQUIRED_MESSAGE)
 
 
+def throttled_failure(retry_after_seconds: int) -> BudgetFailure:
+    """Build the one failure a refused sign-in receives.
+
+    Args:
+        retry_after_seconds: Remaining cooling-off in whole seconds, at least one.
+
+    Returns:
+        `BUDGET_EXCEEDED` with the fixed message and the wait as an allowlisted detail. The failure
+        names no account and no count, so it is identical for a registered and an unregistered
+        address; the API maps it to 429 and echoes the wait in `Retry-After`.
+    """
+    return BudgetFailure(
+        ErrorCode.BUDGET_EXCEEDED,
+        SIGN_IN_THROTTLED_MESSAGE,
+        details={"retry_after_seconds": retry_after_seconds},
+    )
+
+
 def csrf_failure() -> PermissionFailure:
     """Build the failure a request whose CSRF token does not match receives.
 
@@ -750,21 +1053,49 @@ def application_engine(request: Request) -> Engine:
     return engine
 
 
-def auth_service(engine: Annotated[Engine, Depends(application_engine)]) -> AuthService:
+def sign_in_throttle(request: Request) -> SignInThrottle:
+    """Return the throttle the application holds.
+
+    Args:
+        request: Request being handled. `create_app` builds one `SignInThrottle` from the validated
+            settings and stores it on `app.state`, so every request to one application shares the
+            same counters.
+
+    Returns:
+        The application's throttle.
+
+    Raises:
+        RuntimeError: If the application holds no throttle, which means the request reached a route
+            through an application `create_app` did not build. That is a defect, reported as
+            `INTERNAL`: silently substituting a default throttle here would disable whatever budget
+            the operator configured.
+    """
+    throttle: object = getattr(request.app.state, SIGN_IN_THROTTLE_ATTRIBUTE, None)
+    if not isinstance(throttle, SignInThrottle):
+        raise RuntimeError(MISSING_THROTTLE_MESSAGE)
+    return throttle
+
+
+def auth_service(
+    throttle: Annotated[SignInThrottle, Depends(sign_in_throttle)],
+    engine: Annotated[Engine, Depends(application_engine)],
+) -> AuthService:
     """Provide one authentication service per request.
 
     Args:
+        throttle: The application's shared sign-in budget, resolved by `sign_in_throttle`.
         engine: The application's engine, resolved by `application_engine`.
 
     Returns:
-        A service bound to that engine. Constructing it opens no connection.
+        A service bound to that engine and throttle. Constructing it opens no connection.
     """
-    return AuthService(engine)
+    return AuthService(engine, throttle=throttle)
 
 
 def require_session(
     request: Request,
     engine: Annotated[Engine, Depends(application_engine)],
+    throttle: Annotated[SignInThrottle, Depends(sign_in_throttle)],
 ) -> SessionPrincipal:
     """Resolve the authenticated principal, or refuse the request.
 
@@ -772,6 +1103,8 @@ def require_session(
         request: Request being handled; its cookie and, for an unsafe method, its CSRF header are
             the only inputs read.
         engine: The application's engine, resolved by `application_engine`.
+        throttle: The application's sign-in budget. Resolving a session does not consult it; it is
+            passed on because `AuthService` requires the collaborator.
 
     Returns:
         The principal the request acts as, derived only from the session row its cookie names.
@@ -792,7 +1125,7 @@ def require_session(
     if not token:
         # Fail closed before the store is even asked: no cookie means no statement and no file.
         raise unauthenticated_failure()
-    principal = AuthService(engine).resolve(token)
+    principal = AuthService(engine, throttle=throttle).resolve(token)
     if principal is None:
         raise unauthenticated_failure()
     if request.method in UNSAFE_METHODS:
@@ -848,7 +1181,10 @@ def set_session_cookie(response: Response, token: str) -> None:
         `HttpOnly` keeps the value from script, `Secure` keeps it off a plain-HTTP connection,
         `SameSite=Lax` keeps a cross-site POST from carrying it, and `Path=/` scopes it to the whole
         origin with no `Domain` attribute, so it is a host cookie rather than a subdomain-wide one.
-        `Max-Age` is the session lifetime, so the browser expires it in step with the row.
+        Those four are also exactly what the `__Host-` prefix in the name requires: a browser
+        refuses a prefixed cookie without `Secure`, without `Path=/` or with a `Domain`, so the name
+        and the attributes are one mechanism rather than two independent settings. `Max-Age` is the
+        lifetime, so the browser expires it in step with the row.
     """
     response.set_cookie(
         key=SESSION_COOKIE_NAME,

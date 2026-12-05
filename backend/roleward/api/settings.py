@@ -21,6 +21,12 @@ one closed mode to them:
 enables the dev-only routes, and inventing a production vocabulary here would be a decision nobody
 recorded. Any lowercase token is accepted; only `dev` turns the dev feature flag on, so a typo fails
 closed rather than exposing the fixture routes.
+
+The three `ROLEWARD_AUTH_*` values bound the failed-sign-in throttle. No specification fixes a
+sign-in budget: they are implementation defaults chosen to be conservative (five failures inside
+fifteen minutes, refused for fifteen minutes), not a policy decision, and they are settings rather
+than constants so an operator can change them without a code edit. They carry no secret, and S4-04
+owns global rate limiting, which this per-address counter is not.
 """
 
 from __future__ import annotations
@@ -67,6 +73,25 @@ MAX_LLM_TIMEOUT_SECONDS: Final[int] = 600
 #: Upper bound on provider retries, so a typo cannot multiply spend silently.
 MAX_LLM_RETRIES: Final[int] = 10
 
+#: Default failures one address may make inside the sign-in failure window. No specification fixes a
+#: sign-in budget, so this is an implementation default rather than a policy decision: enough room
+#: for an ordinary person to mistype a passphrase, too few for sustained guessing.
+DEFAULT_AUTH_MAX_FAILURES: Final[int] = 5
+
+#: Default window those failures must fall inside to count together: fifteen minutes.
+DEFAULT_AUTH_FAILURE_WINDOW_SECONDS: Final[int] = 15 * 60
+
+#: Default cooling-off a refused address must serve: fifteen minutes, so a guessing run costs wall
+#: clock time rather than request count.
+DEFAULT_AUTH_LOCKOUT_SECONDS: Final[int] = 15 * 60
+
+#: Upper bound on the failure count, so a typo cannot turn the throttle into a permanent lockout.
+MAX_AUTH_MAX_FAILURES: Final[int] = 100
+
+#: Upper bound on the failure window and the cooling-off: one day, so neither can be set to a value
+#: that outlives the session lifetime by orders of magnitude.
+MAX_AUTH_DURATION_SECONDS: Final[int] = 24 * 60 * 60
+
 #: File `load_settings` reads in addition to the process environment, relative to the working
 #: directory. It is gitignored; `.env.example` documents the variables with placeholders only.
 DEFAULT_ENV_FILE: Final[Path] = Path(".env")
@@ -85,6 +110,9 @@ SETTING_NAMES: Final[tuple[str, ...]] = (
     "ROLEWARD_DB_PATH",
     "ROLEWARD_STORAGE_PATH",
     "ROLEWARD_TELEMETRY_MODE",
+    "ROLEWARD_AUTH_MAX_FAILURES",
+    "ROLEWARD_AUTH_FAILURE_WINDOW_SECONDS",
+    "ROLEWARD_AUTH_LOCKOUT_SECONDS",
 )
 
 #: Text setting that is trimmed before use, so a trailing space in a `.env` file is not a value.
@@ -152,6 +180,11 @@ class Settings(BaseSettings):
         telemetry_mode: Closed telemetry mode. `off` installs a sink that writes nothing; `local`
             appends one allowlisted JSON line per event under `storage_path`. Neither creates a
             file or a directory at startup.
+        auth_max_failures: Failed sign-ins one address may make inside the window before it is
+            refused. An implementation default, not a policy decision.
+        auth_failure_window_seconds: Longest span those failures may be apart and still add up,
+            measured from the first counted failure.
+        auth_lockout_seconds: Cooling-off a refused address serves before it may try again.
     """
 
     model_config = SettingsConfigDict(
@@ -174,6 +207,15 @@ class Settings(BaseSettings):
     db_path: Path = DEFAULT_DB_PATH
     storage_path: Path = DEFAULT_STORAGE_PATH
     telemetry_mode: TelemetryMode = TelemetryMode.OFF
+    auth_max_failures: int = Field(
+        default=DEFAULT_AUTH_MAX_FAILURES, ge=1, le=MAX_AUTH_MAX_FAILURES
+    )
+    auth_failure_window_seconds: int = Field(
+        default=DEFAULT_AUTH_FAILURE_WINDOW_SECONDS, ge=1, le=MAX_AUTH_DURATION_SECONDS
+    )
+    auth_lockout_seconds: int = Field(
+        default=DEFAULT_AUTH_LOCKOUT_SECONDS, ge=1, le=MAX_AUTH_DURATION_SECONDS
+    )
 
     @field_validator("llm_base_url")
     @classmethod
