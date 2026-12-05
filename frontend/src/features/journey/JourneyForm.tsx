@@ -53,7 +53,7 @@ type BlockReason = "conflict" | "csrf";
 /** What the form starts from: no journey yet, or the saved journey it resumes. */
 export type JourneyEditorSource =
   | { kind: "new" }
-  | { kind: "resumed"; journey: JourneyDetail; hoursPerWeek: number };
+  | { kind: "resumed"; journey: JourneyDetail };
 
 /** Props of the journey constraint editor. */
 export type JourneyFormProps = {
@@ -61,6 +61,8 @@ export type JourneyFormProps = {
   source: JourneyEditorSource;
   /** Reports that a create was refused because the account already has an active journey. */
   onActiveJourneyExists(): void;
+  /** Publishes the authoritative revision returned by a successful write. */
+  onSaved(detail: JourneyDetail): void;
   /** Reloads the saved journey after a version conflict, discarding the unsaved edits. */
   onReloadSaved(): void;
 };
@@ -148,6 +150,7 @@ export function JourneyForm({
   source,
   onActiveJourneyExists,
   onReloadSaved,
+  onSaved,
 }: JourneyFormProps): JSX.Element {
   const { session, expireSession } = useSession();
   const csrfToken = session === null ? null : session.csrf_token;
@@ -156,7 +159,7 @@ export function JourneyForm({
   // a different journey arrives, so this state never has to follow a changing prop.
   const [initial] = useState(() => {
     if (source.kind === "resumed") {
-      const startValues = formFromJourney(source.journey, source.hoursPerWeek);
+      const startValues = formFromJourney(source.journey);
       return {
         values: startValues,
         journeyId: source.journey.journey_id,
@@ -196,6 +199,7 @@ export function JourneyForm({
       horizon: `${prefix}-horizon`,
       durationWeeks: `${prefix}-duration-weeks`,
       targetDate: `${prefix}-target-date`,
+      finalWeekCapacityMinutes: `${prefix}-final-week-capacity`,
       hoursPerWeek: `${prefix}-hours-per-week`,
       totalCapHours: `${prefix}-total-cap-hours`,
     }),
@@ -299,10 +303,12 @@ export function JourneyForm({
       setPhase("creating");
       setFailure(null);
       try {
-        const detail = await createJourney(toCreatePayload(valuesToSave), {
+        const payload = toCreatePayload(valuesToSave);
+        const detail = await createJourney(payload, {
           csrfToken,
           idempotencyKey: key,
         });
+        onSaved(detail);
         pendingKey.current = null;
         setJourneyId(detail.journey_id);
         setVersion(detail.version);
@@ -323,7 +329,7 @@ export function JourneyForm({
         handleFailure(error);
       }
     },
-    [csrfToken, expireSession, keyFor, handleFailure, onActiveJourneyExists],
+    [csrfToken, expireSession, keyFor, handleFailure, onActiveJourneyExists, onSaved],
   );
 
   /**
@@ -344,11 +350,9 @@ export function JourneyForm({
       setPhase("saving");
       setFailure(null);
       try {
-        const detail = await updateJourney(
-          journeyId,
-          toUpdatePayload(valuesToSave, version),
-          { csrfToken, idempotencyKey: key },
-        );
+        const payload = toUpdatePayload(valuesToSave, version);
+        const detail = await updateJourney(journeyId, payload, { csrfToken, idempotencyKey: key });
+        onSaved(detail);
         pendingKey.current = null;
         setVersion(detail.version);
         setSaved({ at: clockTime(detail.updated_at), version: detail.version });
@@ -359,7 +363,7 @@ export function JourneyForm({
         handleFailure(error);
       }
     },
-    [journeyId, version, csrfToken, expireSession, keyFor, handleFailure],
+    [journeyId, version, csrfToken, expireSession, keyFor, handleFailure, onSaved],
   );
 
   // One debounced save per editing pause: every change restarts the timer, a blocked or in-flight

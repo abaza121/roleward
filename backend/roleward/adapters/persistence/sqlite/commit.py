@@ -135,7 +135,7 @@ from roleward.adapters.persistence.sqlite.store import (
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.contracts.ids import PersistedId, RunId
-from roleward.engine.contracts.journey import Journey
+from roleward.engine.contracts.journey import MINUTES_PER_HOUR, Journey
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import (
     CapturedSourceRecord,
@@ -217,10 +217,6 @@ JOURNEY_UPDATE_DEFECT_MESSAGE: Final[str] = (
     "the journey projection update touched no row; a journey record version is only committed "
     "with the projection row a previous commit created beside it"
 )
-
-#: Shared minutes-per-hour conversion. The one rounding rule between the form's hours and the
-#: record's exact minutes is stated here so no caller invents a second one.
-MINUTES_PER_HOUR: Final[int] = 60
 
 #: Key of the expected-version mapping inside an operation run's `input_versions` JSON.
 _EXPECTED_VERSIONS_KEY: Final[str] = "expected_versions"
@@ -1489,9 +1485,8 @@ def _write_journey_projection(
         projection: Status, title and change time the record does not carry.
 
     Raises:
-        InvalidDocumentFailure: If the record's weekly capacities are not one uniform whole number
-            of hours, so the row has no `hours_per_week` to state. Nothing is written: the raise
-            rolls the transaction back.
+        InvalidDocumentFailure: If a record without declared hours has no uniform positive
+            whole-week budget to project. The exception rolls back the transaction.
         ActiveJourneyConflict: If the insert is refused by `uq_journeys_one_active`, which is the
             backstop behind `_require_single_active_journey`.
         RuntimeError: If the insert violates another constraint, or the update touched no row; both
@@ -1554,8 +1549,8 @@ def _journey_projection_row(
         like every other stored date.
 
     Raises:
-        InvalidDocumentFailure: If the weekly capacities are not one uniform whole number of hours;
-            see `_hours_per_week`.
+        InvalidDocumentFailure: If the declared hours are absent and the capacity does not give
+            one uniform positive whole-week budget.
     """
     capacity = journey.constraints.week_capacity_minutes
     target_date = journey.constraints.target_date
@@ -1566,7 +1561,11 @@ def _journey_projection_row(
         "status": projection.status,
         "title": projection.title,
         "target_date": None if target_date is None else target_date.isoformat(),
-        "hours_per_week": _hours_per_week(capacity, journey.id),
+        "hours_per_week": (
+            journey.declared_hours_per_week
+            if journey.declared_hours_per_week is not None
+            else _hours_per_week(capacity, journey.id)
+        ),
         "capacity_minutes": list(capacity),
         "updated_at": _timestamp_text(projection.updated_at),
         "version": write.new_version,
@@ -1591,7 +1590,7 @@ def _hours_per_week(capacity: tuple[int, ...], journey_id: str) -> int:
             schedule cannot spend.
     """
     weekly = capacity[0]
-    if weekly % MINUTES_PER_HOUR != 0 or any(entry != weekly for entry in capacity):
+    if weekly <= 0 or weekly % MINUTES_PER_HOUR != 0 or any(entry != weekly for entry in capacity):
         raise InvalidDocumentFailure(
             "the journey week_capacity_minutes is not one uniform whole number of hours per week, "
             "so the journeys read model has no hours_per_week to state",
