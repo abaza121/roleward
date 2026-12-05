@@ -1,7 +1,7 @@
 """I1.27 acceptance tests for the mounted gap review router and its composition.
 
 These tests build a minimal authenticated application around
-`roleward.api.routes.i1_review.router` and seed two synthetic principals, their sessions, their
+`roleward.api.routes.review.router` and seed two synthetic principals, their sessions, their
 journeys and the records a review reads, so nothing here needs the real factory or a sign-in. The
 real factory mounts the router in every environment: one test proves it publishes both review paths,
 which is why the committed document and the generated client carry them.
@@ -74,9 +74,9 @@ from roleward.api.auth import (
     hash_session_token,
 )
 from roleward.api.errors import register_error_handlers
-from roleward.api.i1_review import REVIEW_OPERATION, GapReviewService
 from roleward.api.middleware import add_http_middleware
-from roleward.api.routes import i1_review
+from roleward.api.review import REVIEW_OPERATION, GapReviewService
+from roleward.api.routes import review
 from roleward.api.settings import Settings, TelemetryMode
 from roleward.api.telemetry import build_sink
 from roleward.engine.contracts.claim import ClaimBasis, CompetencyClaim
@@ -326,7 +326,7 @@ def _build_app(engine: Engine, settings: Settings) -> FastAPI:
     application.state.telemetry_sink = build_sink(settings.telemetry_mode, settings.storage_path)
     add_http_middleware(application)
     register_error_handlers(application)
-    application.include_router(i1_review.router)
+    application.include_router(review.router)
     return application
 
 
@@ -926,7 +926,7 @@ def test_the_real_application_publishes_the_review_routes(
 
     # The composition registers the engine's own operation beside the internal probe, so the name
     # the transport answers with is the name the runtime commits under.
-    service: GapReviewService = i1_review.gap_review_service(harness.engine)
+    service: GapReviewService = review.gap_review_service(harness.engine)
     assert service.operation_names() == ("describe_contracts", REVIEW_OPERATION)
 
 

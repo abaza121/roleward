@@ -45,7 +45,7 @@ import pytest
 from roleward.adapters.llm.scripted import MissingFixtureError, ScriptedGateway
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
-from roleward.api.i1_analysis import analyst_business_rules
+from roleward.api.analysis import analyst_business_rules
 from roleward.dev.fixtures import load_scenario
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.claim import ClaimBasis

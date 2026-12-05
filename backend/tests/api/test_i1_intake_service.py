@@ -69,7 +69,7 @@ from roleward.adapters.source_fixtures import (
     UNSAFE_REDIRECT_URL,
     FixtureSourceAcquisition,
 )
-from roleward.api.i1_intake import (
+from roleward.api.intake import (
     ACQUIRE_SOURCE_URL,
     PREVIEW_SOURCE_PDF,
     IntakeService,

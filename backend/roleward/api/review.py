@@ -4,8 +4,8 @@ Plan §4 gives the application composition one job — "API application services
 journey scope, inject the adapters and build one immutable `OperationRegistry` for the application
 facade" — and lists `review_analysis` beside the analysis operations. I1.24 implemented the review
 itself as a pure engine step over a scoped store and a commit boundary; this module is the
-composition that puts it behind the facade, and `roleward.api.routes.i1_review` is the transport
-that reaches it. Nothing here mounts a route, so the real application is unchanged until I1.30.
+composition that puts it behind the facade, and `roleward.api.routes.review` is the transport
+that reaches it. The service mounts nothing: `create_app` mounts its router in every environment.
 
 One registry, one dispatch path
 -------------------------------
@@ -68,7 +68,7 @@ from typing import Annotated, Final
 
 from pydantic import AwareDatetime, Field, StringConstraints, field_validator
 
-from roleward.api.i1_intake import IdempotencyKey
+from roleward.api.intake import IdempotencyKey
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import OperationResult, RecordVersion

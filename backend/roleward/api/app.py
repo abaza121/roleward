@@ -4,7 +4,7 @@
 application. Building it opens no database, creates no directory and contacts no provider, so
 building one for a test, an OpenAPI export or a process start has no side effect beyond reading the
 prompt manifest, which is a packaged asset validated once at startup, and configuring how the input
-audit record is delivered (see `i1_inputs.configure_audit_delivery`). What a *start* does is stated
+audit record is delivered (see `inputs.configure_audit_delivery`). What a *start* does is stated
 below: the lifespan records the committed reviewed catalog before the first request is served.
 
 Three boundaries are deliberately visible here:
@@ -80,14 +80,14 @@ from roleward.api.auth import SignInThrottle
 from roleward.api.errors import register_error_handlers
 from roleward.api.middleware import add_http_middleware
 from roleward.api.routes import (
+    analysis,
     auth,
     dev_fixtures,
     health,
-    i1_analysis,
-    i1_inputs,
-    i1_review,
+    inputs,
     journeys,
     meta,
+    review,
 )
 from roleward.api.routes.meta import MetaContext, build_identifier
 from roleward.api.settings import Settings
@@ -455,7 +455,7 @@ def create_app(settings: Settings) -> FastAPI:
     # discard. This sets that one logger's level and, when the process configured no logging at all,
     # gives it the handler that delivers it; no root level changes and no other logger starts
     # emitting, so building the application adds no unrelated log volume.
-    i1_inputs.configure_audit_delivery()
+    inputs.configure_audit_delivery()
     application.include_router(health.router)
     application.include_router(auth.router)
     # The journey router is imported and mounted directly, so `routes/__init__.py` keeps listing
@@ -466,7 +466,7 @@ def create_app(settings: Settings) -> FastAPI:
     # the journey routes use, so every environment serves them scoped and no environment serves an
     # unscoped variant. It is included after the journey router, whose `/journeys/{journey_id}`
     # pattern cannot match a path of the input collection's depth.
-    application.include_router(i1_inputs.router)
+    application.include_router(inputs.router)
     # The analysis and review routers are mounted the same unconditional way, and after the journey
     # router for the same reason: their paths are deeper than `/journeys/{journey_id}`, so the one
     # journey pattern cannot shadow them. Both resolve the principal, the CSRF token and the
@@ -474,8 +474,8 @@ def create_app(settings: Settings) -> FastAPI:
     # serves them unscoped and none gains a dev-only variant. Mounting reaches no provider: the
     # analysis service resolves its gateway through the router's own dependency, which is the
     # committed scripted adapter.
-    application.include_router(i1_analysis.router)
-    application.include_router(i1_review.router)
+    application.include_router(analysis.router)
+    application.include_router(review.router)
     # The dev fixture routes are registered only in the `dev` environment, so elsewhere the paths
     # do not exist at all: the unknown-route handler answers with the same NOT_FOUND failure
     # envelope as any other missing resource, and nothing in the document hints at them.

@@ -48,7 +48,7 @@ from roleward.adapters.llm.capabilities import SCRIPTED_CAPABILITIES
 from roleward.adapters.llm.scripted import ScriptedGateway
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
-from roleward.api.i1_analysis import analyst_business_rules
+from roleward.api.analysis import analyst_business_rules
 from roleward.dev.fixtures import load_scenario
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode

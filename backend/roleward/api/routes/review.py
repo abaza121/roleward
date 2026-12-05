@@ -65,7 +65,7 @@ from roleward.adapters.persistence.sqlite.commit import SqliteCommitter
 from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
 from roleward.api.auth import application_engine, principal_scope
 from roleward.api.errors import FailureEnvelope
-from roleward.api.i1_review import (
+from roleward.api.review import (
     GapReviewPayload,
     GapReviewReadResult,
     GapReviewRequest,

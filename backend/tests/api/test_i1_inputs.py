@@ -1,6 +1,6 @@
 """I1.19 acceptance tests for the authenticated input routes.
 
-These tests build a minimal application around `roleward.api.routes.i1_inputs.router` and seed two
+These tests build a minimal application around `roleward.api.routes.inputs.router` and seed two
 synthetic principals, their sessions and their journeys directly, so nothing here needs the real
 application factory, the sign-in routes or a password hash. The real factory mounts the same router
 and the published contract is the same object a deployment serves; `test_i1_input_registration.py`
@@ -84,13 +84,13 @@ from roleward.api.auth import (
     hash_session_token,
 )
 from roleward.api.errors import register_error_handlers
-from roleward.api.i1_intake import (
+from roleward.api.intake import (
     IDEMPOTENCY_KEY_MAX_LENGTH,
     IDEMPOTENCY_KEY_MIN_LENGTH,
 )
 from roleward.api.middleware import add_http_middleware
-from roleward.api.routes import i1_inputs
-from roleward.api.routes.i1_inputs import (
+from roleward.api.routes import inputs
+from roleward.api.routes.inputs import (
     AUDIT_LOGGER_NAME,
     MAX_PDF_BODY_BYTES,
     MAX_SUBMISSION_BODY_BYTES,
@@ -484,11 +484,11 @@ def _build_app(
     application.state.telemetry_sink = build_sink(settings.telemetry_mode, settings.storage_path)
     add_http_middleware(application)
     register_error_handlers(application)
-    application.include_router(i1_inputs.router)
+    application.include_router(inputs.router)
     # The two replaceable ports are overridden rather than replaced, so the routes still build their
     # service through the same dependency a deployment uses.
-    application.dependency_overrides[i1_inputs.input_preview_port] = lambda: preview
-    application.dependency_overrides[i1_inputs.input_acquisition_port] = lambda: acquisition
+    application.dependency_overrides[inputs.input_preview_port] = lambda: preview
+    application.dependency_overrides[inputs.input_acquisition_port] = lambda: acquisition
     return application
 
 
@@ -1125,7 +1125,7 @@ def test_a_wrong_media_type_is_refused_before_the_body_is_read(harness: _Harness
     assert (text_response.status_code, pdf_response.status_code) == (415, 415)
     assert absent_response.status_code == 415
     assert _failure_code(text_response) == "UNSUPPORTED_MEDIA_TYPE"
-    assert _text(_result(text_response)["message"]) == i1_inputs.SUBMISSION_MEDIA_TYPE_MESSAGE
+    assert _text(_result(text_response)["message"]) == inputs.SUBMISSION_MEDIA_TYPE_MESSAGE
     assert _details(text_response) == {"field": "content_type"}
     assert _failure_code(pdf_response) == "UNSUPPORTED_MEDIA_TYPE"
     assert _failure_code(absent_response) == "UNSUPPORTED_MEDIA_TYPE"
@@ -1371,7 +1371,7 @@ def test_a_refused_document_never_reaches_the_parser(harness: _Harness) -> None:
     """A scan verdict that is not clean refuses before a parser is constructed or called."""
     parser = _FixtureParser()
     scanner = _FixtureScanner(ScanVerdict.MALICIOUS)
-    harness.app.dependency_overrides[i1_inputs.input_preview_port] = lambda: FixturePdfPreview(
+    harness.app.dependency_overrides[inputs.input_preview_port] = lambda: FixturePdfPreview(
         scanner=scanner, parser=parser
     )
 
@@ -1594,7 +1594,7 @@ def test_the_audit_record_carries_action_outcome_and_identifiers_only(
         assert wrong_type.status_code == 415
 
     audit = [record for record in caplog.records if record.name == AUDIT_LOGGER_NAME]
-    assert [record.getMessage() for record in audit] == [i1_inputs.AUDIT_MESSAGE] * 6
+    assert [record.getMessage() for record in audit] == [inputs.AUDIT_MESSAGE] * 6
 
     fields = [
         {name: value for name, value in vars(record).items() if name in AUDIT_FIELDS}
@@ -1756,4 +1756,4 @@ def test_the_published_save_operation_declares_the_503_a_refused_locator_answers
     response = _object(declared)
     schema = _object(_object(_object(response["content"])["application/json"])["schema"])
     assert schema["$ref"] == "#/components/schemas/FailureEnvelope"
-    assert _text(response["description"]) == i1_inputs.SOURCE_UNAVAILABLE_RESPONSE_DESCRIPTION
+    assert _text(response["description"]) == inputs.SOURCE_UNAVAILABLE_RESPONSE_DESCRIPTION
