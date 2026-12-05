@@ -1913,10 +1913,12 @@ export function AnalysisReviewPage(): JSX.Element {
                   <p>
                     <button
                       aria-expanded={selectedGapId === gap.gapId}
+                      // The name starts with the visible label so a speech-input user can say what
+                      // the control shows; the skill keeps two mappings distinguishable by name.
                       aria-label={
                         selectedGapId === gap.gapId
-                          ? `Close the decision form for ${gap.skillId}`
-                          : `Review the mapping for ${gap.skillId}`
+                          ? `Close this mapping for ${gap.skillId}`
+                          : `Review this mapping for ${gap.skillId}`
                       }
                       className={fieldStyles.secondaryButton}
                       onClick={() => openReview(gap)}

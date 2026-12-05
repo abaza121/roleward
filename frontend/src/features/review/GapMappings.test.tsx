@@ -341,7 +341,7 @@ describe("GapMappings", () => {
 
     // Act
     const control = screen.getByRole("button", {
-      name: /Show the evidence references for mapping 1/,
+      name: "Show evidence references for mapping 1: Design reliable HTTP APIs for internal services.",
     });
 
     // Assert: a native button, collapsed first, owning a region that is present but hidden. The
@@ -350,6 +350,12 @@ describe("GapMappings", () => {
     expect(control.getAttribute("type")).toBe("button");
     expect(control.getAttribute("aria-expanded")).toBe("false");
     expect(control.textContent).toBe("Show evidence references");
+    // The accessible name begins with the visible label and only adds the row and its heading, so a
+    // speech-input user can say what the control displays (axe label-content-name-mismatch) while
+    // two rows still differ by name.
+    expect(control.getAttribute("aria-label")).toBe(
+      "Show evidence references for mapping 1: Design reliable HTTP APIs for internal services.",
+    );
     const region = ownedRegion(control);
     expect(region.hidden).toBe(true);
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
@@ -359,6 +365,10 @@ describe("GapMappings", () => {
 
     fireEvent.click(control);
     expect(control.getAttribute("aria-expanded")).toBe("true");
+    expect(control.textContent).toBe("Hide evidence references");
+    expect(control.getAttribute("aria-label")).toBe(
+      "Hide evidence references for mapping 1: Design reliable HTTP APIs for internal services.",
+    );
     expect(region.hidden).toBe(false);
     expect(region.textContent).toContain(mapping.claimRefs[0]?.claimId ?? "");
     expect(region.textContent).toContain("at version 2");
@@ -371,6 +381,35 @@ describe("GapMappings", () => {
     expect(control.getAttribute("aria-expanded")).toBe("false");
     expect(region.hidden).toBe(true);
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("keeps two rows' evidence controls apart by name and opens only the chosen one", () => {
+    // Arrange: two documented mappings in one panel, so both evidence controls exist together.
+    renderView(ready([mappedEntry(DOCUMENTED), mappedEntry(TRANSFER)]));
+
+    // Act
+    const first = screen.getByRole("button", {
+      name: "Show evidence references for mapping 1: Design reliable HTTP APIs for internal services.",
+    });
+    const second = screen.getByRole("button", {
+      name: "Show evidence references for mapping 2: Operate game networking for a live multiplayer title.",
+    });
+
+    // Assert: the distinguishing suffix keeps the two apart while each name starts with what the
+    // control displays, so neither row loses the visible label to the row identifier.
+    expect(first.getAttribute("aria-label")).not.toBe(second.getAttribute("aria-label"));
+    expect(second.getAttribute("aria-label")?.startsWith(second.textContent ?? "")).toBe(true);
+
+    // Act: open the second row's references only.
+    fireEvent.click(second);
+
+    // Assert: the chosen region is shown, the other stays hidden, and the open one carries the
+    // second mapping's own references rather than the first row's.
+    expect(ownedRegion(second).hidden).toBe(false);
+    expect(ownedRegion(first).hidden).toBe(true);
+    expect(ownedRegion(second).textContent).toContain(
+      "claim:0190f3a0-4001-7000-8000-abcdefabcdef",
+    );
   });
 
   it("expands the exact source excerpt from a labelled passage control", () => {

@@ -691,7 +691,9 @@ function MappingPassages({
  * The control follows the same contract as a passage control: a native button with `aria-expanded`
  * and `aria-controls` naming a region that always exists. That is what keeps the claim, source and
  * evidence references available to a screen-reader user on demand instead of printing a wall of
- * identifiers before the reader has decided to check the lineage.
+ * identifiers before the reader has decided to check the lineage. Its accessible name begins with
+ * the visible label and adds the row and its heading, so two rows stay distinguishable by name while
+ * a speech-input user can still say what the control displays.
  * @param props The mapping, its position and heading, and the disclosure state.
  * @returns The lineage control with its reference region.
  */
@@ -711,7 +713,9 @@ function LineageDisclosure(props: MappingEvidenceProps): JSX.Element {
         <button
           aria-controls={regionId}
           aria-expanded={open}
-          aria-label={`${open ? "Hide" : "Show"} the evidence references for mapping ${ordinal}: ${heading}`}
+          // The name starts with the visible label, so speech input can say what the control shows
+          // and axe's label-content-name-mismatch rule cannot fire. The suffix keeps two rows apart.
+          aria-label={`${open ? "Hide" : "Show"} evidence references for mapping ${ordinal}: ${heading}`}
           onClick={() => disclosure.onToggle(stateKey)}
           type="button"
         >
