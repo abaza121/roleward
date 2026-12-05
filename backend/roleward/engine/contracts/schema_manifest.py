@@ -37,6 +37,7 @@ from .enums import (
 )
 from .envelope import CommitReceipt, OperationRefs, OperationResult, Usage, Warning
 from .evidence import Evidence
+from .gap_analysis import GapAnalysis
 from .journey import Journey, JourneyConstraints
 from .knowledge import Concept, Relation, RelationV2, SharedEntity, Skill, Technology
 from .notebook import (
@@ -147,7 +148,7 @@ SCHEMA_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     Evidence,
 )
 
-#: Every contract exported to `schema/v2/` — the additive contracts of the F-03 claim event.
+#: Every contract exported to `schema/v2/` — the additive contracts of the contract-version events.
 #:
 #: Version 2 is additive, not a replacement. `CompetencyClaim` and `RelationV2` publish here while
 #: every contract above keeps its v1 file and hash, so an existing v1 document and an opted-in v2
@@ -155,7 +156,13 @@ SCHEMA_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
 #: that declares it, and adding one here never edits a `schema/v1/` file. `RelationV2` is the edge
 #: that can carry a `claim:` endpoint; the frozen v1 `Relation` keeps its own file and grammar, so a
 #: consumer that names a v1 contract cannot receive a document with a v2 endpoint pattern.
-SCHEMA_V2_EXPORTS: Final[tuple[SchemaTarget, ...]] = (CompetencyClaim, RelationV2)
+#:
+#: `GapAnalysis` is the second version event: IDD §5.2's gap projection with the typed basis and
+#: pinned lineage plan §5's candidate-evidence decision requires. It shares the `gap:<uuid7>`
+#: record identity with the frozen v1 `GapRecord`, so `gap_analysis.GAP_ANALYSIS_SCHEMA_VERSION`
+#: names the version this set publishes and the store selects between the two models from the
+#: version each stored payload declares.
+SCHEMA_V2_EXPORTS: Final[tuple[SchemaTarget, ...]] = (CompetencyClaim, RelationV2, GapAnalysis)
 
 
 @dataclass(frozen=True, slots=True)
