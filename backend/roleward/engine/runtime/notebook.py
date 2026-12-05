@@ -55,16 +55,47 @@ for (LKRES §3; Engine Spec §3.1). A learner exclusion is recorded on the pack,
 index search and never deleted from the library, so a historical citation stays addressable while
 `citation_availability` reports the honest unavailable state for teaching.
 
+The notebook selection revision
+-------------------------------
+`select_notebook_sources` is the module's second operation. LKRES §5 makes it "owner-approved
+selection/exclusion, expected version" and LKRES §6 keeps an explicitly deselected source excluded,
+so the operation writes one new version of the journey's one notebook row from one request:
+
+* both lists are the selection *after* the revision, the same meaning they have on
+  `LearningNotebook`, and both are written together by one `commit_notebook`. One call therefore
+  adds a source and drops another in the same commit, no reader observes half a revision, and a
+  refused write leaves the stored version exactly as it was;
+* the selected and excluded sets are disjoint at every version, because the request, the stored
+  payload and the returned revision all restate that rule. A repeated identifier is refused rather
+  than deduplicated, so one decision is never counted twice;
+* the commit is guarded by the version the caller read. A stale `expected_notebook_version` is the
+  typed `STALE_VERSION` refusal naming both versions, and a first revision is refused when the
+  journey already has a notebook, so one journey never holds two;
+* the pack versions the notebook already pins travel into the new version unchanged. The operation
+  is handed no passage index, no research adapter and no pack read, so a selection cannot prepare,
+  refresh or re-index a pack.
+
+`notebooks` keeps one row per journey and an optimistic version rather than a per-version document,
+so a previous notebook version is not a stored document: the revision names the version it replaced
+(`previous_version`), and what stays readable is the immutable pack version and the settled source
+text that version pinned, which is exactly what a citation names (LKRES §3: a lesson references a
+frozen pack version). An exclusion removes the source from every future retrieval, because the pack
+preparation and the retrieval that follows it read the same stored exclusions, while the pack
+version, its passages and the settled source text stay readable: `citation_availability` then
+reports the honest unavailable-but-addressable state for a historical citation instead of resolving
+it to other text.
+
 What this module deliberately does not do
 -----------------------------------------
 It does not open a connection, run SQL, read a clock of its own, fetch a URL, call a model or import
 an adapter: storage is behind `NotebookLibrary`, retrieval behind `PassageIndex`, acquisition behind
-`PackResearch`. Ranking, token budgets and the per-turn retrieval manifest are I3.04; the notebook
-selection revision is I3.03; persisting a `ResearchRun` needs a record type the schema does not have
-yet (L2 owns the run store), so the run travels in the preparation result and its identifier is
-listed on the pack. `version_conflicts` and `unresolved_questions` are left empty because no
-specification gives this step a conflict detector or a question set; inventing one here would be
-policy, and the frozen contracts already carry both fields for the card that owns them.
+`PackResearch`. Ranking, token budgets and the per-turn retrieval manifest are I3.04; choosing which
+pack a notebook should pin belongs to the lesson card, so a selection carries the pinned pack
+versions forward instead of re-resolving them; persisting a `ResearchRun` needs a record type the
+schema does not have yet (L2 owns the run store), so the run travels in the preparation result and
+its identifier is listed on the pack. `version_conflicts` and `unresolved_questions` are left empty
+because no specification gives this step a conflict detector or a question set; inventing one here
+would be policy, and the frozen contracts already carry both fields for the card that owns them.
 """
 
 from __future__ import annotations
@@ -84,8 +115,10 @@ from roleward.engine.contracts.notebook import (
     CitationValidationState,
     CoverageFacet,
     CoverageReport,
+    LearningNotebook,
     LessonSourcePack,
     LessonSourcePackStatus,
+    NotebookSelectionRevision,
     ResearchBudget,
     ResearchErrorState,
     ResearchRun,
@@ -107,6 +140,7 @@ from roleward.engine.library.citations import validate_citation
 from roleward.engine.ports.passages import PassageIndex, PassageQuery, PassageRecord
 from roleward.engine.ports.store import (
     CapturedSourceRecord,
+    ConflictFailure,
     InvalidDocumentFailure,
     NotFoundFailure,
 )
@@ -420,6 +454,56 @@ class NotebookLibrary(Protocol):
         Returns:
             The excluded snapshot identifiers, in stored order and without duplicates. A journey
             with no notebook row returns an empty tuple.
+        """
+        ...
+
+    def current_notebook(self, scope: Scope) -> StoredNotebook | None:
+        """Read the one notebook row of a journey with the version it carries.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+
+        Returns:
+            The stored selection and its optimistic version, or `None` when this scope holds no
+            notebook row. A journey that does not exist and a journey of another owner return the
+            same `None`, so a read is never an existence oracle (D-06).
+
+        Raises:
+            ValueError: If the scope names no journey; a notebook belongs to exactly one journey.
+            InvalidDocumentFailure: If the stored row does not decode as a `LearningNotebook`
+                beside a positive version.
+        """
+        ...
+
+    def commit_notebook(
+        self,
+        scope: Scope,
+        notebook: LearningNotebook,
+        *,
+        expected_version: int | None,
+        created_at: datetime,
+    ) -> int:
+        """Commit one new version of the journey's notebook row in one transaction.
+
+        Args:
+            scope: Owner and journey the notebook is scoped to.
+            notebook: The whole revised selection; its selected and excluded sets are written
+                together, so a caller cannot commit half a revision.
+            expected_version: Version the caller read, or `None` when it asserts the journey has no
+                notebook yet.
+            created_at: Commit timestamp supplied by the operation's clock.
+
+        Returns:
+            The committed version: `1` for a first revision, otherwise `expected_version + 1`.
+
+        Raises:
+            ConflictFailure: If the stored version differs from `expected_version`, including a
+                first revision for a journey that already has a notebook. Both versions travel in
+                the details and nothing is written.
+            NotFoundFailure: If the journey is not visible in the scope, so no notebook can be
+                created for it. Identical to a journey that does not exist.
+            ValueError: If the scope names no journey, the payload names another journey, or
+                `created_at` is naive.
         """
         ...
 
@@ -1103,6 +1187,189 @@ def citation_availability(
         outcome=CitationValidationState.UNSUPPORTED,
         addressable=False,
         reason="the citation does not resolve against its pack version or cites an unknown span",
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class StoredNotebook:
+    """The one notebook row of one journey, with the optimistic version it carries.
+
+    `LearningNotebook` has no version field: D-04 gives the notebook no identifier prefix, so the
+    schema keeps the version on the row beside the selection. This pairing is what a revision needs
+    to compare an expectation with the stored version without inventing a versioned payload.
+
+    Attributes:
+        notebook: Current selection: the plan pin, the selected and excluded snapshots, the active
+            pack versions and the private note references.
+        version: Optimistic version of the stored row, at least 1. A revision replaces it with
+            `version + 1` in the same statement that writes the new selection.
+    """
+
+    notebook: LearningNotebook
+    version: int
+
+    def __post_init__(self) -> None:
+        """Prove the row holds one notebook and a positive version.
+
+        Raises:
+            ValueError: If the payload is not a `LearningNotebook` or the version is not a positive
+                integer. Both are adapter defects rather than learner outcomes.
+        """
+        if type(self.notebook) is not LearningNotebook:
+            raise ValueError("a stored notebook carries one LearningNotebook")
+        if type(self.version) is not int or self.version < 1:
+            raise ValueError("a stored notebook version is a positive integer")
+
+
+@dataclass(frozen=True, slots=True)
+class NotebookSelectionRequest:
+    """One revision of one journey's notebook selection (LKRES §5; §6).
+
+    The two lists are the selection *after* the revision, exactly as they read on
+    `LearningNotebook` and `NotebookSelectionRevision`: the caller states the selection it approved,
+    and one call can therefore add one source and drop another in the same commit. The stored
+    version the request replaces is named by `expected_notebook_version`, so the before-state is a
+    version number rather than a second copy of the lists.
+
+    Attributes:
+        plan_id: `plan:<uuid7>` plan the notebook now works against.
+        plan_version: Exact approved plan version this selection was made under, so a regenerated
+            draft cannot change what the notebook shows.
+        reason: One paragraph the learner can read explaining the change.
+        expected_notebook_version: Version the learner last saw, or `None` for a first revision.
+            A different stored version is a `STALE_VERSION` refusal, never a silent overwrite.
+        selected_snapshot_ids: Snapshots selected after the revision, each once. A snapshot that is
+            currently excluded becomes selected again only by being named here: no refresh or
+            retrieval ever revives an exclusion on its own.
+        excluded_snapshot_ids: Snapshots excluded after the revision, each once and disjoint from
+            `selected_snapshot_ids` (LKRES §6).
+    """
+
+    plan_id: PlanId
+    plan_version: int
+    reason: str
+    expected_notebook_version: int | None = None
+    selected_snapshot_ids: tuple[SourceId, ...] = ()
+    excluded_snapshot_ids: tuple[SourceId, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Prove the request is one real, disjoint, correctly versioned change.
+
+        Raises:
+            ValueError: If the plan version or the expected version is not a positive integer, if a
+                snapshot is listed twice on one side or on both sides, if the revision names no
+                snapshot at all, or if the reason is blank. Every case is a caller defect, so it is
+                refused before the operation reads or writes anything. The D-04 grammar of each
+                identifier is proved by `LearningNotebook` when the revision is built.
+        """
+        if type(self.plan_version) is not int or self.plan_version < 1:
+            raise ValueError("a notebook selection names one positive plan version")
+        if self.expected_notebook_version is not None and (
+            type(self.expected_notebook_version) is not int or self.expected_notebook_version < 1
+        ):
+            raise ValueError("an expected notebook version is a positive integer, or None")
+        if not self.reason.strip():
+            raise ValueError("a notebook selection states the reason the learner reads")
+        # Each side is a set and the two sides are disjoint: a snapshot named twice would count one
+        # decision twice, and one named on both sides would leave the stored notebook ambiguous
+        # (LKRES §6 keeps an explicitly deselected source excluded).
+        for label, identifiers in (
+            ("selects", self.selected_snapshot_ids),
+            ("excludes", self.excluded_snapshot_ids),
+        ):
+            if len(set(identifiers)) != len(identifiers):
+                raise ValueError(
+                    f"a notebook revision {label} each source snapshot once; a repeated ID would "
+                    "count one decision twice (LKRES §3)."
+                )
+        if set(self.selected_snapshot_ids) & set(self.excluded_snapshot_ids):
+            raise ValueError(
+                "a notebook revision cannot select and exclude the same source snapshot; LKRES §6 "
+                "requires an explicitly deselected source to stay excluded."
+            )
+        if not (self.selected_snapshot_ids or self.excluded_snapshot_ids):
+            raise ValueError(
+                "a notebook revision selects or excludes at least one source; a new notebook "
+                "version that records no decision would hide a revision the learner never made."
+            )
+
+
+def select_notebook_sources(
+    scope: Scope,
+    request: NotebookSelectionRequest,
+    *,
+    library: NotebookLibrary,
+    clock: Callable[[], datetime],
+) -> NotebookSelectionRevision:
+    """Write one new version of the journey's notebook selection.
+
+    The whole revision is one commit: the request's approved selection and exclusions are written
+    together by `commit_notebook`, and the committed version is read back from the adapter's return
+    value. Relative to the stored version one call can therefore add a source and drop another, and
+    a refused write leaves the stored version exactly as it was with neither list changed.
+
+    The operation reads no pack and is given no passage index or research adapter, so selecting
+    sources cannot prepare, refresh or re-index anything. The pack versions the notebook already
+    pins are copied into the new version unchanged, which is what keeps an old citation resolvable
+    against the pack version it was validated for (LKRES §3; Engine Spec §3.1).
+
+    Args:
+        scope: Journey-scoped authorisation; the notebook belongs to exactly that journey.
+        request: The plan pin, expected version, reason and the approved selection and exclusions.
+        library: Scoped storage for the notebook row and its version.
+        clock: Operation clock, read once for this revision's commit timestamp.
+
+    Returns:
+        The revision naming the version it produced, the version it replaced, the resulting
+        selection, the pinned pack versions and the reason.
+
+    Raises:
+        ValueError: If the scope is not journey-scoped or the request is not a
+            `NotebookSelectionRequest`.
+        ConflictFailure: If `expected_notebook_version` is not the stored version, including a
+            first revision for a journey that already has a notebook. Both versions travel in the
+            details and nothing is written.
+        InvalidDocumentFailure: If the committed version disagrees with the version this revision
+            names, or a stored notebook row cannot be decoded by the adapter.
+    """
+    journey_id = scope.journey_id
+    if journey_id is None:
+        raise ValueError("select_notebook_sources needs a journey-scoped Scope")
+    if type(request) is not NotebookSelectionRequest:
+        raise ValueError("select_notebook_sources needs one NotebookSelectionRequest")
+    created_at = clock()
+    current = library.current_notebook(scope)
+    previous_version = None if current is None else current.version
+    # The expectation is compared before anything is built, so a stale caller is told both versions
+    # rather than being handed a revision computed from a selection it never saw.
+    expected_version = request.expected_notebook_version
+    if expected_version != previous_version:
+        raise ConflictFailure(
+            expected_version=0 if expected_version is None else expected_version,
+            actual_version=0 if previous_version is None else previous_version,
+        )
+    notebook = _revised_notebook(journey_id=journey_id, current=current, request=request)
+    # The adapter guards the same expectation inside its statement, so a notebook that moved between
+    # the read above and this commit is refused there rather than overwritten.
+    committed = library.commit_notebook(
+        scope, notebook, expected_version=previous_version, created_at=created_at
+    )
+    notebook_version = 1 if previous_version is None else previous_version + 1
+    if committed != notebook_version:
+        raise InvalidDocumentFailure(
+            "the committed notebook version disagrees with the version the revision names",
+            field="version",
+        )
+    return NotebookSelectionRevision(
+        journey_id=journey_id,
+        plan_id=request.plan_id,
+        plan_version=request.plan_version,
+        notebook_version=notebook_version,
+        previous_version=previous_version,
+        selected_snapshot_ids=notebook.selected_snapshot_ids,
+        excluded_snapshot_ids=notebook.excluded_snapshot_ids,
+        active_packs=notebook.active_packs,
+        reason=request.reason,
     )
 
 
@@ -2081,4 +2348,37 @@ def _deferred_reason(deferred: Sequence[DerivedFacet]) -> str:
     return (
         f"the research budget allowed no further missing facet, so {len(deferred)} derived "
         f"facet(s) were not researched: {labels}"
+    )
+
+
+def _revised_notebook(
+    *,
+    journey_id: str,
+    current: StoredNotebook | None,
+    request: NotebookSelectionRequest,
+) -> LearningNotebook:
+    """Assemble the notebook payload one revision commits.
+
+    An existing notebook's pinned pack versions and private note references are carried across
+    unchanged, so a selection neither re-resolves a pack nor drops a note. A first revision starts
+    with none of either: the notebook exists before its first pack is chosen, and a note is a
+    separate record the notebook only references.
+
+    Args:
+        journey_id: Journey the notebook belongs to, taken from the authorised scope.
+        current: The stored notebook, or `None` for a first revision.
+        request: The revision's plan pin, approved selection and exclusions.
+
+    Returns:
+        The validated notebook payload the adapter writes as the new row version.
+    """
+    inherited = None if current is None else current.notebook
+    return LearningNotebook(
+        journey_id=journey_id,
+        plan_id=request.plan_id,
+        plan_version=request.plan_version,
+        selected_snapshot_ids=request.selected_snapshot_ids,
+        excluded_snapshot_ids=request.excluded_snapshot_ids,
+        active_packs=() if inherited is None else inherited.active_packs,
+        note_ids=() if inherited is None else inherited.note_ids,
     )

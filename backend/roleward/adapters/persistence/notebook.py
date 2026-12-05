@@ -1,8 +1,8 @@
-"""SQLite persistence for source-pack preparation: captured sources, packs and notebook exclusions.
+"""SQLite persistence for source-pack preparation and the notebook selection revision.
 
-The engine's `prepare_source_pack` operation needs three things from storage: the captured source
-documents of one scope, the current `LessonSourcePack` versions, and the snapshot identifiers the
-learner excluded for the journey. This adapter supplies exactly those behind the runtime's
+The engine needs four things from this adapter: the captured source documents of one scope, the
+current `LessonSourcePack` versions, the one notebook row of a journey, and the snapshot identifiers
+the learner excluded for that journey. This adapter supplies exactly those behind the runtime's
 `NotebookLibrary` protocol, so the engine holds no SQL and no driver (ADR-001).
 
 What it reuses
@@ -17,25 +17,34 @@ different content is refused, because a captured source has exactly one immutabl
 
 The notebook projection
 -----------------------
-`notebooks` is the one table this adapter reads directly, because I3.03 owns the selection
-revision that writes it and no port exposes it yet. The read is a parameterised statement
-filtered by owner and journey inside the statement, never after the fetch.
-`excluded_snapshot_ids` is decoded as a JSON list of `source:<uuid7>` values and a malformed
-column is a typed document failure rather than a skipped exclusion: silently ignoring an
-exclusion would put a deselected source back in front of the learner (LKRES §6).
+`notebooks` is the one table this adapter reads and writes directly, because I3.03 owns the
+selection revision and no record port exposes it. Both statements are parameterised and filtered by
+owner and journey inside the statement, never after the fetch. `selected_snapshot_ids` and
+`excluded_snapshot_ids` are decoded as JSON lists of `source:<uuid7>` values, and a malformed column
+is a typed document failure rather than a skipped exclusion: silently ignoring an exclusion would
+put a deselected source back in front of the learner (LKRES §6).
+
+`commit_notebook` writes the whole revised selection in one statement: an insert for a first
+revision, and otherwise an update whose `WHERE` clause carries the expected version beside the
+scope. The version advances inside that statement, so one call can add and exclude, a partial
+revision cannot be observed and a citation can pin the version it read. Zero matched rows means the
+stored version is not the expected one; this adapter then raises the typed `STALE_VERSION` failure
+naming both versions and the write transaction rolls back, so nothing of the revision remains. The
+row's primary key is the journey, so an insert succeeds only for a journey that has no notebook
+yet; a row that already exists, and a journey outside the scope, are refused rather than duplicated.
 
 Transaction boundary
 --------------------
-`source_records`, `packs` and `notebook_exclusions` run in the store's deferred read transaction.
-`store_source` and `commit_pack` call the store's own write path, which is the codebase's only
-`BEGIN IMMEDIATE`; this adapter opens no transaction of its own and never holds one across the
-engine's coverage or research work.
+`source_records`, `packs`, `notebook_exclusions` and `current_notebook` run in the store's deferred
+read transaction. `store_source`, `commit_pack` and `commit_notebook` use the store's own write
+transaction, which is the codebase's only `BEGIN IMMEDIATE`; this adapter opens no transaction of
+its own and never holds one across the engine's coverage or research work.
 
 What this adapter does not do
 -----------------------------
-It does not chunk, search or rank passages: the I3.02 index owns that. It does not revise the
-notebook selection: I3.03 owns `select_notebook_sources`. It mints no identifier and reads no clock;
-both arrive from the operation.
+It does not chunk, search or rank passages: the I3.02 index owns that. It does not decide which
+sources a notebook selects, prepare or refresh a pack, or read a clock: the operation supplies the
+revised payload, the expected version and the commit timestamp. It mints no identifier.
 """
 
 from __future__ import annotations
@@ -44,13 +53,21 @@ from datetime import datetime
 from typing import Final, cast
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import ColumnElement, Engine, select
+from sqlalchemy import ColumnElement, Connection, Engine, insert, select, update
+from sqlalchemy.engine import RowMapping
+from sqlalchemy.exc import IntegrityError
 
 from roleward.adapters.persistence.sqlite.metadata import NOTEBOOKS
-from roleward.adapters.persistence.sqlite.store import SqliteRecordStore, read_transaction
+from roleward.adapters.persistence.sqlite.store import (
+    SqliteRecordStore,
+    _journey_in_scope,  # pyright: ignore[reportPrivateUsage]
+    _timestamp_text,  # pyright: ignore[reportPrivateUsage]
+    read_transaction,
+    write_transaction,
+)
 from roleward.engine.contracts.base import StrictModel
-from roleward.engine.contracts.ids import SourceId
-from roleward.engine.contracts.notebook import LessonSourcePack
+from roleward.engine.contracts.ids import NoteId, SourceId
+from roleward.engine.contracts.notebook import LearningNotebook, LessonSourcePack, SourcePackRef
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import (
     CapturedSourceRecord,
@@ -60,6 +77,7 @@ from roleward.engine.ports.store import (
     RecordType,
     StoredRecord,
 )
+from roleward.engine.runtime.notebook import StoredNotebook
 
 #: Safe text a second, different document under one captured source identifier carries.
 IMMUTABLE_SOURCE_MESSAGE: Final[str] = (
@@ -73,14 +91,45 @@ INVALID_EXCLUSIONS_MESSAGE: Final[str] = (
     "cannot be applied"
 )
 
+#: Safe text a stored notebook selection column that does not decode carries.
+INVALID_SELECTIONS_MESSAGE: Final[str] = (
+    "the stored notebook selection is not a list of source:<uuid7> identifiers, so the selection "
+    "cannot be applied"
+)
+
+#: Safe text a stored notebook active-pack column that does not decode carries.
+INVALID_ACTIVE_PACKS_MESSAGE: Final[str] = (
+    "the stored notebook active packs are not a list of pack:<uuid7> references with one version "
+    "each, so the pinned packs cannot be read"
+)
+
+#: Safe text a stored notebook row that is not one coherent selection carries.
+INVALID_NOTEBOOK_MESSAGE: Final[str] = (
+    "the stored notebook row is not one coherent selection, so the current notebook cannot be read"
+)
+
+#: Safe text a stored notebook note-reference column that does not decode carries.
+INVALID_NOTE_IDS_MESSAGE: Final[str] = (
+    "the stored notebook note references are not a list of note:<uuid7> identifiers, so the notes "
+    "the notebook references cannot be read"
+)
+
 #: Safe text a committed payload whose version disagrees with its row carries.
 PACK_VERSION_MESSAGE: Final[str] = (
     "the committed pack row version disagrees with the version its payload names, so a later read "
     "would report a version the pack does not carry"
 )
 
-#: Grammar of one notebook exclusion, applied here so no second spelling of the identifier exists.
+#: Grammar of one notebook snapshot identifier, applied here so no second spelling of it exists.
 _SOURCE_ID_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(SourceId)
+
+#: Grammar of the notebook's pinned pack references, applied here rather than trusted.
+_PACK_REFS_ADAPTER: Final[TypeAdapter[tuple[SourcePackRef, ...]]] = TypeAdapter(
+    tuple[SourcePackRef, ...]
+)
+
+#: Grammar of the notebook's private note references, applied here rather than trusted.
+_NOTE_IDS_ADAPTER: Final[TypeAdapter[tuple[NoteId, ...]]] = TypeAdapter(tuple[NoteId, ...])
 
 
 class SqliteNotebookLibrary:
@@ -242,7 +291,133 @@ class SqliteNotebookLibrary:
             row = connection.execute(statement).one_or_none()
         if row is None:
             return ()
-        return _snapshot_ids(row[0])
+        return _snapshot_ids(
+            row[0], message=INVALID_EXCLUSIONS_MESSAGE, field="excluded_snapshot_ids"
+        )
+
+    def current_notebook(self, scope: Scope) -> StoredNotebook | None:
+        """Read the one notebook row of a journey with the version it carries.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+
+        Returns:
+            The stored selection and its optimistic version, or `None` when this scope holds no
+            notebook row. A journey that does not exist and a journey of another owner return the
+            same `None`, so the read is not an existence oracle (D-06).
+
+        Raises:
+            ValueError: If the scope names no journey; a notebook belongs to exactly one journey.
+            InvalidDocumentFailure: If the stored row is not one coherent `LearningNotebook` beside
+                a positive version, or a column is malformed.
+        """
+        journey_id = scope.journey_id
+        if journey_id is None:
+            raise ValueError("a notebook is read for one journey-scoped selection")
+        statement = select(
+            NOTEBOOKS.c.plan_id,
+            NOTEBOOKS.c.plan_version,
+            NOTEBOOKS.c.selected_snapshot_ids,
+            NOTEBOOKS.c.excluded_snapshot_ids,
+            NOTEBOOKS.c.active_packs,
+            NOTEBOOKS.c.note_ids,
+            NOTEBOOKS.c.version,
+        ).where(*_scope_predicates(scope))
+        with read_transaction(self._engine) as connection:
+            row = connection.execute(statement).mappings().one_or_none()
+        if row is None:
+            return None
+        return _stored_notebook(journey_id, row)
+
+    def commit_notebook(
+        self,
+        scope: Scope,
+        notebook: LearningNotebook,
+        *,
+        expected_version: int | None,
+        created_at: datetime,
+    ) -> int:
+        """Commit one new version of the journey's notebook row in one statement.
+
+        Args:
+            scope: Owner and journey the notebook is scoped to; both are written from here, never
+                from the payload.
+            notebook: The whole revised selection. Its selected and excluded sets are written
+                together, so no reader can observe half a revision.
+            expected_version: Version the caller read, or `None` when it asserts the journey has no
+                notebook yet.
+            created_at: Commit timestamp supplied by the operation's clock.
+
+        Returns:
+            The committed version: `1` for a first revision, otherwise `expected_version + 1`.
+
+        Raises:
+            ConflictFailure: If the stored version differs from `expected_version`, including a
+                first revision for a journey that already has a notebook. Both versions travel in
+                the details and the write is rolled back, so nothing is written.
+            NotFoundFailure: If the journey is not visible in the scope, so no notebook can be
+                created for it. Identical to a journey that does not exist (D-06).
+            ValueError: If the scope names no journey, the payload names another journey, the
+                expected version is not positive, or `created_at` is naive.
+        """
+        journey_id = scope.journey_id
+        if journey_id is None:
+            raise ValueError("a notebook is written for one journey-scoped selection")
+        if notebook.journey_id != journey_id:
+            raise ValueError("a committed notebook is the journey's own selection")
+        if expected_version is not None and (
+            type(expected_version) is not int or expected_version < 1
+        ):
+            raise ValueError("an expected notebook version is a positive integer, or None")
+        version = 1 if expected_version is None else expected_version + 1
+        values: dict[str, object] = {
+            "owner_id": scope.owner_id,
+            "plan_id": notebook.plan_id,
+            "plan_version": notebook.plan_version,
+            "selected_snapshot_ids": list(notebook.selected_snapshot_ids),
+            "excluded_snapshot_ids": list(notebook.excluded_snapshot_ids),
+            "active_packs": [
+                {"pack_id": reference.pack_id, "version": reference.version}
+                for reference in notebook.active_packs
+            ],
+            "note_ids": list(notebook.note_ids),
+            "updated_at": _timestamp_text(created_at),
+            "version": version,
+        }
+        with write_transaction(self._engine) as connection:
+            if expected_version is None and not _journey_in_scope(connection, scope):
+                # The foreign key proves only that the journey exists, not that it is this owner's,
+                # so binding a first notebook to someone else's journey is refused as the same
+                # not-found a foreign read raises (D-06). The update path needs no separate check:
+                # its scope predicate already excludes every row this owner cannot see.
+                raise NotFoundFailure()
+            statement = (
+                insert(NOTEBOOKS).values(journey_id=journey_id, **values)
+                if expected_version is None
+                else update(NOTEBOOKS)
+                .where(*_scope_predicates(scope), NOTEBOOKS.c.version == expected_version)
+                .values(**values)
+            )
+            try:
+                matched = connection.execute(statement).rowcount
+            except IntegrityError as error:
+                # The row is keyed by the journey, so a refused insert means the journey already has
+                # a notebook this scope cannot see (primary key), or the journey is not one of this
+                # owner's (foreign key). A visible row is the lost create race; otherwise the two
+                # invisible cases are reported as the one not-found a read would raise.
+                visible = _visible_version(connection, scope)
+                if visible is None:
+                    raise NotFoundFailure() from error
+                raise ConflictFailure(expected_version=0, actual_version=visible) from error
+            if matched != 1:
+                # The guarded statement matched nothing, so the stored version is not the expected
+                # one. Raising here rolls the write transaction back: no half of the revision lands.
+                visible = _visible_version(connection, scope)
+                raise ConflictFailure(
+                    expected_version=0 if expected_version is None else expected_version,
+                    actual_version=0 if visible is None else visible,
+                )
+        return version
 
     def _existing(self, scope: Scope, source_id: SourceId) -> CapturedSourceRecord | None:
         """Read one captured source in the scope, or `None` when it is not stored.
@@ -321,37 +496,179 @@ def _stored_pack(record: StoredRecord[StrictModel]) -> LessonSourcePack:
     return record.payload
 
 
-def _snapshot_ids(value: object) -> tuple[SourceId, ...]:
-    """Decode one stored notebook exclusion column into validated snapshot identifiers.
+def _snapshot_ids(value: object, *, message: str, field: str) -> tuple[SourceId, ...]:
+    """Decode one stored notebook snapshot column into validated identifiers.
 
     Args:
-        value: JSON value the driver returned for `notebooks.excluded_snapshot_ids`.
+        value: JSON value the driver returned for a notebook identifier column.
+        message: Safe text this column's malformed value carries, so the refusal names the column
+            the reader was decoding.
+        field: Column name reported in the failure details.
 
     Returns:
         The identifiers in stored order, each once.
 
     Raises:
         InvalidDocumentFailure: If the value is not a list of `source:<uuid7>` strings or repeats an
-            identifier. A malformed exclusion cannot be ignored, because ignoring it would return a
-            deselected source to retrieval.
+            identifier. A malformed column cannot be ignored, because ignoring an exclusion would
+            return a deselected source to retrieval and ignoring a selection would hide one.
     """
     # The column is untrusted stored JSON: every entry is validated and a duplicate is refused
     # rather than deduplicated silently, because a deduplicated selection is not the one stored.
     if not isinstance(value, list):
-        raise InvalidDocumentFailure(INVALID_EXCLUSIONS_MESSAGE, field="excluded_snapshot_ids")
+        raise InvalidDocumentFailure(message, field=field)
     entries = cast(list[object], value)
     decoded: list[SourceId] = []
     for entry in entries:
         try:
             identifier = _SOURCE_ID_ADAPTER.validate_python(entry)
         except ValidationError as error:
-            raise InvalidDocumentFailure(
-                INVALID_EXCLUSIONS_MESSAGE, field="excluded_snapshot_ids"
-            ) from error
+            raise InvalidDocumentFailure(message, field=field) from error
         if identifier in decoded:
-            raise InvalidDocumentFailure(INVALID_EXCLUSIONS_MESSAGE, field="excluded_snapshot_ids")
+            raise InvalidDocumentFailure(message, field=field)
         decoded.append(identifier)
     return tuple(decoded)
+
+
+def _stored_notebook(journey_id: str, row: RowMapping) -> StoredNotebook:
+    """Decode one notebook row into its payload and optimistic version.
+
+    Args:
+        journey_id: Journey the scope read the row for; the scope predicate already matched it.
+        row: Mapping of the selected columns, whose values are untrusted JSON until validated here.
+
+    Returns:
+        The notebook payload beside the version the row carries.
+
+    Raises:
+        InvalidDocumentFailure: If a column is malformed or the payload is not one coherent
+            `LearningNotebook`. A malformed row is never read as an empty notebook, because an
+            empty selection would return excluded sources to retrieval.
+    """
+    try:
+        notebook = LearningNotebook(
+            journey_id=journey_id,
+            plan_id=_required_text(row["plan_id"], "plan_id"),
+            plan_version=_positive_int(row["plan_version"], "plan_version"),
+            selected_snapshot_ids=_snapshot_ids(
+                row["selected_snapshot_ids"],
+                message=INVALID_SELECTIONS_MESSAGE,
+                field="selected_snapshot_ids",
+            ),
+            excluded_snapshot_ids=_snapshot_ids(
+                row["excluded_snapshot_ids"],
+                message=INVALID_EXCLUSIONS_MESSAGE,
+                field="excluded_snapshot_ids",
+            ),
+            active_packs=_pack_references(row["active_packs"]),
+            note_ids=_note_ids(row["note_ids"]),
+        )
+    except ValidationError as error:
+        raise InvalidDocumentFailure(INVALID_NOTEBOOK_MESSAGE, field="notebooks") from error
+    return StoredNotebook(notebook=notebook, version=_positive_int(row["version"], "version"))
+
+
+def _pack_references(value: object) -> tuple[SourcePackRef, ...]:
+    """Decode the notebook's pinned pack references.
+
+    Args:
+        value: JSON value the driver returned for `notebooks.active_packs`.
+
+    Returns:
+        One reference per pinned pack, in stored order, each already validated by its contract.
+
+    Raises:
+        InvalidDocumentFailure: If the column is not a list of `pack:<uuid7>` references carrying a
+            positive version. A pack pin that cannot be read is not silently dropped, because a
+            notebook without its pin would look like one that pins nothing.
+    """
+    if not isinstance(value, list):
+        raise InvalidDocumentFailure(INVALID_ACTIVE_PACKS_MESSAGE, field="active_packs")
+    entries = cast(list[object], value)
+    try:
+        return _PACK_REFS_ADAPTER.validate_python(entries)
+    except ValidationError as error:
+        raise InvalidDocumentFailure(INVALID_ACTIVE_PACKS_MESSAGE, field="active_packs") from error
+
+
+def _note_ids(value: object) -> tuple[NoteId, ...]:
+    """Decode the notebook's private note references.
+
+    Args:
+        value: JSON value the driver returned for `notebooks.note_ids`.
+
+    Returns:
+        The `note:<uuid7>` identifiers in stored order, each already validated by its grammar.
+
+    Raises:
+        InvalidDocumentFailure: If the column is not a list of `note:<uuid7>` identifiers. A note
+            reference that cannot be read is never dropped silently.
+    """
+    if not isinstance(value, list):
+        raise InvalidDocumentFailure(INVALID_NOTE_IDS_MESSAGE, field="note_ids")
+    entries = cast(list[object], value)
+    try:
+        return _NOTE_IDS_ADAPTER.validate_python(entries)
+    except ValidationError as error:
+        raise InvalidDocumentFailure(INVALID_NOTE_IDS_MESSAGE, field="note_ids") from error
+
+
+def _required_text(value: object, field: str) -> str:
+    """Return one stored notebook text column.
+
+    Args:
+        value: Raw column value.
+        field: Column name reported in the failure.
+
+    Returns:
+        The stored text.
+
+    Raises:
+        InvalidDocumentFailure: If the column is not text.
+    """
+    if not isinstance(value, str):
+        raise InvalidDocumentFailure(f"the stored {field} is not text", field=field)
+    return value
+
+
+def _positive_int(value: object, field: str) -> int:
+    """Return one stored notebook integer column that must be positive.
+
+    Args:
+        value: Raw column value.
+        field: Column name reported in the failure.
+
+    Returns:
+        The stored integer.
+
+    Raises:
+        InvalidDocumentFailure: If the value is not an integer or not positive. A boolean is
+            refused explicitly because Python makes it an `int` subclass.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise InvalidDocumentFailure(f"the stored {field} is not a positive integer", field=field)
+    return value
+
+
+def _visible_version(connection: Connection, scope: Scope) -> int | None:
+    """Read the notebook version a scope sees, inside an open write transaction.
+
+    Args:
+        connection: Connection the guarded write ran on, so the read sees the same instant.
+        scope: Owner and journey-scoped authorisation.
+
+    Returns:
+        The stored version, or `None` when the scope holds no notebook row. The version is read in
+        the transaction that already holds the write lock, so it cannot move under the caller.
+
+    Raises:
+        InvalidDocumentFailure: If the stored version column is not a positive integer.
+    """
+    statement = select(NOTEBOOKS.c.version).where(*_scope_predicates(scope))
+    row = connection.execute(statement).one_or_none()
+    if row is None:
+        return None
+    return _positive_int(row[0], "version")
 
 
 def _immutable_source(source_id: str) -> InvalidDocumentFailure:
