@@ -48,6 +48,7 @@ from roleward.adapters.persistence.sqlite.metadata import (
     RECORDS,
 )
 from roleward.api.app import create_app
+from roleward.api.auth import SESSION_COOKIE_NAME
 from roleward.api.settings import Settings
 
 #: Environment name the suite's applications report. `test` is not `dev`, so dev routes stay off.
@@ -414,7 +415,7 @@ def test_two_concurrent_creates_leave_one_journey(migrated_db_path: Path) -> Non
     with _client(migrated_db_path) as client:
         view = _register(client)
         csrf = _csrf(view)
-        token = client.cookies.get("roleward_session")
+        token = client.cookies.get(SESSION_COOKIE_NAME)
     assert token, "registration must set the session cookie"
 
     barrier = threading.Barrier(2)
@@ -432,7 +433,7 @@ def test_two_concurrent_creates_leave_one_journey(migrated_db_path: Path) -> Non
                     headers={
                         "Idempotency-Key": key,
                         "X-CSRF-Token": csrf,
-                        "Cookie": f"roleward_session={token}",
+                        "Cookie": f"{SESSION_COOKIE_NAME}={token}",
                     },
                 )
             outcome: RacingOutcome = (response.status_code, response.content)

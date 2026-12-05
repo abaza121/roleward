@@ -42,7 +42,7 @@ from sqlalchemy import Engine, func, select
 from roleward.adapters.persistence.sqlite.engine import connection_scope, create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import ACCOUNTS, SESSIONS
 from roleward.api.app import create_app
-from roleward.api.auth import require_session
+from roleward.api.auth import SESSION_COOKIE_NAME, require_session
 from roleward.api.settings import Settings
 from roleward.dev import cli
 
@@ -226,7 +226,7 @@ def test_no_log_record_field_carries_a_password_session_token_or_csrf_token(
     caplog.set_level(logging.DEBUG)
     with _client(migrated_db_path) as client:
         registered = _register(client)
-        token = client.cookies.get("roleward_session")
+        token = client.cookies.get(SESSION_COOKIE_NAME)
         assert token
         client.post(
             "/api/v1/auth/login",
@@ -265,7 +265,7 @@ def test_the_database_holds_no_plaintext_password_or_session_token(
     """The file stores an Argon2id hash and a token digest; the password and token are absent."""
     with _client(migrated_db_path) as client:
         _register(client)
-        token = client.cookies.get("roleward_session")
+        token = client.cookies.get(SESSION_COOKIE_NAME)
         assert token
 
     stored = _database_bytes(migrated_db_path)
@@ -423,7 +423,7 @@ def test_the_exported_document_and_generated_client_carry_no_credential_value(
     """OpenAPI and the generated client describe the fields and contain no issued value."""
     with _client(migrated_db_path) as client:
         registered = _register(client)
-        token = client.cookies.get("roleward_session")
+        token = client.cookies.get(SESSION_COOKIE_NAME)
         assert token
 
     exported = cli.render_openapi()

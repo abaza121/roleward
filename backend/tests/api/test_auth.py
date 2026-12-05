@@ -41,7 +41,12 @@ from sqlalchemy import Engine, func, select, update
 from roleward.adapters.persistence.sqlite.engine import connection_scope, create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import ACCOUNTS, OWNERS, SESSIONS
 from roleward.api.app import create_app
-from roleward.api.auth import SessionPrincipal, principal_scope, require_session
+from roleward.api.auth import (
+    SESSION_COOKIE_NAME,
+    SessionPrincipal,
+    principal_scope,
+    require_session,
+)
 from roleward.api.settings import Settings
 from roleward.engine.contracts.scope import Scope
 
@@ -228,7 +233,7 @@ def test_register_writes_one_owner_account_and_session_with_no_replayable_secret
     """Registration writes exactly three rows, an Argon2id hash and a token digest, not a token."""
     with _client(migrated_db_path) as client:
         view = _register(client)
-        token = client.cookies.get("roleward_session")
+        token = client.cookies.get(SESSION_COOKIE_NAME)
 
     assert token, "registration must set the session cookie"
     assert _counts(migrated_db_path) == {"owners": 1, "accounts": 1, "sessions": 1}
@@ -259,13 +264,13 @@ def test_login_mints_a_fresh_token_and_fails_identically_for_both_credential_err
     """A sign-in never reuses a supplied cookie, and both credential failures are one answer."""
     with _client(migrated_db_path) as client:
         _register(client)
-        first_token = client.cookies.get("roleward_session")
+        first_token = client.cookies.get(SESSION_COOKIE_NAME)
         # Presenting a made-up cookie must not influence the sign-in at all.
         forged = "forged-token-that-is-not-a-session"
         response = client.post(
             "/api/v1/auth/login",
             json={"email": LEARNER_EMAIL.upper(), "password": LEARNER_PASSWORD},
-            headers={"Cookie": f"roleward_session={forged}"},
+            headers={"Cookie": f"{SESSION_COOKIE_NAME}={forged}"},
         )
         login_token = response.json()["result"]
         assert isinstance(login_token, dict)
@@ -273,8 +278,8 @@ def test_login_mints_a_fresh_token_and_fails_identically_for_both_credential_err
 
     assert response.status_code == 200
     assert first_token
-    assert f"roleward_session={first_token}" not in cookie_after_login
-    assert "roleward_session=" in cookie_after_login
+    assert f"{SESSION_COOKIE_NAME}={first_token}" not in cookie_after_login
+    assert f"{SESSION_COOKIE_NAME}=" in cookie_after_login
     assert forged not in cookie_after_login
     # A sign-in opens one new session beside the one registration created: it neither reuses the
     # supplied cookie nor revokes a session another device may still be using.
@@ -351,7 +356,7 @@ def test_logout_deletes_the_session_expires_the_cookie_and_replay_is_refused(
     """A CSRF-protected logout ends the session; the cookie it expires no longer authenticates."""
     with _client(migrated_db_path) as client:
         view = _register(client)
-        token = client.cookies.get("roleward_session")
+        token = client.cookies.get(SESSION_COOKIE_NAME)
         assert token
 
         refused = client.post("/api/v1/auth/logout", json={})
@@ -379,12 +384,14 @@ def test_logout_deletes_the_session_expires_the_cookie_and_replay_is_refused(
     assert response.json()["result"]["logged_out"] is True
     assert response.headers["Cache-Control"] == "no-store"
     set_cookie = response.headers["set-cookie"]
-    assert set_cookie.startswith('roleward_session="";')
+    assert set_cookie.startswith(f'{SESSION_COOKIE_NAME}="";')
     assert "Max-Age=0" in set_cookie
     assert _session_count(migrated_db_path) == 0
 
     with _client(migrated_db_path) as client:
-        replay = client.get("/api/v1/auth/session", headers={"Cookie": f"roleward_session={token}"})
+        replay = client.get(
+            "/api/v1/auth/session", headers={"Cookie": f"{SESSION_COOKIE_NAME}={token}"}
+        )
 
     assert replay.status_code == 401
     assert replay.json()["result"]["code"] == "UNAUTHENTICATED"
@@ -394,7 +401,7 @@ def test_an_expired_session_is_refused_and_removed(migrated_db_path: Path) -> No
     """A row whose expiry has passed is deleted by the lookup and answered as unauthenticated."""
     with _client(migrated_db_path) as client:
         _register(client)
-        token = client.cookies.get("roleward_session")
+        token = client.cookies.get(SESSION_COOKIE_NAME)
         assert token
         _expire_the_only_session(migrated_db_path, expired_at=datetime(2020, 1, 1, tzinfo=UTC))
 
@@ -411,13 +418,13 @@ def test_a_session_survives_a_new_application_over_the_same_database(
     """A cookie stays valid across a restart: the session lives in SQLite, not process memory."""
     with _client(migrated_db_path) as first:
         registered = _register(first)
-        token = first.cookies.get("roleward_session")
+        token = first.cookies.get(SESSION_COOKIE_NAME)
         assert token
 
     # The first application's lifespan disposed its engine; this one opens the same file again.
     with _client(migrated_db_path) as second:
         response = second.get(
-            "/api/v1/auth/session", headers={"Cookie": f"roleward_session={token}"}
+            "/api/v1/auth/session", headers={"Cookie": f"{SESSION_COOKIE_NAME}={token}"}
         )
 
     assert response.status_code == 200
@@ -438,7 +445,7 @@ def test_the_session_cookie_carries_the_documented_attributes(migrated_db_path: 
     set_cookie = response.headers["set-cookie"]
     attributes = {attribute.strip() for attribute in set_cookie.split(";")[1:]}
 
-    assert set_cookie.startswith("roleward_session=")
+    assert set_cookie.startswith(f"{SESSION_COOKIE_NAME}=")
     assert "HttpOnly" in attributes
     assert "Secure" in attributes
     assert "SameSite=lax" in attributes
@@ -454,7 +461,7 @@ def test_a_duplicate_registration_conflicts_without_writing_a_second_row(
     """A repeated address is a 409 with a generic message and no second account or session."""
     with _client(migrated_db_path) as client:
         _register(client)
-        first_token = client.cookies.get("roleward_session")
+        first_token = client.cookies.get(SESSION_COOKIE_NAME)
         assert first_token
         response = client.post(
             "/api/v1/auth/register",

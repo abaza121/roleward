@@ -20,8 +20,10 @@ Three boundaries are deliberately visible here:
   not passed to a route. `create_app` copies only the mode and environment name into the meta
   context, so the provider key, base URL and model are not reachable from request handling at all.
   The database engine it does hold on `app.state` carries the configured file path and nothing else,
-  and the telemetry sink it holds carries the configured storage path that the local mode writes
-  under. Neither opens, creates or lists anything while the application is built.
+  the telemetry sink it holds carries the configured storage path that the local mode writes under,
+  and the sign-in throttle it holds is a derived, secret-free collaborator: three integers and a
+  clock, built from the auth settings rather than being the settings. None of them opens, creates or
+  lists anything while the application is built.
 
 The interactive documentation pages are disabled: they are HTML that needs inline scripts, while
 every response on this origin carries a CSP that admits no script (plan section 8). The OpenAPI
@@ -46,6 +48,7 @@ from sqlalchemy import Engine
 
 from roleward.adapters.llm.scripted import load_prompt_manifest
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
+from roleward.api.auth import SignInThrottle
 from roleward.api.errors import register_error_handlers
 from roleward.api.middleware import add_http_middleware
 from roleward.api.routes import auth, dev_fixtures, health, journeys, meta
@@ -159,6 +162,10 @@ def create_app(settings: Settings) -> FastAPI:
         lifespan=_build_lifespan(engine),
     )
     application.state.engine = engine
+    # One throttle per application: every request to this app shares the counters, and a caller that
+    # built settings with different bounds (or a test) gets exactly the throttle those settings ask
+    # for. It holds no secret, so no credential becomes reachable from request handling.
+    application.state.sign_in_throttle = SignInThrottle.from_settings(settings)
     # The sink is selected from the closed mode and holds only the directory it may write under. The
     # `off` default installs a sink that discards every record, so this adds no file, directory or
     # log line to a default deployment.
