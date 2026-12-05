@@ -175,7 +175,7 @@ and its evidence is recorded in the ledger.
   index maps every decision to its ADR, the change log gained its missing header and the CP11 row, and
   the data inventory gained the approved-but-unbuilt surfaces.
 
-- [ ] **X.09 · Implement the single-process durable operation runner** · lane D · est 1.2 · deps: X.04, X.05
+- [x] **X.09 · Implement the single-process durable operation runner** · lane D · est 1.2 · deps: X.04, X.05
   Add claim/lease/retry/recovery over `operation_runs`, a bounded attempt policy, restart recovery and
   per-owner usage counters. Prove a killed run is recoverable, a duplicate claim is refused, a
   budget-exceeded run stops before work and no write transaction spans a model call.
@@ -183,6 +183,13 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/runtime/runner.py`, `backend/roleward/adapters/persistence/runs.py`,
   `backend/roleward/api/composition.py`, `backend/tests/invariants/test_operation_runner.py`,
   `backend/tests/security/test_i2_i4_budgets.py`.
+  **Done 2026-12-05:** `7dc508a` (merge `4fd594d`). Claim, lease, attempt cap, owner-budget gate,
+  retry and recovery over `operation_runs`; a completed run replays its stored result and a different
+  result for the same hash is a typed conflict. Budget refusal is written before the step is called;
+  no write transaction spans the external call (proved with a zero-timeout writer inside the step).
+  23 focused tests in the integration tree. The per-owner budget is currently supplied by the caller
+  and unset in the composition default until X.11. The checkpoints table came from `0004`, so no
+  migration was needed.
 
 - [ ] **Wave 0 checkpoint · Internal** — Contracts export clean; `0004`→`0005` round-trip; operation
   catalogue registered; assets and corpus hash-clean; runner recovery proven; full backend gate green;
