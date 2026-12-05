@@ -53,6 +53,17 @@ rediscovering it.
 - The operation-run record stores the resolved model, prompt version, policy version, usage and
   outcome, so a result can be traced back to the exact inputs that produced it.
 
+### Contract and asset versions after the claim event
+
+- `CONTRACT_SCHEMA_VERSION` stays 1 for the v1 document set. The competency claim is the first record
+  that declares its own `schema_version` 2; the v2 addition is published beside the byte-stable v1
+  schemas and never rewrites them (I1.10).
+- A change to a prompt, output schema or analysis policy is a new version plus a manifest entry with
+  its reason, v1/v2 compatibility statement and regression evidence. Prior assets and the run
+  provenance that names them stay reproducible.
+- The scripted gateway resolves a fixture by task, prompt version, output schema and call index. A
+  missing response fails explicitly rather than falling back to another version.
+
 ### Validation and repair
 
 - Validation path: parse JSON, validate against the strict Pydantic output model, then apply business
@@ -121,6 +132,10 @@ ROLEWARD_DB_PATH, ROLEWARD_STORAGE_PATH
 
 Originally recorded from the confirmed gateway and prompt baseline in plan §7 and §17.1. It is
 approved at CP1 and binds B4, F1 and the fixtures in D1–D3. The live adapter remains out of scope.
+
+Amended 2026-12-05: the F-03 claim event adds a v2 record beside the byte-stable v1 schema set; the
+versioning rule above states how prompt and schema assets move without attributing old runs to new
+code.
 
 ## Revisit trigger
 
