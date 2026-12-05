@@ -1,7 +1,7 @@
 # Backlog status — I0, S1 and I1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: **CP8 evidence ready 2026-12-05** — wave 4 is merged and green; the v2 claim export, synthetic analyst outputs and seed corrections are staged for the owner's CP8 decision. Wave 5 waits for written GO.
+[docs/decisions/index.md](decisions/index.md) · Last evidence: **CP8 passed 2026-12-05** — the owner is the seed reviewer and accepted the corrected seed; wave 4 is closed and wave 5 is authorised under the revised four-lane schedule.
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01), the following **S1 completion** (tasks H1–H5, backlog S1-02…05) and
@@ -64,6 +64,7 @@ human-equivalent effort; the plan's estimates in
 | CP5 — I0 exit | F + G | All 14 I0 criteria in [plan §3](../tasks/plan.md) | **Required go/no-go** | **passed 2026-12-04** — owner approved after the clean-clone run and the criterion-9 closure (test + CI gate). Phase H is authorised |
 | CP6 — Phase 1 exit | H | US-01/04/17 partial; secure journey shell; two-user denial | Yes: manual security walkthrough | **walkthrough closed 2026-12-05** — the owner reviewed the evidence and closed the synthetic-security criterion; the formal privacy sign-off stays open (D-3…D-7), so no real data is permitted |
 | CP7 — I1 entry | I1 plan | Plan, F-03/versioning, upload and parser policy, fixture acquisition, exit accounting, CP6 disposition | **Required go/no-go** | **passed 2026-12-05** — owner GO on the recorded recommendations; resolutions in [the decision log](decisions/index.md#i1-decisions-approved-at-cp7) |
+| CP8 — Claim and extraction seam | I1 plan (claim, extraction, seed) | v2 export with v1 retained, synthetic job/candidate outputs, technical seed review, F-03 receipt | **Required go/no-go** | **passed 2026-12-05** — owner is the seed reviewer and accepted the corrected seed; evidence in [the CP8 pack](evidence/i1/cp8/README.md) |
 
 ### CP6 evidence (assembled 2026-12-05; the owner gate is still open)
 
@@ -91,7 +92,7 @@ this worktree.
 | 1 | I1.01, I1.02, I1.03 | **closed 2026-12-05** | 22 migration tests plus a clean `check-migrations`; 35 span/normalisation tests; 20 seed tests; full suite **829 passed / 1 platform skip**; ruff, mypy (63 files) and Pyright (0 errors) clean |
 | 2 | I1.04, I1.05, I1.06 | **closed 2026-12-05** | 27 source/scope tests, 52 URL-boundary tests and 7 parser tests; full suite **902 passed / 1 platform skip**; ruff, mypy (66 files), Pyright 0 errors, `check-migrations` and `verify` clean |
 | 3 | I1.07, I1.08, I1.09 | **closed 2026-12-05** | 86 claim tests, 49 extraction tests and 68 PDF tests; full suite **1081 passed / 1 platform skip**; ruff, mypy (70 files), Pyright 0 errors, schema/migration/verify gates clean; seed corrections merged at `f91c2dd` |
-| 4 | I1.10, I1.11, I1.12 | **evidence ready 2026-12-05 — CP8 owner GO pending** | 14 schema, 18 job and 47 candidate tests; full suite **1166 passed / 1 platform skip**; ruff, mypy (72 files), Pyright 0 errors; main's S1 review merged; pack at [`docs/evidence/i1/cp8/README.md`](evidence/i1/cp8/README.md) |
+| 4 | I1.10, I1.11, I1.12 | **closed 2026-12-05 (CP8 passed)** | 14 schema, 18 job and 47 candidate tests; full suite **1166 passed / 1 platform skip**; ruff, mypy (72 files), Pyright 0 errors; main's S1 review merged; pack at [`docs/evidence/i1/cp8/README.md`](evidence/i1/cp8/README.md) |
 
 ### I1 tasks
 

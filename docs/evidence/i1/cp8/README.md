@@ -53,3 +53,14 @@ test-only Pyright import fix (`9848851`).
 
 Wave 5 (`I1.13` resolver, `I1.14` relationship validation, `I1.15` scripted assets) is dependency-ready:
 I1.01, I1.03, I1.07, I1.10, I1.11 and I1.12 are merged. No worker starts until this gate is recorded.
+
+## Decision (owner, 2026-12-05)
+
+The owner is the named technical reviewer for the seed and accepted the corrected seed; CP8 is
+**passed** and wave 5 is authorised. The three provenance items remain recorded debt, not blockers:
+the OWASP revision, the *Game Feel* chapter and the resource-modelling reference are accepted as
+written until a source can be opened, and the affected alias/definition is left for that review. The
+I1.11 `uncertain` priority stands as recorded; the reviewer may promote it later.
+
+The seed's `review_status` flip is a separate small change (data plus the three assertions named
+above); it is dispatched with wave 5 and does not delay the resolver.
