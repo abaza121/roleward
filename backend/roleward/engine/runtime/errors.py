@@ -218,7 +218,10 @@ class ValidationFailure(RolewardError):
 
     The family covers every D-06 validation outcome: `INVALID_DOCUMENT` for a document that fails
     its strict model or an invariant, `UNKNOWN_REFERENCE` for a reference to something that does not
-    exist and `AMBIGUOUS_ENTITY` for a reference that resolves to more than one record. The relevant
+    exist and `AMBIGUOUS_ENTITY` for a reference that resolves to more than one record. CP9's two
+    transport refusals belong here for the same reason, because a request can fail its contract
+    before any document is parsed: `PAYLOAD_TOO_LARGE` (413) for a body past its byte cap and
+    `UNSUPPORTED_MEDIA_TYPE` (415) for one declared as a type the route does not read. The relevant
     `field` travels in `details`; the offending value never does.
     """
 
