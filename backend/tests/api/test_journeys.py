@@ -16,6 +16,8 @@ Each test proves one acceptance item of task H2:
   header, and a request with no cookie creates no database file;
 * a missing or malformed `Idempotency-Key` is a 422 with no write, an identical replay returns the
   same body without writing, the same key with a different body is a 409, and keys are owner-scoped;
+* a replayed create or replace writes one domain telemetry event, not two, and two concurrent
+  creates with one key produce one journey and one `journey_created` (findings F-15 and F-16);
 * the form validation covers both horizons and neither, a non-positive or oversized weekly hours
   value, a deadline at or before the start, a non-positive total cap and a title that is too long,
   each naming the field and never echoing the payload;
@@ -28,6 +30,7 @@ Nothing here reaches the network: the suite's autouse guard would fail the test 
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
@@ -48,7 +51,8 @@ from roleward.adapters.persistence.sqlite.metadata import (
     RECORDS,
 )
 from roleward.api.app import create_app
-from roleward.api.settings import Settings
+from roleward.api.settings import Settings, TelemetryMode
+from roleward.api.telemetry import EVENT_FILE_PREFIX, EVENT_FILE_SUFFIX, TelemetryEvent
 
 #: Environment name the suite's applications report. `test` is not `dev`, so dev routes stay off.
 TEST_ENVIRONMENT: Final[str] = "test"
@@ -91,11 +95,15 @@ THREAD_TIMEOUT_SECONDS: Final[float] = 60.0
 type RacingOutcome = tuple[int, bytes] | BaseException
 
 
-def _settings(database_path: Path) -> Settings:
+def _settings(
+    database_path: Path, *, telemetry_mode: TelemetryMode = TelemetryMode.OFF
+) -> Settings:
     """Build fixture-mode settings that point at one test database.
 
     Args:
         database_path: SQLite file the application should use; normally the migrated fixture copy.
+        telemetry_mode: Sink mode the application installs. `off` writes nothing, which is the
+            default so every other test leaves no telemetry file behind.
 
     Returns:
         Validated settings for one test.
@@ -107,15 +115,19 @@ def _settings(database_path: Path) -> Settings:
         llm_mode="fixture",
         db_path=database_path,
         storage_path=database_path.parent / "private",
+        telemetry_mode=telemetry_mode,
     )
 
 
 @contextmanager
-def _client(database_path: Path) -> Generator[httpx.Client]:
+def _client(
+    database_path: Path, *, telemetry_mode: TelemetryMode = TelemetryMode.OFF
+) -> Generator[httpx.Client]:
     """Serve one application over `database_path` and dispose it on exit.
 
     Args:
         database_path: SQLite file the application should use.
+        telemetry_mode: Sink mode the application installs.
 
     Yields:
         A client whose cookie jar follows the `Secure`/`SameSite` rules a browser would apply. The
@@ -126,7 +138,9 @@ def _client(database_path: Path) -> Generator[httpx.Client]:
         Starlette 1.10 types `TestClient` against `httpx2`, which this project does not install; the
         cast restores the base its response members come from, exactly as the H1 tests do.
     """
-    with TestClient(create_app(_settings(database_path)), base_url=BASE_URL) as client:
+    with TestClient(
+        create_app(_settings(database_path, telemetry_mode=telemetry_mode)), base_url=BASE_URL
+    ) as client:
         yield cast("httpx.Client", client)
 
 
@@ -313,6 +327,28 @@ def _failure(response: httpx.Response) -> Mapping[str, object]:
     result = response.json()["result"]
     assert isinstance(result, dict)
     return cast("Mapping[str, object]", result)
+
+
+def _action_events(database_path: Path, event: TelemetryEvent) -> list[Mapping[str, object]]:
+    """Read the telemetry records one application wrote for one domain event.
+
+    Args:
+        database_path: Database the settings derived the storage directory from; the sink writes
+            `<database_path.parent>/private/telemetry/events-<UTC day>.jsonl`.
+        event: Domain event to select.
+
+    Returns:
+        The matching records in the order they were appended, one per line of every event file.
+        `request_completed` and `request_failed` records are never returned.
+    """
+    directory = database_path.parent / "private" / "telemetry"
+    records: list[Mapping[str, object]] = []
+    for path in sorted(directory.glob(f"{EVENT_FILE_PREFIX}*{EVENT_FILE_SUFFIX}")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            record = cast("Mapping[str, object]", json.loads(line))
+            if record.get("event") == event.value:
+                records.append(record)
+    return records
 
 
 def test_a_create_commits_the_record_projection_and_receipt(migrated_db_path: Path) -> None:
@@ -722,6 +758,82 @@ def test_idempotency_keys_are_owner_scoped(migrated_db_path: Path) -> None:
     assert created.status_code == other.status_code == 201
     assert created.json()["result"]["journey_id"] != other.json()["result"]["journey_id"]
     assert _counts(migrated_db_path)["journeys"] == 2
+
+
+def test_a_replayed_create_and_replace_emit_one_domain_event_each(
+    migrated_db_path: Path,
+) -> None:
+    """A retried create and a retried replace count one action each, not one per request (F-16)."""
+    with _client(migrated_db_path, telemetry_mode=TelemetryMode.LOCAL) as client:
+        csrf = _csrf(_register(client))
+        first = _create(client, csrf)
+        assert _create(client, csrf).content == first.content
+        journey_id = cast("str", first.json()["result"]["journey_id"])
+        replacement = {**FORM, "title": "Edited sprint", "expected_version": 1}
+        edited = _replace(client, csrf, journey_id, replacement)
+        assert edited.status_code == 200, edited.text
+        assert _replace(client, csrf, journey_id, replacement).content == edited.content
+
+    created = _action_events(migrated_db_path, TelemetryEvent.JOURNEY_CREATED)
+    updated = _action_events(migrated_db_path, TelemetryEvent.JOURNEY_UPDATED)
+    # One action per committed change: the retried request is a replay, so it writes no event.
+    assert [record["status_code"] for record in created] == [201]
+    assert [record["status_code"] for record in updated] == [200]
+    # The event still names the matched template and nothing that identifies the journey.
+    assert set(created[0]) == {"event", "occurred_at", "request_id", "route", "status_code"}
+    assert created[0]["route"] == "/api/v1/journeys"
+
+
+def test_two_concurrent_creates_with_one_key_emit_one_domain_event(
+    migrated_db_path: Path,
+) -> None:
+    """Both racing creates answer with one journey and telemetry counts one action (F-15, F-16)."""
+    with _client(migrated_db_path) as client:
+        csrf = _csrf(_register(client))
+        token = client.cookies.get("roleward_session")
+    assert token, "registration must set the session cookie"
+
+    barrier = threading.Barrier(2)
+    outcomes: list[RacingOutcome] = []
+    lock = threading.Lock()
+
+    def create() -> None:
+        """Wait for the other client, create one journey with the shared key, and record it."""
+        barrier.wait(timeout=THREAD_TIMEOUT_SECONDS)
+        try:
+            with _client(migrated_db_path, telemetry_mode=TelemetryMode.LOCAL) as racing:
+                response = racing.post(
+                    "/api/v1/journeys",
+                    json=FORM,
+                    headers={
+                        "Idempotency-Key": CREATE_KEY,
+                        "X-CSRF-Token": csrf,
+                        "Cookie": f"roleward_session={token}",
+                    },
+                )
+            outcome: RacingOutcome = (response.status_code, response.content)
+        except BaseException as error:  # noqa: BLE001 - the failure *is* the outcome under test
+            outcome = error
+        with lock:
+            outcomes.append(outcome)
+
+    threads = [threading.Thread(target=create) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(THREAD_TIMEOUT_SECONDS)
+    assert not any(thread.is_alive() for thread in threads), "a racing client did not finish"
+
+    pairs = [outcome for outcome in outcomes if isinstance(outcome, tuple)]
+    assert len(pairs) == 2, outcomes
+    # Both clients are answered with the winner's journey: same status and same body, which a
+    # conflicting loser could not receive because its failure envelope differs.
+    assert sorted(status for status, _ in pairs) == [201, 201]
+    bodies = [json.loads(body) for _, body in pairs]
+    assert bodies[0] == bodies[1]
+    assert _counts(migrated_db_path)["journeys"] == 1
+    # Exactly one create committed, so telemetry counts one action rather than one per request.
+    assert len(_action_events(migrated_db_path, TelemetryEvent.JOURNEY_CREATED)) == 1
 
 
 @pytest.mark.parametrize(

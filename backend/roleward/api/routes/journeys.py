@@ -348,9 +348,14 @@ def create_journey(
     """
     journey = service.create(scope, payload, idempotency_key)
     # Emitted after the service returned the committed journey, so a refused create reports only its
-    # own request event. A replay of an already-committed key is indistinguishable here without a
-    # replay flag from the service, so it reports this event too.
-    emit_domain_event(request, TelemetryEvent.JOURNEY_CREATED, status_code=CREATED_STATUS)
+    # own request event. A replay of an already-committed key reports none: the service says which
+    # path answered, and a retry must not be counted as a second create (finding F-16).
+    emit_domain_event(
+        request,
+        TelemetryEvent.JOURNEY_CREATED,
+        status_code=CREATED_STATUS,
+        replayed=journey.replayed,
+    )
     return _detail_envelope(response, journey)
 
 
@@ -526,7 +531,12 @@ def update_journey(
     """
     journey = service.update(scope, journey_id, payload, idempotency_key)
     # Emitted after the new record version committed, so a stale or conflicting update reports
-    # only its own request event. A replay of an already-committed key reports this event too,
-    # because the service returns the recorded success without a flag that separates them.
-    emit_domain_event(request, TelemetryEvent.JOURNEY_UPDATED, status_code=status.HTTP_200_OK)
+    # only its own request event. A replay of an already-committed key reports none: the service
+    # answered from the stored receipt, which is not a second change (finding F-16).
+    emit_domain_event(
+        request,
+        TelemetryEvent.JOURNEY_UPDATED,
+        status_code=status.HTTP_200_OK,
+        replayed=journey.replayed,
+    )
     return _detail_envelope(response, journey)
