@@ -9,6 +9,7 @@ Usage:
     uv run python -m roleward.dev reindex-passages [--db PATH] [--owner ID] [--journey ID]
     uv run python -m roleward.dev verify-passages [--db PATH] [--owner ID] [--journey ID]
     uv run python -m roleward.dev verify [--db PATH]
+    uv run python -m roleward.dev live-smoke [--budget-usd AMOUNT] [--db PATH] [--report PATH]
 
 `export-schemas` regenerates `roleward/engine/contracts/schema/v1/` and
 `roleward/engine/contracts/schema/v2/` from the authoritative manifest; `--check` writes nothing and
@@ -60,8 +61,14 @@ recomputes the plan, reports every missing, extra and stale-text chunk with the 
 and writes nothing. Both print one machine-readable JSON summary line and exit non-zero on drift;
 both are developer tooling, and the adapter they drive is not reachable from a learner route.
 
-This is developer tooling only: it is not a learner interface, and it never contacts a provider.
-Only `verify` and the two passage commands open a database; the export and hash commands read files.
+`live-smoke` is the one exception to "no provider": it performs the bounded live run LIVE.02 gates
+behind the shared spend ledger, refuses to start in fixture mode, and logs one structured JSON
+record as its report. It reads `ROLEWARD_LLM_*` and `ROLEWARD_LIVE_BUDGET_USD` from the server
+environment, never echoes the credential and writes no prompt text; a `--report` path turns the same
+record into a file. Offline commands never consult the ledger.
+
+This is developer tooling only: it is not a learner interface. Only `verify`, the two passage
+commands and `live-smoke` open a database; the export and hash commands read files.
 """
 
 from __future__ import annotations
@@ -69,11 +76,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
+import sys
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Final, cast
 
@@ -119,9 +129,17 @@ from roleward.api.settings import (
     DEV_ENVIRONMENT,
     LlmMode,
     Settings,
+    SettingsError,
+    load_settings,
 )
 from roleward.dev import packs
 from roleward.dev.fixtures import check_fixtures
+from roleward.dev.live import (
+    LiveSmokeConfig,
+    SmokeOutcome,
+    run_live_smoke,
+    write_report,
+)
 from roleward.dev.passages import reindex_passages, verify_passages
 from roleward.engine.contracts import schema_manifest
 from roleward.engine.contracts.enums import ErrorCode
@@ -133,6 +151,12 @@ from roleward.engine.runtime.projection import JourneyMilestone
 
 #: Exit code a `--check`-style command returns when a committed artefact is stale.
 EXIT_STALE = 1
+
+#: Exit code `live-smoke` returns when the live run failed or was refused rather than completing.
+EXIT_LIVE_UNSUCCESSFUL = 1
+
+#: Logger the developer CLI writes its structured report records to.
+DEV_LOGGER = "roleward.dev"
 
 #: Directory holding the Alembic environment and revisions, resolved from this module's location
 #: (`roleward/dev/cli.py` -> `backend/`). Anchoring to the file keeps the command working from any
@@ -864,7 +888,62 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     _add_passage_scope_arguments(passage_verify_parser)
+    smoke_parser = subcommands.add_parser(
+        "live-smoke",
+        help="run one bounded live call under the shared spend ledger",
+        description=(
+            "Reserve the run's worst-case estimate against the shared $30 ledger, refuse with "
+            "BUDGET_EXCEEDED when the remaining balance cannot cover it, probe the provider, make "
+            "one bounded generation and log one structured JSON report with no key or prompt text."
+        ),
+    )
+    smoke_parser.add_argument(
+        "--budget-usd",
+        metavar="AMOUNT",
+        type=_decimal_amount,
+        default=None,
+        help=(
+            "budget to check the run against, at most the owner's $30 cap; defaults to the "
+            "server-configured ROLEWARD_LIVE_BUDGET_USD"
+        ),
+    )
+    smoke_parser.add_argument(
+        "--db",
+        metavar="PATH",
+        type=Path,
+        default=None,
+        help="database file holding the spend ledger; defaults to ROLEWARD_DB_PATH",
+    )
+    smoke_parser.add_argument(
+        "--report",
+        metavar="PATH",
+        type=Path,
+        default=None,
+        help="optional file to write the JSON report to; the report is always logged as well",
+    )
     return parser
+
+
+def _decimal_amount(value: str) -> Decimal:
+    """Parse one exact dollar amount for a command-line option.
+
+    Args:
+        value: Argument text, for example `30` or `0.50`.
+
+    Returns:
+        The amount as an exact decimal, so no command-line money figure is ever a float.
+
+    Raises:
+        argparse.ArgumentTypeError: When the text is not a finite decimal amount. argparse turns it
+            into the command's usage error rather than a traceback.
+    """
+    try:
+        amount = Decimal(value)
+    except InvalidOperation as error:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a decimal amount") from error
+    if not amount.is_finite():
+        raise argparse.ArgumentTypeError(f"{value!r} is not a finite amount")
+    return amount
 
 
 def _add_passage_scope_arguments(parser: argparse.ArgumentParser) -> None:
@@ -1216,6 +1295,57 @@ def _verify_passages(database: Path | None, owner_id: str | None, journey_id: st
     return EXIT_STALE if report.status != "clean" else 0
 
 
+def _live_smoke(budget_usd: Decimal | None, database: Path | None, report_path: Path | None) -> int:
+    """Run the `live-smoke` subcommand and log its structured report.
+
+    Args:
+        budget_usd: Budget the run is checked against, or `None` for the server-configured value.
+        database: Database file holding the spend ledger, or `None` for `ROLEWARD_DB_PATH`.
+        report_path: File to write the JSON report to, or `None` to log it only.
+
+    Returns:
+        `0` when the live run completed, `EXIT_LIVE_UNSUCCESSFUL` when it failed or was refused or
+        the configuration is unusable, and `EXIT_STALE` when the database records a revision this
+        code is not at.
+    """
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
+    try:
+        settings = load_settings()
+    except SettingsError as error:
+        # The settings message names settings, never a configured value, so it is safe to log.
+        logging.getLogger(DEV_LOGGER).error("live_smoke.configuration problem=%s", str(error))
+        return EXIT_LIVE_UNSUCCESSFUL
+    if settings.llm_mode is not LlmMode.LIVE:
+        logging.getLogger(DEV_LOGGER).error(
+            "live_smoke.refused code=%s reason=fixture_mode",
+            ErrorCode.POLICY_REJECTED.value,
+        )
+        return EXIT_LIVE_UNSUCCESSFUL
+    database_path = database_path_from_env() if database is None else database
+    check, _ = _migration_check(database_path)
+    if check.problems:
+        logging.getLogger(DEV_LOGGER).error(
+            "live_smoke.migration problems=%s", "; ".join(check.problems)
+        )
+        return EXIT_STALE
+    amount = settings.live_budget_usd if budget_usd is None else budget_usd
+    config = LiveSmokeConfig(
+        base_url=settings.llm_base_url,
+        model=settings.llm_model,
+        api_key=settings.llm_api_key,
+        timeout_seconds=settings.llm_timeout_seconds,
+        max_retries=settings.llm_max_retries,
+    )
+    try:
+        report = run_live_smoke(database_path, config=config, budget_usd=amount)
+    except ValueError as error:
+        logging.getLogger(DEV_LOGGER).error("live_smoke.refused reason=%s", str(error))
+        return EXIT_LIVE_UNSUCCESSFUL
+    if report_path is not None:
+        write_report(report, report_path)
+    return 0 if report.outcome is SmokeOutcome.COMPLETE else EXIT_LIVE_UNSUCCESSFUL
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one developer command and return its process exit code.
 
@@ -1253,6 +1383,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             cast("Path | None", arguments.db),
             cast("str | None", arguments.owner),
             cast("str | None", arguments.journey),
+        )
+    if arguments.command == "live-smoke":
+        return _live_smoke(
+            cast("Decimal | None", arguments.budget_usd),
+            cast("Path | None", arguments.db),
+            cast("Path | None", arguments.report),
         )
     # `required=True` on the subparsers means no other command can reach this branch.
     raise AssertionError(f"unhandled developer command {arguments.command!r}")
