@@ -288,13 +288,23 @@ def test_an_activity_duration_must_be_a_positive_integer(minutes: object) -> Non
         Activity.model_validate(payload)
 
 
-def test_weekly_capacity_must_be_a_positive_integer() -> None:
-    """A plan cannot be scheduled against an assumed, fractional or zero capacity."""
-    for invalid in (60.0, 0):
+def test_weekly_capacity_must_be_a_nonnegative_integer() -> None:
+    """A plan cannot be scheduled against a fractional or negative capacity."""
+    for invalid in (60.0, -1):
         payload = _plan(weeks=((1, ()),), capacities=(60,)).model_dump()
         payload["week_capacity_minutes"] = [invalid]
         with pytest.raises(ValidationError):
             PlanVersion.model_validate(payload)
+
+
+def test_an_explicit_zero_capacity_week_allows_no_scheduled_minutes() -> None:
+    """A declared zero-minute week remains visible and cannot take activities."""
+    plan = _plan(weeks=((1, (_activity(ACTIVITY_READ),)),), capacities=(0,))
+
+    result = validate_schedule(plan, essential_objective_ids=(OBJECTIVE_HTTP,))
+
+    assert result.week_loads[0].capacity_minutes == 0
+    assert result.problems[0].kind is ScheduleProblemKind.WEEK_CAPACITY_EXCEEDED
 
 
 def test_a_plan_needs_one_capacity_per_week_in_order() -> None:
