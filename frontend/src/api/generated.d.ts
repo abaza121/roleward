@@ -1292,9 +1292,13 @@ export interface components {
          * @description One requirement analysed against the candidate, with its basis and exact lineage.
          *
          *     The projection states no proficiency, mastery or hiring probability: a claim is not an
-         *     assessment and a transfer is a hypothesis (IDD §3.3, T05).
+         *     assessment and a transfer is a hypothesis (IDD §3.3, T05). It also names the stored analysis the
+         *     finding minted, because that record is what the review read and the review route address.
          *
          *     Attributes:
+         *         gap_id: `gap:<uuid7>` identifier of the stored analysis this finding minted.
+         *         gap_version: Record version of that analysis: 1 for the freshly minted proposal, and higher
+         *             once a review has re-versioned the same identifier.
          *         requirement: Requirement identity and record version the analysis pinned.
          *         skill_id: Canonical skill the requirement maps to.
          *         priority: Priority the requirement carries.
@@ -1320,6 +1324,9 @@ export interface components {
             depth?: string | null;
             /** Evidence Refs */
             evidence_refs: string[];
+            /** Gap Id */
+            gap_id: string;
+            gap_version: components["schemas"]["RecordVersion"];
             mapping: components["schemas"]["GapMappingRef"];
             priority: components["schemas"]["RequirementPriority"];
             /** Rationale */

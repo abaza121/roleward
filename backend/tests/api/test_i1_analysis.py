@@ -40,8 +40,12 @@ Each test proves one part of the card:
   the two runs, a repeat under the same key replays it without a second gap call, the same key with
   another pair is the existing `409`, and a missing, unfinished, foreign, wrong-kind or repeated run
   is a typed refusal that starts nothing;
+* the completed gap run mints one `pending_review` analysis per composed finding, in the caller's
+  owner and journey, and publishes each record's identifier and version on the finding document, so
+  the review read returns it, a confirm turns the same identifier into a reviewed version, a stale
+  expected version is refused and a second actor's read of it is the identical not-found;
 * a refused gap model output leaves a failed run with its closed code, no result and a gaps read
-  that refuses it, which is what the status route reports afterwards;
+  that refuses it, and no analysis record at all, which is what the status route reports afterwards;
 * a candidate run, an unfinished run and a run of another operation are refused by the service's
   typed `INVALID_DOCUMENT` without returning any content;
 * a foreign journey, a foreign run, a foreign snapshot and an unknown identifier produce the
@@ -122,7 +126,7 @@ from roleward.api.i1_analysis import (
     fixture_gateway,
 )
 from roleward.api.middleware import add_http_middleware
-from roleward.api.routes import i1_analysis
+from roleward.api.routes import i1_analysis, i1_review
 from roleward.api.routes.i1_analysis import MAX_START_BODY_BYTES
 from roleward.api.settings import Settings, TelemetryMode
 from roleward.api.telemetry import build_sink
@@ -130,11 +134,13 @@ from roleward.dev.fixtures import load_scenario
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, RelationType
 from roleward.engine.contracts.gap_analysis import (
+    GapAnalysis,
     GapBasis,
     GapMappingRef,
     RequirementVersionRef,
     SourceVersionRef,
 )
+from roleward.engine.contracts.knowledge import KnowledgeStatus
 from roleward.engine.contracts.requirements import (
     GapClassification,
     Requirement,
@@ -240,6 +246,19 @@ GAP_REQUIREMENT_ID: Final[str] = "requirement:0190f3a0-0000-7000-8000-0000000000
 GAP_CLAIM_ID: Final[str] = "claim:0190f3a0-0000-7000-8000-0000000000e3"
 GAP_SKILL_ID: Final[str] = "skill:api-idempotency"
 GAP_REPLAY_KEY: Final[str] = "seeded-gap-run"
+
+#: The gap record the seeded result document names, which is what the review read addresses.
+GAP_RECORD_ID: Final[str] = "gap:0190f3a0-0000-7000-8000-0000000000e5"
+
+#: An identifier no record uses, so a read can prove the unknown case.
+UNKNOWN_GAP_ID: Final[str] = "gap:0190f3a0-0000-7000-8000-0000000000ff"
+
+#: Profile the review records a decision on, and the keys and values its requests carry.
+REVIEW_PROFILE_ID: Final[str] = "profile:0190f3a0-0000-7000-8000-0000000000c1"
+REVIEW_KEY: Final[str] = "synthetic-analysis-review.1"
+STALE_REVIEW_KEY: Final[str] = "synthetic-analysis-review.2"
+REVIEW_NOTE: Final[str] = "Confirmed as written."
+REVIEWED_AT: Final[datetime] = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
 
 #: How many identifiers the facade may mint in one test.
 RUN_ID_COUNT: Final[int] = 20
@@ -523,10 +542,11 @@ def _build_app(
 ) -> FastAPI:
     """Build the minimal application these tests drive.
 
-    The application carries exactly what the router depends on — the engine, the sign-in throttle
+    The application carries exactly what the routers depend on — the engine, the sign-in throttle
     the session dependency requires, a request-ID/logging/telemetry stack and the failure-envelope
-    handlers — and the analysis router. The real factory is not used, so this module drives the
-    router without the sign-in flow; one test asks the factory directly about the mount.
+    handlers — the analysis router and the review router. The real factory is not used, so this
+    module drives the routes without the sign-in flow; one test asks the factory directly about the
+    mount.
 
     Args:
         engine: Engine over this test's migrated database.
@@ -545,6 +565,7 @@ def _build_app(
     add_http_middleware(application)
     register_error_handlers(application)
     application.include_router(i1_analysis.router)
+    application.include_router(i1_review.router)
     # The replaceable collaborators are overridden rather than replaced, so the router still
     # builds its service through the same dependency a deployment uses.
     application.dependency_overrides[i1_analysis.analysis_gateway] = lambda: gateway
@@ -835,6 +856,99 @@ def _gaps_path(journey: str, run_id: str) -> str:
     return f"{_analyses_path(journey)}/{run_id}/gaps"
 
 
+def _review_path(journey: str) -> str:
+    """Return the review decision path of one journey.
+
+    Args:
+        journey: Journey identifier.
+
+    Returns:
+        The request path.
+    """
+    return f"/api/v1/journeys/{journey}/gap-review"
+
+
+def _review_read_path(journey: str, gap_id: str) -> str:
+    """Return the review read path of one analysis.
+
+    Args:
+        journey: Journey identifier the read is scoped to.
+        gap_id: Analysis the read addresses.
+
+    Returns:
+        The request path.
+    """
+    return f"{_review_path(journey)}/{gap_id}"
+
+
+def _review_body(
+    gap_id: str,
+    *,
+    expected_version: int = 1,
+    expected_profile_version: int | None = None,
+) -> bytes:
+    """Serialise one confirm decision against an analysis version the caller read.
+
+    Args:
+        gap_id: Analysis the decision is about.
+        expected_version: Analysis version the caller read.
+        expected_profile_version: Profile version the caller last read, or `None` when the review
+            creates the profile's first version.
+
+    Returns:
+        The UTF-8 encoded JSON body the review route validates.
+    """
+    return _json_body(
+        {
+            "gap_id": gap_id,
+            "expected_version": expected_version,
+            "profile_id": REVIEW_PROFILE_ID,
+            "expected_profile_version": expected_profile_version,
+            "intent": "confirm",
+            "note": REVIEW_NOTE,
+            "corrected_at": REVIEWED_AT.isoformat(),
+        }
+    )
+
+
+def _gap_records(harness: _Harness, account: _Account) -> tuple[GapAnalysis, ...]:
+    """List the gap analyses one principal's scope holds, through the scoped store.
+
+    Args:
+        harness: Served application.
+        account: Principal whose journey the list is scoped to.
+
+    Returns:
+        The current payload of every gap record in that scope, in the store's order.
+    """
+    payloads = tuple(
+        record.payload
+        for record in SqliteRecordStore(harness.engine).list(_scope(account), RecordType.GAP)
+    )
+    assert all(isinstance(payload, GapAnalysis) for payload in payloads)
+    return cast("tuple[GapAnalysis, ...]", payloads)
+
+
+def _gap_findings(harness: _Harness, run_id: str) -> list[dict[str, object]]:
+    """Return the stored finding documents of one completed gap run.
+
+    Args:
+        harness: Served application.
+        run_id: Gap run whose committed result document is read.
+
+    Returns:
+        Each finding as a JSON object, in the result's order.
+
+    Raises:
+        AssertionError: If the gaps read was refused, so a test cannot compare an empty list.
+    """
+    response = harness.client.get(
+        _gaps_path(harness.learner.journey, run_id), headers=harness.learner.headers()
+    )
+    assert response.status_code == 200, response.text
+    return [_object(item) for item in _items(_result(response)["findings"])]
+
+
 def _gap_result_document() -> AnalyseGapsResult:
     """Build one deterministic gap analysis document with an exact cited span.
 
@@ -848,6 +962,8 @@ def _gap_result_document() -> AnalyseGapsResult:
         policy_version="gap-policy-v1",
         findings=(
             GapFindingDocument(
+                gap_id=GAP_RECORD_ID,
+                gap_version=1,
                 requirement=RequirementVersionRef(id=GAP_REQUIREMENT_ID, version=1),
                 skill_id=GAP_SKILL_ID,
                 priority=RequirementPriority.ESSENTIAL,
@@ -2034,8 +2150,14 @@ def test_a_gap_start_replays_the_stored_receipt_and_conflicts_on_another_pair(
     assert _started_run(replay) == _started_run(first)
     assert _result(first)["replayed"] is False
     assert _result(replay)["replayed"] is True
-    # The same request is served from the stored receipt, so the analyst is asked exactly once.
+    # The same request is served from the stored receipt, so the analyst is asked exactly once and
+    # the replay publishes the identifiers the first attempt minted rather than minting again.
     assert harness.gateway.calls.count("analyse-gaps") == 1
+    minted = [_text(finding["gap_id"]) for finding in _gap_findings(harness, _started_run(first))]
+    assert [
+        _text(finding["gap_id"]) for finding in _gap_findings(harness, _started_run(replay))
+    ] == minted
+    assert sorted(record.id for record in _gap_records(harness, harness.learner)) == sorted(minted)
 
     # A second job analysis is a different pair under the same key: the request changed.
     second_job = _start(harness, _job_start(), key=f"{JOB_KEY}.2")
@@ -2095,6 +2217,180 @@ def test_a_gap_start_refuses_a_run_it_cannot_read_and_starts_nothing(
     assert harness.gateway.calls.count("analyse-gaps") == 0
 
 
+def test_a_gap_start_mints_one_reviewable_record_per_finding(harness: _Harness) -> None:
+    """Every composed finding mints its own pending analysis, and the document names it."""
+    job_run, candidate_run = _completed_pair(harness)
+
+    response = _start(harness, _gaps_start(job_run, candidate_run), key=GAP_KEY)
+
+    assert response.status_code == 201
+    run_id = _started_run(response)
+    findings = _gap_findings(harness, run_id)
+    assert len(findings) == 4
+    identifiers = [_text(finding["gap_id"]) for finding in findings]
+    # One finding, one record: four findings mint four distinct application-issued analyses.
+    assert len(set(identifiers)) == len(identifiers)
+    assert all(identifier.startswith("gap:") for identifier in identifiers)
+    assert [finding["gap_version"] for finding in findings] == [1, 1, 1, 1]
+
+    records = _gap_records(harness, harness.learner)
+    assert sorted(record.id for record in records) == sorted(identifiers)
+    assert all(record.review_status is KnowledgeStatus.PENDING_REVIEW for record in records)
+    assert all(record.objective_ids == () for record in records)
+
+    documented = next(finding for finding in findings if finding["basis"] == "documented")
+    record = next(item for item in records if item.id == _text(documented["gap_id"]))
+    requirement = _object(documented["requirement"])
+    # The record pins the finding's own requirement version, skill, basis and exact mapping edge.
+    assert (record.requirement.id, record.requirement.version) == (
+        _text(requirement["id"]),
+        requirement["version"],
+    )
+    assert record.skill_id == _text(documented["skill_id"])
+    assert record.classification.value == documented["classification"]
+    assert record.basis.value == documented["basis"]
+    assert record.mapping.model_dump(mode="json") == documented["mapping"]
+    assert record.transfer_scope is None
+    # The claims and sources are the finding's own pins, and the lineage is neither widened nor
+    # rewritten: a review must read exactly the references the analysis rested on.
+    assert [(ref.id, ref.version) for ref in record.claim_refs] == [
+        (_text(_object(ref)["id"]), _object(ref)["version"])
+        for ref in _items(documented["claim_refs"])
+    ]
+    assert [(ref.id, ref.version) for ref in record.source_refs] == [
+        (_text(_object(ref)["id"]), _object(ref)["version"])
+        for ref in _items(documented["source_refs"])
+    ]
+    # The record has one rationale field, so the residual uncertainty is kept there, not dropped.
+    assert _text(documented["rationale"]) in record.rationale
+    assert _text(documented["uncertainty"]) in record.rationale
+
+    transfer = next(finding for finding in findings if finding["basis"] == "inferred_transfer")
+    transferred = next(item for item in records if item.id == _text(transfer["gap_id"]))
+    assert transferred.transfer_scope is not None
+    assert transferred.transfer_scope == transfer["transfer_scope"]
+
+    unknown = next(finding for finding in findings if finding["basis"] == "unknown")
+    unresolved = next(item for item in records if item.id == _text(unknown["gap_id"]))
+    # An unknown basis names no claim and no source: the CV never mentioned the skill (T04).
+    assert (unresolved.claim_refs, unresolved.source_refs) == ((), ())
+
+    # The gaps read serves the stored document, so it carries the same record identities on a
+    # second read rather than minting a fresh set.
+    assert [
+        (_text(finding["gap_id"]), finding["gap_version"])
+        for finding in _gap_findings(harness, run_id)
+    ] == [(_text(finding["gap_id"]), 1) for finding in findings]
+    assert len(_gap_records(harness, harness.learner)) == len(findings)
+
+
+def test_a_minted_gap_record_is_read_and_confirmed_through_the_review_routes(
+    harness: _Harness,
+) -> None:
+    """The record a gap start minted is what the review reads, confirms and then finds stale."""
+    job_run, candidate_run = _completed_pair(harness)
+    started = _start(harness, _gaps_start(job_run, candidate_run), key=GAP_KEY)
+    assert started.status_code == 201
+    documented = next(
+        finding
+        for finding in _gap_findings(harness, _started_run(started))
+        if finding["basis"] == "documented"
+    )
+    gap_id = _text(documented["gap_id"])
+
+    read = harness.client.get(
+        _review_read_path(harness.learner.journey, gap_id), headers=harness.learner.headers()
+    )
+
+    assert read.status_code == 200
+    assert read.headers["Cache-Control"] == "no-store"
+    held = _result(read)
+    assert (held["gap_id"], held["version"], held["is_current"]) == (gap_id, 1, True)
+    # No review has been committed yet, so no reviewed profile exists to extend.
+    assert held["profile"] is None
+    assert _object(held["analysis"])["review_status"] == "pending_review"
+    assert _object(held["analysis"])["id"] == gap_id
+
+    decided = harness.client.put(
+        _review_path(harness.learner.journey),
+        content=_review_body(gap_id),
+        headers=harness.learner.start_headers(REVIEW_KEY),
+    )
+
+    assert decided.status_code == 200
+    assert _text(_json(decided)["operation"]) == "review_analysis"
+    reviewed = _result(decided)
+    # The confirm re-versions the minted record and creates the first profile version, which the
+    # caller named rather than one the server invented.
+    assert (reviewed["analysis_version"], reviewed["profile_version"]) == (2, 1)
+    assert _object(reviewed["analysis"])["review_status"] == KnowledgeStatus.ACCEPTED.value
+    assert _object(reviewed["analysis"])["id"] == gap_id
+    assert _object(reviewed["profile"])["id"] == REVIEW_PROFILE_ID
+
+    # The version before the review stays readable exactly as the run minted it.
+    superseded = harness.client.get(
+        _review_read_path(harness.learner.journey, gap_id),
+        params={"version": 1},
+        headers=harness.learner.headers(),
+    )
+
+    assert superseded.status_code == 200
+    history = _result(superseded)
+    assert (history["version"], history["is_current"]) == (1, False)
+    assert _object(history["analysis"])["review_status"] == "pending_review"
+
+    current = harness.client.get(
+        _review_read_path(harness.learner.journey, gap_id), headers=harness.learner.headers()
+    )
+
+    assert current.status_code == 200
+    assert (_result(current)["version"], _result(current)["is_current"]) == (2, True)
+    profile = _object(_result(current)["profile"])
+    assert (_text(profile["profile_id"]), profile["profile_version"]) == (REVIEW_PROFILE_ID, 1)
+
+    # A decision stated against the version it already superseded is stale and writes nothing.
+    stale = harness.client.put(
+        _review_path(harness.learner.journey),
+        content=_review_body(gap_id),
+        headers=harness.learner.start_headers(STALE_REVIEW_KEY),
+    )
+
+    assert stale.status_code == 409
+    assert _failure_code(stale) == ErrorCode.STALE_VERSION.value
+    assert (
+        harness.client.get(
+            _review_read_path(harness.learner.journey, gap_id), headers=harness.learner.headers()
+        ).json()
+        == current.json()
+    )
+
+
+def test_a_minted_gap_record_is_invisible_to_another_actor(harness: _Harness) -> None:
+    """A second actor's read of a minted identifier is the identical not-found of an unknown one."""
+    job_run, candidate_run = _completed_pair(harness)
+    started = _start(harness, _gaps_start(job_run, candidate_run), key=GAP_KEY)
+    assert started.status_code == 201
+    gap_id = _text(_gap_findings(harness, _started_run(started))[0]["gap_id"])
+
+    foreign = harness.client.get(
+        _review_read_path(harness.stranger.journey, gap_id), headers=harness.stranger.headers()
+    )
+    unknown = harness.client.get(
+        _review_read_path(harness.stranger.journey, UNKNOWN_GAP_ID),
+        headers=harness.stranger.headers(),
+    )
+
+    assert _denial(foreign) == _denial(unknown)
+    assert foreign.status_code == 404
+    assert _failure_code(foreign) == ErrorCode.NOT_FOUND.value
+    # The actor the run was minted for reads the same identifier without any refusal.
+    own = harness.client.get(
+        _review_read_path(harness.learner.journey, gap_id), headers=harness.learner.headers()
+    )
+    assert own.status_code == 200
+    assert _result(own)["gap_id"] == gap_id
+
+
 def test_a_gap_start_body_requires_the_input_members_its_kind_reads(harness: _Harness) -> None:
     """A gap body without both runs, or a snapshot body naming a run, is a request defect."""
     job_run, _candidate_run = _completed_pair(harness)
@@ -2132,6 +2428,8 @@ def test_a_refused_gap_model_output_leaves_a_failed_run_without_a_result(
     assert _failure_code(refused) == ErrorCode.INVALID_MODEL_OUTPUT.value
     failed_run = _next_run_row(harness.engine, "analyse_gaps")
     assert _run_row(harness.engine, failed_run) == ("failed", "INVALID_MODEL_OUTPUT")
+    # A refused attempt composes nothing, so it mints no reviewable record either.
+    assert _gap_records(harness, harness.learner) == ()
 
     status = harness.client.get(
         _status_path(harness.learner.journey, failed_run), headers=harness.learner.headers()
@@ -2154,6 +2452,9 @@ def test_a_refused_gap_model_output_leaves_a_failed_run_without_a_result(
     assert retried.status_code == 201
     assert _started_run(retried) != failed_run
     assert _result(retried)["replayed"] is False
+    assert len(_gap_records(harness, harness.learner)) == len(
+        _gap_findings(harness, _started_run(retried))
+    )
 
 
 # --------------------------------------------------------------------------------------------

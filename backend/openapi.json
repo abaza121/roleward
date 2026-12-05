@@ -1345,7 +1345,7 @@
       },
       "GapFindingDocument": {
         "additionalProperties": false,
-        "description": "One requirement analysed against the candidate, with its basis and exact lineage.\n\nThe projection states no proficiency, mastery or hiring probability: a claim is not an\nassessment and a transfer is a hypothesis (IDD §3.3, T05).\n\nAttributes:\n    requirement: Requirement identity and record version the analysis pinned.\n    skill_id: Canonical skill the requirement maps to.\n    priority: Priority the requirement carries.\n    depth: Expected depth the requirement states, or `None`.\n    classification: One of the five IDD §5.2 classes.\n    basis: What the classification rests on.\n    rationale: Why this classification and basis hold.\n    uncertainty: What the analysis still cannot establish.\n    transfer_scope: Conditions a transfer hypothesis holds at, on that basis only.\n    mapping: The exact edge that produced the finding.\n    claim_refs: Claims the finding rests on, each once.\n    source_refs: Source snapshots the finding pins, each once.\n    evidence_refs: Accepted evidence used only as additional documentation.\n    spans: The verified passages behind the finding, in stable order.\n    recommendation: The diagnostic or learning objective it recommends next.",
+        "description": "One requirement analysed against the candidate, with its basis and exact lineage.\n\nThe projection states no proficiency, mastery or hiring probability: a claim is not an\nassessment and a transfer is a hypothesis (IDD §3.3, T05). It also names the stored analysis the\nfinding minted, because that record is what the review read and the review route address.\n\nAttributes:\n    gap_id: `gap:<uuid7>` identifier of the stored analysis this finding minted.\n    gap_version: Record version of that analysis: 1 for the freshly minted proposal, and higher\n        once a review has re-versioned the same identifier.\n    requirement: Requirement identity and record version the analysis pinned.\n    skill_id: Canonical skill the requirement maps to.\n    priority: Priority the requirement carries.\n    depth: Expected depth the requirement states, or `None`.\n    classification: One of the five IDD §5.2 classes.\n    basis: What the classification rests on.\n    rationale: Why this classification and basis hold.\n    uncertainty: What the analysis still cannot establish.\n    transfer_scope: Conditions a transfer hypothesis holds at, on that basis only.\n    mapping: The exact edge that produced the finding.\n    claim_refs: Claims the finding rests on, each once.\n    source_refs: Source snapshots the finding pins, each once.\n    evidence_refs: Accepted evidence used only as additional documentation.\n    spans: The verified passages behind the finding, in stable order.\n    recommendation: The diagnostic or learning objective it recommends next.",
         "properties": {
           "basis": {
             "$ref": "#/components/schemas/GapBasis"
@@ -1379,6 +1379,14 @@
             },
             "title": "Evidence Refs",
             "type": "array"
+          },
+          "gap_id": {
+            "pattern": "^gap:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Gap Id",
+            "type": "string"
+          },
+          "gap_version": {
+            "$ref": "#/components/schemas/RecordVersion"
           },
           "mapping": {
             "$ref": "#/components/schemas/GapMappingRef"
@@ -1442,6 +1450,8 @@
           }
         },
         "required": [
+          "gap_id",
+          "gap_version",
           "requirement",
           "skill_id",
           "priority",

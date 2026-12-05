@@ -71,6 +71,21 @@ composer from a request a read does not carry. A run of another operation, and a
 committed a result, are the reader's typed `INVALID_DOCUMENT`; a foreign, foreign-journey and
 unknown run are the one `NOT_FOUND` every scoped read answers.
 
+A completed gap run also mints the record a review addresses
+------------------------------------------------------------
+`PUT /gap-review` and `GET /gap-review/{gap_id}` both address a stored `gap:<uuid7>` record, so the
+composition saying what a gap rests on is not enough on its own: the run must publish something a
+learner may legitimately review. The handler therefore mints one private `GapAnalysis` (contract
+version 2) per composed finding — the finding's pinned requirement and version, its analysed skill,
+classification, basis, the transfer scope exactly when the basis is an inferred transfer, the exact
+mapping edge, and every claim and source reference pinned at the version the composition read — with
+no learning objective, because no objective exists in I1, and `pending_review`, because a policy
+proposal is not a learner's decision. The records ride the same commit as the run row and its
+analysis checkpoint, so no reader can see one without the other, and the finding document publishes
+the identifier and version each record was minted at, so the review read and the review route
+address exactly the analysis the run composed. A refused proposal, a replay and a failed attempt
+mint nothing, and neither does any read.
+
 Requirements and claims are minted, never returned
 The analysis document is what a reviewer reads; the records are what the rest of the journey reads.
 A committed job analysis mints one private `Requirement` per logical requirement — its snapshot,
@@ -140,9 +155,11 @@ from roleward.api.i1_intake import IdempotencyKey
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.claim import ClaimBasis, CompetencyClaim
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
-from roleward.engine.contracts.envelope import OperationResult, Usage
+from roleward.engine.contracts.envelope import OperationResult, RecordVersion, Usage
 from roleward.engine.contracts.evidence import Evidence, EvidenceClaimDirection
 from roleward.engine.contracts.gap_analysis import (
+    ClaimVersionRef,
+    GapAnalysis,
     GapBasis,
     GapMappingRef,
     RequirementVersionRef,
@@ -151,6 +168,7 @@ from roleward.engine.contracts.gap_analysis import (
 from roleward.engine.contracts.ids import (
     ClaimId,
     EvidenceId,
+    GapId,
     RequirementId,
     RunId,
     SkillId,
@@ -398,6 +416,22 @@ REQUIREMENT_ID_PREFIX: Final[str] = "requirement"
 
 #: Prefix of the private competency claim one candidate analysis mints (`claim:<uuid7>`).
 CLAIM_ID_PREFIX: Final[str] = "claim"
+
+#: Prefix of the private gap analysis one composed gap finding mints (`gap:<uuid7>`).
+GAP_ID_PREFIX: Final[str] = "gap"
+
+#: Record version a freshly minted analysis is written at.
+#:
+#: A mint goes through the store's first write (`expected_version=None`), so the record a run
+#: publishes exists at version 1 and only a review re-versions the same identifier afterwards.
+MINTED_RECORD_VERSION: Final[int] = 1
+
+#: Label that keeps a finding's residual uncertainty on the record's one rationale field.
+#:
+#: `GapAnalysis` carries no separate uncertainty field (Engine Spec §3.1 "rationale"; IDD §5.1
+#: "uncertainty"), while the composed finding states the two separately, so the mint joins them with
+#: this fixed label instead of dropping what the analysis could not establish.
+GAP_UNCERTAINTY_LABEL: Final[str] = "What still cannot be established: "
 
 #: Fixed asserted level for a claim whose saved CV states none.
 #:
@@ -1205,9 +1239,13 @@ class GapFindingDocument(StrictModel):
     """One requirement analysed against the candidate, with its basis and exact lineage.
 
     The projection states no proficiency, mastery or hiring probability: a claim is not an
-    assessment and a transfer is a hypothesis (IDD §3.3, T05).
+    assessment and a transfer is a hypothesis (IDD §3.3, T05). It also names the stored analysis the
+    finding minted, because that record is what the review read and the review route address.
 
     Attributes:
+        gap_id: `gap:<uuid7>` identifier of the stored analysis this finding minted.
+        gap_version: Record version of that analysis: 1 for the freshly minted proposal, and higher
+            once a review has re-versioned the same identifier.
         requirement: Requirement identity and record version the analysis pinned.
         skill_id: Canonical skill the requirement maps to.
         priority: Priority the requirement carries.
@@ -1225,6 +1263,8 @@ class GapFindingDocument(StrictModel):
         recommendation: The diagnostic or learning objective it recommends next.
     """
 
+    gap_id: GapId
+    gap_version: RecordVersion
     requirement: RequirementVersionRef
     skill_id: SkillId
     priority: RequirementPriority
@@ -1434,11 +1474,12 @@ class AnalysisRecordCommitter:
 
     The extraction runner commits exactly one thing: the run row and the accepted analysis. The
     records that analysis derives — a `Requirement` per logical job requirement, a
-    `CompetencyClaim` per candidate claim finding — must not be written in a second transaction, so
-    this committer holds the accepted attempt for the one step it takes the handler to project it,
-    and then commits the projection's records with the same call. The run store writes the run row,
-    the analysis checkpoint and every derived record inside one `BEGIN IMMEDIATE`, so a reader can
-    never see one without the other and a failure leaves none of them.
+    `CompetencyClaim` per candidate claim finding and a `GapAnalysis` per composed gap finding —
+    must not be written in a second transaction, so this committer holds the accepted attempt for
+    the one step it takes the handler to project it, and then commits the projection's records with
+    the same call. The run store writes the run row, the analysis checkpoint and every derived
+    record inside one `BEGIN IMMEDIATE`, so a reader can never see one without the other and a
+    failure leaves none of them.
 
     A failed attempt is written at once: it has no projection and no record, and losing the record
     of the failure would be worse than the deferral it would need.
@@ -2539,7 +2580,9 @@ class AnalysisService:
         pinned request, the context the prompt carries and the composed result all name one
         vocabulary, and the composer refuses a transfer endpoint that version did not review. The
         attempt's own input rules run before the pin, so a request that could never compose costs no
-        model call and writes no run row.
+        model call and writes no run row. A successful attempt mints one reviewable `GapAnalysis`
+        per composed finding and publishes each record's identifier and version on the finding
+        document that composed it.
 
         Args:
             request: Validated invocation; `payload` is the caller's `AnalyseGapsPayload`.
@@ -2628,10 +2671,14 @@ class AnalysisService:
                     idempotency_key=payload.idempotency_key,
                     limits=FIXTURE_EXTRACTION_LIMITS,
                 )
-            # A gap analysis derives no record of its own: the run and its accepted proposal are
-            # the whole write, so the derived tuple is empty on purpose.
-            committer.commit_derived(())
+            # The composition runs before the commit, so a proposal the pinned records no longer
+            # support mints nothing at all. The records it derives then ride that one commit: it
+            # writes the run row, the analysis checkpoint and every reviewable analysis together,
+            # and a failure leaves none of them. A stranded re-render mints a fresh set, because a
+            # gap record carries no link back to the run that minted it.
             result = gap_analysis.analyse_gaps(attempt, extracted.proposal)
+            records = _gap_records(result, self._new_record_id)
+            committer.commit_derived(records)
             # A catalog that gained a version while the call was in flight would leave the
             # composition pinned to a vocabulary that is no longer the stored one.
             _require_pinned_catalog(self._catalog, catalog_version)
@@ -2655,7 +2702,10 @@ class AnalysisService:
         document = AnalyseGapsResult(
             analysis_run_id=opened.run.run_id,
             policy_version=result.policy_version,
-            findings=tuple(_gap_document(gap) for gap in result.gaps),
+            findings=tuple(
+                _gap_document(finding, record)
+                for finding, record in zip(result.gaps, records, strict=True)
+            ),
         )
         self._runs.commit_result(
             request.scope,
@@ -4429,16 +4479,69 @@ def _transfer_hypothesis(item: TransferHypothesisInput) -> TransferHypothesis:
     )
 
 
-def _gap_document(gap: gap_analysis.GapFinding) -> GapFindingDocument:
-    """Render one gap finding as its result document.
+def _gap_records(
+    result: gap_analysis.GapAnalysisResult, record_ids: Callable[[str], str]
+) -> tuple[GapAnalysis, ...]:
+    """Mint one reviewable gap analysis per finding the composed result states.
+
+    The finding is the source of every value: the requirement and version it pinned, the analysed
+    skill, the classification and basis exactly as the policy established them, the transfer scope
+    on an inferred transfer and no other basis, and the exact mapping edge behind the analysis. Each
+    claim and source reference is the finding's own pin, so the record never resolves a "latest"
+    version, and the record states no learning objective because no objective exists in I1.
+
+    The record is `pending_review` rather than accepted or rejected: the policy proposes a
+    classification, and only the review route records a learner's decision. `GapAnalysis` keeps the
+    rationale and the residual uncertainty in its one `rationale` field (Engine Spec §3.1; IDD
+    §5.1), so the finding's separate uncertainty sentence is appended under a fixed label rather
+    than dropped, and a published record never reads more certain than the analysis that produced
+    it.
+
+    Args:
+        result: Composed findings, in the policy's deterministic requirement-then-skill order.
+        record_ids: Source of the application-issued `gap:<uuid7>` identifier each record carries.
+
+    Returns:
+        One validated record per finding, in the same order, so the published finding documents can
+        carry the identifier that addresses each record. Empty only when the result states no
+        finding at all.
+    """
+    return tuple(
+        GapAnalysis(
+            id=record_ids(GAP_ID_PREFIX),
+            requirement=finding.requirement,
+            skill_id=finding.skill_id,
+            objective_ids=(),
+            classification=finding.classification,
+            basis=finding.basis,
+            rationale=f"{finding.rationale} {GAP_UNCERTAINTY_LABEL}{finding.uncertainty}",
+            transfer_scope=finding.transfer_scope,
+            mapping=finding.mapping,
+            claim_refs=tuple(
+                ClaimVersionRef(id=ref.id, version=ref.version) for ref in finding.claim_refs
+            ),
+            source_refs=finding.source_refs,
+            review_status=KnowledgeStatus.PENDING_REVIEW,
+        )
+        for finding in result.gaps
+    )
+
+
+def _gap_document(gap: gap_analysis.GapFinding, record: GapAnalysis) -> GapFindingDocument:
+    """Render one gap finding as its result document, naming the analysis it minted.
 
     Args:
         gap: Finding the deterministic policy produced.
+        record: The analysis that finding minted, whose identifier the review reads and routes
+            address.
 
     Returns:
-        The document, keeping the basis, the rationale, the uncertainty and the exact lineage.
+        The document, keeping the basis, the rationale, the uncertainty, the exact lineage and the
+        record identity a review needs.
     """
     return GapFindingDocument(
+        gap_id=record.id,
+        gap_version=MINTED_RECORD_VERSION,
         requirement=gap.requirement,
         skill_id=gap.skill_id,
         priority=gap.priority,
