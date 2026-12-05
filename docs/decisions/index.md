@@ -46,7 +46,7 @@ the ten numbered decisions map to the other four ADRs below.
 
 The owner approved these on 2026-12-05 with a single GO on the CP7 recommendations, so they bind I1
 implementation. The binding baseline is plan §5; the ADR-004/005 amendment recording the claim
-versioning rule lands with the claim grammar in I1.07 (wave 3), not by editing a specification. The
+versioning rule was added on 2026-12-05 with the grammar, without editing a specification. The
 upload limits are policy for the synthetic slice only.
 
 | Decision | Approved resolution | Consequence |
