@@ -536,7 +536,13 @@ def request_event(
     )
 
 
-def emit_domain_event(request: Request, event: TelemetryEvent, *, status_code: int) -> None:
+def emit_domain_event(
+    request: Request,
+    event: TelemetryEvent,
+    *,
+    status_code: int,
+    replayed: bool = False,
+) -> None:
     """Emit one fixed domain event after its authoritative action succeeded.
 
     Args:
@@ -544,6 +550,9 @@ def emit_domain_event(request: Request, event: TelemetryEvent, *, status_code: i
             template are recorded, and the application it belongs to supplies the sink.
         event: One of `DOMAIN_EVENTS`; a request event is never emitted from a route.
         status_code: Status the route answers with after the commit.
+        replayed: True when the service answered from a receipt that already committed this
+            request instead of performing a new action. A replay writes no record and is not an
+            error: the caller received the same answer the first attempt produced.
 
     Raises:
         ValueError: If `event` is not a domain event. Raising is deliberate: only the middleware
@@ -554,9 +563,19 @@ def emit_domain_event(request: Request, event: TelemetryEvent, *, status_code: i
         Nothing that identifies the actor or the record travels: no email, owner or journey
         identifier, title, constraint, session token or CSRF value. The event is emitted after the
         commit, so a refused request produces only its request event.
+
+        `replayed` suppresses the record rather than adding a field to it: a domain event counts an
+        action, and a retried create or replace performed none. The request event the middleware
+        writes still reports the retry, so the retry remains visible without inflating the action
+        count. The default exists because only the two journey routes can replay; the three
+        authentication routes report an action on every call, since none of them can answer from a
+        stored receipt: a repeated registration is a `POLICY_REJECTED` failure, a sign-in mints a
+        fresh session and a sign-out needs the session it deletes.
     """
     if event not in DOMAIN_EVENTS:
         raise ValueError(f"{event.value} is not a domain event")
+    if replayed:
+        return
     request_id: object = getattr(request.state, "request_id", None)
     # `RequestIdMiddleware` always sets this before a handler runs. Abandoning the event rather than
     # raising keeps a completed action from turning into a 500 over a correlation identifier.

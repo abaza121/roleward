@@ -41,13 +41,26 @@ therefore asks the commit path for the receipt the key already stored — a read
 idempotency rule — and uses the committed identifier and the journey's recorded creation time. The
 commit path still decides replay versus `IDEMPOTENCY_CONFLICT` by comparing request hashes, so the
 same key with a different form is a 409 and writes nothing.
+
+**A concurrent create with one key is a replay, not a conflict.** Two attempts can read "no receipt
+for this key" at the same time and mint two different journey identifiers, and the commit path then
+sees the winner's key with a hash it cannot explain. The service catches that one failure, re-reads
+the stored receipt once, rebuilds the request from the values the winner committed and commits
+again: the second commit replays the winner's receipt and writes nothing. There is no loop — one
+re-read, then the failure stands — and a genuinely different form still rebuilds a different hash
+and stays `IDEMPOTENCY_CONFLICT`.
+
+**A replay is reported, not hidden.** Every write returns a `JourneyDetail` whose `replayed` flag is
+true when the commit returned an earlier attempt's receipt instead of writing. Both replay paths
+(the sequential retry and the concurrent loser) set it, and the route emits no domain telemetry
+event for such a result, so a retry is not counted as a second action (H5, findings F-15 and F-16).
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from types import MappingProxyType
 from typing import Annotated, Final
@@ -59,6 +72,7 @@ from roleward.adapters.persistence.sqlite.commit import (
     ACTIVE_JOURNEY_STATUS,
     ChangeSet,
     CommitReceipt,
+    IdempotencyConflictFailure,
     JourneyProjectionWrite,
     OperationRun,
     RecordChange,
@@ -250,6 +264,9 @@ class JourneyDetail:
             capacity and the horizon.
         updated_at: Last change time from the projection, timezone-aware.
         version: Record and projection version of the current view.
+        replayed: True when this view is the receipt of a request that already committed, replayed
+            instead of written, so the caller can tell a retry from a new action. A read, a list
+            and a first write all report False.
     """
 
     journey_id: JourneyId
@@ -258,6 +275,7 @@ class JourneyDetail:
     constraints: JourneyConstraints
     updated_at: datetime
     version: int
+    replayed: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,7 +357,7 @@ class JourneyService:
 
         Returns:
             The journey as it stands after the commit, or the view the original commit produced when
-            this key and form already committed.
+            this key and form already committed. `replayed` is true for both replay paths.
 
         Raises:
             InvalidDocumentFailure: If the form names both horizons or neither, if the deadline is
@@ -349,6 +367,9 @@ class JourneyService:
             IdempotencyConflictFailure: If the key already committed a different form.
             NotFoundFailure: If the identifier a replay names is no longer visible in this scope.
         """
+        # Three steps, in this order: derive the request, find whether this key already committed
+        # it (the identifier and creation instant come from there when it did), then commit and
+        # replay the winner's receipt if a concurrent attempt got in between.
         constraints = _derive_constraints(form)
         title = _title(form)
         now = self._clock()
@@ -360,22 +381,50 @@ class JourneyService:
             # A retry replays the receipt, so the identifier and the journey's creation time come
             # from what the first attempt committed: rebuilding them from a fresh clock would make
             # the rebuilt request hash differently and turn a replay into a conflict.
-            journey_id = _committed_journey_id(stored)
-            created_at = _recorded_creation_time(self._store.read(scope, journey_id))
-        record = Journey(id=journey_id, constraints=constraints, created_at=created_at)
-        self._committer.commit(
-            scope,
-            ChangeSet(
-                run=_run(CREATE_JOURNEY_OPERATION, now, self._new_run_id),
-                records=(RecordChange(record_id=journey_id, payload=record),),
-                journey_projection=JourneyProjectionWrite(
-                    status=ACTIVE_JOURNEY_STATUS, title=title, updated_at=now
+            journey_id, created_at = self._replay_identity(scope, stored)
+        try:
+            return self._commit_and_read(
+                scope,
+                journey_id,
+                _journey_change_set(
+                    operation=CREATE_JOURNEY_OPERATION,
+                    journey_id=journey_id,
+                    created_at=created_at,
+                    constraints=constraints,
+                    title=title,
+                    now=now,
+                    new_run_id=self._new_run_id,
                 ),
-            ),
-            {journey_id: None},
-            idempotency_key,
-        )
-        return self.read(scope, journey_id)
+                {journey_id: None},
+                idempotency_key,
+            )
+        except IdempotencyConflictFailure:
+            # A concurrent create with this key and form committed between the receipt read above
+            # and this commit, so the two requests differ only by the identifier each minted before
+            # either wrote. Re-read the winner's receipt once, rebuild the request from the values
+            # it committed and commit again: that commit replays the winner's receipt, and a form
+            # that really is different rebuilds a different hash and keeps this conflict.
+            winner = self._committer.stored_receipt(
+                scope, CREATE_JOURNEY_OPERATION, idempotency_key
+            )
+            if winner is None:
+                raise
+            journey_id, created_at = self._replay_identity(scope, winner)
+            return self._commit_and_read(
+                scope,
+                journey_id,
+                _journey_change_set(
+                    operation=CREATE_JOURNEY_OPERATION,
+                    journey_id=journey_id,
+                    created_at=created_at,
+                    constraints=constraints,
+                    title=title,
+                    now=now,
+                    new_run_id=self._new_run_id,
+                ),
+                {journey_id: None},
+                idempotency_key,
+            )
 
     def read(self, scope: Scope, journey_id: JourneyId) -> JourneyDetail:
         """Read one journey the caller's owner holds.
@@ -403,6 +452,7 @@ class JourneyService:
             constraints=journey.constraints,
             updated_at=projection.updated_at,
             version=projection.version,
+            replayed=False,
         )
 
     def list(self, scope: Scope) -> tuple[JourneySummary, ...]:
@@ -437,7 +487,7 @@ class JourneyService:
 
         Returns:
             The journey at its new version, or the current view when this key and form already
-            committed. A replay writes nothing and reports no new version.
+            committed. A replay writes nothing, reports no new version and sets `replayed`.
 
         Raises:
             NotFoundFailure: If the journey does not exist or belongs to another owner.
@@ -451,20 +501,114 @@ class JourneyService:
         title = _title(form)
         current = _journey_of(self._store.read(scope, journey_id))
         now = self._clock()
-        record = Journey(id=journey_id, constraints=constraints, created_at=current.created_at)
-        self._committer.commit(
+        return self._commit_and_read(
             scope,
-            ChangeSet(
-                run=_run(UPDATE_JOURNEY_OPERATION, now, self._new_run_id),
-                records=(RecordChange(record_id=journey_id, payload=record),),
-                journey_projection=JourneyProjectionWrite(
-                    status=ACTIVE_JOURNEY_STATUS, title=title, updated_at=now
-                ),
+            journey_id,
+            _journey_change_set(
+                operation=UPDATE_JOURNEY_OPERATION,
+                journey_id=journey_id,
+                created_at=current.created_at,
+                constraints=constraints,
+                title=title,
+                now=now,
+                new_run_id=self._new_run_id,
             ),
             {journey_id: form.expected_version},
             idempotency_key,
         )
-        return self.read(scope, journey_id)
+
+    def _commit_and_read(
+        self,
+        scope: Scope,
+        journey_id: JourneyId,
+        change_set: ChangeSet,
+        expected_versions: Mapping[JourneyId, int | None],
+        idempotency_key: str,
+    ) -> JourneyDetail:
+        """Commit one journey change set and return the committed view with its replay flag.
+
+        Args:
+            scope: Owner-scoped authorisation scope derived from the session.
+            journey_id: Journey the change set writes and the view is read for.
+            change_set: Prepared change set; its run carries this attempt's identifier.
+            expected_versions: Version this attempt read per record, `None` for a create.
+            idempotency_key: Caller-supplied replay key.
+
+        Returns:
+            The journey as it stands after the commit. `replayed` is true when the commit path
+            returned an earlier attempt's receipt instead of writing: the receipt names the run
+            that actually committed, so a receipt naming any other run is the replay the commit
+            path reports when this key and request already committed.
+        """
+        receipt = self._committer.commit(scope, change_set, expected_versions, idempotency_key)
+        return replace(
+            self.read(scope, journey_id), replayed=receipt.run_id != change_set.run.run_id
+        )
+
+    def _replay_identity(self, scope: Scope, receipt: CommitReceipt) -> tuple[JourneyId, datetime]:
+        """Return the identifier and creation instant a stored create receipt committed.
+
+        Args:
+            scope: Owner-scoped authorisation scope derived from the session.
+            receipt: Stored receipt this owner's key already holds, from the pre-commit read or
+                from the one re-read after a concurrent conflict.
+
+        Returns:
+            The identifier the first attempt minted and the creation instant its record carries.
+            Rebuilding the request from these two values is what makes a retry hash exactly like
+            the original request.
+
+        Raises:
+            RuntimeError: If the receipt does not name exactly one record.
+            NotFoundFailure: If the record is no longer visible in this scope, which is the same
+                failure any other owner-scoped journey read of it raises.
+            InvalidDocumentFailure: If the stored record no longer decodes as a journey.
+        """
+        journey_id = _committed_journey_id(receipt)
+        return journey_id, _recorded_creation_time(self._store.read(scope, journey_id))
+
+
+def _journey_change_set(
+    *,
+    operation: str,
+    journey_id: JourneyId,
+    created_at: datetime,
+    constraints: JourneyConstraints,
+    title: str,
+    now: datetime,
+    new_run_id: Callable[[], RunId],
+) -> ChangeSet:
+    """Build the one change set a journey create or replace commits.
+
+    Args:
+        operation: `create_journey` or `update_journey`; part of the idempotency key's uniqueness.
+        journey_id: Identifier the record version and the projection row both name.
+        created_at: Creation instant the record carries. A create stamps the current instant; a
+            replace keeps the instant version 1 recorded, because it stays in the payload the
+            request hash covers.
+        constraints: Validated constraints derived from the form.
+        title: Trimmed title, or the mode's default.
+        now: Instant of this change, read before the commit opened; it becomes the projection's
+            `updated_at` and the run's two timestamps.
+        new_run_id: Source of the run identifier.
+
+    Returns:
+        A change set with one `Journey` record version, the `journeys` projection row written beside
+        it and the operation run, and no journal event: journey create and replace are CRUD, not
+        Engine Spec section 3.4 workflow steps.
+    """
+    return ChangeSet(
+        run=_run(operation, now, new_run_id),
+        records=(
+            RecordChange(
+                record_id=journey_id,
+                payload=Journey(id=journey_id, constraints=constraints, created_at=created_at),
+            ),
+        ),
+        journey_projection=JourneyProjectionWrite(
+            status=ACTIVE_JOURNEY_STATUS, title=title, updated_at=now
+        ),
+    )
 
 
 def _derive_constraints(form: JourneyForm) -> JourneyConstraints:
