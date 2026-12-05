@@ -16,6 +16,9 @@ against a real migrated SQLite file and the frozen fixture adapters:
 * a confirmation stores the text the learner confirmed, normalised once, with derived lineage — the
   preview's hash, page count and parser plus page locators only while they still reconstruct an
   unedited text; an edited text keeps its own bytes and drops every stale locator;
+* the derived lineage is stored beside the snapshot, so a reload returns the preview hash, edited
+  flag, capture date and retained-locator answer, a conflicting confirmation writes nothing, and a
+  row written before lineage existed still decodes with no lineage;
 * no write transaction is held while a parser runs.
 
 Every fixture is synthetic: the database is a copy of the migrated template from
@@ -85,7 +88,13 @@ from roleward.engine.contracts.base import CONTRACT_SCHEMA_VERSION, StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.contracts.ids import JourneyId, PersistedId
 from roleward.engine.contracts.scope import Scope
-from roleward.engine.contracts.sources import SourceVisibility
+from roleward.engine.contracts.sources import (
+    CapturedPreviewLineage,
+    SourceAccessState,
+    SourceReusePolicy,
+    SourceSnapshot,
+    SourceVisibility,
+)
 from roleward.engine.ports.pdf_preview import (
     PDF_MEDIA_TYPE,
     SCAN_UNAVAILABLE_MESSAGE,
@@ -102,16 +111,22 @@ from roleward.engine.ports.source_acquisition import (
 from roleward.engine.ports.store import (
     NOT_FOUND_MESSAGE,
     CapturedSourceCommitter,
+    CapturedSourceRecord,
     CommittedSource,
     JourneyRecord,
     RecordStore,
     RecordType,
     SourceCommitRequest,
     StoredRecord,
+    payload_content_hash,
 )
-from roleward.engine.runtime.errors import ErrorDetailValue, NotFoundFailure
+from roleward.engine.runtime.errors import ConflictFailure, ErrorDetailValue, NotFoundFailure
 from roleward.engine.runtime.facade import OperationFacade, OperationOptions
-from roleward.engine.runtime.ingestion import INGEST_SOURCE_OPERATION, SourceIngestionService
+from roleward.engine.runtime.ingestion import (
+    INGEST_SOURCE_OPERATION,
+    INITIAL_EXTRACTION_STATUS,
+    SourceIngestionService,
+)
 from roleward.engine.runtime.input_text import normalise_input_text
 from roleward.engine.runtime.operation_registry import DESCRIBE_CONTRACTS, INTERNAL_OPERATIONS
 
@@ -679,6 +694,25 @@ def _upload(*, content: bytes | None = None, media_type: str = PDF_MEDIA_TYPE) -
     return PdfUpload(content=payload, declared_media_type=media_type)
 
 
+def _reloaded_ingestion(engine: Engine) -> SourceIngestionService:
+    """Build a second ingestion service over the same database, as a reload would.
+
+    Args:
+        engine: This test's engine.
+
+    Returns:
+        A fresh service. Its identifier sources fail if a read tries to mint anything, which is
+        what proves a reload only decodes the stored document.
+    """
+    return SourceIngestionService(
+        store=SqliteRecordStore(engine),
+        committer=SqliteCommitter(engine),
+        new_source_id=_SequenceIds(()),
+        new_run_id=_SequenceIds(()),
+        clock=_fixed_clock,
+    )
+
+
 def _preview_document(service: IntakeService, scope: Scope) -> SourcePreviewResult:
     """Preview the committed fixture and return the typed document, failing on a refusal.
 
@@ -1230,19 +1264,215 @@ def test_a_confirmation_that_invents_a_page_locator_still_saves_the_text(engine:
     assert saved.document.lineage is not None
     assert saved.document.lineage.edited is False
     assert saved.document.lineage.pages == ()
-    assert harness.ingestion.read_source(scope, saved.document.source_id).text == preview.text
+    stored = harness.ingestion.read_source(scope, saved.document.source_id)
+    assert stored.text == preview.text
+    assert stored.lineage is not None
+    assert stored.lineage.page_locators_retained is False
+
+
+def test_a_confirmed_edit_persists_its_lineage_across_a_reload(engine: Engine) -> None:
+    """An edited confirmation stores the preview hash and edited flag, and a reload keeps them."""
+    _seed_owner(engine, OWNER_A)
+    _seed_journey(engine, OWNER_A, JOURNEY_A)
+    harness = _harness(engine)
+    scope = _scope(OWNER_A, JOURNEY_A)
+    preview = _preview_document(harness.service, scope)
+    edited = preview.text.replace("fixture data only", "learner-confirmed copy")
+
+    saved = harness.service.save_confirmed_preview(
+        scope, _submission(text=edited, key=CONFIRM_KEY, preview=_provenance(preview))
+    )
+
+    reloaded = _reloaded_ingestion(engine).read_source(scope, saved.document.source_id)
+
+    assert reloaded.text == edited
+    assert reloaded.lineage == CapturedPreviewLineage(
+        preview_content_hash=preview.content_hash,
+        edited=True,
+        page_locators_retained=False,
+        captured_at=None,
+    )
+    assert reloaded.snapshot.content_hash == normalise_input_text(edited).content_hash
+    # A PDF preview reports no source capture date, so the commit instant is never substituted.
+    assert reloaded.lineage is not None
+    assert reloaded.lineage.captured_at is None
+    assert reloaded.created_at == COMMIT_TIME
+    assert reloaded.snapshot.fetched_at == COMMIT_TIME
+    with read_transaction(engine) as connection:
+        payload = connection.execute(
+            select(RECORDS.c.payload).where(RECORDS.c.record_id == saved.document.source_id)
+        ).scalar_one()
+    assert payload["lineage"] == {
+        "schema_version": 1,
+        "preview_content_hash": preview.content_hash,
+        "edited": True,
+        "page_locators_retained": False,
+        "captured_at": None,
+    }
+
+
+def test_an_unchanged_confirmation_persists_retained_locators_across_a_reload(
+    engine: Engine,
+) -> None:
+    """An unedited confirmation records that its locators were retained; a reload keeps the fact."""
+    _seed_owner(engine, OWNER_A)
+    _seed_journey(engine, OWNER_A, JOURNEY_A)
+    harness = _harness(engine)
+    scope = _scope(OWNER_A, JOURNEY_A)
+    preview = _preview_document(harness.service, scope)
+
+    saved = harness.service.save_confirmed_preview(
+        scope, _submission(text=preview.text, key=CONFIRM_KEY, preview=_provenance(preview))
+    )
+
+    reloaded = _reloaded_ingestion(engine).read_source(scope, saved.document.source_id)
+
+    assert reloaded.text == preview.text
+    assert reloaded.lineage == CapturedPreviewLineage(
+        preview_content_hash=preview.content_hash,
+        edited=False,
+        page_locators_retained=True,
+        captured_at=None,
+    )
+    assert saved.document.lineage is not None
+    assert saved.document.lineage.pages == preview.pages
+
+
+def test_an_identical_confirmation_replays_the_stored_lineage(engine: Engine) -> None:
+    """A repeated confirmation returns the same snapshot and lineage and writes no second row."""
+    _seed_owner(engine, OWNER_A)
+    _seed_journey(engine, OWNER_A, JOURNEY_A)
+    harness = _harness(engine)
+    scope = _scope(OWNER_A, JOURNEY_A)
+    preview = _preview_document(harness.service, scope)
+    submission = _submission(text=preview.text, key=CONFIRM_KEY, preview=_provenance(preview))
+
+    first = harness.service.save_confirmed_preview(scope, submission)
+    second = harness.service.save_confirmed_preview(scope, submission)
+
+    assert first.document.replayed is False
+    assert second.document.replayed is True
+    assert second.document.source_id == first.document.source_id
+    assert second.document.content_hash == first.document.content_hash
+    assert second.document.lineage == first.document.lineage
+    assert _row_count(engine, RECORDS) == 1
+    assert _row_count(engine, IDEMPOTENCY_KEYS) == 1
+    stored = _reloaded_ingestion(engine).read_source(scope, first.document.source_id)
+    assert stored.text == preview.text
+    assert stored.lineage == CapturedPreviewLineage(
+        preview_content_hash=preview.content_hash,
+        edited=False,
+        page_locators_retained=True,
+        captured_at=None,
+    )
+
+
+def test_a_conflicting_confirmation_writes_nothing_and_keeps_the_stored_lineage(
+    engine: Engine,
+) -> None:
+    """A key reused for an edited text is a conflict; the first text and lineage stay readable."""
+    _seed_owner(engine, OWNER_A)
+    _seed_journey(engine, OWNER_A, JOURNEY_A)
+    harness = _harness(engine)
+    scope = _scope(OWNER_A, JOURNEY_A)
+    preview = _preview_document(harness.service, scope)
+    saved = harness.service.save_confirmed_preview(
+        scope, _submission(text=preview.text, key=CONFIRM_KEY, preview=_provenance(preview))
+    )
+    counts = _counts(engine)
+    edited = preview.text.replace("fixture data only", "learner-confirmed copy")
+
+    with pytest.raises(ConflictFailure):
+        harness.service.save_confirmed_preview(
+            scope, _submission(text=edited, key=CONFIRM_KEY, preview=_provenance(preview))
+        )
+
+    assert _counts(engine) == counts
+    stored = _reloaded_ingestion(engine).read_source(scope, saved.document.source_id)
+    assert stored.text == preview.text
+    assert stored.lineage == CapturedPreviewLineage(
+        preview_content_hash=preview.content_hash,
+        edited=False,
+        page_locators_retained=True,
+        captured_at=None,
+    )
+
+
+def test_a_confirmation_payload_cannot_carry_its_own_lineage() -> None:
+    """Lineage is derived on the server; the wire payload has no field a client could set."""
+    assert "lineage" not in TextSubmission.model_fields
+
+    with pytest.raises(ValidationError):
+        TextSubmission.model_validate(
+            {
+                **_submission(text=EXPECTED_TEXT).model_dump(),
+                "lineage": {"edited": False, "page_locators_retained": True},
+            }
+        )
+
+
+def test_a_source_row_written_without_lineage_still_reads_as_none(engine: Engine) -> None:
+    """A row from before lineage existed decodes with no lineage and its stored hash intact."""
+    _seed_owner(engine, OWNER_A)
+    scope = _scope(OWNER_A, None)
+    text = normalise_input_text(LF_JOB_TEXT)
+    document = CapturedSourceRecord(
+        snapshot=SourceSnapshot(
+            id=SOURCE_A,
+            version=1,
+            kind="job_text",
+            title="Synthetic platform role",
+            locator=PASTE_LOCATOR,
+            access_state=SourceAccessState.AVAILABLE,
+            reuse_policy=SourceReusePolicy.PERMITTED,
+            extraction_status=INITIAL_EXTRACTION_STATUS,
+            content_hash=text.content_hash,
+            fetched_at=COMMIT_TIME,
+            applicability="Version-independent",
+            visibility=SourceVisibility.JOURNEY_PRIVATE,
+        ),
+        text=text.text,
+    )
+    payload = document.model_dump(mode="json")
+    assert "lineage" not in payload
+    with write_transaction(engine) as connection:
+        connection.execute(
+            sa.insert(RECORDS).values(
+                record_id=SOURCE_A,
+                version=1,
+                record_type="source",
+                schema_version=1,
+                owner_id=OWNER_A,
+                journey_id=None,
+                payload=payload,
+                content_hash=payload_content_hash(payload),
+                created_at=COMMIT_TIME.isoformat(),
+                superseded_by=None,
+            )
+        )
+
+    stored = _reloaded_ingestion(engine).read_source(scope, SOURCE_A)
+
+    assert stored.lineage is None
+    assert stored.text == LF_JOB_TEXT
+    record = SqliteRecordStore(engine).read(scope, SOURCE_A)
+    assert isinstance(record.payload, CapturedSourceRecord)
+    assert record.payload.lineage is None
+    assert record.content_hash == payload_content_hash(record.payload.model_dump(mode="json"))
 
 
 def test_a_paste_and_a_confirmation_are_separate_intents(engine: Engine) -> None:
     """A paste cannot carry preview lineage and a confirmation cannot arrive without it."""
     harness = _harness(engine)
     scope = _scope(OWNER_A, JOURNEY_A)
+    counts = _counts(engine)
 
     with pytest.raises(ValueError):
         harness.service.save_text(scope, _submission(preview=_empty_provenance()))
     with pytest.raises(ValueError):
         harness.service.save_confirmed_preview(scope, _submission())
     assert harness.facade_runs.calls == 0
+    assert _counts(engine) == counts
 
 
 def test_every_port_receives_the_request_scope_and_the_guard_runs_first(engine: Engine) -> None:

@@ -64,7 +64,9 @@ text's own hash is compared with the preview hash the client echoed back, and:
 
 The client's echo cannot add a page claim: a locator that a caller invents is dropped by the
 reconstruction check, and the page count and parser identity are display provenance for the preview,
-not a statement about the saved snapshot.
+not a statement about the saved snapshot. The derived lineage is stored beside the snapshot, so a
+reload reports the same preview hash, edited flag, capture date and retained-locator answer without
+re-deriving them.
 
 Transaction boundary and privacy
 --------------------------------
@@ -112,6 +114,7 @@ from roleward.engine.contracts.envelope import OperationResult
 from roleward.engine.contracts.ids import RunId, SourceId
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
+    CapturedPreviewLineage,
     SnapshotLocator,
     SourceApplicability,
     SourcePublisher,
@@ -132,6 +135,7 @@ from roleward.engine.ports.store import RecordStore
 from roleward.engine.runtime.facade import OperationFacade, OperationOptions
 from roleward.engine.runtime.ingestion import (
     INGEST_SOURCE_OPERATION,
+    ConfirmedSourceSubmission,
     IngestedSource,
     SourceIngestionService,
     SourceSubmission,
@@ -377,6 +381,10 @@ class AcquiredSourceResult(StrictModel):
 
 class PreviewLineage(StrictModel):
     """How a saved text relates to the preview it was confirmed from.
+
+    The hash, edited flag and retained-locator answer are rendered from the lineage persisted beside
+    the saved snapshot; the page count, parser identity and locator offsets are the untrusted
+    display values the confirmation echoed.
 
     Attributes:
         content_hash: SHA-256 of the preview text the confirmation asserted.
@@ -703,9 +711,12 @@ class IntakeService:
         """
         submission = _payload(request, TextSubmission)
         self._require_journey(request.scope)
-        ingested = self._ingestion.ingest_source(
-            request.scope, _source_submission(submission), submission.idempotency_key
-        )
+        source = _source_submission(submission)
+        if submission.preview is not None:
+            source = _confirmed_submission(
+                source, _capture_lineage(submission.preview, source.private_input.text)
+            )
+        ingested = self._ingestion.ingest_source(request.scope, source, submission.idempotency_key)
         return _ingested_result(ingested, submission.preview)
 
     def _acquire_source_url(self, request: OperationRequest) -> AcquiredSourceResult:
@@ -949,17 +960,46 @@ def _source_submission(submission: TextSubmission) -> SourceSubmission:
     )
 
 
+def _confirmed_submission(
+    submission: SourceSubmission, lineage: CapturedPreviewLineage
+) -> ConfirmedSourceSubmission:
+    """Wrap one prepared engine submission with the lineage of its confirmed preview.
+
+    Args:
+        submission: Validated text and descriptive metadata, already normalised once.
+        lineage: Server-derived lineage from the preview hash and the text actually stored.
+
+    Returns:
+        The confirm-path submission the ingestion service stores with that lineage. It is built
+        here rather than accepted on the wire, so a caller-supplied payload cannot carry the value.
+    """
+    return ConfirmedSourceSubmission(
+        private_input=submission.private_input,
+        title=submission.title,
+        locator=submission.locator,
+        applicability=submission.applicability,
+        publisher=submission.publisher,
+        lineage=lineage,
+    )
+
+
 def _ingested_result(
     ingested: IngestedSource, preview: PreviewProvenance | None
 ) -> IngestedSourceResult:
     """Render one committed snapshot as the typed result document.
 
     Args:
-        ingested: Committed or replayed snapshot the ingestion service returned.
+        ingested: Committed or replayed snapshot the ingestion service returned, including the
+            lineage stored beside its text.
         preview: Preview provenance the confirmation carried, or `None` for a paste.
 
     Returns:
-        The result document, with derived lineage when a preview was confirmed.
+        The result document, with lineage rendered from the persisted value so a reload reports the
+        same facts a first save did.
+
+    Raises:
+        ValueError: If a confirmation's snapshot carries no stored lineage. The handler always
+            derives and stores one, so that is an engine defect rather than a learner outcome.
     """
     return IngestedSourceResult(
         source_id=ingested.source_id,
@@ -973,31 +1013,67 @@ def _ingested_result(
         created_at=ingested.created_at,
         replayed=ingested.replayed,
         lineage=(
-            None if preview is None else _lineage(preview, ingested.text, ingested.content_hash)
+            None if preview is None else _result_lineage(preview, ingested.lineage, ingested.text)
         ),
     )
 
 
-def _lineage(preview: PreviewProvenance, saved_text: str, saved_hash: str) -> PreviewLineage:
-    """Derive the saved text's lineage from the provenance a confirmation echoed back.
+def _capture_lineage(preview: PreviewProvenance, saved: NormalisedText) -> CapturedPreviewLineage:
+    """Derive the lineage a confirmed preview is stored with.
+
+    The provenance is caller-supplied and untrusted, so both facts are decided against the text
+    that is actually being stored: the edited flag by comparing hashes, and locator retention by
+    replaying the preview port's reconstruction check. The capture date stays `None` because a PDF
+    preview reports no source capture date; the snapshot's commit instant is deliberately not
+    substituted for it.
 
     Args:
-        preview: Preview provenance the client supplied; untrusted.
-        saved_text: The exact text that was stored.
-        saved_hash: Hash of `saved_text` computed by the input-text rule.
+        preview: Preview provenance the client echoed back.
+        saved: Normalised text the one input-text rule produced for this submission.
 
     Returns:
-        The lineage. Page locators survive only for an unedited text whose locators still
-        reconstruct it; an edited text keeps the preview's hash, page count and parser and drops
-        every locator, because the offsets address text that is no longer there.
+        The lineage carrying the preview's own hash, the derived edited flag, no capture date and
+        the retained-locator decision.
     """
-    edited = preview.content_hash.lower() != saved_hash
+    edited = preview.content_hash.lower() != saved.content_hash
+    retained = () if edited else _retained_pages(preview, saved.text)
+    return CapturedPreviewLineage(
+        preview_content_hash=preview.content_hash.lower(),
+        edited=edited,
+        page_locators_retained=bool(retained),
+        captured_at=None,
+    )
+
+
+def _result_lineage(
+    preview: PreviewProvenance,
+    captured: CapturedPreviewLineage | None,
+    saved_text: str,
+) -> PreviewLineage:
+    """Render one stored lineage as the result document's preview lineage.
+
+    Args:
+        preview: Preview provenance the confirmation carried, supplying the untrusted display
+            fields the result reports (page count and parser identity).
+        captured: Lineage stored beside the saved text, or `None` when the snapshot has none.
+        saved_text: The exact text that was stored.
+
+    Returns:
+        The result lineage whose hash, edited flag and retained-locator answer are the persisted
+        values; page locators are recovered only when the stored flag says they were retained.
+
+    Raises:
+        ValueError: If a confirmed preview's snapshot carries no lineage. The handler always
+            derives and stores one, so that is an engine defect rather than a learner outcome.
+    """
+    if captured is None:
+        raise ValueError("a confirmed preview must carry the lineage stored with its snapshot")
     return PreviewLineage(
-        content_hash=preview.content_hash.lower(),
+        content_hash=captured.preview_content_hash,
         page_count=preview.page_count,
         parser=preview.parser,
-        edited=edited,
-        pages=() if edited else _retained_pages(preview, saved_text),
+        edited=captured.edited,
+        pages=_retained_pages(preview, saved_text) if captured.page_locators_retained else (),
     )
 
 
