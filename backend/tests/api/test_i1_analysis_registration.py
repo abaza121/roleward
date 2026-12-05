@@ -1033,13 +1033,21 @@ def test_the_published_contract_documents_the_analysis_and_review_operations() -
 
     # The start route reads its bounded body by hand after the session, CSRF and journey ownership
     # are resolved, so the document states the body it validates rather than declaring a parameter:
-    # two members, the replay key in the header and no owner, journey, run or text.
+    # the kind plus the input members each kind reads, the replay key in the header, and no owner,
+    # journey or text. Which member pairs with which kind is the model's own rule; the schema states
+    # the closed set of members and the one every start must carry.
     start_body = _object(
         _object(_object(_object(start["requestBody"])["content"])["application/json"])["schema"]
     )
     assert _object(start["requestBody"])["required"] is True
-    assert set(_object(start_body["properties"])) == {"kind", "source_id", "schema_version"}
-    assert _items(start_body["required"]) == ["kind", "source_id"]
+    assert set(_object(start_body["properties"])) == {
+        "kind",
+        "source_id",
+        "job_run_id",
+        "candidate_run_id",
+        "schema_version",
+    }
+    assert _items(start_body["required"]) == ["kind"]
     assert start_body["additionalProperties"] is False
     assert _object(_object(start_body["properties"])["kind"])["$ref"] == (
         "#/components/schemas/AnalysisKind"
@@ -1047,13 +1055,18 @@ def test_the_published_contract_documents_the_analysis_and_review_operations() -
     assert {_text(item) for item in _items(_object(schemas["AnalysisKind"])["enum"])} == {
         "job",
         "candidate",
+        "gaps",
     }
     start_result = _object(_object(schemas["AnalysisStartEnvelope"])["properties"])["result"]
     assert _text(_object(start_result)["$ref"]).endswith("/AnalysisStartReceipt")
+    # A snapshot start reports the snapshot it pinned; a gap start reports the two runs it read, so
+    # exactly one of the two shapes is filled and the receipt names both kinds of input.
     assert set(_object(_object(schemas["AnalysisStartReceipt"])["properties"])) == {
         "schema_version",
         "source_id",
         "source_version",
+        "job_run_id",
+        "candidate_run_id",
         "replayed",
     }
     decide_body = _object(

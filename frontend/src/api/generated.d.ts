@@ -182,8 +182,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Start one requirements or candidate analysis
-         * @description Start one bounded fixture analysis over a saved input: requirements extraction for a job snapshot, or claim extraction for a CV snapshot. The request must carry an Idempotency-Key; a repeat with the same key and request returns the first attempt's receipt without running the analysis again, and the same key with a different request under the same operation is a 409. The answer names the durable run and the exact input version it pinned; the analysis itself is read from the detail route and its progress from the status route.
+         * Start one requirements, candidate or gap analysis
+         * @description Start one bounded fixture analysis over a saved input: requirements extraction for a job snapshot, claim extraction for a CV snapshot, or gap classification over one completed job analysis and one completed candidate analysis. The request must carry an Idempotency-Key; a repeat with the same key and request returns the first attempt's receipt without running the analysis again, and the same key with a different request under the same operation is a 409. The answer names the durable run and the exact input it pinned — the snapshot version for a job or candidate start, the two completed runs for a gap start; the analysis itself is read from the detail route and its progress from the status route.
          */
         post: operations["startJourneyAnalysis"];
         delete?: never;
@@ -487,18 +487,19 @@ export interface components {
         };
         /**
          * AnalysisKind
-         * @description Which analyst extraction one start request asks for, in transport vocabulary.
+         * @description Which analysis one start request asks for, in transport vocabulary.
          *
          *     The values are the client-facing choice, not the engine's operation names: the route owns the
-         *     one mapping onto the two registered operations, so a client is not required to know the facade
+         *     one mapping onto the registered operations, so a client is not required to know the facade
          *     catalogue and a renamed operation would not silently change the wire contract.
          *
          *     Attributes:
          *         JOB: Requirements extraction over a saved job snapshot.
          *         CANDIDATE: Claim and experience extraction over a saved CV snapshot.
+         *         GAPS: Gap classification over one completed job and one completed candidate analysis.
          * @enum {string}
          */
-        AnalysisKind: "job" | "candidate";
+        AnalysisKind: "job" | "candidate" | "gaps";
         /**
          * AnalysisRunStage
          * @description The closed checkpoint vocabulary one analysis run moves through.
@@ -628,13 +629,26 @@ export interface components {
          * AnalysisStartReceipt
          * @description What one successful start committed, without the analysis document itself.
          *
+         *     A job or candidate start pins one snapshot and reports it; a gap start pins the two completed
+         *     runs it read and reports those identifiers instead, because it pins no snapshot of its own.
+         *     Exactly one of the two shapes is filled, and a member that does not apply is absent rather than
+         *     invented.
+         *
          *     Attributes:
-         *         source_id: Snapshot the run pinned.
-         *         source_version: Exact snapshot version the run read and recorded.
+         *         source_id: Snapshot a job or candidate run pinned, or `None` for a gap start.
+         *         source_version: Exact snapshot version such a run read and recorded, or `None` for a gap
+         *             start.
+         *         job_run_id: Completed job analysis a gap start read, or `None` for a snapshot start.
+         *         candidate_run_id: Completed candidate analysis a gap start read, or `None` for a snapshot
+         *             start.
          *         replayed: True when the response is the stored receipt of an earlier attempt with the same
          *             key and request rather than a newly computed analysis.
          */
         AnalysisStartReceipt: {
+            /** Candidate Run Id */
+            candidate_run_id?: string | null;
+            /** Job Run Id */
+            job_run_id?: string | null;
             /** Replayed */
             replayed: boolean;
             /**
@@ -644,9 +658,9 @@ export interface components {
              */
             schema_version: 1;
             /** Source Id */
-            source_id: string;
+            source_id?: string | null;
             /** Source Version */
-            source_version: number;
+            source_version?: number | null;
         };
         /**
          * AnalysisStatusEnvelope
@@ -3339,10 +3353,14 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Which analysis to start and the saved input it reads. The replay key travels in the `Idempotency-Key` header, and no member names an owner, a journey, a run or source text. */
+        /** @description Which analysis to start and the saved input it reads: the snapshot for a `job` or `candidate` start, or the completed job and candidate runs for a `gaps` start. The replay key travels in the `Idempotency-Key` header, and no member names an owner, a journey or source text. */
         requestBody: {
             content: {
                 "application/json": {
+                    /** Candidate Run Id */
+                    candidate_run_id?: string | null;
+                    /** Job Run Id */
+                    job_run_id?: string | null;
                     kind: components["schemas"]["AnalysisKind"];
                     /**
                      * Schema Version
@@ -3351,7 +3369,7 @@ export interface operations {
                      */
                     schema_version?: 1;
                     /** Source Id */
-                    source_id: string;
+                    source_id?: string | null;
                 };
             };
         };

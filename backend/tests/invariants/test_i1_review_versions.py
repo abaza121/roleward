@@ -126,11 +126,14 @@ from roleward.engine.runtime.entity_resolver import (
 )
 from roleward.engine.runtime.gap_analysis import (
     CandidateInputs,
+    GapAttempt,
     PinnedClaim,
     RequirementFinding,
     analyse_gaps,
 )
+from roleward.engine.runtime.gap_proposal import GapAnalystProposal, ProposedGapFinding
 from roleward.engine.runtime.input_text import VerifiedSpan
+from roleward.engine.runtime.knowledge_seed import load_committed_seed
 
 #: Two demo principals; neither may read or replay the other's review.
 OWNER_A: Final[str] = "owner-a"
@@ -1118,10 +1121,17 @@ def _current_profiles(
 
 
 def _regenerated_analysis():
-    """Run the deterministic policy over three requirements and one documented claim.
+    """Compose the classifier's proposal over three requirements and one documented claim.
+
+    The proposal is the one these pinned records support: the documented claim about
+    `skill:api-idempotency` is source-backed, so the requirement that maps that skill is
+    `documented`, and the runbook and C# requirements no claim mentions stay `unknown`. The
+    requirements are numbered `r1`, `r2`, `r3` in the order the composer numbers them — by
+    requirement identifier and skill, which is the idempotency requirement, then the C# one, then
+    the runbook one — and the single claim is `c1`.
 
     Returns:
-        The policy result: a documented mapping, and two requirements no claim mentions.
+        The composed result: a documented mapping, and two requirements no claim mentions.
     """
     idempotency_text = "Design reliable HTTP APIs"
     runbook_text = "Keep operational runbooks current"
@@ -1177,7 +1187,55 @@ def _regenerated_analysis():
         ),
         resolutions=tuple(finding.resolution for finding in findings),
     )
-    return analyse_gaps(findings, candidate)
+    attempt = GapAttempt(
+        findings=findings,
+        candidate=candidate,
+        catalog_version=load_committed_seed().version,
+    )
+    proposal = GapAnalystProposal(
+        findings=(
+            ProposedGapFinding(
+                requirement="r1",
+                basis=GapBasis.DOCUMENTED,
+                classification=GapClassification.SUPPORTED,
+                uncertainty=(
+                    "The quoted passage documents retry handling for an internal service, so how "
+                    "far it covers production idempotency is unestablished."
+                ),
+                rationale=(
+                    "Claim c1 is source-backed about skill:api-idempotency: it quotes the saved "
+                    "CV line about writing the retry handling for an internal service, which "
+                    "documents the requirement's own skill."
+                ),
+                claim_refs=("c1",),
+            ),
+            ProposedGapFinding(
+                requirement="r2",
+                basis=GapBasis.UNKNOWN,
+                classification=GapClassification.UNKNOWN,
+                uncertainty="Nothing in the pinned claims mentions C# either way.",
+                rationale=(
+                    "No pinned claim is about skill:csharp; the only claim is about "
+                    "skill:api-idempotency, so the mention is omitted and the requirement is "
+                    "unknown."
+                ),
+            ),
+            ProposedGapFinding(
+                requirement="r3",
+                basis=GapBasis.UNKNOWN,
+                classification=GapClassification.UNKNOWN,
+                uncertainty=(
+                    "Nothing in the pinned claims mentions operational runbooks either way."
+                ),
+                rationale=(
+                    "No pinned claim is about skill:operational-runbooks; the only claim is about "
+                    "skill:api-idempotency, so the mention is omitted and the requirement is "
+                    "unknown."
+                ),
+            ),
+        )
+    )
+    return analyse_gaps(attempt, proposal)
 
 
 def test_carry_forward_keeps_a_confirmed_mapping_and_drops_a_removed_one(

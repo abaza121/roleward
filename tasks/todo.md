@@ -239,7 +239,7 @@ until I1.40 merges. The deterministic gap policy becomes a validator/composer, n
 
 - [ ] **I1.40 · Classify gaps from model findings** · 6 h · deps: I1.39 \
   Add the `analyse-gaps/v1` prompt returning typed findings for every pinned requirement and turn `analyse_gaps` into the validator/composer: refs, versions, spans, catalog membership, basis combinations, omission as unknown, no mastery field, one repair and ADR-005 budgets.\
-  From `backend/` run `uv run pytest tests/invariants/test_i1_gap_analysis.py tests/invariants/test_i1_gap_record.py -q`.
+  From `backend/` run `uv run pytest tests/invariants/test_i1_gap_analysis.py tests/contract/test_i1_gap_record.py -q`.
 
 ## Cleanup after the milestone
 
