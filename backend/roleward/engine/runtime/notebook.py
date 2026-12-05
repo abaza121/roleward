@@ -89,13 +89,49 @@ What this module deliberately does not do
 -----------------------------------------
 It does not open a connection, run SQL, read a clock of its own, fetch a URL, call a model or import
 an adapter: storage is behind `NotebookLibrary`, retrieval behind `PassageIndex`, acquisition behind
-`PackResearch`. Ranking, token budgets and the per-turn retrieval manifest are I3.04; choosing which
-pack a notebook should pin belongs to the lesson card, so a selection carries the pinned pack
-versions forward instead of re-resolving them; persisting a `ResearchRun` needs a record type the
-schema does not have yet (L2 owns the run store), so the run travels in the preparation result and
-its identifier is listed on the pack. `version_conflicts` and `unresolved_questions` are left empty
-because no specification gives this step a conflict detector or a question set; inventing one here
-would be policy, and the frozen contracts already carry both fields for the card that owns them.
+`PackResearch`. Choosing which pack a notebook should pin belongs to the lesson card, so a selection
+carries the pinned pack versions forward instead of re-resolving them; persisting a `ResearchRun`
+needs a record type the schema does not have yet (L2 owns the run store), so the run travels in the
+preparation result and its identifier is listed on the pack. `version_conflicts` and
+`unresolved_questions` are left empty because no specification gives this step a conflict detector
+or a question set; inventing one here would be policy, and the frozen contracts already carry both
+fields for the card that owns them.
+
+Retrieval: ranking, budgets and the context manifest
+----------------------------------------------------
+`retrieve_passages` is the module's third operation. LKRES §4 fixes both the order and the duties:
+filter by scope before the search and again before the context is built, resolve the lexical query,
+dedup, enforce version applicability, reserve the passage allotment, keep the mandatory rubric and
+contradicting evidence, and record a per-turn manifest naming every passage offered and every
+candidate left out.
+
+* One scope-filtered search per query term answers both retrieval bands. FTS5's expression is
+  conjunctive, so a query of three terms would return only passages holding all three; querying the
+  terms one at a time (with the same `query_terms` tokenisation the expression uses) lets a passage
+  holding two of three rank above one holding a single term, while the index still applies owner,
+  journey, exclusion and current-version rules inside every statement.
+* The frozen pack's own selection is the first band and every other eligible source the learner has
+  not excluded is the second, so the lesson's approved evidence outranks material added later (LKRES
+  §4 retrieval order).
+* `RetrievalMode.SELECTED_ONLY` narrows both the search and the screening to the learned selection,
+  so a turn cannot broaden the library silently (LKRES §6).
+* A candidate outside the authorised scope, outside the selection, of a source that may not be
+  shown, of a version the objective does not target, or of a span or text already offered never
+  reaches the context; each becomes a `ContextOmission` naming its reason.
+* Ranking is total and deterministic: mandatory rubric evidence, then contradicting evidence, then
+  the pack band, then the number of query terms the passage holds, then an exact target-version
+  match, then source, version and offset order.
+* Budgets are enforced, never overshot: a passage is admitted only when its estimated tokens fit the
+  passage allotment and its manifest line fits the manifest allotment, so a `ContextManifest` can
+  always name exactly what the model was offered. A passage that does not fit becomes an omission
+  with its reason, and a mandatory or contradicting passage says so in that omission rather than
+disappearing.
+
+Ranking and manifest construction are pure: `build_context_manifest` takes the scope, the request
+and the candidate set as arguments, reads no store, reads no clock and calls no model.
+`retrieve_passages` is the thin seam that performs the searches and hands the candidates over. Token
+costs are a documented lexical estimate rather than a provider tokenizer (no tokenizer is a
+dependency), so an allocation is reproducible on every machine and deliberately errs high for prose.
 """
 
 from __future__ import annotations
@@ -105,6 +141,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import StrEnum
 from typing import Final, Protocol, runtime_checkable
 
 from roleward.engine.contracts.enums import CoverageState, ErrorCode
@@ -119,6 +156,8 @@ from roleward.engine.contracts.notebook import (
     LessonSourcePack,
     LessonSourcePackStatus,
     NotebookSelectionRevision,
+    OmissionKind,
+    PassageOrigin,
     ResearchBudget,
     ResearchErrorState,
     ResearchRun,
@@ -137,7 +176,13 @@ from roleward.engine.contracts.sources import (
     normalise_source_text,
 )
 from roleward.engine.library.citations import validate_citation
-from roleward.engine.ports.passages import PassageIndex, PassageQuery, PassageRecord
+from roleward.engine.ports.passages import (
+    PassageIndex,
+    PassageQuery,
+    PassageRecord,
+    is_passage_id,
+    query_terms,
+)
 from roleward.engine.ports.store import (
     CapturedSourceRecord,
     ConflictFailure,
@@ -367,6 +412,48 @@ _WORD: Final[re.Pattern[str]] = re.compile(r"[^\W_]+(?:['\-][^\W_]+)*")
 
 #: A control character, which no public label, criterion or hint may carry.
 _CONTROL_CHARACTER: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f]")
+
+#: Version of the ranking, budgeting and context-manifest policy this module implements.
+#:
+#: LKRES §9 makes the retrieval policy part of a cache key, and I3.06 stores the manifest with the
+#: turn it grounded. Bumping this value is how a change to the ranking order, the token estimate or
+#: the omission rule is announced, so a rebuilt manifest can be told apart from the one a turn used.
+RETRIEVAL_POLICY_VERSION: Final[str] = "retrieval:context-v1"
+
+#: Code points one estimated token stands for.
+#:
+#: No provider tokenizer is a dependency, so the budget must be computed from the text itself. Four
+#: code points per token is the usual conservative prose ratio: it errs high for English prose and
+#: low for dense code, and it is a stable, documented bound rather than a provider measurement.
+TOKEN_CHARS: Final[int] = 4
+
+#: Most passages one manifest may keep, whatever the passage allotment allows.
+#:
+#: A turn reads at most a few screens of source text, and LKRES §4 splits the 1,200-token knowledge
+#: share into 400 graph/concept and 800 passage tokens; an unbounded list of tiny passages would
+#: satisfy a token budget while burying the answer in fragments.
+MAX_MANIFEST_PASSAGES: Final[int] = 16
+
+#: Passages one query term may contribute to the candidate set.
+#:
+#: Retrieval runs one statement per term, so this bounds what one turn reads: at most
+#: `MAX_QUERY_TERMS` statements of this many rows each are merged, and only ranked candidates are
+#: ever listed.
+MAX_CANDIDATES_PER_TERM: Final[int] = 12
+
+#: Manifest tokens always left for the omission list, whatever the passage allotment allows.
+#:
+#: LKRES §4 and T24 forbid a silent omission, so the manifest must always be able to name what it
+#: left out. The worst case measured for the summarised form is one line per `OmissionKind`, about
+#: fifty estimated tokens each, so this reserve holds all four with room to spare and the manifest
+#: can always be written.
+OMISSION_RESERVE_TOKENS: Final[int] = 220
+
+#: Smallest manifest allotment this policy can honour: the omission reserve plus one entry.
+MIN_MANIFEST_TOKENS: Final[int] = OMISSION_RESERVE_TOKENS + 100
+
+#: One version number, for example `3`, `3.11` or `3.11.2`.
+_VERSION_NUMBER: Final[re.Pattern[str]] = re.compile(r"\d+(?:\.\d+)*")
 
 
 class NotebookLibrary(Protocol):
@@ -1090,9 +1177,12 @@ def pack_passages(
 ) -> tuple[PassageRecord, ...]:
     """Search only the selected, non-excluded snapshots of one frozen pack.
 
-    This is the selected-only retrieval seam I3.04 extends with ranking, budgets and a manifest. It
-    applies the pack's exclusions inside the index query and then keeps only passages of snapshots
-    the pack selected, so a deselected source is never returned even when it remains in the library.
+    This is the pack-scoped search a caller uses when it needs matches from the lesson's own
+    selection only, for example a coverage re-check. A tutor turn uses `retrieve_passages`
+    instead, which adds the eligible-library band, lexical ranking, deduplication, both token
+    allotments and a manifest. This function applies the pack's exclusions inside the index query
+    and then keeps only passages of snapshots the pack selected, so a deselected source is never
+    returned even when it remains in the library.
 
     Args:
         scope: Owner and journey the search is authorised for.
@@ -2382,3 +2472,1298 @@ def _revised_notebook(
         active_packs=() if inherited is None else inherited.active_packs,
         note_ids=() if inherited is None else inherited.note_ids,
     )
+
+
+# -------------------------------------------------------------------------------------------------
+# Retrieval: lexical ranking, token budgets and the per-turn context manifest (LKRES §4, §6, §7).
+#
+# The public surface of this section is `RetrievalMode`, `RetrievalBudget`, `RetrievalRequest`,
+# `RetrievalCandidate`, `ContextManifest` and its two entry types, `estimate_tokens`,
+# `version_applicability`, `retrieve_passages` (the seam that searches) and `build_context_manifest`
+# (the pure builder). Everything below them is a small private step of one of those two functions.
+# -------------------------------------------------------------------------------------------------
+
+
+class RetrievalMode(StrEnum):
+    """Which sources one retrieval may offer the model (LKRES §4 retrieval order; §6).
+
+    Attributes:
+        PACK_THEN_LIBRARY: The frozen pack's selected sources first, then every eligible source of
+            the scope the learner has not excluded (LKRES §4 steps 1 and 2). This is the default,
+            because a lesson answers from its approved evidence before material added later.
+        SELECTED_ONLY: Only sources inside the learner's notebook selection, so a turn cannot
+            broaden the library silently (LKRES §4 "If learner has enabled a selected-sources-only
+            mode, never broaden silently"; §6 "Explicitly deselected sources stay excluded").
+    """
+
+    PACK_THEN_LIBRARY = "pack_then_library"
+    SELECTED_ONLY = "selected_only"
+
+
+class ApplicabilityState(StrEnum):
+    """How one source's stated applicability relates to the objective's target version.
+
+    LKRES §4 requires retrieval to "enforce version applicability", and LKRES §4.1 says what to do
+    with each case: use the target version, present a conflict rather than blend versions, and teach
+    version-independent concepts with a caveat when the version is unknown. This vocabulary is the
+    classification those rules need; it states no judgement about correctness.
+
+    Attributes:
+        TARGET: The source states the target version, or a version family that contains it, so it is
+            offered first (LKRES §4.1 "use the target version").
+        INDEPENDENT: The source states no version, or the objective names no target version, so the
+            passage is offered as version-independent with that caveat (LKRES §4.1).
+        INAPPLICABLE: The source states another version, so the passage is omitted with its reason
+            instead of being preferred silently (LKRES §4 "enforce version applicability").
+    """
+
+    TARGET = "target"
+    INDEPENDENT = "independent"
+    INAPPLICABLE = "inapplicable"
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalBudget:
+    """The two token allotments and the passage count one retrieval must fit (LKRES §4).
+
+    Attributes:
+        passage_tokens: Share of the prompt reserved for the retrieved passage text. The default is
+            the 800 passage tokens LKRES §4 splits the knowledge allotment into.
+        manifest_tokens: Allotment of the manifest record itself: the ranked lines and the omission
+            list. It is separate from `passage_tokens` because a manifest names what was offered
+            rather than being offered, and it is enforced so a turn cannot record a context list
+            without bound.
+        max_passages: Most passages the manifest may keep, at most
+            :data:`MAX_MANIFEST_PASSAGES`.
+    """
+
+    passage_tokens: int = 800
+    manifest_tokens: int = 1_200
+    max_passages: int = 12
+
+    def __post_init__(self) -> None:
+        """Prove both allotments are usable and the passage count is bounded.
+
+        Raises:
+            ValueError: If an allotment is not a positive integer, the manifest allotment is smaller
+                than :data:`MIN_MANIFEST_TOKENS`, or the passage count is outside
+                ``1..MAX_MANIFEST_PASSAGES``. Each case would make a bound unenforceable rather than
+                tight, and the manifest always has to keep room to name its omissions.
+        """
+        if type(self.passage_tokens) is not int or self.passage_tokens < 1:
+            raise ValueError("a retrieval reserves a positive passage token allotment")
+        if type(self.manifest_tokens) is not int or self.manifest_tokens < MIN_MANIFEST_TOKENS:
+            raise ValueError(
+                f"a retrieval reserves at least {MIN_MANIFEST_TOKENS} manifest tokens so the "
+                "manifest can always name the passages it left out"
+            )
+        if (
+            type(self.max_passages) is not int
+            or not 1 <= self.max_passages <= MAX_MANIFEST_PASSAGES
+        ):
+            raise ValueError(
+                f"a retrieval keeps between 1 and {MAX_MANIFEST_PASSAGES} passages; a manifest is "
+                "a context list, not the whole index"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalRequest:
+    """One turn's retrieval request, resolved by the application from the lesson and the notebook.
+
+    The frozen pack is the objective pin: it names the objective and the version coverage was proved
+    against, so this request carries no second copy of either. The notebook is the learner's current
+    selection, read by the caller within the authorised scope; it supplies the exclusions every
+    search applies and the selection `SELECTED_ONLY` is confined to.
+
+    Attributes:
+        query: The learner's retrieval query, exactly as the turn asked it. It is tokenised by
+            `query_terms`, never interpolated into an FTS5 expression, and it is untrusted text.
+        pack: Frozen pack version the lesson reads; its selected snapshots form the first
+            retrieval band and its recorded exclusions are applied to every search.
+        notebook: Current notebook selection, or `None` when the scope holds no notebook row yet. A
+            request built before any selection exists therefore has no exclusions and falls back to
+            the pack's own selection in selected-only mode.
+        mode: Whether the eligible library is offered after the pack.
+        target_version: Technology version the objective targets, for example `Python 3.11`, or
+            `None` when the objective states none. It is the right-hand side of the applicability
+            rule, never a claim that the sources agree with each other (LKRES §4.1).
+        contradicting_passage_ids: Passages the caller must surface as contradicting evidence, for
+            example the spans a claim check flagged (LKRES §7 "contradictory evidence must be
+            surfaced"). They are protected from a silent budget drop exactly like mandatory rubric
+            evidence; deciding that a passage contradicts is not this module's judgement.
+        budget: Passage, manifest and passage-count allotments this retrieval must fit.
+    """
+
+    query: str
+    pack: LessonSourcePack
+    notebook: LearningNotebook | None = None
+    mode: RetrievalMode = RetrievalMode.PACK_THEN_LIBRARY
+    target_version: str | None = None
+    contradicting_passage_ids: tuple[SpanId, ...] = ()
+    budget: RetrievalBudget = field(default_factory=RetrievalBudget)
+
+    def __post_init__(self) -> None:
+        """Prove the request names one query, one pack version and one usable budget.
+
+        Raises:
+            ValueError: If the query is blank, the pack or notebook is not its contract type, the
+                mode is not `RetrievalMode`, the target version is blank, a contradicting passage is
+                not a `span:<uuid7>` identifier or repeats, or the budget is not a
+                `RetrievalBudget`. A blank query would search the whole index and a repeated
+                passage would protect one span twice. The envelope limits a request's payload, so
+                this type bounds the query's content rather than its size.
+        """
+        if not self.query.strip():
+            raise ValueError("a retrieval query is non-empty text")
+        if type(self.pack) is not LessonSourcePack:
+            raise ValueError("a retrieval request reads one frozen LessonSourcePack")
+        if self.notebook is not None and type(self.notebook) is not LearningNotebook:
+            raise ValueError("a retrieval request reads one LearningNotebook, or no notebook")
+        if type(self.mode) is not RetrievalMode:
+            raise ValueError("a retrieval request names one RetrievalMode")
+        if self.target_version is not None and not self.target_version.strip():
+            raise ValueError(
+                "a target version is non-empty text, or None when the objective states none"
+            )
+        for passage_id in self.contradicting_passage_ids:
+            if not is_passage_id(passage_id):
+                raise ValueError("a contradicting passage is named by a span:<uuid7> identifier")
+        if len(set(self.contradicting_passage_ids)) != len(self.contradicting_passage_ids):
+            raise ValueError("a contradicting passage is protected once, not twice")
+        if type(self.budget) is not RetrievalBudget:
+            raise ValueError("a retrieval request carries one RetrievalBudget")
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalCandidate:
+    """One passage a scope-filtered search offered, with the two facts ranking needs beside it.
+
+    It is a candidate, not an answer: nothing about it is authoritative until the scope, the
+    selection, the rights, the version and the duplicate rules have been applied again. The
+    applicability and eligibility are copied from the source snapshot the caller read inside the
+    scope, so `build_context_manifest` needs no store of its own.
+
+    Attributes:
+        passage: The stored passage the index returned, with its owner, journey, version and
+            offsets.
+        applicability: The source's stated applicability (LKRES §3, §4.1), or `None` when the source
+            is not visible in the scope, which is then reported as version-independent and screened
+            out by the eligibility rule first.
+        eligible: Whether the source is readable and its reuse policy permits showing an excerpt.
+            An ineligible candidate is kept in the set so retrieval can name it in the manifest
+            instead of dropping it silently (LKRES §4 step 7).
+    """
+
+    passage: PassageRecord
+    applicability: str | None = None
+    eligible: bool = True
+
+    def __post_init__(self) -> None:
+        """Prove the candidate carries one stored passage and a coherent applicability.
+
+        Raises:
+            ValueError: If the passage is not a `PassageRecord`, or the applicability is present but
+                blank. A blank applicability would be read as "states a version" with no version.
+        """
+        if type(self.passage) is not PassageRecord:
+            raise ValueError("a retrieval candidate carries one PassageRecord")
+        if self.applicability is not None and not self.applicability.strip():
+            raise ValueError("a source states its applicability, or states none with None")
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievedPassage:
+    """One passage a manifest kept, at the version and rank the model was offered.
+
+    Attributes:
+        span_id: `span:<uuid7>` passage identifier the answer may cite.
+        snapshot_id: `source:<uuid7>` snapshot the passage belongs to.
+        snapshot_version: Exact snapshot version the passage was read from, so a later refresh
+            cannot change what an answer rested on (LKRES §3, §4.1).
+        pack_id: `pack:<uuid7>` pack version the retrieval ran under.
+        pack_version: Exact pack version, because a turn names the version it retrieved with.
+        origin: Which LKRES §4 retrieval band the passage came from.
+        rank: One-based position in the ranking; a manifest ranks every passage it kept.
+        span_start: Code-point offset of the first offered character, inclusive.
+        span_end: Code-point offset one past the last offered character, exclusive.
+        tokens: Estimated token share the passage consumed, in whole tokens.
+        reason: Why this passage was retrieved, in rank and applicability terms (LKRES §4).
+    """
+
+    span_id: SpanId
+    snapshot_id: SourceId
+    snapshot_version: int
+    pack_id: PackId
+    pack_version: int
+    origin: PassageOrigin
+    rank: int
+    span_start: int
+    span_end: int
+    tokens: int
+    reason: str
+
+    def __post_init__(self) -> None:
+        """Prove the entry names a real passage at a real rank with a readable reason.
+
+        Raises:
+            ValueError: If the passage or snapshot identifier is empty, the versions or rank are not
+                positive, the span is empty or inverted, the token share is not positive, or the
+                reason is blank. A cited entry is what I3.07 validates a citation against, so it may
+                not carry a placeholder.
+        """
+        if not is_passage_id(self.span_id):
+            raise ValueError("a retrieved passage is named by a span:<uuid7> identifier")
+        if not self.snapshot_id:
+            raise ValueError("a retrieved passage names the snapshot it was read from")
+        if type(self.snapshot_version) is not int or self.snapshot_version < 1:
+            raise ValueError("a retrieved passage names a positive snapshot version")
+        if not self.pack_id:
+            raise ValueError("a retrieved passage names the pack version it was retrieved under")
+        if type(self.pack_version) is not int or self.pack_version < 1:
+            raise ValueError("a retrieved passage names a positive pack version")
+        if type(self.origin) is not PassageOrigin:
+            raise ValueError("a retrieved passage names one PassageOrigin")
+        if type(self.rank) is not int or self.rank < 1:
+            raise ValueError("a retrieved passage has a one-based rank")
+        if self.span_start < 0 or self.span_end <= self.span_start:
+            raise ValueError("a retrieved passage satisfies 0 <= span_start < span_end")
+        if type(self.tokens) is not int or self.tokens < 1:
+            raise ValueError("a retrieved passage costs at least one estimated token")
+        if not self.reason.strip():
+            raise ValueError("a retrieved passage states why it was ranked where it was")
+
+
+@dataclass(frozen=True, slots=True)
+class ContextOmission:
+    """One candidate the manifest left out, with the stated reason it was left out.
+
+    LKRES §4 requires "omissions" in every per-turn manifest and T24 forbids a mandatory record
+    from being dropped silently, so a candidate never disappears: it becomes one of these instead.
+    An omission names the passage and its snapshot whenever naming them is safe. Two cases are
+    described instead of identified: a candidate outside the authorised scope, because naming
+    another owner's passage or snapshot would be the existence oracle D-06 forbids, and a repeated
+    copy of a kept passage, because the same passage cannot be both kept and omitted in one record.
+
+    Attributes:
+        kind: Which of the four stated causes applies (LKRES §4; T24).
+        reason: One paragraph a reviewer can read, naming the bound or rule that applied.
+        span_id: Passage that was left out, or `None` for an unnamed or summarised omission.
+        snapshot_id: Snapshot that was left out, or `None` when the omission names a passage or a
+            summary of several candidates.
+    """
+
+    kind: OmissionKind
+    reason: str
+    span_id: SpanId | None = None
+    snapshot_id: SourceId | None = None
+
+    def __post_init__(self) -> None:
+        """Prove the omission names a stated cause and a readable reason.
+
+        Raises:
+            ValueError: If the kind is not an `OmissionKind`, the reason is blank, or a supplied
+                identifier is empty. An omission without a cause or a reason would be the silent
+                drop T24 forbids.
+        """
+        if type(self.kind) is not OmissionKind:
+            raise ValueError("an omission names one OmissionKind")
+        if not self.reason.strip():
+            raise ValueError("an omission states the reason the passage was left out")
+        if self.span_id is not None and not is_passage_id(self.span_id):
+            raise ValueError(
+                "an omitted passage is named by a span:<uuid7> identifier, or not at all"
+            )
+        if self.snapshot_id is not None and not self.snapshot_id:
+            raise ValueError(
+                "an omitted snapshot is named by a non-empty identifier, or not at all"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class ContextManifest:
+    """The exact context one retrieval offered a turn, and everything it left out.
+
+    LKRES §3 requires each tutor turn to record its exact retrieval manifest, and I3.04 adds what it
+    must name: IDs, versions, ranking reasons and omissions. This record is that answer: every kept
+    entry names its passage, snapshot version, pack version, offsets, rank, token share and reason,
+    and every dropped candidate appears in `omissions` with its cause. A citation can therefore be
+    checked later against exactly what was offered, and nothing it names was invented here.
+
+    Attributes:
+        query: The retrieval query this manifest answers.
+        terms: Distinct casefolded query terms the search used, in query order.
+        mode: Retrieval mode the manifest was built in, so a reader can see whether the eligible
+            library was offered.
+        target_version: Objective target version the applicability rule compared against, or `None`.
+        budget: The allotments the ranking had to fit.
+        passages: Kept passages, in rank order, ranks exactly 1..n.
+        omissions: Candidates left out, each with a stated cause; screening omissions first, then
+            the budget omissions in rank order.
+        candidate_count: Candidates the search or the caller offered before any screening.
+        pack_candidate_count: Candidates that survived screening inside the pack band.
+        library_candidate_count: Candidates that survived screening in the eligible-library band.
+        retrieval_policy_version: Independent version of this ranking and budgeting policy.
+    """
+
+    query: str
+    terms: tuple[str, ...]
+    mode: RetrievalMode
+    target_version: str | None
+    budget: RetrievalBudget
+    passages: tuple[RetrievedPassage, ...] = ()
+    omissions: tuple[ContextOmission, ...] = ()
+    candidate_count: int = 0
+    pack_candidate_count: int = 0
+    library_candidate_count: int = 0
+    retrieval_policy_version: str = RETRIEVAL_POLICY_VERSION
+
+    def __post_init__(self) -> None:
+        """Prove the manifest is a total ranking inside both allotments.
+
+        Raises:
+            ValueError: If ranks are not exactly 1..n, a passage is kept twice, a passage is both
+                kept and omitted, a count is negative, or the kept passages or the manifest itself
+                exceed their allotment. LKRES §4 requires the budget to be enforced and T24 forbids
+                overshooting it, so an over-budget manifest is a builder defect rather than a
+                learner outcome.
+        """
+        ranks = tuple(entry.rank for entry in self.passages)
+        if ranks != tuple(range(1, len(self.passages) + 1)):
+            raise ValueError(
+                "a context manifest ranks its passages 1..n in order; LKRES §4 requires the "
+                f"ranking to be explicit, but the manifest carried {list(ranks)}."
+            )
+        span_ids = [entry.span_id for entry in self.passages]
+        if len(set(span_ids)) != len(span_ids):
+            raise ValueError(
+                "a context manifest keeps each passage once; LKRES §4 requires deduplication, so a "
+                "repeated span would count one passage twice."
+            )
+        omitted = {omission.span_id for omission in self.omissions if omission.span_id is not None}
+        both = set(span_ids) & omitted
+        if both:
+            raise ValueError(
+                "a passage cannot be both kept and omitted in one manifest; LKRES §4 reports the "
+                f"ranking and the omissions as one decision, but {', '.join(sorted(both))} is in "
+                "both lists."
+            )
+        if min(self.candidate_count, self.pack_candidate_count, self.library_candidate_count) < 0:
+            raise ValueError("a context manifest counts candidates, never a negative number")
+        kept = sum(entry.tokens for entry in self.passages)
+        if kept > self.budget.passage_tokens:
+            raise ValueError(
+                f"the manifest kept {kept} passage tokens but the budget allows "
+                f"{self.budget.passage_tokens}; LKRES §4 reserves the allotment and T24 forbids a "
+                "silent overshoot."
+            )
+        cost = self.token_cost()
+        if cost > self.budget.manifest_tokens:
+            raise ValueError(
+                f"the manifest records {cost} estimated tokens but its own budget allows "
+                f"{self.budget.manifest_tokens}; a manifest that cannot name its omissions is not "
+                "a record of the context."
+            )
+
+    @property
+    def passage_tokens(self) -> int:
+        """Return the estimated tokens the kept passages consume.
+
+        Returns:
+            The sum of every kept entry's token share, which never exceeds
+            `RetrievalBudget.passage_tokens`.
+        """
+        return sum(entry.tokens for entry in self.passages)
+
+    @property
+    def mode_statement(self) -> str:
+        """Return the sentence that states which selection mode the manifest honoured.
+
+        Returns:
+            One deterministic sentence naming the mode and what it means for the offered sources.
+            LKRES §4 and §6 require the mode to be visible on the record rather than inferred from
+            the passage list.
+        """
+        if self.mode is RetrievalMode.SELECTED_ONLY:
+            return (
+                "selected-only mode: only sources inside the learner's notebook selection were "
+                "offered, and no source outside it was retrieved for this context"
+            )
+        return (
+            "pack-then-library mode: the frozen pack's selection was ranked before every other "
+            "eligible source the learner has not excluded"
+        )
+
+    def token_cost(self) -> int:
+        """Return the estimated tokens this manifest records, as one block of lines.
+
+        Returns:
+            :func:`estimate_tokens` of the canonical line for every kept entry followed by the
+            canonical line for every omission. The lines are measured together because that is how
+            the record is stored, and admission measures them one at a time, which can only
+            over-estimate, so a kept entry never pushes the final record over its allotment.
+        """
+        lines = [_passage_line(entry) for entry in self.passages]
+        lines.extend(_omission_line(omission) for omission in self.omissions)
+        return estimate_tokens("\n".join(lines))
+
+
+def estimate_tokens(text: str) -> int:
+    """Estimate the prompt tokens one text costs, without a provider tokenizer.
+
+    Args:
+        text: Text as it would be recorded or prompted.
+
+    Returns:
+        ``0`` for text with no non-whitespace character, otherwise at least one token and
+        ``ceil(code_points / TOKEN_CHARS)``. The estimate errs high for prose and low for dense
+        code; it is stable across runs, machines and providers, which is what a reproducible
+        allotment needs, and it is never presented as a provider measurement (Engine Spec §4.4).
+    """
+    stripped = text.strip()
+    if not stripped:
+        return 0
+    return max(1, (len(stripped) + TOKEN_CHARS - 1) // TOKEN_CHARS)
+
+
+def version_applicability(
+    applicability: str | None, target_version: str | None
+) -> ApplicabilityState:
+    """Classify one source's stated applicability against the objective's target version.
+
+    The rule is lexical and stated, because no contract fixes an applicability grammar: a source
+    states a version in free text (LKRES §3), so the comparison reads version numbers and never
+    guesses a semantic range.
+
+    Args:
+        applicability: The source snapshot's stated applicability, or `None` when it is unknown.
+        target_version: The objective's target version, or `None` when it states none.
+
+    Returns:
+        `INDEPENDENT` when the objective states no target or the source states no version number,
+        because LKRES §4.1 teaches version-independent material with a caveat. `TARGET` when the
+        stated text contains the target or a stated version family that covers it, so `3` covers
+        `3.11` and `3.11` covers `3.11.2`. `INAPPLICABLE` when the source states versions and none
+        covers the target, which is the case retrieval must omit rather than silently prefer.
+    """
+    if target_version is None or not target_version.strip():
+        return ApplicabilityState.INDEPENDENT
+    if applicability is None or not applicability.strip():
+        return ApplicabilityState.INDEPENDENT
+    stated = " ".join(applicability.casefold().split())
+    wanted = " ".join(target_version.casefold().split())
+    if re.search(rf"(?<![\w.]){re.escape(wanted)}(?![\w.])", stated) is not None:
+        return ApplicabilityState.TARGET
+    stated_numbers = _VERSION_NUMBER.findall(stated)
+    if not stated_numbers:
+        return ApplicabilityState.INDEPENDENT
+    target_numbers = _VERSION_NUMBER.findall(wanted)
+    if not target_numbers:
+        return ApplicabilityState.INAPPLICABLE
+    for stated_number in stated_numbers:
+        for target_number in target_numbers:
+            if _version_covers(stated_number, target_number):
+                return ApplicabilityState.TARGET
+    return ApplicabilityState.INAPPLICABLE
+
+
+def retrieve_passages(
+    scope: Scope,
+    request: RetrievalRequest,
+    *,
+    index: PassageIndex,
+    snapshots: Mapping[SourceId, SourceSnapshot],
+) -> ContextManifest:
+    """Search one scope for a turn's context and return the ranked passages with their manifest.
+
+    Two filters, not one. Every search statement applies the owner, journey, learner-exclusion
+    and current-version rules inside the index (LKRES §4 "scope filter before search"), and the
+    candidate set is then screened again against the scope, the selection, the rights and the
+    versions before any ranking happens (LKRES §4 "and again before context construction"). A
+    passage that slipped through the first filter therefore still cannot reach the model: it
+    becomes an omission with its reason.
+
+    Args:
+        scope: Owner and journey the turn is authorised for; it is passed to every statement and
+            applied again to every returned passage.
+        request: Query, frozen pack, notebook selection, mode, target version, protected
+            contradicting passages and budget.
+        index: The derived passage index, read through scope-filtered statements only.
+        snapshots: Source snapshots the caller read inside the same scope, keyed by identifier. They
+            supply eligibility (access and reuse) and applicability; a returned passage whose source
+            is absent from this mapping is offered as ineligible and screened out by name.
+
+    Returns:
+        The manifest with the kept passages in rank order, every screened or unaffordable candidate
+        named as an omission, both allotments enforced and the mode stated.
+
+    Notes:
+        The search runs one statement per query term because FTS5's expression is conjunctive; each
+        statement contributes at most `MAX_CANDIDATES_PER_TERM` rows, so one turn reads at most
+        `MAX_QUERY_TERMS * MAX_CANDIDATES_PER_TERM` candidates. Nothing here writes, and no model or
+        provider is called.
+    """
+    selection = _retrieval_selection(scope, request)
+    candidates = _search_candidates(scope, request, selection, index=index, snapshots=snapshots)
+    return build_context_manifest(scope, request, candidates)
+
+
+def build_context_manifest(
+    scope: Scope,
+    request: RetrievalRequest,
+    candidates: Sequence[RetrievalCandidate],
+) -> ContextManifest:
+    """Rank a candidate set and build the context manifest, reading no store.
+
+    Args:
+        scope: Owner and journey the candidates must belong to; it is applied again here, so a
+            candidate the caller added after the search cannot leak a row.
+        request: Query, pack, notebook selection, mode, target version, protected passages and
+            budget, exactly as `retrieve_passages` received them.
+        candidates: Passages a scope-filtered search offered, in any order. Each is screened, scored
+            and either kept or named as an omission; the same sequence yields the same manifest.
+
+    Returns:
+        The manifest, which is a pure function of these three arguments: no clock, no randomness and
+        no model call takes part, and the ranking is total so two runs order equal candidates
+        identically.
+    """
+    selection = _retrieval_selection(scope, request)
+    terms = query_terms(request.query)
+    mandatory = _mandatory_facets(request.pack)
+    protected = frozenset(request.contradicting_passage_ids)
+    survivors, omissions = _screen_candidates(scope, selection, candidates)
+    scored: list[_ScoredCandidate] = []
+    for candidate in survivors:
+        passage = candidate.passage
+        state = version_applicability(candidate.applicability, request.target_version)
+        if state is ApplicabilityState.INAPPLICABLE:
+            omissions.append(
+                ContextOmission(
+                    kind=OmissionKind.VERSION_INAPPLICABLE,
+                    span_id=passage.passage_id,
+                    snapshot_id=passage.source_id,
+                    reason=(
+                        "the source applies to "
+                        f"{_quoted(candidate.applicability)} but the objective targets "
+                        f"{_quoted(request.target_version)}, so the passage is omitted rather than "
+                        "preferred (LKRES §4 'enforce version applicability'; §4.1)"
+                    ),
+                )
+            )
+            continue
+        scored.append(
+            _ScoredCandidate(
+                passage=passage,
+                origin=(
+                    PassageOrigin.PACK
+                    if passage.source_id in selection.pack_sources
+                    else PassageOrigin.LIBRARY
+                ),
+                applicability=state,
+                mandatory_facets=mandatory.get(passage.passage_id, ()),
+                contradicting=passage.passage_id in protected,
+                matched_terms=_matched_terms(terms, passage.text),
+            )
+        )
+    scored.sort(key=lambda entry: entry.order_key)
+    kept, unaffordable = _admit(scored, request, terms)
+    omissions.extend(unaffordable)
+    fitted = _fit_omissions(kept, omissions, request.budget)
+    return ContextManifest(
+        query=request.query,
+        terms=terms,
+        mode=request.mode,
+        target_version=request.target_version,
+        budget=request.budget,
+        passages=kept,
+        omissions=fitted,
+        candidate_count=len(candidates),
+        pack_candidate_count=sum(
+            1 for candidate in survivors if candidate.passage.source_id in selection.pack_sources
+        ),
+        library_candidate_count=sum(
+            1
+            for candidate in survivors
+            if candidate.passage.source_id not in selection.pack_sources
+        ),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Selection:
+    """The sources one retrieval may offer, resolved once from the request.
+
+    Attributes:
+        pack_sources: Snapshots the frozen pack selected, which is the first ranking band.
+        excluded: Sources one search must not return, already bounded for one `PassageQuery`.
+        allowed: Sources the context may draw from, or `None` when every eligible source of the
+            scope is allowed (pack-then-library mode).
+    """
+
+    pack_sources: frozenset[str]
+    excluded: tuple[str, ...]
+    allowed: frozenset[str] | None
+
+
+@dataclass(frozen=True, slots=True)
+class _ScoredCandidate:
+    """One screened candidate with every ranking input resolved.
+
+    Attributes:
+        passage: The stored passage.
+        origin: The LKRES §4 band the passage belongs to.
+        applicability: How the source's version relates to the objective's target.
+        mandatory_facets: Facets the frozen pack cites this passage for; empty when it is not
+            mandatory rubric evidence.
+        contradicting: Whether the caller protected the passage as contradicting evidence.
+        matched_terms: Query terms the passage holds as a word or a shared prefix.
+    """
+
+    passage: PassageRecord
+    origin: PassageOrigin
+    applicability: ApplicabilityState
+    mandatory_facets: tuple[str, ...]
+    contradicting: bool
+    matched_terms: tuple[str, ...]
+
+    @property
+    def order_key(self) -> tuple[int, int, int, int, int, str, int, int, str]:
+        """Return the total ranking order of this candidate.
+
+        Returns:
+            Mandatory rubric evidence first, then contradicting evidence, then the pack band, then
+            the number of query terms held, then an exact target-version match, then source,
+            version and offset order with the passage identifier last. Every component is an integer
+            or a string, so the order is total and two runs agree exactly.
+        """
+        return (
+            0 if self.mandatory_facets else 1,
+            0 if self.contradicting else 1,
+            0 if self.origin is PassageOrigin.PACK else 1,
+            -len(self.matched_terms),
+            0 if self.applicability is ApplicabilityState.TARGET else 1,
+            self.passage.source_id,
+            self.passage.source_version,
+            self.passage.span_start,
+            self.passage.passage_id,
+        )
+
+
+def _retrieval_selection(scope: Scope, request: RetrievalRequest) -> _Selection:
+    """Resolve the pack band, the exclusions and the allowed sources of one request.
+
+    Args:
+        scope: Owner and journey the retrieval is authorised for. The notebook selection must be
+            that journey's own record.
+        request: The retrieval request whose pack and notebook selection are read.
+
+    Returns:
+        The selection. In selected-only mode the allowed set is the notebook's selected snapshots,
+        or the pack's own selection when the scope holds no notebook row or an empty one; every pack
+        source outside it is added to the search's exclusions, so the index is not even asked for
+        material the mode forbids.
+
+    Raises:
+        ValueError: If the notebook names another journey, the merged exclusions name a blank source
+            or more sources than one `PassageQuery` may exclude. A search cannot silently ignore a
+            learner exclusion, and another journey's selection would widen the scope.
+    """
+    notebook = request.notebook
+    if (
+        notebook is not None
+        and scope.journey_id is not None
+        and notebook.journey_id != scope.journey_id
+    ):
+        raise ValueError(
+            "a retrieval reads the notebook selection of its own journey; another journey's "
+            "selection would widen the authorised scope"
+        )
+    notebook_excluded = () if notebook is None else notebook.excluded_snapshot_ids
+    pack_sources = frozenset(request.pack.selected_snapshot_ids)
+    excluded = _require_exclusion_budget((*request.pack.user_exclusions, *notebook_excluded))
+    if request.mode is RetrievalMode.PACK_THEN_LIBRARY:
+        return _Selection(pack_sources=pack_sources, excluded=excluded, allowed=None)
+    selected = () if notebook is None else notebook.selected_snapshot_ids
+    allowed = frozenset(selected) if selected else pack_sources
+    narrowed = _require_exclusion_budget((*excluded, *sorted(pack_sources - allowed)))
+    return _Selection(pack_sources=pack_sources, excluded=narrowed, allowed=allowed)
+
+
+def _search_candidates(
+    scope: Scope,
+    request: RetrievalRequest,
+    selection: _Selection,
+    *,
+    index: PassageIndex,
+    snapshots: Mapping[SourceId, SourceSnapshot],
+) -> tuple[RetrievalCandidate, ...]:
+    """Search one scope term by term and wrap every returned passage as a candidate.
+
+    Args:
+        scope: Owner and journey the statements are authorised for.
+        request: The retrieval request whose query terms are searched.
+        selection: Resolved exclusions the statements apply.
+        index: The derived passage index.
+        snapshots: Source snapshots the caller read in the same scope.
+
+    Returns:
+        The candidates in first-returned order, each passage once, whatever number of terms found
+        it. A passage of a source the caller did not supply is kept as an ineligible candidate so
+        the manifest can name it rather than lose it.
+    """
+    found: dict[str, PassageRecord] = {}
+    for term in query_terms(request.query):
+        query = PassageQuery(
+            text=term,
+            limit=MAX_CANDIDATES_PER_TERM,
+            exclude_source_ids=selection.excluded,
+        )
+        for passage in index.search(scope, query):
+            found.setdefault(passage.passage_id, passage)
+    candidates: list[RetrievalCandidate] = []
+    for passage in found.values():
+        snapshot = snapshots.get(passage.source_id)
+        candidates.append(
+            RetrievalCandidate(
+                passage=passage,
+                applicability=_source_applicability(snapshot),
+                eligible=_source_eligible(snapshot),
+            )
+        )
+    return tuple(candidates)
+
+
+def _source_applicability(snapshot: SourceSnapshot | None) -> str | None:
+    """Return the stated applicability of one snapshot, or `None` when it is not visible.
+
+    Args:
+        snapshot: Snapshot the caller supplied for the passage's source, or `None`.
+
+    Returns:
+        The snapshot's applicability text, or `None` for a source that is absent from the mapping.
+    """
+    return None if snapshot is None else str(snapshot.applicability)
+
+
+def _source_eligible(snapshot: SourceSnapshot | None) -> bool:
+    """Report whether one source may show an excerpt in this context.
+
+    Args:
+        snapshot: Snapshot the caller supplied for the passage's source, or `None`.
+
+    Returns:
+        True only for a source that is readable and whose reuse policy permits storing and showing
+        its text (LKRES §4 step 6 and 7). A source absent from the mapping is not visible in the
+        scope, so it is ineligible.
+    """
+    if snapshot is None:
+        return False
+    return (
+        snapshot.access_state is SourceAccessState.AVAILABLE
+        and snapshot.reuse_policy is SourceReusePolicy.PERMITTED
+    )
+
+
+def _mandatory_facets(pack: LessonSourcePack) -> dict[str, tuple[str, ...]]:
+    """Map every passage the frozen pack cites as coverage evidence to the facets it covers.
+
+    The pack's coverage is derived from the objective and the rubric (LKRES §4 step 1), so a passage
+    it cites is the evidence a lesson was approved on. LKRES §4 reserves tokens for that mandatory
+    material, which is why these passages are protected from a silent budget drop.
+
+    Args:
+        pack: The frozen pack version the retrieval runs under.
+
+    Returns:
+        Facet labels keyed by passage identifier, each label once, in coverage order.
+    """
+    cited: dict[str, list[str]] = {}
+    for entry in pack.coverage.facets:
+        for passage_id in entry.passage_ids:
+            labels = cited.setdefault(passage_id, [])
+            if entry.facet not in labels:
+                labels.append(entry.facet)
+    return {passage_id: tuple(labels) for passage_id, labels in cited.items()}
+
+
+def _screen_candidates(
+    scope: Scope,
+    selection: _Selection,
+    candidates: Sequence[RetrievalCandidate],
+) -> tuple[list[RetrievalCandidate], list[ContextOmission]]:
+    """Apply the scope, rights, selection and span-dedup rules before anything is ranked.
+
+    Args:
+        scope: Owner and journey every candidate must belong to.
+        selection: Resolved exclusions and allowed sources.
+        candidates: Candidates as the search or the caller offered them.
+
+    Returns:
+        The survivors in offered order and the omissions of everything screened out. A candidate
+        outside the authorised scope is counted and described but never identified, because naming
+        another owner's passage or snapshot would answer a question about data that owner holds
+        (D-06). A repeated copy of a kept passage is described the same way, because listing one
+        passage as both kept and omitted would contradict the record; every other omission names the
+        passage it dropped.
+    """
+    survivors: list[RetrievalCandidate] = []
+    omissions: list[ContextOmission] = []
+    spans: dict[tuple[str, int, int, int], str] = {}
+    outside_scope = 0
+    for candidate in candidates:
+        passage = candidate.passage
+        if not _in_scope(scope, passage):
+            outside_scope += 1
+            continue
+        if not candidate.eligible:
+            omissions.append(
+                ContextOmission(
+                    kind=OmissionKind.SCOPE_EXCLUDED,
+                    span_id=passage.passage_id,
+                    snapshot_id=passage.source_id,
+                    reason=(
+                        "the passage's source is not readable, reusable content in this scope, so "
+                        "no excerpt of it may enter the context (LKRES §4 step 7)"
+                    ),
+                )
+            )
+            continue
+        if passage.source_id in selection.excluded:
+            omissions.append(
+                ContextOmission(
+                    kind=OmissionKind.SCOPE_EXCLUDED,
+                    span_id=passage.passage_id,
+                    snapshot_id=passage.source_id,
+                    reason=(
+                        "the learner excluded this source from the notebook, and an explicitly "
+                        "deselected source stays excluded (LKRES §6)"
+                    ),
+                )
+            )
+            continue
+        if selection.allowed is not None and passage.source_id not in selection.allowed:
+            omissions.append(
+                ContextOmission(
+                    kind=OmissionKind.SCOPE_EXCLUDED,
+                    span_id=passage.passage_id,
+                    snapshot_id=passage.source_id,
+                    reason=(
+                        "selected-only mode is on and this source is outside the learner's "
+                        "notebook selection, so it is not retrieved for this context (LKRES §4, §6)"
+                    ),
+                )
+            )
+            continue
+        span = (passage.source_id, passage.source_version, passage.span_start, passage.span_end)
+        survivor = spans.get(span)
+        if survivor is not None:
+            # The copy has no identity of its own: it is the passage that was already offered, so
+            # the omission names the source and quotes the surviving identifier instead of listing
+            # one passage as both kept and omitted.
+            omissions.append(
+                ContextOmission(
+                    kind=OmissionKind.DUPLICATE,
+                    snapshot_id=passage.source_id,
+                    reason=(
+                        f"the identical span of this source version was already offered as "
+                        f"{survivor}, so this copy is dropped (LKRES §4 dedup)"
+                    ),
+                )
+            )
+            continue
+        spans[span] = passage.passage_id
+        survivors.append(candidate)
+    if outside_scope:
+        omissions.insert(
+            0,
+            ContextOmission(
+                kind=OmissionKind.SCOPE_EXCLUDED,
+                reason=(
+                    f"{outside_scope} candidate passage(s) outside the authorised owner and "
+                    "journey scope were dropped before ranking (LKRES §4 'scope filter before "
+                    "again before context construction')"
+                ),
+            ),
+        )
+    return survivors, omissions
+
+
+def _in_scope(scope: Scope, passage: PassageRecord) -> bool:
+    """Report whether one passage belongs to the caller's owner and journey.
+
+    Args:
+        scope: Owner and optional journey from the authorised invocation.
+        passage: The passage the index returned.
+
+    Returns:
+        True only when the owner matches and, for a journey-scoped call, the journey matches. An
+        owner-scoped call sees every journey of the owner, exactly as the store's own scope filter
+        does, and a journey-scoped call sees that journey alone.
+    """
+    if passage.owner_id != scope.owner_id:
+        return False
+    return scope.journey_id is None or passage.journey_id == scope.journey_id
+
+
+def _matched_terms(terms: Sequence[str], text: str) -> tuple[str, ...]:
+    """Return the query terms one passage holds as a whole word or a shared prefix.
+
+    Args:
+        terms: Distinct casefolded query terms, in query order.
+        text: Exact passage text.
+
+    Returns:
+        The terms the passage matches, in query order. The prefix rule is the one the coverage
+        assessment uses, so a query for "retry" finds "retries" without matching "art" in "partial".
+    """
+    words = _passage_words(text)
+    return tuple(term for term in terms if _term_present(term, words))
+
+
+def _admit(
+    ranked: Sequence[_ScoredCandidate],
+    request: RetrievalRequest,
+    terms: Sequence[str],
+) -> tuple[tuple[RetrievedPassage, ...], list[ContextOmission]]:
+    """Keep the highest-ranked passages that fit both allotments and name the rest.
+
+    Args:
+        ranked: Screened candidates in rank order.
+        request: The request whose budget and target version the reasons quote.
+        terms: Distinct query terms, used to write each entry's reason.
+
+    Returns:
+        The kept entries, ranks exactly 1..n in rank order, and one omission per candidate that was
+        not kept. A passage is kept only when its estimated tokens fit the remaining passage
+        allotment and its manifest line fits the remaining manifest allotment, so the manifest can
+        always list what it kept; a mandatory or contradicting passage that does not fit says so in
+        its omission instead of being truncated (LKRES §4; T24).
+    """
+    kept: list[RetrievedPassage] = []
+    omissions: list[ContextOmission] = []
+    passage_spent = 0
+    line_spent = 0
+    line_budget = request.budget.manifest_tokens - OMISSION_RESERVE_TOKENS
+    kept_content: dict[str, str] = {}
+    for candidate in ranked:
+        passage = candidate.passage
+        equivalent = kept_content.get(passage.content_hash)
+        if equivalent is not None:
+            omissions.append(
+                ContextOmission(
+                    kind=OmissionKind.DUPLICATE,
+                    span_id=passage.passage_id,
+                    snapshot_id=passage.source_id,
+                    reason=(
+                        f"an equivalent passage with identical text from another source was "
+                        f"already kept as {equivalent}, so this copy is dropped (LKRES §4 dedup)"
+                    ),
+                )
+            )
+            continue
+        tokens = estimate_tokens(passage.text)
+        if tokens > request.budget.passage_tokens - passage_spent:
+            omissions.append(
+                _budget_omission(
+                    candidate,
+                    (
+                        f"the passage needs {tokens} estimated tokens but only "
+                        f"{request.budget.passage_tokens - passage_spent} of the "
+                        f"{request.budget.passage_tokens}-token passage allotment remain"
+                    ),
+                )
+            )
+            continue
+        entry = RetrievedPassage(
+            span_id=passage.passage_id,
+            snapshot_id=passage.source_id,
+            snapshot_version=passage.source_version,
+            pack_id=request.pack.id,
+            pack_version=request.pack.version,
+            origin=candidate.origin,
+            rank=len(kept) + 1,
+            span_start=passage.span_start,
+            span_end=passage.span_end,
+            tokens=tokens,
+            reason=_rank_reason(candidate, terms, request.target_version),
+        )
+        line = estimate_tokens(_passage_line(entry))
+        if line_spent + line > line_budget:
+            omissions.append(
+                _budget_omission(
+                    candidate,
+                    (
+                        f"the manifest line that names the passage does not fit the "
+                        f"{request.budget.manifest_tokens}-token manifest allotment"
+                    ),
+                )
+            )
+            continue
+        if len(kept) >= request.budget.max_passages:
+            omissions.append(
+                _budget_omission(
+                    candidate,
+                    (
+                        f"the manifest holds at most {request.budget.max_passages} passages and "
+                        "this passage ranks below the kept ones"
+                    ),
+                )
+            )
+            continue
+        kept.append(entry)
+        kept_content[passage.content_hash] = passage.passage_id
+        passage_spent += tokens
+        line_spent += line
+    return tuple(kept), omissions
+
+
+def _protection(candidate: _ScoredCandidate) -> str | None:
+    """Name why one passage may not be dropped without saying so.
+
+    Args:
+        candidate: The scored candidate to describe.
+
+    Returns:
+        `"mandatory rubric evidence"`, `"contradicting evidence"`, both joined when the passage is
+        both, or `None` when the passage carries no protection.
+    """
+    labels: list[str] = []
+    if candidate.mandatory_facets:
+        labels.append("mandatory rubric evidence")
+    if candidate.contradicting:
+        labels.append("contradicting evidence")
+    return " and ".join(labels) if labels else None
+
+
+def _budget_omission(candidate: _ScoredCandidate, bound: str) -> ContextOmission:
+    """Build the omission of one passage the budget or the passage count did not admit.
+
+    Args:
+        candidate: The scored candidate that did not fit.
+        bound: The sentence naming the bound that applied.
+
+    Returns:
+        A `TOKEN_BUDGET` omission naming the passage and the bound. A protected passage's reason
+        starts by naming its protection and states that it is reported rather than truncated, so the
+        manifest never hides the mandatory or contradicting evidence it could not afford.
+    """
+    protection = _protection(candidate)
+    if protection is None:
+        reason = f"{bound}, so it is reported here rather than dropped silently (T24)"
+    else:
+        reason = (
+            f"{protection}: {bound}, so it is reported here rather than truncated (LKRES §4 "
+            "mandatory evidence; §7 contradicting evidence; T24)"
+        )
+    return ContextOmission(
+        kind=OmissionKind.TOKEN_BUDGET,
+        span_id=candidate.passage.passage_id,
+        snapshot_id=candidate.passage.source_id,
+        reason=reason,
+    )
+
+
+def _rank_reason(
+    candidate: _ScoredCandidate, terms: Sequence[str], target_version: str | None
+) -> str:
+    """Write the one-sentence reason one kept passage holds its rank.
+
+    Args:
+        candidate: The scored candidate as it was admitted.
+        terms: Distinct query terms, in query order.
+        target_version: Objective target version the applicability rule compared against, or `None`.
+
+    Returns:
+        The mandatory or contradicting role when it has one, the LKRES §4 band, how many query terms
+        the passage holds, and how its version relates to the target. Every clause is derived from
+        the candidate, so two runs write the identical sentence.
+    """
+    parts: list[str] = []
+    if candidate.mandatory_facets:
+        labels = ", ".join(f"'{label}'" for label in candidate.mandatory_facets[:3])
+        parts.append(f"mandatory rubric evidence the frozen pack cites for the facet {labels}")
+    if candidate.contradicting:
+        parts.append("contradicting evidence the answer must surface rather than omit")
+    if candidate.origin is PassageOrigin.PACK:
+        parts.append("selected pack passage, which LKRES §4 ranks before the eligible library")
+    else:
+        parts.append("eligible library passage, which LKRES §4 ranks after the selected pack")
+    if terms:
+        matched = f" ({', '.join(candidate.matched_terms)})" if candidate.matched_terms else ""
+        parts.append(f"matched {len(candidate.matched_terms)} of {len(terms)} query terms{matched}")
+    else:
+        parts.append("the query held no searchable term, so no lexical match was scored")
+    if candidate.applicability is ApplicabilityState.TARGET:
+        parts.append(f"applicable to the target version {_quoted(target_version)}")
+    else:
+        parts.append(
+            "version-independent, because neither the source nor the objective states a matching "
+            "version (LKRES §4.1)"
+        )
+    return "; ".join(parts) + "."
+
+
+def _fit_omissions(
+    passages: Sequence[RetrievedPassage],
+    omissions: Sequence[ContextOmission],
+    budget: RetrievalBudget,
+) -> tuple[ContextOmission, ...]:
+    """Keep the omission list inside the manifest allotment without hiding a cause.
+
+    Args:
+        passages: Kept entries, already inside their own allotment.
+        omissions: Every candidate that was left out, in screening and rank order.
+        budget: The manifest allotment the record must fit.
+
+    Returns:
+        One omission per candidate when the manifest allotment allows it; otherwise one omission per
+        cause and source naming how many passages of that source it covers; and, when even that does
+        not fit, one omission per cause naming the count. The last form is what makes the record
+        bounded: admission always left :data:`OMISSION_RESERVE_TOKENS` for it, and the summarised
+        list measures far less than that, so the manifest can always be written and no cause
+        disappears from it (LKRES §4 omissions; T24).
+    """
+    if _manifest_cost(passages, omissions) <= budget.manifest_tokens:
+        return tuple(omissions)
+    grouped = _group_omissions(omissions)
+    if _manifest_cost(passages, grouped) <= budget.manifest_tokens:
+        return grouped
+    return _summarise_omissions(omissions)
+
+
+def _group_omissions(omissions: Sequence[ContextOmission]) -> tuple[ContextOmission, ...]:
+    """Collapse the per-passage omissions of one source and cause into one entry.
+
+    Args:
+        omissions: Every omission, in order.
+
+    Returns:
+        One omission per (cause, snapshot), in first-appearance order, naming how many passages of
+        that source it covers. The passage identifiers are dropped, so this form is only used when
+        the per-passage list does not fit the manifest allotment.
+    """
+    counts: dict[tuple[OmissionKind, str | None], int] = {}
+    order: list[tuple[OmissionKind, str | None]] = []
+    for omission in omissions:
+        key = (omission.kind, omission.snapshot_id)
+        if key not in counts:
+            counts[key] = 0
+            order.append(key)
+        counts[key] += 1
+    return tuple(
+        ContextOmission(
+            kind=kind,
+            snapshot_id=snapshot_id,
+            reason=(
+                f"{counts[(kind, snapshot_id)]} passage(s) of this source were left out for this "
+                f"cause ({kind.value}); the manifest budget lists them by source rather than one "
+                "entry per passage so the record stays inside its allotment (T24)"
+            ),
+        )
+        for kind, snapshot_id in order
+    )
+
+
+def _summarise_omissions(omissions: Sequence[ContextOmission]) -> tuple[ContextOmission, ...]:
+    """Collapse every omission of one cause into a single counted line.
+
+    Args:
+        omissions: Every omission, in order.
+
+    Returns:
+        One omission per cause, in first-appearance order, naming the count. This is the smallest
+        form that still reports every cause, and it fits the manifest reserve by construction.
+    """
+    counts: dict[OmissionKind, int] = {}
+    for omission in omissions:
+        counts[omission.kind] = counts.get(omission.kind, 0) + 1
+    return tuple(
+        ContextOmission(
+            kind=kind,
+            reason=(
+                f"{count} candidate passage(s) were left out for the {kind.value} cause; the "
+                "manifest budget lists the count rather than each passage so the record stays "
+                "inside its allotment (T24)"
+            ),
+        )
+        for kind, count in counts.items()
+    )
+
+
+def _manifest_cost(
+    passages: Sequence[RetrievedPassage], omissions: Sequence[ContextOmission]
+) -> int:
+    """Measure one manifest candidate's record in estimated tokens.
+
+    Args:
+        passages: Entries the record would keep.
+        omissions: Omissions the record would list.
+
+    Returns:
+        :func:`estimate_tokens` of the joined canonical lines, measured as one block exactly as
+        `ContextManifest.token_cost` measures it.
+    """
+    lines = [_passage_line(entry) for entry in passages]
+    lines.extend(_omission_line(omission) for omission in omissions)
+    return estimate_tokens("\n".join(lines))
+
+
+def _passage_line(entry: RetrievedPassage) -> str:
+    """Render one kept entry as the canonical line its manifest cost is measured on.
+
+    Args:
+        entry: The kept entry to render.
+
+    Returns:
+        One line naming the rank, passage, snapshot version, pack version, origin, span, token share
+        and reason, in a fixed field order so two runs measure identically.
+    """
+    return (
+        f"{entry.rank}|{entry.span_id}|{entry.snapshot_id}@{entry.snapshot_version}"
+        f"|{entry.pack_id}@{entry.pack_version}|{entry.origin.value}"
+        f"|{entry.span_start}-{entry.span_end}|{entry.tokens}|{entry.reason}"
+    )
+
+
+def _omission_line(omission: ContextOmission) -> str:
+    """Render one omission as the canonical line its manifest cost is measured on.
+
+    Args:
+        omission: The omission to render.
+
+    Returns:
+        One line naming the cause, the passage or snapshot when one is named, and the reason.
+    """
+    span = "-" if omission.span_id is None else omission.span_id
+    snapshot = "-" if omission.snapshot_id is None else omission.snapshot_id
+    return f"{omission.kind.value}|{span}|{snapshot}|{omission.reason}"
+
+
+def _quoted(value: str | None) -> str:
+    """Quote one optional value for a manifest reason without inventing one.
+
+    Args:
+        value: Text the reason quotes, or `None`.
+
+    Returns:
+        The value in single quotes, or `an unstated version` when there is none, so no reason reads
+        `'None'`.
+    """
+    return "an unstated version" if value is None else f"'{value}'"
+
+
+def _version_covers(stated: str, target: str) -> bool:
+    """Report whether one stated version number covers the target version number.
+
+    Args:
+        stated: Version number the source states, for example `3` or `3.11`.
+        target: Version number the objective targets, for example `3.11.2`.
+
+    Returns:
+        True when the numbers are equal, when the stated number is a dotted prefix of the target
+        (a major family covers its minors), or when the target is a dotted prefix of the stated one
+        (a patch release is still that family). `3.1` therefore does not cover `3.11`, because a
+        dotted prefix is compared component by component rather than as a string prefix.
+    """
+    return stated == target or target.startswith(f"{stated}.") or stated.startswith(f"{target}.")

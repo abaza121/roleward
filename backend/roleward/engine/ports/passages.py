@@ -639,6 +639,36 @@ def plan_passages(
     )
 
 
+def query_terms(text: str) -> tuple[str, ...]:
+    """Return the distinct terms one query text contributes to a search, in text order.
+
+    This is the one tokenisation rule of the index: a term is a run of Unicode letters and digits
+    with the underscore treated as a separator, casefolded so two spellings of one word are one
+    term. It is public because a caller that plans more than one statement needs the same terms the
+    expression would quote, and a second tokeniser would let a ranking rule and the index disagree
+    about what a query is.
+
+    Args:
+        text: Query text as the caller typed it.
+
+    Returns:
+        At most :data:`MAX_QUERY_TERMS` distinct casefolded terms, each once, in the order they
+        first appear in the text. A text of punctuation or whitespace alone yields no term, so a
+        caller can answer without touching the index.
+    """
+    terms: list[str] = []
+    for match in _TERM.finditer(text):
+        term = match.group(0)
+        # Case folding here keeps two spellings of one term from becoming two ANDed terms; FTS5's
+        # own tokenizer folds case as well, so the expression and the index agree.
+        folded = term.casefold()
+        if folded not in terms:
+            terms.append(folded)
+        if len(terms) == MAX_QUERY_TERMS:
+            break
+    return tuple(terms)
+
+
 def fts_match_expression(text: str) -> str | None:
     """Turn caller-supplied query text into one quoting-only FTS5 MATCH expression.
 
@@ -652,22 +682,14 @@ def fts_match_expression(text: str) -> str | None:
         text: Query text as the caller typed it.
 
     Returns:
-        A conjunctive quoted-term expression, or `None` when the text holds no term — a query of
-        punctuation alone matches nothing and is answered without touching the index. When the text
-        holds more than :data:`MAX_QUERY_TERMS` distinct terms, the first ones are used and the rest
-        are dropped: the bound is stated here so a caller that cares can trim its own query, and so
-        one search can never build a statement of unbounded size.
+        A conjunctive quoted-term expression over :func:`query_terms`, or `None` when the text
+        holds no term — a query of punctuation alone matches nothing and is answered without
+        touching the index. When the text holds more than :data:`MAX_QUERY_TERMS` distinct terms,
+        the first ones are used and the rest are dropped: the bound is stated here so a caller that
+        cares can trim its own query, and so one search can never build a statement of unbounded
+        size.
     """
-    terms: list[str] = []
-    for match in _TERM.finditer(text):
-        term = match.group(0)
-        # Case folding here keeps two spellings of one term from becoming two ANDed terms; FTS5's
-        # own tokenizer folds case as well, so the expression and the index agree.
-        folded = term.casefold()
-        if folded not in terms:
-            terms.append(folded)
-        if len(terms) == MAX_QUERY_TERMS:
-            break
+    terms = query_terms(text)
     if not terms:
         return None
     return " AND ".join(f'"{term}"' for term in terms)
