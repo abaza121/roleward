@@ -56,6 +56,14 @@ and writes one immutable snapshot, plus a receipt lookup so a retry replays the 
 instead of writing a second row. Both methods take the caller's `Scope` first and apply it inside
 the statement they run, exactly like every read on `RecordStore`.
 
+`AnalysisReviewCommitter` is the same shape for a learner review: `commit_review` writes the
+reviewed gap analysis version and the reviewed profile version that carries the correction in one
+transaction under one idempotency key, and `stored_review` reads the receipt that key already
+committed. `ChangedInputRef` is how a committed review states the analysis and profile versions it
+changed, which is what a later plan-approval check compares its pinned inputs against (T10). The
+review adds no record type and no field: it is a new version of the two records the contracts
+already define, so this port states only the request, the result and the two methods.
+
 Errors
 ------
 The D-06 families live in `roleward.engine.runtime.errors` (B5): that module owns `RolewardError`,
@@ -761,6 +769,161 @@ class CapturedSourceCommitter(Protocol):
                 identifier belongs to another owner. Identical to what a read raises (D-06).
             InvalidDocumentFailure: If a second version of the snapshot would be written, or a
                 stored receipt no longer matches its response hash.
+        """
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class ChangedInputRef:
+    """One authoritative input version a committed operation changed.
+
+    A review is a change to the analysis the learner read and to the profile that records the
+    correction, so both are inputs a generated plan pins. Stating the identifier, the record type
+    and the new version lets the plan side compare its pinned input versions with what is current
+    and refuse a stale approval (T10, Engine Spec §4.2 `approve_plan`) without re-reading either
+    record or guessing which of the two changed.
+
+    Attributes:
+        record_id: D-04 identifier of the record the operation versioned.
+        record_type: Registered record type of that identifier, so a caller never has to infer the
+            kind from the identifier's prefix.
+        version: Version the commit assigned, positive and monotonic for that record.
+    """
+
+    record_id: PersistedId
+    record_type: RecordType
+    version: int
+
+    def __post_init__(self) -> None:
+        """Refuse a reference that does not name a committed version.
+
+        Raises:
+            ValueError: If `version` is not a positive integer. A committed version is at least 1,
+                and `0` would silently mean "no version", which no approval check can compare.
+        """
+        if isinstance(self.version, bool) or self.version < 1:
+            raise ValueError("a changed input reference names a positive committed record version")
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewCommitRequest:
+    """One review a committed operation should write under its idempotency key.
+
+    A plain value prepared before the transaction opens, exactly like `SourceCommitRequest`: it
+    holds validated models and the caller's clock values, never a connection or a callback. Both
+    reviewed records travel together because a review that wrote only the analysis would leave the
+    profile without the correction the learner made, and one that wrote only the profile would
+    leave the mapping at its unreviewed state.
+
+    Attributes:
+        operation: Registered operation name the commit is made under; `review_analysis` for the
+            engine's review operation, and part of the idempotency key's uniqueness.
+        idempotency_key: Caller-supplied replay key, unique per owner and operation.
+        run_id: `run:<uuid7>` identifier minted for this attempt. A retry mints a fresh one and the
+            stored receipt keeps the original.
+        started_at: When the operation started, timezone-aware.
+        finished_at: When the operation produced its request, timezone-aware; it becomes the
+            committed rows' creation time on a first attempt.
+        analysis: Reviewed version-2 gap analysis to store under its own `gap:<uuid7>` identifier.
+        profile: Reviewed candidate profile version that carries the correction.
+        expected_analysis_version: Analysis version the learner reviewed. A different stored
+            version is `STALE_VERSION` and nothing is written.
+        expected_profile_version: Profile version the caller last read, or `None` when it asserts
+            no profile version exists yet.
+        policy_version: Version of the review policy that produced the reviewed records, or
+            `None` when the caller records none. It is run provenance, not part of the request.
+    """
+
+    operation: str
+    idempotency_key: str
+    run_id: RunId
+    started_at: datetime
+    finished_at: datetime
+    analysis: GapAnalysis
+    profile: CandidateProfileVersion
+    expected_analysis_version: int
+    expected_profile_version: int | None
+    policy_version: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CommittedReview:
+    """The stored result of one review commit or replay.
+
+    A replay returns the first attempt's values, so two calls a caller cannot tell apart produce an
+    equal result. The two versions are the ones the commit assigned, never a value re-derived from
+    the request.
+
+    Attributes:
+        run_id: Run identifier of the attempt that committed the review; on a replay, the original
+            attempt's identifier rather than the retry's.
+        analysis_version: Version the commit assigned to the reviewed gap analysis.
+        profile_version: Version the commit assigned to the reviewed profile.
+        changed_input_refs: The analysis and profile versions this commit changed, in a stable
+            order, for a later approval check to compare (T10).
+        replayed: True when this result came from a stored receipt instead of a new write.
+    """
+
+    run_id: RunId
+    analysis_version: int
+    profile_version: int
+    changed_input_refs: tuple[ChangedInputRef, ...]
+    replayed: bool
+
+
+class AnalysisReviewCommitter(Protocol):
+    """The commit boundary a versioned learner review needs, implemented by the SQLite adapter.
+
+    Two methods, deliberately narrow: read the receipt a key already stored, and commit one review.
+    Both take the caller's `Scope` first and apply it inside the statement they run, so a foreign
+    owner or journey is the same `NOT_FOUND` an equivalent read raises, and neither method can be
+    called without the authorisation scope the runtime derived.
+    """
+
+    def stored_review(
+        self, scope: Scope, operation: str, idempotency_key: str
+    ) -> CommittedReview | None:
+        """Read the review one idempotency key already committed, if any.
+
+        Args:
+            scope: Owner and optional journey the key belongs to; the lookup is filtered on it.
+            operation: Registered operation name the key was used with.
+            idempotency_key: Caller-supplied replay key.
+
+        Returns:
+            The committed versions and changed input references, or `None` when this key has not
+            committed in the scope yet. Reading changes nothing.
+
+        Raises:
+            InvalidDocumentFailure: If the stored receipt does not name exactly one `gap:` record
+                and one `profile:` record, or cannot be rebuilt from its stored rows. Either means
+                the row was changed outside the commit path.
+        """
+        ...
+
+    def commit_review(self, scope: Scope, request: ReviewCommitRequest) -> CommittedReview:
+        """Commit one review idempotently, in one transaction with its receipt and run row.
+
+        Args:
+            scope: Owner and optional journey the reviewed records are scoped to; the rows' scope
+                columns are written from here and never from a payload.
+            request: Prepared reviewed records, expected versions and operation metadata.
+
+        Returns:
+            The committed versions and changed input references, or the identical stored result
+            when this key and request already committed. Nothing is written on a replay.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` if either expected version does not match the stored
+                one, with both versions in the allowlisted details, and `IDEMPOTENCY_CONFLICT` if
+                the key already committed a different request. Nothing is written either way.
+            NotFoundFailure: If the scope names a journey this owner does not have, or a record
+                identifier belongs to another owner. Identical to what a read raises (D-06).
+            InvalidDocumentFailure: If the receipt that stored the key does not name the records
+                this request names, or a stored row no longer decodes.
+            ValueError: If the request is malformed: a repeated identifier, a non-positive expected
+                version, a naive timestamp, or an analysis that records no review decision. A
+                caller defect, not a domain outcome (D-06).
         """
         ...
 

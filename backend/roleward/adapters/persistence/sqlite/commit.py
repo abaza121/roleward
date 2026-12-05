@@ -136,13 +136,18 @@ from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.contracts.ids import PersistedId, RunId
 from roleward.engine.contracts.journey import MINUTES_PER_HOUR, Journey
+from roleward.engine.contracts.knowledge import KnowledgeStatus
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import (
     CapturedSourceRecord,
+    ChangedInputRef,
+    CommittedReview,
     CommittedSource,
     ConflictFailure,
     InvalidDocumentFailure,
     NotFoundFailure,
+    RecordType,
+    ReviewCommitRequest,
     SourceCommitRequest,
     payload_content_hash,
     record_type_of,
@@ -194,6 +199,33 @@ SOURCE_ID_PREFIX: Final[str] = "source:"
 SOURCE_RECEIPT_MISMATCH_MESSAGE: Final[str] = (
     "the stored commit receipt does not name exactly one captured source snapshot; the "
     "idempotency or operation-run row was changed outside the commit path"
+)
+
+#: Prefix of a gap analysis identifier (D-04's instance grammar).
+#:
+#: A review writes exactly one reviewed `gap:<uuid7>` version and one reviewed `profile:<uuid7>`
+#: version, so these two prefixes are how the commit path recognises them inside a receipt's
+#: record-version mapping.
+GAP_ID_PREFIX: Final[str] = "gap:"
+
+#: Prefix of a candidate profile identifier (D-04's instance grammar).
+PROFILE_ID_PREFIX: Final[str] = "profile:"
+
+#: Safe text a receipt that does not name one gap analysis and one profile version carries.
+REVIEW_RECEIPT_MISMATCH_MESSAGE: Final[str] = (
+    "the stored review receipt does not name exactly one gap analysis and one candidate profile "
+    "version; the idempotency or operation-run row was changed outside the commit path"
+)
+
+#: Safe text a review payload that records no decision carries.
+UNDECIDED_REVIEW_MESSAGE: Final[str] = (
+    "a review writes a decided gap analysis; the payload's review_status must be accepted or "
+    "rejected, because a proposed or pending-review version is not a learner's decision"
+)
+
+#: Review statuses that state a learner's decision, so a review may commit them.
+DECIDED_REVIEW_STATUSES: Final[frozenset[str]] = frozenset(
+    {KnowledgeStatus.ACCEPTED.value, KnowledgeStatus.REJECTED.value}
 )
 
 #: Stored status of the one journey an account may be working on at a time (PRD US-01).
@@ -707,6 +739,128 @@ class SqliteCommitter:
             replayed=receipt.run_id != request.run_id,
         )
 
+    def stored_review(
+        self, scope: Scope, operation: str, idempotency_key: str
+    ) -> CommittedReview | None:
+        """Read the review one idempotency key already committed, if any.
+
+        Args:
+            scope: Owner and optional journey the key belongs to; the lookup is filtered on it.
+            operation: Registered operation name the key was used with.
+            idempotency_key: Caller-supplied replay key.
+
+        Returns:
+            The committed analysis and profile versions with their changed input references, or
+            `None` when this key has not committed in the scope yet. Reading changes nothing and
+            opens no write transaction.
+
+        Raises:
+            InvalidDocumentFailure: If the stored receipt does not name exactly one `gap:` record
+                and one `profile:` record, or the receipt cannot be rebuilt from its stored rows.
+
+        Notes:
+            This is the review counterpart of `stored_source_commit`: the runtime needs the versions
+            the first attempt committed in order to rebuild the same request, and that receipt is
+            the only stored place they appear. The `commit_review` call that follows still decides
+            replay versus `IDEMPOTENCY_CONFLICT` by comparing request hashes, so this lookup adds
+            no second idempotency rule.
+        """
+        receipt = self.stored_receipt(scope, operation, idempotency_key)
+        if receipt is None:
+            return None
+        analysis_id, analysis_version = _review_analysis_version(receipt)
+        profile_id, profile_version = _review_profile_version(receipt)
+        return CommittedReview(
+            run_id=receipt.run_id,
+            analysis_version=analysis_version,
+            profile_version=profile_version,
+            changed_input_refs=(
+                ChangedInputRef(
+                    record_id=analysis_id,
+                    record_type=RecordType.GAP,
+                    version=analysis_version,
+                ),
+                ChangedInputRef(
+                    record_id=profile_id,
+                    record_type=RecordType.PROFILE,
+                    version=profile_version,
+                ),
+            ),
+            replayed=True,
+        )
+
+    def commit_review(self, scope: Scope, request: ReviewCommitRequest) -> CommittedReview:
+        """Commit one review through the one idempotent commit path.
+
+        Args:
+            scope: Owner and optional journey the reviewed records are scoped to. The rows' scope
+                columns are written from here; neither payload carries an owner or journey value.
+            request: Prepared reviewed records, expected versions and operation metadata.
+
+        Returns:
+            The committed versions and changed input references, or the identical stored result
+            when this key and request already committed. A replay writes nothing.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` if either expected version does not match the stored
+                one, with both versions allowlisted; `IDEMPOTENCY_CONFLICT` if the key already
+                committed a different request. Nothing is written either way.
+            NotFoundFailure: If the scope names a journey this owner does not have, or an
+                identifier belongs to another owner. Identical to what a read raises (D-06).
+            InvalidDocumentFailure: If the receipt does not name the records the request names.
+            ValueError: If the request is malformed; a caller defect (D-06).
+
+        Notes:
+            Both reviewed records are one `ChangeSet`, so the two expected-version checks, both
+            inserts, the supersession pointers, the idempotency row and the operation-run row share
+            one `BEGIN IMMEDIATE` transaction and any failure rolls all of them back. The analysis
+            version is checked before the profile version is written, but the plan is built before
+            the first insert, so a stale profile version cannot leave a new analysis version behind.
+        """
+        _require_review_request(request)
+        expected_versions: dict[PersistedId, int | None] = {
+            request.analysis.id: request.expected_analysis_version,
+            request.profile.id: request.expected_profile_version,
+        }
+        change_set = ChangeSet(
+            run=OperationRun(
+                run_id=request.run_id,
+                operation=request.operation,
+                started_at=request.started_at,
+                finished_at=request.finished_at,
+                policy_version=request.policy_version,
+            ),
+            records=(
+                RecordChange(record_id=request.analysis.id, payload=request.analysis),
+                RecordChange(record_id=request.profile.id, payload=request.profile),
+            ),
+        )
+        receipt = self.commit(scope, change_set, expected_versions, request.idempotency_key)
+        analysis_id, analysis_version = _review_analysis_version(receipt)
+        profile_id, profile_version = _review_profile_version(receipt)
+        if analysis_id != request.analysis.id or profile_id != request.profile.id:
+            raise InvalidDocumentFailure(
+                REVIEW_RECEIPT_MISMATCH_MESSAGE, record_id=analysis_id, field="record_versions"
+            )
+        return CommittedReview(
+            run_id=receipt.run_id,
+            analysis_version=analysis_version,
+            profile_version=profile_version,
+            changed_input_refs=(
+                ChangedInputRef(
+                    record_id=analysis_id,
+                    record_type=RecordType.GAP,
+                    version=analysis_version,
+                ),
+                ChangedInputRef(
+                    record_id=profile_id,
+                    record_type=RecordType.PROFILE,
+                    version=profile_version,
+                ),
+            ),
+            replayed=receipt.run_id != request.run_id,
+        )
+
     def record_failed_run(
         self,
         scope: Scope,
@@ -756,6 +910,90 @@ class SqliteCommitter:
                 status=OperationStatus.FAILED,
                 error_code=error_code,
             )
+
+
+def _review_analysis_version(receipt: CommitReceipt) -> tuple[str, int]:
+    """Return the one gap analysis a review receipt committed, with its record version.
+
+    Args:
+        receipt: Receipt a review commit returned or a replay rebuilt from storage.
+
+    Returns:
+        The `gap:<uuid7>` identifier and the version the receipt assigned to it.
+
+    Raises:
+        InvalidDocumentFailure: If the mapping does not name exactly one gap analysis. A review
+            changes one mapping, so any other shape means the idempotency or operation-run row was
+            changed outside the commit path.
+    """
+    analyses = {
+        record_id: version
+        for record_id, version in receipt.record_versions.items()
+        if record_id.startswith(GAP_ID_PREFIX)
+    }
+    if len(analyses) != 1:
+        raise InvalidDocumentFailure(REVIEW_RECEIPT_MISMATCH_MESSAGE, field="record_versions")
+    return next(iter(analyses.items()))
+
+
+def _review_profile_version(receipt: CommitReceipt) -> tuple[str, int]:
+    """Return the one candidate profile version a review receipt committed, with its version.
+
+    Args:
+        receipt: Receipt a review commit returned or a replay rebuilt from storage.
+
+    Returns:
+        The `profile:<uuid7>` identifier and the version the receipt assigned to it.
+
+    Raises:
+        InvalidDocumentFailure: If the mapping does not name exactly one profile version. A review
+            writes exactly the one profile version that carries the learner's correction.
+    """
+    profiles = {
+        record_id: version
+        for record_id, version in receipt.record_versions.items()
+        if record_id.startswith(PROFILE_ID_PREFIX)
+    }
+    if len(profiles) != 1:
+        raise InvalidDocumentFailure(REVIEW_RECEIPT_MISMATCH_MESSAGE, field="record_versions")
+    return next(iter(profiles.items()))
+
+
+def _require_review_request(request: ReviewCommitRequest) -> None:
+    """Reject a review request that cannot describe one committed review.
+
+    Args:
+        request: Candidate review request.
+
+    Raises:
+        ValueError: If the two records share an identifier, an expected version is not a positive
+            integer or `None`, a timestamp is naive, or the analysis records no review decision.
+            Each case is a caller defect: writing an undecided analysis under the review operation
+            would store a proposal as if the learner had decided it.
+    """
+    if request.analysis.id == request.profile.id:
+        raise ValueError(
+            "a review writes one gap analysis and one profile version; the two identifiers must "
+            "differ, because one record cannot be both"
+        )
+    if isinstance(request.expected_analysis_version, bool) or request.expected_analysis_version < 1:
+        raise ValueError(
+            "a review states the positive analysis version the learner reviewed; a review never "
+            "asserts that no analysis exists yet"
+        )
+    expected_profile = request.expected_profile_version
+    profile_version_is_invalid = expected_profile is not None and (
+        isinstance(expected_profile, bool) or expected_profile < 1
+    )
+    if profile_version_is_invalid:
+        raise ValueError(
+            "a review expects a positive profile version, or None when it asserts no profile "
+            "version exists yet"
+        )
+    if request.started_at.utcoffset() is None or request.finished_at.utcoffset() is None:
+        raise ValueError("a review's operation times must be timezone-aware")
+    if request.analysis.review_status.value not in DECIDED_REVIEW_STATUSES:
+        raise ValueError(UNDECIDED_REVIEW_MESSAGE)
 
 
 def _single_committed_source(receipt: CommitReceipt) -> tuple[str, int]:
