@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "requirements": [
+    {
+      "temporary_id": "r1",
+      "text": "Design reliable HTTP APIs that other teams can depend on.",
+      "basis": "explicit",
+      "priority": "uncertain",
+      "spans": [
+        {
+          "snapshot_id": "source:01a24276-7600-71e9-a083-f934c1b2d4e5",
+          "start": 739,
+          "end": 796,
+          "excerpt": "Design reliable HTTP APIs that other teams can depend on."
+        }
+      ],
+      "basis_note": null,
+      "uncertainty": "The advert states the responsibility but never says the API design work is required or preferred."
+    },
+    {
+      "temporary_id": "r2",
+      "text": "C# experience required: our services are written in C# on .NET.",
+      "basis": "explicit",
+      "priority": "essential",
+      "spans": [
+        {
+          "snapshot_id": "source:01a24276-7600-71e9-a083-f934c1b2d4e5",
+          "start": 799,
+          "end": 821,
+          "excerpt": "C# experience required"
+        }
+      ],
+      "basis_note": null,
+      "uncertainty": null
+    },
+    {
+      "temporary_id": "r3",
+      "text": "Experience with distributed systems is desirable, not essential.",
+      "basis": "explicit",
+      "priority": "desirable",
+      "spans": [
+        {
+          "snapshot_id": "source:01a24276-7600-71e9-a083-f934c1b2d4e5",
+          "start": 1017,
+          "end": 1065,
+          "excerpt": "Experience with distributed systems is desirable"
+        }
+      ],
+      "basis_note": null,
+      "uncertainty": "The advert does not say which distributed-systems problems the platform team handles."
+    },
+    {
+      "temporary_id": "r4",
+      "text": "Retried write requests should be handled idempotently.",
+      "basis": "inferred",
+      "priority": "uncertain",
+      "spans": [],
+      "basis_note": "implied by the requirement to design reliable HTTP APIs that other teams can depend on",
+      "uncertainty": "The advert never names idempotency, retries or duplicate-write handling."
+    }
+  ],
+  "unknowns": [
+    "The advert does not state the interview format.",
+    "The advert names .NET but not the .NET version."
+  ]
+}
