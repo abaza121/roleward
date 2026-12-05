@@ -1355,7 +1355,7 @@ async function startAnalyses(page: Page): Promise<void> {
  * @returns The correction form's region.
  */
 async function openDecisionForm(page: Page, skillId: string): Promise<Locator> {
-  await page.getByRole("button", { name: `Review the mapping for ${skillId}` }).click();
+  await page.getByRole("button", { name: `Review this mapping for ${skillId}` }).click();
   const form = page.getByRole("region", { name: "Your review of this mapping" });
   await expect(form).toBeVisible();
   return form;
@@ -1978,14 +1978,26 @@ test("completes the journey with the keyboard alone and moves focus to the error
   await page.keyboard.press("Enter");
   await expect(page.getByText(/Saved as a private experience source titled/)).toBeVisible();
 
-  // The review page has no in-app link in this build, so the keyboard user reaches it by address
-  // and then operates every control on it without a pointer.
-  await page.goto("/journey/review");
+  // Act: the shell's navigation returns to the journey page, whose own link opens the review page.
+  // Both steps are keyboard activations of real links, so the accessibility evidence covers the
+  // route a learner has rather than an address typed into the browser.
+  await tabTo(page, page.getByRole("link", { name: "Journey", exact: true }));
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { level: 1, name: "Journey" })).toBeVisible();
+  await tabTo(
+    page,
+    page.getByRole("link", { name: "Review the analysis of your job and experience" }),
+  );
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL((url) => url.pathname === "/journey/review");
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Review the analysis" }),
+  ).toBeVisible();
   await tabTo(page, page.getByRole("button", { name: "Start the analyses" }));
   await page.keyboard.press("Enter");
   await expect(page.getByRole("region", { name: "Candidate mappings" })).toBeVisible();
 
-  await tabTo(page, page.getByRole("button", { name: `Review the mapping for ${SELF_SKILL_ID}` }));
+  await tabTo(page, page.getByRole("button", { name: `Review this mapping for ${SELF_SKILL_ID}` }));
   await page.keyboard.press("Enter");
   const form = page.getByRole("region", { name: "Your review of this mapping" });
   await expect(form).toBeVisible();
