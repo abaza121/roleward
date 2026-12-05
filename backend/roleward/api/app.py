@@ -12,10 +12,10 @@ Three boundaries are deliberately visible here:
   router closure: a development-only principal recorded in ADR-004 (D-05) that exists to exercise
   the seam, authenticates nobody and grants no user data. Every authentication route in H1 resolves
   its own principal from the session cookie, so no route reads a scope from a request body, a query
-  parameter or a header, and H2 adds the journey-scoped dependencies beside them. The journey and
-  input routers likewise take their owner and journey from the session and the path only, mounted
-  here in every environment rather than behind the dev flag, so the authenticated input routes are
-  scoped exactly as the journey routes are.
+  parameter or a header, and H2 adds the journey-scoped dependencies beside them. The journey,
+  input, analysis and review routers likewise take their owner and journey from the session and the
+  path only, mounted here in every environment rather than behind the dev flag, so every
+  authenticated route is scoped exactly as the journey routes are.
 * **No import-time app.** This module defines no module-level `app`. Reading the environment at
   import would make importing the module a startup event and would let a developer's `.env` decide
   whether a test module can even be imported. The process entry point constructs `Settings` once
@@ -60,7 +60,16 @@ from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.api.auth import SignInThrottle
 from roleward.api.errors import register_error_handlers
 from roleward.api.middleware import add_http_middleware
-from roleward.api.routes import auth, dev_fixtures, health, i1_inputs, journeys, meta
+from roleward.api.routes import (
+    auth,
+    dev_fixtures,
+    health,
+    i1_analysis,
+    i1_inputs,
+    i1_review,
+    journeys,
+    meta,
+)
 from roleward.api.routes.meta import MetaContext, build_identifier
 from roleward.api.settings import Settings
 from roleward.api.telemetry import build_sink
@@ -264,10 +273,10 @@ def create_app(settings: Settings) -> FastAPI:
     Returns:
         A configured application with the strict security headers, the request-ID and access-log
         middleware, the failure-envelope handlers, the liveness and meta routes, the four
-        authentication routes, the four journey routes and the four authenticated input routes,
-        whose audit record is delivered under the default logging configuration. No database
-        connection is opened, no telemetry file or directory is created and no external call is
-        made.
+        authentication routes, the four journey routes, the four authenticated input routes — whose
+        audit record is delivered under the default logging configuration — and the three analysis
+        and two review routes. No database connection is opened, no telemetry file or directory is
+        created and no external call is made.
 
     Raises:
         MissingFixtureError: If the packaged prompt manifest is absent. That is a broken build, and
@@ -323,6 +332,15 @@ def create_app(settings: Settings) -> FastAPI:
     # unscoped variant. It is included after the journey router, whose `/journeys/{journey_id}`
     # pattern cannot match a path of the input collection's depth.
     application.include_router(i1_inputs.router)
+    # The analysis and review routers are mounted the same unconditional way, and after the journey
+    # router for the same reason: their paths are deeper than `/journeys/{journey_id}`, so the one
+    # journey pattern cannot shadow them. Both resolve the principal, the CSRF token and the
+    # journey scope through the session and the path before any data access, so no environment
+    # serves them unscoped and none gains a dev-only variant. Mounting reaches no provider: the
+    # analysis service resolves its gateway through the router's own dependency, which is the
+    # committed scripted adapter.
+    application.include_router(i1_analysis.router)
+    application.include_router(i1_review.router)
     # The dev fixture routes are registered only in the `dev` environment, so elsewhere the paths
     # do not exist at all: the unknown-route handler answers with the same NOT_FOUND failure
     # envelope as any other missing resource, and nothing in the document hints at them.
