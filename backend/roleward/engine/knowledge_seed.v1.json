@@ -1,0 +1,1265 @@
+{
+  "document": "roleward.knowledge-seed",
+  "version": 1,
+  "comment": "Version 1 of the reviewed canonical skill seed for the three fixture domains LKRES section 10 already uses. A canonical identifier is the D-04 slug itself, so it never changes when an entry moves, is renamed in prose or is reordered. Every definition is written in this repository's own words; each entry cites a public reference by publisher, edition and section and reproduces no text, which is why no entry claims a retrieval date. Alias contexts record where a surface form is used and what it means there, so distinct senses stay distinct instead of collapsing into one skill.",
+  "change_note": "First seed version: 42 skills and one concept across backend engineering, CUDA/GPU engineering and game engineering, including the four distinct DI senses - dependency injection as a technique, constructor injection as a technique, ASP.NET Core DI as a framework implementation and the dependency inversion principle as a related principle. Staged for technical review at CP8, so every entry is pending_review. Carries no relations, no fetched source snapshots and no evaluation gold labels.",
+  "review_status": "pending_review",
+  "domains": [
+    {
+      "slug": "backend-engineering",
+      "label": "Backend engineering",
+      "scope": "Server-side application work: HTTP API design, persistence, concurrency and the operational behaviour of a request path."
+    },
+    {
+      "slug": "cuda-gpu-engineering",
+      "label": "CUDA/GPU engineering",
+      "scope": "Writing and tuning programs that execute on NVIDIA GPUs: kernel structure, memory behaviour, launch configuration and profiling."
+    },
+    {
+      "slug": "game-engineering",
+      "label": "Game engineering",
+      "scope": "Real-time game systems: simulation timing, rendering and memory budgets, physics, animation, input and networked play."
+    }
+  ],
+  "entries": [
+    {
+      "id": "skill:api-idempotency",
+      "label": "API idempotency",
+      "definition": "Designing a write operation so that sending the same request again, or retrying it after an uncertain failure, leaves stored state as one application of that request instead of several.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "HTTP endpoints a client may retry after a timeout or a dropped connection",
+        "technology": "HTTP",
+        "version_range": "RFC 9110 and later"
+      },
+      "alias_contexts": [
+        {
+          "text": "idempotent requests",
+          "context": "client-side retry design in which a request may be replayed",
+          "sense": "technique"
+        },
+        {
+          "text": "idempotency keys",
+          "context": "request-level duplicate suppression between a client and an API",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "IETF",
+        "reference": "RFC 9110, Section 9.2.2 Idempotent Methods",
+        "version": "RFC 9110 (June 2022)",
+        "licence": "IETF Trust Legal Provisions (BCP 78)",
+        "permission_basis": "specification_reference"
+      }
+    },
+    {
+      "id": "skill:concurrency-fundamentals",
+      "label": "Concurrency fundamentals",
+      "definition": "Reasoning about code in which several tasks make progress over overlapping time: what state they share, where a check-then-act gap appears, and which guarantee a synchronisation primitive does and does not give.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "service code that handles several requests or background jobs at the same time"
+      },
+      "alias_contexts": [
+        {
+          "text": "concurrent programming",
+          "context": "general systems programming discussion",
+          "sense": "technique"
+        },
+        {
+          "text": "thread safety",
+          "context": "code review of state that several tasks can reach",
+          "sense": "practice"
+        }
+      ],
+      "provenance": {
+        "publisher": "Oracle",
+        "reference": "Java Tutorials, Lesson: Concurrency, Guarded Blocks",
+        "version": "Java SE 21 documentation",
+        "licence": "Oracle documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:dependency-injection",
+      "label": "Dependency injection",
+      "definition": "Supplying an object's collaborators from outside it, so the object receives what it needs instead of building it and a caller can substitute a different implementation without editing the object.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "application code that must vary or isolate a collaborator, including in tests"
+      },
+      "alias_contexts": [
+        {
+          "text": "DI",
+          "context": "software design discussion where the composition technique, not a product container, is meant",
+          "sense": "technique"
+        },
+        {
+          "text": "injecting dependencies",
+          "context": "review of how a service receives its collaborators",
+          "sense": "technique"
+        }
+      ],
+      "provenance": {
+        "publisher": "Martin Fowler",
+        "reference": "Inversion of Control Containers and the Dependency Injection Pattern, section Dependency Injection",
+        "version": "2004 article as republished on martinfowler.com",
+        "licence": "Author site terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:constructor-injection",
+      "label": "Constructor injection",
+      "definition": "Passing an object's required collaborators as constructor arguments, so an instance cannot be built without them and those references do not change during its lifetime.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "classes whose collaborators are mandatory and fixed for one request, job or session"
+      },
+      "alias_contexts": [
+        {
+          "text": "constructor-based injection",
+          "context": "framework and code-review discussion of how a service receives its dependencies",
+          "sense": "technique"
+        },
+        {
+          "text": "constructor dependency parameters",
+          "context": "reviewing a constructor signature for required collaborators",
+          "sense": "technique"
+        }
+      ],
+      "provenance": {
+        "publisher": "Broadcom (Spring Framework)",
+        "reference": "Spring Framework Reference, Core Technologies, Constructor-based Dependency Injection",
+        "version": "Spring Framework 6 reference documentation",
+        "licence": "Apache License 2.0 documentation, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:aspnet-core-dependency-injection",
+      "label": "ASP.NET Core dependency injection",
+      "definition": "Registering services in the framework's built-in container with a chosen lifetime, and letting the framework construct controllers, middleware and hosted services with those services supplied.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "ASP.NET Core web applications and hosted services configured through the generic host",
+        "technology": "ASP.NET Core (Microsoft.Extensions.DependencyInjection)",
+        "version_range": "ASP.NET Core 6 and later (net6.0)"
+      },
+      "alias_contexts": [
+        {
+          "text": "DI",
+          "context": "ASP.NET Core service configuration where the framework container is meant",
+          "sense": "framework_implementation"
+        },
+        {
+          "text": "framework DI",
+          "context": "comparison between a framework container and a hand-written composition root",
+          "sense": "framework_implementation"
+        },
+        {
+          "text": "built-in container registration",
+          "context": "program configuration of service lifetimes in an ASP.NET Core application",
+          "sense": "framework_implementation"
+        }
+      ],
+      "provenance": {
+        "publisher": "Microsoft",
+        "reference": "Microsoft Learn, ASP.NET Core fundamentals, Dependency injection in ASP.NET Core",
+        "version": "ASP.NET Core 8 documentation",
+        "licence": "Microsoft Learn documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "concept:dependency-inversion-principle",
+      "label": "Dependency inversion principle",
+      "definition": "The design rule that high-level policy should not depend on low-level detail, because both depend on abstractions owned by the policy side. It constrains the direction source-code dependencies point, which is a different question from how an object receives its collaborators.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "designing module boundaries so policy can be read, tested and reused apart from detail"
+      },
+      "alias_contexts": [
+        {
+          "text": "DIP",
+          "context": "object-oriented design principles, abbreviated in review notes",
+          "sense": "principle"
+        },
+        {
+          "text": "dependency inversion",
+          "context": "architecture discussion of which side owns an interface",
+          "sense": "principle"
+        }
+      ],
+      "provenance": {
+        "publisher": "Robert C. Martin",
+        "reference": "The Dependency Inversion Principle, C++ Report",
+        "version": "May 1996 column",
+        "licence": "Publisher copyright, citation only",
+        "permission_basis": "book_reference"
+      }
+    },
+    {
+      "id": "skill:http-retry-with-backoff",
+      "label": "Retry with backoff",
+      "definition": "Choosing whether and when to repeat a failed outbound call: spacing attempts so a struggling dependency is not pushed further into failure, adding jitter so retries do not synchronise, and giving up at a bounded point.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "outbound HTTP or RPC calls to a dependency that can fail transiently"
+      },
+      "alias_contexts": [
+        {
+          "text": "exponential backoff",
+          "context": "retry policy design for transient failures",
+          "sense": "technique"
+        },
+        {
+          "text": "retry policy",
+          "context": "client configuration and reliability review",
+          "sense": "technique"
+        }
+      ],
+      "provenance": {
+        "publisher": "Amazon Web Services",
+        "reference": "Amazon Builders' Library, Timeouts, retries and backoff with jitter",
+        "version": "Article as published 2019",
+        "licence": "AWS site terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:relational-schema-design",
+      "label": "Relational schema design",
+      "definition": "Choosing tables, keys and constraints so that each fact is stored once, relationships are enforced by the database, and a reader can tell from the schema which combinations are valid.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "designing or reviewing a relational schema before persistence code depends on it",
+        "technology": "SQL relational databases"
+      },
+      "alias_contexts": [
+        {
+          "text": "database schema design",
+          "context": "data modelling work before implementation starts",
+          "sense": "technique"
+        },
+        {
+          "text": "schema normalisation",
+          "context": "reviewing tables for duplicated or derivable facts",
+          "sense": "technique"
+        }
+      ],
+      "provenance": {
+        "publisher": "PostgreSQL Global Development Group",
+        "reference": "PostgreSQL Documentation, Data Definition",
+        "version": "PostgreSQL 17 documentation",
+        "licence": "PostgreSQL documentation licence, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:sql-query-indexing",
+      "label": "Query index design",
+      "definition": "Choosing indexes from the queries that actually run, so the engine reaches matching rows without reading the whole table, and recognising when a plan cannot use an index at all.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "a relational database whose read paths have been measured",
+        "technology": "PostgreSQL"
+      },
+      "alias_contexts": [
+        {
+          "text": "index tuning",
+          "context": "performance work on a slow query",
+          "sense": "technique"
+        },
+        {
+          "text": "query plan analysis",
+          "context": "reading a statement's execution plan to explain its cost",
+          "sense": "practice"
+        }
+      ],
+      "provenance": {
+        "publisher": "PostgreSQL Global Development Group",
+        "reference": "PostgreSQL Documentation, Using EXPLAIN",
+        "version": "PostgreSQL 17 documentation",
+        "licence": "PostgreSQL documentation licence, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:transaction-isolation",
+      "label": "Transaction isolation",
+      "definition": "Reading and writing across concurrent transactions at a stated isolation level, and knowing which anomalies that level prevents and which it leaves for the application to handle.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "code that updates rows another transaction may read or change at the same time",
+        "technology": "PostgreSQL"
+      },
+      "alias_contexts": [
+        {
+          "text": "isolation levels",
+          "context": "database configuration and anomaly review",
+          "sense": "mechanism"
+        },
+        {
+          "text": "transaction anomalies",
+          "context": "diagnosing lost updates, write skew or phantom reads",
+          "sense": "practice"
+        }
+      ],
+      "provenance": {
+        "publisher": "PostgreSQL Global Development Group",
+        "reference": "PostgreSQL Documentation, Concurrency Control",
+        "version": "PostgreSQL 17 documentation",
+        "licence": "PostgreSQL documentation licence, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:rest-resource-modelling",
+      "label": "HTTP resource modelling",
+      "definition": "Shaping an API as addressable resources whose methods have the safety and repeatability HTTP gives them, instead of naming endpoints after internal functions or database rows.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "designing a public or internal HTTP API surface",
+        "technology": "HTTP",
+        "version_range": "RFC 9110 and later"
+      },
+      "alias_contexts": [
+        {
+          "text": "REST API design",
+          "context": "API design review and requirements for HTTP services",
+          "sense": "technique"
+        },
+        {
+          "text": "resource-oriented API design",
+          "context": "comparing a REST surface with an RPC-style one",
+          "sense": "technique"
+        }
+      ],
+      "provenance": {
+        "publisher": "IETF",
+        "reference": "RFC 9110, Section 9 Method Definitions",
+        "version": "RFC 9110 (June 2022)",
+        "licence": "IETF Trust Legal Provisions (BCP 78)",
+        "permission_basis": "specification_reference"
+      }
+    },
+    {
+      "id": "skill:http-conditional-requests",
+      "label": "HTTP conditional requests",
+      "definition": "Using validators such as an entity tag so a read can answer that nothing changed and a write can fail when the client's copy is stale, instead of overwriting another writer's change.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "APIs and caches that must detect an unchanged or stale representation",
+        "technology": "HTTP",
+        "version_range": "RFC 9110 and later"
+      },
+      "alias_contexts": [
+        {
+          "text": "ETag validation",
+          "context": "implementing optimistic concurrency over HTTP",
+          "sense": "mechanism"
+        },
+        {
+          "text": "optimistic concurrency control",
+          "context": "design of concurrent edits and cache revalidation",
+          "sense": "technique"
+        }
+      ],
+      "provenance": {
+        "publisher": "IETF",
+        "reference": "RFC 9110, Section 8.8 Validator Fields and Section 13 Conditional Requests",
+        "version": "RFC 9110 (June 2022)",
+        "licence": "IETF Trust Legal Provisions (BCP 78)",
+        "permission_basis": "specification_reference"
+      }
+    },
+    {
+      "id": "skill:session-authentication",
+      "label": "Server-side session authentication",
+      "definition": "Issuing an opaque session identifier after a successful sign-in, keeping what it authorises on the server, and validating or revoking it on each request so a copied credential can be ended.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "web applications that keep a signed-in state across requests"
+      },
+      "alias_contexts": [
+        {
+          "text": "cookie session authentication",
+          "context": "browser-facing sign-in design",
+          "sense": "technique"
+        },
+        {
+          "text": "session management",
+          "context": "security review of sign-in, expiry and revocation",
+          "sense": "practice"
+        }
+      ],
+      "provenance": {
+        "publisher": "OWASP Foundation",
+        "reference": "OWASP Cheat Sheet Series, Session Management Cheat Sheet",
+        "version": "Cheat sheet at time of review",
+        "licence": "OWASP material licence (CC BY-SA 4.0), citation only",
+        "permission_basis": "open_licence_reference"
+      }
+    },
+    {
+      "id": "skill:csrf-defence",
+      "label": "Cross-site request forgery defence",
+      "definition": "Requiring a state-changing request to carry a value that the authorised page could read and a page on another origin could not, so a forged request submitted by a victim's browser is rejected.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "cookie-authenticated web pages that perform state-changing requests",
+        "technology": "HTTP"
+      },
+      "alias_contexts": [
+        {
+          "text": "CSRF protection",
+          "context": "security review of a browser form or API call",
+          "sense": "technique"
+        },
+        {
+          "text": "anti-forgery token",
+          "context": "framework configuration of a request token",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "OWASP Foundation",
+        "reference": "OWASP Cheat Sheet Series, Cross-Site Request Forgery Prevention Cheat Sheet",
+        "version": "Cheat sheet at time of review",
+        "licence": "OWASP material licence (CC BY-SA 4.0), citation only",
+        "permission_basis": "open_licence_reference"
+      }
+    },
+    {
+      "id": "skill:structured-logging",
+      "label": "Structured logging",
+      "definition": "Emitting each log event as typed fields with stable names and a correlation identifier, so events can be filtered, joined and counted without parsing prose.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "service code whose events are read by people after an incident and by queries during one"
+      },
+      "alias_contexts": [
+        {
+          "text": "structured event logging",
+          "context": "operational logging design",
+          "sense": "practice"
+        },
+        {
+          "text": "correlated log fields",
+          "context": "following one request across a service and its dependencies",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "OpenTelemetry Authors",
+        "reference": "OpenTelemetry Specification, Logs Data Model",
+        "version": "OpenTelemetry specification 1.x",
+        "licence": "Apache License 2.0",
+        "permission_basis": "open_licence_reference"
+      }
+    },
+    {
+      "id": "skill:background-job-processing",
+      "label": "Background job processing",
+      "definition": "Running work outside the request that triggered it: recording the job durably before acknowledging, retrying it without repeating its effects, and reporting progress or failure back to the caller.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "web services that must finish long work after responding to a request"
+      },
+      "alias_contexts": [
+        {
+          "text": "asynchronous job queue",
+          "context": "design of work that outlives one request",
+          "sense": "mechanism"
+        },
+        {
+          "text": "durable task retries",
+          "context": "operating a queue whose workers can fail midway",
+          "sense": "practice"
+        }
+      ],
+      "provenance": {
+        "publisher": "Broadcom (RabbitMQ)",
+        "reference": "RabbitMQ Documentation, Reliability Guide",
+        "version": "RabbitMQ 4.x documentation",
+        "licence": "RabbitMQ documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:cuda-kernel-launch-configuration",
+      "label": "CUDA kernel launch configuration",
+      "definition": "Choosing the grid and block shape for a kernel so the whole problem is covered exactly once and the block size suits the hardware's warp width and the kernel's register and shared-memory budget.",
+      "domain": "cuda-gpu-engineering",
+      "applicability": {
+        "context": "launching a CUDA kernel over an indexed domain",
+        "technology": "CUDA",
+        "version_range": "CUDA 11 and later"
+      },
+      "alias_contexts": [
+        {
+          "text": "grid and block sizing",
+          "context": "kernel launch review and occupancy work",
+          "sense": "technique"
+        },
+        {
+          "text": "launch bounds",
+          "context": "compiler and runtime discussion of a kernel's permitted block size",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Kernel Launch in the Programming Model chapter",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:gpu-memory-coalescing",
+      "label": "Coalesced global memory access",
+      "definition": "Arranging a kernel's global memory accesses so threads of one warp touch contiguous, aligned addresses and the memory system fetches the bytes the warp needs instead of many separate transactions.",
+      "domain": "cuda-gpu-engineering",
+      "applicability": {
+        "context": "kernels reading arrays laid out in global or device memory",
+        "technology": "CUDA",
+        "version_range": "CUDA 11 and later"
+      },
+      "alias_contexts": [
+        {
+          "text": "memory coalescing",
+          "context": "profiling a kernel whose memory throughput is below the achievable rate",
+          "sense": "technique"
+        },
+        {
+          "text": "coalesced access",
+          "context": "data-layout discussion before porting a loop to the GPU",
+          "sense": "technique"
+        }
+      ],
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Device Memory Accesses in the Performance Guidelines chapter",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:shared-memory-tiling",
+      "label": "Shared-memory tiling",
+      "definition": "Loading one tile of an input into block-local shared memory so values reused by several threads are read once from global memory, with block synchronisation where the tile is filled and consumed.",
+      "domain": "cuda-gpu-engineering",
+      "applicability": {
+        "context": "stencil, matrix and convolution kernels whose inputs are reused within one block",
+        "technology": "CUDA"
+      },
+      "alias_contexts": [
+        {
+          "text": "block-level tiling",
+          "context": "kernel design that reuses neighbouring data",
+          "sense": "technique"
+        },
+        {
+          "text": "shared memory staging",
+          "context": "review of a kernel that copies a tile before computing on it",
+          "sense": "technique"
+        }
+      ],
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Shared Memory in the Programming Model chapter",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:gpu-occupancy-tuning",
+      "label": "GPU occupancy tuning",
+      "definition": "Reasoning about how many warps one multiprocessor can keep resident given a kernel's registers, shared memory and block size, and deciding whether changing that number helps the kernel hide latency.",
+      "domain": "cuda-gpu-engineering",
+      "applicability": {
+        "context": "a kernel whose measured latency suggests the machine is idle or oversubscribed",
+        "technology": "CUDA"
+      },
+      "alias_contexts": [
+        {
+          "text": "occupancy analysis",
+          "context": "kernel tuning after profiling",
+          "sense": "technique"
+        },
+        {
+          "text": "achieved occupancy",
+          "context": "reading the occupancy section of a kernel profile",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Occupancy in the Performance Guidelines chapter",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:warp-divergence-control",
+      "label": "Warp divergence control",
+      "definition": "Recognising where threads of one warp take different paths, so the warp pays for every path it contains, and restructuring the work so threads in a warp follow the same path.",
+      "domain": "cuda-gpu-engineering",
+      "applicability": {
+        "context": "kernels with branches whose cost differs between neighbouring threads",
+        "technology": "CUDA"
+      },
+      "alias_contexts": [
+        {
+          "text": "branch divergence",
+          "context": "kernel review where one warp evaluates several paths",
+          "sense": "technique"
+        },
+        {
+          "text": "warp-uniform branching",
+          "context": "restructuring a kernel so a warp takes one path",
+          "sense": "technique"
+        }
+      ],
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Best Practices Guide, Branching and Divergence",
+        "version": "CUDA 12.6 Best Practices Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:cuda-stream-synchronisation",
+      "label": "CUDA stream synchronisation",
+      "definition": "Ordering kernel launches, memory copies and host reads across streams so a result is consumed only after the work producing it finished, without serialising work that is independent.",
+      "domain": "cuda-gpu-engineering",
+      "applicability": {
+        "context": "asynchronous CUDA programs that overlap copies with kernels or run independent work",
+        "technology": "CUDA"
+      },
+      "alias_contexts": [
+        {
+          "text": "CUDA streams",
+          "context": "asynchronous execution design and debugging",
+          "sense": "mechanism"
+        },
+        {
+          "text": "asynchronous memory copies",
+          "context": "overlapping a host-to-device copy with a kernel",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Asynchronous Concurrent Execution",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:gpu-reduction-kernel-design",
+      "label": "GPU reduction kernel design",
+      "definition": "Combining many values into one with a tree of per-thread, warp-level and per-block steps, so synchronisation and memory traffic grow with the logarithm of the data rather than with the thread count.",
+      "domain": "cuda-gpu-engineering",
+      "applicability": {
+        "context": "sums, maxima and other associative aggregations over large device arrays",
+        "technology": "CUDA"
+      },
+      "alias_contexts": [
+        {
+          "text": "parallel reduction",
+          "context": "kernel design for aggregation over an array",
+          "sense": "technique"
+        },
+        {
+          "text": "warp-level reduction",
+          "context": "writing or reviewing a block reduction",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "NVIDIA Technical Blog, Using CUDA Warp-Level Primitives",
+        "version": "Article as published 2018",
+        "licence": "NVIDIA developer site terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:gpu-atomic-contention",
+      "label": "GPU atomic contention",
+      "definition": "Using atomic operations where an update must be indivisible, and recognising when serialisation at one contended address costs more than a hierarchical or privatised alternative.",
+      "domain": "cuda-gpu-engineering",
+      "applicability": {
+        "context": "kernels updating a shared counter, histogram or accumulation buffer",
+        "technology": "CUDA"
+      },
+      "alias_contexts": [
+        {
+          "text": "atomic operations",
+          "context": "kernel design needing an indivisible read-modify-write",
+          "sense": "mechanism"
+        },
+        {
+          "text": "atomic contention",
+          "context": "profiling a kernel that serialises on one address",
+          "sense": "practice"
+        }
+      ],
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Atomic Functions in the C++ Language Extensions chapter",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:unified-memory-page-migration",
+      "label": "Unified memory page migration",
+      "definition": "Reasoning about a managed allocation whose pages move between host and device when accessed, including when a prefetch or another hint avoids the cost of a fault-driven migration.",
+      "domain": "cuda-gpu-engineering",
+      "applicability": {
+        "context": "programs using managed allocations instead of explicit copies",
+        "technology": "CUDA",
+        "version_range": "CUDA 6 and later (unified memory)"
+      },
+      "alias_contexts": [
+        {
+          "text": "managed memory",
+          "context": "discussion of allocations that migrate on access",
+          "sense": "mechanism"
+        },
+        {
+          "text": "CUDA unified memory",
+          "context": "porting host-pointer code so the device can access it",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Unified Memory Programming",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:cuda-graph-execution-capture",
+      "label": "CUDA graph execution capture",
+      "definition": "Recording a fixed sequence of launches and copies as a graph and replaying it with less per-launch overhead, while keeping the parameters that legitimately change between iterations.",
+      "domain": "cuda-gpu-engineering",
+      "applicability": {
+        "context": "repeated launch sequences whose individual launch overhead dominates the work",
+        "technology": "CUDA",
+        "version_range": "CUDA 10 and later (graph capture)"
+      },
+      "alias_contexts": [
+        {
+          "text": "CUDA graphs",
+          "context": "launch-overhead optimisation discussion",
+          "sense": "mechanism"
+        },
+        {
+          "text": "stream capture",
+          "context": "building a graph from an existing launch sequence",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, CUDA Graphs",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:gpu-profiling-with-nsight-compute",
+      "label": "Kernel profiling with Nsight Compute",
+      "definition": "Collecting hardware counters for one kernel, reading achieved occupancy, memory throughput and stall reasons together, and turning them into a single measurable hypothesis about where the kernel loses time.",
+      "domain": "cuda-gpu-engineering",
+      "applicability": {
+        "context": "optimising a kernel whose performance claim needs evidence",
+        "technology": "Nsight Compute"
+      },
+      "alias_contexts": [
+        {
+          "text": "Nsight Compute",
+          "context": "profiling tools named in toolchain discussion and requirements",
+          "sense": "tool"
+        },
+        {
+          "text": "hardware counter analysis",
+          "context": "interpreting profiler metrics for one kernel",
+          "sense": "practice"
+        }
+      ],
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "Nsight Compute Documentation, Profiling Guide",
+        "version": "Nsight Compute 2024 documentation",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:mixed-precision-numerics",
+      "label": "Mixed-precision numerics",
+      "definition": "Choosing where reduced-precision storage and arithmetic are safe for an algorithm, and where accumulation, reduction or range requirements still need a wider type.",
+      "domain": "cuda-gpu-engineering",
+      "applicability": {
+        "context": "GPU kernels trading numerical precision for throughput or memory",
+        "technology": "CUDA",
+        "version_range": "CUDA 11 and later"
+      },
+      "alias_contexts": [
+        {
+          "text": "half precision",
+          "context": "numerics discussion before enabling a 16-bit path",
+          "sense": "technique"
+        },
+        {
+          "text": "precision reduction",
+          "context": "reviewing a kernel's numerical error against a tolerance",
+          "sense": "practice"
+        }
+      ],
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "NVIDIA Technical Blog, Mixed-Precision Programming with CUDA 8",
+        "version": "Article as published 2016",
+        "licence": "NVIDIA developer site terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:cuda-error-checking",
+      "label": "CUDA error checking",
+      "definition": "Checking the status of every CUDA call and of the asynchronous launch behind it, so a failed allocation, copy or kernel is reported where it happened instead of at a later unrelated call.",
+      "domain": "cuda-gpu-engineering",
+      "applicability": {
+        "context": "any CUDA program, especially one whose launches fail asynchronously",
+        "technology": "CUDA"
+      },
+      "alias_contexts": [
+        {
+          "text": "CUDA error handling",
+          "context": "code review of a CUDA host function",
+          "sense": "practice"
+        },
+        {
+          "text": "cudaGetLastError checks",
+          "context": "debugging a kernel that silently produced no result",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Error Handling",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:game-loop-timing",
+      "label": "Game loop timing",
+      "definition": "Advancing the simulation by the time that actually elapsed between frames while keeping each frame's work bounded, so the world moves at the same rate on a faster or a slower display.",
+      "domain": "game-engineering",
+      "applicability": {
+        "context": "the update loop of a real-time game"
+      },
+      "alias_contexts": [
+        {
+          "text": "delta time",
+          "context": "frame update code that scales movement by elapsed time",
+          "sense": "mechanism"
+        },
+        {
+          "text": "variable timestep loop",
+          "context": "loop design before a fixed step is introduced",
+          "sense": "technique"
+        }
+      ],
+      "provenance": {
+        "publisher": "Genever Benning (Robert Nystrom)",
+        "reference": "Game Programming Patterns, Game Loop",
+        "version": "2014 edition, web edition",
+        "licence": "Publisher copyright, citation only",
+        "permission_basis": "book_reference"
+      }
+    },
+    {
+      "id": "skill:fixed-timestep-physics",
+      "label": "Fixed-timestep simulation",
+      "definition": "Stepping physics and other stateful simulation at a fixed interval driven by an accumulator, so results are reproducible and interpolation smooths the rendered view between steps.",
+      "domain": "game-engineering",
+      "applicability": {
+        "context": "physics or networked simulation that must behave the same at different frame rates"
+      },
+      "alias_contexts": [
+        {
+          "text": "fixed timestep",
+          "context": "simulation loop design and determinism discussion",
+          "sense": "technique"
+        },
+        {
+          "text": "accumulator loop",
+          "context": "code review of a loop that consumes a variable delta",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "Glenn Fiedler (Gaffer On Games)",
+        "reference": "Gaffer On Games, Fix Your Timestep!",
+        "version": "Article revised 2013",
+        "licence": "Site terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:network-state-synchronisation",
+      "label": "Network state synchronisation",
+      "definition": "Deciding which parts of the authoritative world state each client receives, how often and in what encoding, so remote players see a consistent world without sending the whole scene every tick.",
+      "domain": "game-engineering",
+      "applicability": {
+        "context": "multiplayer games with a server-authoritative world"
+      },
+      "alias_contexts": [
+        {
+          "text": "state replication",
+          "context": "networked game architecture",
+          "sense": "technique"
+        },
+        {
+          "text": "delta snapshots",
+          "context": "bandwidth review of what a client receives each tick",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "Valve Developer Community",
+        "reference": "Source Multiplayer Networking",
+        "version": "Article as published on the community wiki",
+        "licence": "Community wiki terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:client-side-prediction",
+      "label": "Client-side prediction and reconciliation",
+      "definition": "Applying a player's input locally before the server confirms it, then replaying the input the server has not yet acknowledged, so controls feel immediate without letting the client decide the authoritative outcome.",
+      "domain": "game-engineering",
+      "applicability": {
+        "context": "networked games whose movement or actions must respond within one frame"
+      },
+      "alias_contexts": [
+        {
+          "text": "prediction and reconciliation",
+          "context": "netcode design for responsive controls",
+          "sense": "technique"
+        },
+        {
+          "text": "rollback",
+          "context": "discussion of replaying input the server has not acknowledged",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "Gabriel Gambetta",
+        "reference": "Fast-Paced Multiplayer, Part IV: Client-Side Prediction and Server Reconciliation",
+        "version": "Article series",
+        "licence": "Site terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:network-lag-compensation",
+      "label": "Network lag compensation",
+      "definition": "Reconstructing the world as a remote player saw it when they acted, so a shot or interaction they observed as a hit is judged against that state rather than the state on the server when the packet arrived.",
+      "domain": "game-engineering",
+      "applicability": {
+        "context": "server-authoritative shooters and other latency-sensitive interactions"
+      },
+      "alias_contexts": [
+        {
+          "text": "lag compensation",
+          "context": "netcode review of hit registration",
+          "sense": "technique"
+        },
+        {
+          "text": "server rewinding",
+          "context": "implementation discussion of reconstructing a past world state",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "Valve Developer Community",
+        "reference": "Source Multiplayer Networking, section Lag Compensation",
+        "version": "Article as published on the community wiki",
+        "licence": "Community wiki terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:entity-component-system-structure",
+      "label": "Entity-component-system structure",
+      "definition": "Modelling game objects as identifiers plus composable data components that systems process, so behaviour is extended by adding data and a system rather than by extending a class hierarchy.",
+      "domain": "game-engineering",
+      "applicability": {
+        "context": "games whose object model must stay cheap to iterate and easy to extend"
+      },
+      "alias_contexts": [
+        {
+          "text": "ECS",
+          "context": "game architecture discussion, abbreviated",
+          "sense": "technique"
+        },
+        {
+          "text": "entity component system",
+          "context": "engine architecture requirements and design review",
+          "sense": "technique"
+        }
+      ],
+      "provenance": {
+        "publisher": "Genever Benning (Robert Nystrom)",
+        "reference": "Game Programming Patterns, Component",
+        "version": "2014 edition, web edition",
+        "licence": "Publisher copyright, citation only",
+        "permission_basis": "book_reference"
+      }
+    },
+    {
+      "id": "skill:frame-budget-profiling",
+      "label": "Frame budget profiling",
+      "definition": "Measuring where a frame's CPU and GPU time go and comparing the total with the target frame time, so optimisation effort follows evidence instead of the loudest guess.",
+      "domain": "game-engineering",
+      "applicability": {
+        "context": "a game missing its frame-time target on a target device"
+      },
+      "alias_contexts": [
+        {
+          "text": "frame time profiling",
+          "context": "performance work on a game running below target",
+          "sense": "practice"
+        },
+        {
+          "text": "profiling a frame",
+          "context": "tool workflow before optimising a scene",
+          "sense": "practice"
+        }
+      ],
+      "provenance": {
+        "publisher": "Unity Technologies",
+        "reference": "Unity Manual, Profiler",
+        "version": "Unity 6 manual",
+        "licence": "Unity documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:object-pooling-allocation-control",
+      "label": "Object pooling and allocation control",
+      "definition": "Reusing objects instead of allocating them during play, so allocator and garbage-collection pressure do not appear as frame-time spikes partway through a level.",
+      "domain": "game-engineering",
+      "applicability": {
+        "context": "game code that creates short-lived objects every frame or every shot"
+      },
+      "alias_contexts": [
+        {
+          "text": "object pooling",
+          "context": "runtime performance work on managed platforms",
+          "sense": "technique"
+        },
+        {
+          "text": "allocation churn",
+          "context": "profiling a scene whose cost arrives in bursts",
+          "sense": "practice"
+        }
+      ],
+      "provenance": {
+        "publisher": "Unity Technologies",
+        "reference": "Unity Manual, Object Pooling",
+        "version": "Unity 6 manual",
+        "licence": "Unity documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:broad-phase-collision-detection",
+      "label": "Broad-phase collision detection",
+      "definition": "Narrowing the pairs of objects that could collide, using spatial partitioning or bounding volumes, so exact collision tests run on a small candidate set each frame instead of on every pair.",
+      "domain": "game-engineering",
+      "applicability": {
+        "context": "a scene whose exact collision tests no longer fit the frame budget"
+      },
+      "alias_contexts": [
+        {
+          "text": "broadphase",
+          "context": "physics engine or collision system discussion",
+          "sense": "mechanism"
+        },
+        {
+          "text": "spatial partitioning",
+          "context": "scene acceleration structure design",
+          "sense": "technique"
+        }
+      ],
+      "provenance": {
+        "publisher": "Christer Ericson (Morgan Kaufmann)",
+        "reference": "Real-Time Collision Detection, Broad-Phase Collision Detection",
+        "version": "2004 edition",
+        "licence": "Publisher copyright, citation only",
+        "permission_basis": "book_reference"
+      }
+    },
+    {
+      "id": "skill:asset-streaming-and-memory-budget",
+      "label": "Asset streaming and memory budgeting",
+      "definition": "Deciding which assets stay resident, which load asynchronously and which are evicted against a platform memory budget, so reaching a new area does not stall a frame or exhaust memory.",
+      "domain": "game-engineering",
+      "applicability": {
+        "context": "games with more content than fits in the target device's memory"
+      },
+      "alias_contexts": [
+        {
+          "text": "asset streaming",
+          "context": "level loading and memory work",
+          "sense": "technique"
+        },
+        {
+          "text": "memory budgeting",
+          "context": "platform certification and performance review",
+          "sense": "practice"
+        }
+      ],
+      "provenance": {
+        "publisher": "Unity Technologies",
+        "reference": "Unity Addressables Documentation, Memory Management",
+        "version": "Addressables 2.x documentation",
+        "licence": "Unity documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:gameplay-input-buffering",
+      "label": "Gameplay input buffering",
+      "definition": "Recording a player's input with the frame it arrived on and consuming it within a short window, so a command pressed slightly early or late is still honoured and chained actions feel predictable.",
+      "domain": "game-engineering",
+      "applicability": {
+        "context": "action games whose inputs must chain across animation or character-state changes"
+      },
+      "alias_contexts": [
+        {
+          "text": "input buffering",
+          "context": "game feel work on responsiveness",
+          "sense": "technique"
+        },
+        {
+          "text": "command buffering",
+          "context": "implementing queued actions in a character controller",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "Steve Swink (Morgan Kaufmann)",
+        "reference": "Game Feel: A Game Designer's Guide to Virtual Sensation, input and responsiveness",
+        "version": "2008 edition",
+        "licence": "Publisher copyright, citation only",
+        "permission_basis": "book_reference"
+      }
+    },
+    {
+      "id": "skill:animation-state-machine-authoring",
+      "label": "Animation state machine authoring",
+      "definition": "Modelling a character's animation as states with transition conditions and blend durations, so a change of movement produces continuous motion instead of a snapped clip.",
+      "domain": "game-engineering",
+      "applicability": {
+        "context": "character animation driven by gameplay state"
+      },
+      "alias_contexts": [
+        {
+          "text": "animation state machine",
+          "context": "character animation setup and review",
+          "sense": "mechanism"
+        },
+        {
+          "text": "blend tree",
+          "context": "authoring continuous motion between animation clips",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "Unity Technologies",
+        "reference": "Unity Manual, Animation State Machines",
+        "version": "Unity 6 manual",
+        "licence": "Unity documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:save-state-serialisation",
+      "label": "Save-state serialisation",
+      "definition": "Writing the subset of game state a session must restore into a versioned, validated format, so a save written by an earlier build loads or is rejected explicitly instead of corrupting the world.",
+      "domain": "game-engineering",
+      "applicability": {
+        "context": "games that persist player progress between sessions"
+      },
+      "alias_contexts": [
+        {
+          "text": "save games",
+          "context": "player-facing persistence requirements",
+          "sense": "mechanism"
+        },
+        {
+          "text": "save format versioning",
+          "context": "reviewing a save file written by an older build",
+          "sense": "technique"
+        }
+      ],
+      "provenance": {
+        "publisher": "Godot Engine documentation",
+        "reference": "Godot Documentation, Saving Games",
+        "version": "Godot 4.x documentation",
+        "licence": "Godot documentation (CC BY 4.0), citation only",
+        "permission_basis": "open_licence_reference"
+      }
+    },
+    {
+      "id": "skill:level-of-detail-management",
+      "label": "Level-of-detail management",
+      "definition": "Switching an object to a cheaper representation as it covers less of the screen, with thresholds chosen so the change is not visible and the saving is spent where the frame needs it.",
+      "domain": "game-engineering",
+      "applicability": {
+        "context": "scenes whose draw or triangle cost grows with the visible content"
+      },
+      "alias_contexts": [
+        {
+          "text": "LOD",
+          "context": "rendering optimisation discussion, abbreviated",
+          "sense": "technique"
+        },
+        {
+          "text": "LOD groups",
+          "context": "engine configuration of distance-based detail",
+          "sense": "mechanism"
+        }
+      ],
+      "provenance": {
+        "publisher": "Unity Technologies",
+        "reference": "Unity Manual, Level of Detail (LOD)",
+        "version": "Unity 6 manual",
+        "licence": "Unity documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    }
+  ]
+}

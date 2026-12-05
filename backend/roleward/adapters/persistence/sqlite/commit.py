@@ -81,6 +81,16 @@ row: it runs a scope-filtered lookup under the same `BEGIN IMMEDIATE` write lock
 same-scope duplicate as a caller defect, and translates an invisible collision into the identical
 `NotFoundFailure` a read raises. No owner, table or constraint name travels in the failure, and no
 driver exception escapes this module (D-06 rule 3, ADR-004 "No existence oracle").
+
+Single-version records and run provenance
+-----------------------------------------
+A captured source has exactly one immutable version (Engine Spec §3.1), so `records` never grows a
+second version for a `source:<uuid7>` identifier. `require_single_version` states that rule on this
+path, after the expected-version checks, so the partial unique index
+`uq_records_source_single_version` stays a backstop instead of surfacing as a driver error. The
+run's optional output-schema identity is written with the run and is deliberately excluded from the
+request hash, like the prompt, model and policy versions: it records how an operation validated its
+result, not what the caller asked for, so a retry with the same request still replays its receipt.
 """
 
 from __future__ import annotations
@@ -158,6 +168,21 @@ DUPLICATE_RUN_ID_MESSAGE: Final[str] = (
 RUN_INSERT_DEFECT_MESSAGE: Final[str] = (
     "the operation run could not be recorded; the scope must name an existing owner and journey, "
     "and the run provenance must satisfy the table's constraints"
+)
+
+#: Stored record types that carry exactly one immutable version (D-04 `source` prefix).
+#:
+#: A captured source is read once and then fixed: its `records` row is the snapshot, and changing
+#: the content is a *new* `source:<uuid7>` identifier rather than version 2 of the same one (Engine
+#: Spec §3.1, "immutable version"). The set is expressed in stored record-type strings because that
+#: is what `records.record_type` holds and what `uq_records_source_single_version` is predicated on;
+#: an enum member would name the same value one indirection away.
+SINGLE_VERSION_RECORD_TYPES: Final[frozenset[str]] = frozenset({"source"})
+
+#: Safe text an attempt to append a second version of a captured source carries.
+SINGLE_VERSION_MESSAGE: Final[str] = (
+    "a captured source has exactly one immutable version; changed content is recorded as a new "
+    "snapshot with its own source:<uuid7> identifier, never as a second version of this one"
 )
 
 #: Stored status of the one journey an account may be working on at a time (PRD US-01).
@@ -337,6 +362,12 @@ class OperationRun:
         usage: Provider-reported usage as JSON-shaped figures, or `None` when the provider reported
             nothing. It is stored under `operation_runs.usage` and validated as canonical JSON.
         trace_ref: Correlation reference for the operator's trace, or `None`.
+        output_schema_name: Name of the versioned document the result was validated against, for
+            example `analysis_record`, or `None` when the operation returns no versioned document.
+            Nullable so every run recorded before `0004_i1_records` stays readable.
+        output_schema_version: Version of that document, or `None`. Stated together with
+            `output_schema_name` or not at all: a name without a version (or a version without a
+            name) would claim a validation that cannot be reproduced.
     """
 
     run_id: RunId
@@ -349,6 +380,8 @@ class OperationRun:
     policy_version: str | None = None
     usage: Mapping[str, object] | None = None
     trace_ref: str | None = None
+    output_schema_name: str | None = None
+    output_schema_version: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -455,6 +488,32 @@ def request_hash(
     """
     _require_well_formed(change_set, expected_versions)
     return payload_content_hash(_normalised_request(scope, change_set, expected_versions))
+
+
+def require_single_version(record_type: str, record_id: str, *, stored_version: int) -> None:
+    """Refuse a second version of a record type that is captured once and never superseded.
+
+    Args:
+        record_type: Stored record type of the payload about to be written.
+        record_id: Record the caller wants to version again; an allowlisted detail value the caller
+            already holds, so it never reveals another actor's identifier.
+        stored_version: Version already stored for that identifier.
+
+    Raises:
+        InvalidDocumentFailure: If `record_type` is in `SINGLE_VERSION_RECORD_TYPES` and a version
+            already exists. The partial unique index `uq_records_source_single_version` would refuse
+            the insert anyway, but as a driver error no caller may see (D-06 rule 3); refusing here
+            writes nothing and states the rule the index enforces.
+
+    Notes:
+        The check belongs to the write path rather than to a caller: `_plan_records` runs it after
+        the expected-version checks, so a stale attempt on an immutable record still receives the
+        retryable `STALE_VERSION` it can act on, and only a well-formed attempt to append version 2
+        is refused as the document defect it is. `stored_version` is a version `records` already
+        holds, so it is positive by construction and is not re-validated here.
+    """
+    if record_type in SINGLE_VERSION_RECORD_TYPES:
+        raise InvalidDocumentFailure(SINGLE_VERSION_MESSAGE, record_id=record_id, field="version")
 
 
 class SqliteCommitter:
@@ -717,12 +776,44 @@ def _require_run(run: OperationRun) -> None:
         raise ValueError("a committed operation run needs a non-blank operation name")
     if run.duration_ms is not None and run.duration_ms < 0:
         raise ValueError("duration_ms must be a non-negative count of milliseconds")
+    _require_output_schema(run)
     if run.started_at.utcoffset() is None or run.finished_at.utcoffset() is None:
         raise ValueError("started_at and finished_at must carry a timezone")
     if run.usage is not None:
         # A float or a non-string key would make the stored figures unhashable later; refuse it at
         # the boundary exactly as the journal refuses an uncanonical payload.
         payload_content_hash(dict(run.usage))
+
+
+def _require_output_schema(run: OperationRun) -> None:
+    """Reject output-schema provenance that cannot identify a versioned document.
+
+    Args:
+        run: Candidate operation-run provenance.
+
+    Raises:
+        ValueError: If only one of the schema name and version is set, the name is blank, or the
+            version is not positive. Each case is a caller defect: a run that half-states the
+            document it was validated against cannot be audited, and `0` is not a schema version.
+
+    Notes:
+        The two columns are nullable and carry no table-level CHECK, because SQLite can only add a
+        constraint to `operation_runs` by rebuilding the table, and `0004_i1_records` must not
+        rewrite the I0 rows. The rule therefore lives here, on the one path that writes a run row.
+    """
+    name = run.output_schema_name
+    version = run.output_schema_version
+    if name is None and version is None:
+        return
+    if name is None or version is None:
+        raise ValueError(
+            "output_schema_name and output_schema_version state the validated document together or "
+            "not at all"
+        )
+    if not name.strip():
+        raise ValueError("output_schema_name must be a non-blank schema name")
+    if version < 1:
+        raise ValueError("output_schema_version must be a positive schema version")
 
 
 def _normalised_request(
@@ -975,8 +1066,9 @@ def _plan_records(
             built before the first insert, and the raise also rolls the transaction back.
         NotFoundFailure: If a create request names an identifier another owner already holds; the
             same failure a foreign read raises, so no existence oracle is added.
-        InvalidDocumentFailure: If a payload's model has no registered record type, or the record's
-            committed versions use another type already.
+        InvalidDocumentFailure: If a payload's model has no registered record type, the record's
+            committed versions use another type already, or the change set would append a second
+            version of a record type that has exactly one (`require_single_version`).
     """
     planned: list[_PlannedWrite] = []
     for change in changes:
@@ -1012,6 +1104,10 @@ def _plan_records(
             raise ConflictFailure(expected_version=0, actual_version=current_version)
         if expected != current_version:
             raise ConflictFailure(expected_version=expected, actual_version=current_version)
+        # Only now, with the caller's expectation matching what is stored, is a second version a
+        # statement about the record's kind rather than a stale read. A captured source has one
+        # immutable version; every other record type keeps its history.
+        require_single_version(record_type, change.record_id, stored_version=current_version)
         planned.append(
             _PlannedWrite(
                 change=change,
@@ -1440,6 +1536,8 @@ def _run_columns(
         "journey_id": scope.journey_id,
         "model": run.model,
         "operation": run.operation,
+        "output_schema_name": run.output_schema_name,
+        "output_schema_version": run.output_schema_version,
         "owner_id": scope.owner_id,
         "policy_version": run.policy_version,
         "prompt_version": run.prompt_version,
