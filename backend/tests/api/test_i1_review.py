@@ -909,13 +909,16 @@ def _run_row(engine: Engine, run_id: str) -> dict[str, object]:
 # --------------------------------------------------------------------------------------------
 
 
-def test_the_real_application_publishes_no_review_route(harness: _Harness, tmp_path: Path) -> None:
-    """The router is mounted by this harness and by nothing the real factory builds."""
+def test_the_real_application_publishes_the_review_routes(
+    harness: _Harness, tmp_path: Path
+) -> None:
+    """The router is mounted by this harness and by the real factory the application builds."""
     application = create_app(_settings(tmp_path / "published.sqlite3"))
     with TestClient(application):
         published = set(_object(application.openapi()["paths"]))
 
-    assert not [path for path in published if "gap-review" in path]
+    assert "/api/v1/journeys/{journey_id}/gap-review" in published
+    assert "/api/v1/journeys/{journey_id}/gap-review/{gap_id}" in published
 
     mounted = set(_object(harness.app.openapi()["paths"]))
     assert "/api/v1/journeys/{journey_id}/gap-review" in mounted

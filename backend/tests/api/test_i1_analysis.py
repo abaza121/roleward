@@ -1694,9 +1694,9 @@ def test_a_candidate_analysis_is_started_and_keeps_its_proposals_pending_review(
 # --------------------------------------------------------------------------------------------
 
 
-def test_the_application_factory_does_not_mount_the_analysis_router(tmp_path: Path) -> None:
-    """The real factory answers 404, not 401, so I1.30 owns mounting and publishing these paths."""
-    settings = _settings(tmp_path / "unmounted.sqlite3")
+def test_the_application_factory_mounts_the_analysis_router(migrated_db_path: Path) -> None:
+    """The real factory serves the three paths and refuses an unknown session with 401."""
+    settings = _settings(migrated_db_path)
     application = create_app(settings)
     try:
         with TestClient(application, base_url=BASE_URL) as raw_client:
@@ -1717,11 +1717,11 @@ def test_the_application_factory_does_not_mount_the_analysis_router(tmp_path: Pa
     finally:
         application.state.engine.dispose()
 
-    # A mounted route would refuse the missing session with 401; an unknown path is the failure
-    # envelope's 404, which is the unmounted boundary this card keeps.
+    # A mounted route refuses the missing session with 401; an unknown path would answer the
+    # failure envelope's 404, so the status itself proves these paths exist in the real factory.
     for response in (status, detail, start):
-        assert response.status_code == 404
-        assert _failure_code(response) == ErrorCode.NOT_FOUND.value
+        assert response.status_code == 401
+        assert _failure_code(response) == ErrorCode.UNAUTHENTICATED.value
 
 
 def test_the_unmounted_router_serves_exactly_the_three_analysis_paths() -> None:
