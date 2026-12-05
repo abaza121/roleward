@@ -121,6 +121,7 @@ Artifacts: the sanitised runs are committed under [`docs/evidence/cp6/`](evidenc
 | 2026-12-05 | CP6 scripted backend walkthrough over two real server processes and one SQLite file | `f7fd92e` | register 201 → empty list → create/read → restart → resume → logout/401 → sign-in/resume; B's list empty, B GET/PATCH A byte-identical 404; 24 telemetry records with exact allowlists and no synthetic value in any sink byte |
 | 2026-12-05 | CP6 live browser walkthrough through the Vite proxy against the real API | `f7fd92e` | Chromium: register → create → autosave version 2 → reload resume → sign out → sign in → resume; console clean apart from the documented anonymous 401, no unexpected 4xx/5xx; screenshot `.orca/receipts/cp6-ui.png` |
 | 2026-12-05 | M7 fixed the date-rollover rejection and restored the whole frontend suite | `627b9da` | `pytest`-side unchanged (748 passed, 1 skip); `npm run test -- --run` 141 passed / 12 files (was 6 failed / 131), typecheck and lint clean, build clean, 16 Playwright passed, axe unchanged |
+| 2026-12-05 | S1-01 follow-up for A4, C1 and G1 restores workflow validation and the generated-client drift check | [Workflow](../.github/workflows/ci.yml) | `actionlint` 1.7.12 reproduced the invalid `runner` context and passed after the fix. `alembic upgrade head` and `alembic check` passed against the same temporary database. The client check exited 0 on clean output and 1 on drift. GitHub-hosted run pending |
 
 ## I0 exit criteria
 

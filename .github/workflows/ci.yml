@@ -26,16 +26,17 @@ jobs:
     # Generous ceiling: the local gate is well under a minute, and a hung install must fail rather
     # than occupy a runner until the platform default.
     timeout-minutes: 15
-    # The database the Alembic steps migrate. Pointing it at the runner's temporary directory keeps
-    # `data/` and any `*.sqlite3` file out of the checked-out tree, exactly as the local gate does.
-    env:
-      ROLEWARD_DB_PATH: ${{ runner.temp }}/roleward-ci.sqlite3
     defaults:
       run:
         working-directory: backend
     steps:
       - name: Check out the repository
         uses: actions/checkout@v5
+
+      # Resolve the temporary path on the runner so both Alembic steps share a database outside
+      # the checkout. GitHub does not expose the runner context in job-level env.
+      - name: Set the temporary SQLite database path
+        run: printf 'ROLEWARD_DB_PATH=%s/roleward-ci.sqlite3\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       # The interpreter is pinned to the 3.14 the root `.python-version` declares. setup-uv exports
       # `python-version` as UV_PYTHON (no python-version-file input exists), so uv downloads it on
@@ -123,7 +124,7 @@ jobs:
       - name: Check the generated API client is current
         run: |
           npm run gen:api
-          git -C .. status --porcelain --exit-code -- frontend/src/api/generated.d.ts
+          git -C .. diff --exit-code HEAD -- frontend/src/api/generated.d.ts
 
       - name: Typecheck
         run: npm run typecheck
