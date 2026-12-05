@@ -122,6 +122,7 @@ from roleward.engine.contracts.claim import ClaimBasis, CompetencyClaim
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus, RelationType
 from roleward.engine.contracts.envelope import Usage
 from roleward.engine.contracts.gap_analysis import (
+    GapAnalysis,
     GapBasis,
     GapMappingRef,
     RequirementVersionRef,
@@ -233,6 +234,9 @@ CLAIM_ID: Final[str] = "claim:0190f3a0-0000-7000-8000-000000000301"
 GAP_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000e1"
 UNFINISHED_GAP_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000e2"
 GAP_SPAN_EXCERPT: Final[str] = "Owned the netcode for a squad-based shooter"
+
+#: The gap record the seeded result document names, which the review read addresses.
+GAP_RECORD_ID: Final[str] = "gap:0190f3a0-0000-7000-8000-0000000000e4"
 
 #: Canonical skill the reviewed seed publishes and both the requirement and the claim map to.
 IDEMPOTENCY_SKILL: Final[str] = "skill:api-idempotency"
@@ -1838,6 +1842,8 @@ def _gap_document(run_id: str) -> AnalyseGapsResult:
         policy_version="gap-policy-v1",
         findings=(
             GapFindingDocument(
+                gap_id=GAP_RECORD_ID,
+                gap_version=1,
                 requirement=RequirementVersionRef(id=REQUIREMENT_ID, version=1),
                 skill_id=IDEMPOTENCY_SKILL,
                 priority=RequirementPriority.ESSENTIAL,
@@ -3114,6 +3120,43 @@ def test_a_gap_start_persists_its_run_and_result_across_a_restart(
     assert restarted.gateway.calls == [], "a replay re-asks the model nothing"
 
 
+def test_a_stranded_gap_run_re_renders_a_result_whose_identifiers_all_resolve(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """A gap run stranded after its analysis re-renders without a model call, ids included."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_pair(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+    job_run, candidate_run = _started_pair(harness, scope)
+    first = harness.service.start_gaps(
+        scope,
+        idempotency_key=GAP_START_KEY,
+        job_run_id=job_run,
+        candidate_run_id=candidate_run,
+    )
+    run_id = first.document.analysis_run_id
+    _delete_checkpoint_stage(engine, run_id, AnalysisRunStage.RESULT_READY)
+
+    rendered = harness.service.start_gaps(
+        scope,
+        idempotency_key=GAP_START_KEY,
+        job_run_id=job_run,
+        candidate_run_id=candidate_run,
+    )
+
+    # The re-render replays the committed proposal, so the gap analyst is not asked a second time.
+    gap_task = gap_analysis.GAP_ANALYST_TASK.name
+    assert [task for task, _ in harness.gateway.calls].count(gap_task) == 1
+    assert rendered.document.analysis_run_id == run_id
+    stored = {record.id for record in _gap_records(engine, scope)}
+    # Every identifier the recovered document publishes addresses a stored analysis. Recovery mints
+    # a fresh set because a gap record carries no link back to the run that minted it, so publishing
+    # an identifier nothing answers would leave the learner unable to review what the run composed.
+    assert {finding.gap_id for finding in rendered.document.findings} <= stored
+    assert all(finding.gap_version == 1 for finding in rendered.document.findings)
+    assert harness.service.run_status(scope, run_id).stage is AnalysisRunStage.RESULT_READY
+
+
 def _gap_run_ids(engine: Engine) -> list[str]:
     """Return every run identifier one gap analysis recorded.
 
@@ -3130,6 +3173,23 @@ def _gap_run_ids(engine: Engine) -> list[str]:
             .order_by(OPERATION_RUNS.c.started_at)
         ).all()
     return [str(row[0]) for row in rows]
+
+
+def _gap_records(engine: Engine, scope: Scope) -> tuple[GapAnalysis, ...]:
+    """List the gap-analysis payloads one scope holds, through the scoped store.
+
+    Args:
+        engine: This test's engine.
+        scope: Authorisation scope to list in.
+
+    Returns:
+        The current version-2 gap analyses, ordered by identifier.
+    """
+    return tuple(
+        record.payload
+        for record in SqliteRecordStore(engine).list(scope, RecordType.GAP)
+        if isinstance(record.payload, GapAnalysis)
+    )
 
 
 def _requirement_records(engine: Engine, scope: Scope) -> tuple[Requirement, ...]:

@@ -1100,6 +1100,13 @@ def test_the_published_contract_documents_the_analysis_and_review_operations() -
         "schema_version",
     }
 
+    # A gap result names the stored analysis each finding minted, so the review read and the review
+    # route can address it: the identifier and the version are published beside the lineage the
+    # finding already carried, and both are required rather than optional defaults.
+    finding_schema = _object(schemas["GapFindingDocument"])
+    assert set(_object(finding_schema["properties"])) >= {"gap_id", "gap_version"}
+    assert {"gap_id", "gap_version"} <= set(_items(finding_schema["required"]))
+
     for nested in _walk(document):
         if isinstance(nested, dict):
             assert INLINE_DEFINITIONS_KEY not in nested
