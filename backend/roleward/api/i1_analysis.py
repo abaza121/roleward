@@ -99,11 +99,7 @@ from roleward.api.i1_intake import IdempotencyKey
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.claim import ClaimBasis, CompetencyClaim
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
-from roleward.engine.contracts.envelope import (
-    OperationPayload,
-    OperationResult,
-    Usage,
-)
+from roleward.engine.contracts.envelope import OperationResult, Usage
 from roleward.engine.contracts.evidence import Evidence, EvidenceClaimDirection
 from roleward.engine.contracts.gap_analysis import (
     GapBasis,
@@ -1086,13 +1082,15 @@ class AnalyseGapsResult(StrictModel):
 
 
 class AnalysisRunStatusDocument(StrictModel):
-    """One durable analysis run as a status read reports it, with no text and no failure message.
+    """One durable analysis run as a status read reports it: metadata only, with no text.
 
     The document is what a route renders for "in progress", "needs input", "failed" and "complete":
     it states the run's identity, its pinned inputs and budget, the last committed stage, whether
-    the run can still resume, and — for a completed run — the result it stored. Every field is an
-    identifier, a version, a count, a closed code or the operation's own result document, so the
-    read can never echo private text or provider detail.
+    the run can still resume and whether its result document is available to read. Every field is
+    an identifier, a version, a count, a boolean or a closed code, so the read cannot echo private
+    text, a prompt or provider detail. The result document itself is deliberately absent: it is
+    the one text-bearing document of an analysis, and it is read from the operation's own detail
+    route, while `result_available` only says whether that read can succeed.
 
     Attributes:
         run_id: Durable run identifier.
@@ -1113,7 +1111,8 @@ class AnalysisRunStatusDocument(StrictModel):
         stage: Last committed checkpoint stage, or `None`.
         checkpoints: How many checkpoints the run holds.
         resumable: True when the pinned inputs can still be resumed.
-        result: The stored result document of a completed run, or `None`.
+        result_available: True when the run committed its result document at `result_ready`, so a
+            detail read can return it; the status read never carries that document itself.
     """
 
     run_id: RunId
@@ -1134,7 +1133,7 @@ class AnalysisRunStatusDocument(StrictModel):
     stage: AnalysisRunStage | None = None
     checkpoints: Annotated[int, Field(ge=0)]
     resumable: bool
-    result: OperationPayload | None = None
+    result_available: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -1504,7 +1503,7 @@ class AnalysisService:
         return self._served(ANALYSE_GAPS, scope, payload, AnalyseGapsResult)
 
     def run_status(self, scope: Scope, run_id: RunId) -> AnalysisRunStatusDocument:
-        """Read one durable run's status, progress and stored result.
+        """Read one durable run's status, progress and result availability.
 
         Args:
             scope: Authenticated owner and journey; every statement filters on it.
@@ -1512,7 +1511,8 @@ class AnalysisService:
 
         Returns:
             The typed status document. It carries identifiers, versions, counts, a closed error code
-            and the run's own result document — never private text or a failure message.
+            and a `result_available` flag — never private text, a failure message or the result
+            document itself.
 
         Raises:
             NotFoundFailure: If the run is not visible in this scope, identical for a foreign and an
@@ -2515,15 +2515,16 @@ def _status_document(run: StoredAnalysisRun) -> AnalysisRunStatusDocument:
         run: Stored run with its checkpoints.
 
     Returns:
-        The status document: identity, pins, budget, last stage, resumability and the stored result
-        document of a completed run. No failure message, prompt or excerpt can appear in it.
+        The status document: identity, pins, budget, last stage, resumability and whether a result
+        document is available. No failure message, prompt, excerpt or result document can appear
+        in it; the flag only states that the detail read can return one.
     """
     pinned = run.checkpoint_at(AnalysisRunStage.INPUTS_PINNED)
     budget = None if pinned is None else _budget(pinned.payload.get(BUDGET_KEY))
-    result = (
-        cast("OperationPayload", dict(run.checkpoint.payload))
-        if run.checkpoint is not None and run.checkpoint.stage is AnalysisRunStage.RESULT_READY
-        else None
+    # The render checkpoint is the only place a result exists, so the flag reports that one fact
+    # without copying the document into a read that must stay free of text.
+    result_available = (
+        run.checkpoint is not None and run.checkpoint.stage is AnalysisRunStage.RESULT_READY
     )
     return AnalysisRunStatusDocument(
         run_id=run.run_id,
@@ -2546,7 +2547,7 @@ def _status_document(run: StoredAnalysisRun) -> AnalysisRunStatusDocument:
         stage=None if run.checkpoint is None else run.checkpoint.stage,
         checkpoints=len(run.checkpoints),
         resumable=run.resumable,
-        result=result,
+        result_available=result_available,
     )
 
 

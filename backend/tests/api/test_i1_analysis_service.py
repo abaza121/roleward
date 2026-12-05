@@ -20,9 +20,8 @@ migrated SQLite file and the committed fixtures:
 * the authenticated scope is proved before the store or the gateway is reached, a foreign and an
   unknown snapshot, run or cited record produce the identical `NOT_FOUND`, and a stale requirement
   version is `STALE_VERSION`;
-* status reads carry identifiers, versions, counts, closed codes and the run's own result — no job
-  or
-  CV text, no prompt and no provider message;
+* status reads carry identifiers, versions, counts, closed codes and a `result_available` flag —
+  no job or CV text, no prompt, no provider message and no result document;
 * the resolver, graph validator, fixture research, extraction and gap policy run through the same
   facade: a reviewed surface is reused, `DI` defers, an invalid edge leaves the graph version
   unchanged, a known research topic reuses canonical knowledge with no acquisition, extraction
@@ -1029,8 +1028,8 @@ def test_a_completed_job_analysis_reports_run_identity_policy_and_provenance(
     assert status.stage is AnalysisRunStage.RESULT_READY
     assert status.checkpoints == 3
     assert status.resumable is False
-    assert status.result is not None
-    assert status.result["analysis_run_id"] == document.analysis_run_id
+    assert status.result_available is True
+    assert "result" not in AnalysisRunStatusDocument.model_fields
 
 
 def test_a_candidate_analysis_pins_the_cv_and_projects_its_proposal_set(
@@ -1057,6 +1056,10 @@ def test_a_candidate_analysis_pins_the_cv_and_projects_its_proposal_set(
     assert document.claims
     assert document.transfers
     assert document.experiences[0].span.snapshot_id == CV_SOURCE_ID
+    # Every candidate span is the pinned CV's own half-open slice, not a re-typed quote.
+    cv_text = _scenario_text("candidate_text")
+    span = document.experiences[0].span
+    assert cv_text[span.start : span.end] == span.excerpt
     status = harness.service.run_status(scope, document.analysis_run_id)
     assert status.status is OperationStatus.COMPLETE
     assert status.stage is AnalysisRunStage.RESULT_READY
@@ -1158,7 +1161,7 @@ def test_a_run_stranded_after_its_analysis_re_renders_without_a_model_call(
     rendered = harness.service.analyse_job(scope, _job_payload())
 
     assert stranded.stage is AnalysisRunStage.ANALYSIS_COMMITTED
-    assert stranded.result is None
+    assert stranded.result_available is False
     assert len(harness.gateway.calls) == 1
     assert rendered.document.replayed is False
     assert _without_replay_marker(rendered.document) == _without_replay_marker(first.document)
@@ -1242,7 +1245,7 @@ def test_a_refused_model_output_persists_a_failed_run_with_no_analysis(
     document = harness.service.run_status(scope, run_id)
     assert document.status is OperationStatus.FAILED
     assert document.error_code is ErrorCode.INVALID_MODEL_OUTPUT
-    assert document.result is None
+    assert document.result_available is False
     assert document.resumable is True
     assert document.finished_at is not None
     checkpoints = harness.runs.stored_run(scope, run_id).checkpoints
@@ -1314,19 +1317,23 @@ def test_a_too_small_context_window_fails_the_pinned_run_before_any_call(
     assert document.budget is not None
 
 
-def test_the_status_read_carries_no_private_text_prompt_or_provider_message(
+def test_the_status_read_carries_no_result_private_text_prompt_or_provider_message(
     engine: Engine, seeded: SqliteKnowledgeCatalog
 ) -> None:
-    """A status read reports identifiers, versions, counts, codes and the run's own result only."""
+    """A status read reports identifiers, versions, counts and a flag, and no text beside them."""
     scope = _scope(OWNER_A, JOURNEY_A)
     _prepare_job(engine, scope)
     harness = _harness(engine, catalog=seeded)
     served = harness.service.analyse_job(scope, _job_payload())
 
     completed = harness.service.run_status(scope, served.document.analysis_run_id)
-    without_result = json.dumps(completed.model_dump(mode="json", exclude={"result"}))
+    # The result document is the one text-bearing document of the run, and the status does not
+    # carry it: the field is absent, so the scan below covers every field a status does report.
+    assert "result" not in AnalysisRunStatusDocument.model_fields
+    assert completed.result_available is True
+    rendered = json.dumps(completed.model_dump(mode="json"))
     for needle in (JOB_PRIVATE_NEEDLE, "untrusted data", "ignore previous instructions"):
-        assert needle not in without_result
+        assert needle not in rendered
     assert not {"message", "prompt", "context", "detail"} & set(
         AnalysisRunStatusDocument.model_fields
     )
@@ -1351,7 +1358,7 @@ def test_the_status_read_carries_no_private_text_prompt_or_provider_message(
         "untrusted data",
     ):
         assert needle not in rendered
-    assert failed.result is None
+    assert failed.result_available is False
 
 
 def test_a_foreign_or_unknown_snapshot_is_the_identical_not_found_before_any_call(

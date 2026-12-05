@@ -120,7 +120,7 @@
       },
       "AnalysisRunStatusDocument": {
         "additionalProperties": false,
-        "description": "One durable analysis run as a status read reports it, with no text and no failure message.\n\nThe document is what a route renders for \"in progress\", \"needs input\", \"failed\" and \"complete\":\nit states the run's identity, its pinned inputs and budget, the last committed stage, whether\nthe run can still resume, and — for a completed run — the result it stored. Every field is an\nidentifier, a version, a count, a closed code or the operation's own result document, so the\nread can never echo private text or provider detail.\n\nAttributes:\n    run_id: Durable run identifier.\n    operation: Registered operation name the run belongs to.\n    status: `needs_input`, `complete`, `partial` or `failed`.\n    inputs: Exact input record versions the run pinned.\n    policy_version: Policy version the run pinned, or `None`.\n    prompt_version: Resolved prompt version, or `None` when no model was called.\n    model: Resolved model identifier, or `None`.\n    output_schema_name: Output document name, or `None`.\n    output_schema_version: Output document version, or `None`.\n    usage: Provider-reported usage, or `None` when nothing was reported.\n    error_code: Closed code a failed run ended with, or `None`.\n    started_at: Start instant the pin recorded.\n    finished_at: Instant the terminal row was written, or `None` while the run is in progress.\n    duration_ms: Measured duration of the committed attempt, or `None`.\n    budget: The budget the run pinned, as JSON integers, or `None` for a run that pinned none.\n    stage: Last committed checkpoint stage, or `None`.\n    checkpoints: How many checkpoints the run holds.\n    resumable: True when the pinned inputs can still be resumed.\n    result: The stored result document of a completed run, or `None`.",
+        "description": "One durable analysis run as a status read reports it: metadata only, with no text.\n\nThe document is what a route renders for \"in progress\", \"needs input\", \"failed\" and \"complete\":\nit states the run's identity, its pinned inputs and budget, the last committed stage, whether\nthe run can still resume and whether its result document is available to read. Every field is\nan identifier, a version, a count, a boolean or a closed code, so the read cannot echo private\ntext, a prompt or provider detail. The result document itself is deliberately absent: it is\nthe one text-bearing document of an analysis, and it is read from the operation's own detail\nroute, while `result_available` only says whether that read can succeed.\n\nAttributes:\n    run_id: Durable run identifier.\n    operation: Registered operation name the run belongs to.\n    status: `needs_input`, `complete`, `partial` or `failed`.\n    inputs: Exact input record versions the run pinned.\n    policy_version: Policy version the run pinned, or `None`.\n    prompt_version: Resolved prompt version, or `None` when no model was called.\n    model: Resolved model identifier, or `None`.\n    output_schema_name: Output document name, or `None`.\n    output_schema_version: Output document version, or `None`.\n    usage: Provider-reported usage, or `None` when nothing was reported.\n    error_code: Closed code a failed run ended with, or `None`.\n    started_at: Start instant the pin recorded.\n    finished_at: Instant the terminal row was written, or `None` while the run is in progress.\n    duration_ms: Measured duration of the committed attempt, or `None`.\n    budget: The budget the run pinned, as JSON integers, or `None` for a run that pinned none.\n    stage: Last committed checkpoint stage, or `None`.\n    checkpoints: How many checkpoints the run holds.\n    resumable: True when the pinned inputs can still be resumed.\n    result_available: True when the run committed its result document at `result_ready`, so a\n        detail read can return it; the status read never carries that document itself.",
         "properties": {
           "budget": {
             "anyOf": [
@@ -247,15 +247,9 @@
             ],
             "title": "Prompt Version"
           },
-          "result": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OperationPayload"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "result_available": {
+            "title": "Result Available",
+            "type": "boolean"
           },
           "resumable": {
             "title": "Resumable",
@@ -308,7 +302,8 @@
           "inputs",
           "started_at",
           "checkpoints",
-          "resumable"
+          "resumable",
+          "result_available"
         ],
         "title": "AnalysisRunStatusDocument",
         "type": "object"
@@ -2392,12 +2387,6 @@
         "title": "OperationFailure",
         "type": "object"
       },
-      "OperationPayload": {
-        "additionalProperties": {
-          "$ref": "#/components/schemas/JsonValue"
-        },
-        "type": "object"
-      },
       "OperationStatus": {
         "description": "Terminal status of one facade operation (Engine Spec section 4.1).",
         "enum": [
@@ -4073,7 +4062,7 @@
     },
     "/api/v1/journeys/{journey_id}/analyses/{run_id}/status": {
       "get": {
-        "description": "Read the persisted operation status of one analysis run: its identifier, operation, status, pinned input versions, budget, last committed stage, checkpoint count, resumability and, when the run completed, the result document it stored. A run whose work is still in flight or was interrupted at its pins is reported as needs_input with resumable true, which is the engine's closed vocabulary for it. No job text, CV text, prompt or provider message is ever reported.",
+        "description": "Read the persisted operation status of one analysis run: its identifier, operation, status, pinned input versions, budget, last committed stage, checkpoint count, resumability and whether its result document is available. The status never carries that document, an excerpt, a prompt or a provider message: a completed run reports result_available true and the text-bearing result is read from the requirements detail route. A run whose work is still in flight or was interrupted at its pins is reported as needs_input with resumable true, which is the engine's closed vocabulary for it.",
         "operationId": "readJourneyAnalysisStatus",
         "parameters": [
           {

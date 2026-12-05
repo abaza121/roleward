@@ -19,11 +19,12 @@ Each test proves one part of the card:
   status and the exact pinned input version, and a repeat with the same key and request returns the
   first attempt's receipt without a second model call, while the same key with a different request
   is the existing `409`;
-* the status route reads the persisted run — `complete` with its stored result when finished,
-  `needs_input` with `resumable` true and no result while its work is still in flight or was
-  interrupted at its pins, and `failed` with its closed code and pinned inputs after a refused
-  attempt — and a failed run keeps that state untouched while a retry opens a fresh, successful
-  run under the same key;
+* the status route reads the persisted run — `complete` with `result_available` true when
+  finished, `needs_input` with `resumable` true and no result while its work is still in flight or
+  was interrupted at its pins, and `failed` with its closed code and pinned inputs after a refused
+  attempt — and it never carries the result document, only the flag that says one is readable; a
+  failed run keeps that state untouched while a retry opens a fresh, successful run under the same
+  key;
 * a progress read is served while the analysis is blocked inside the worker thread, which proves
   the analysis runs off the event loop: the status request is accepted and answered while the
   model call is still waiting, and the worker's thread is not the loop's thread;
@@ -1315,9 +1316,8 @@ def test_a_start_returns_the_committed_run_receipt_and_its_status(harness: _Harn
         "max_transient_retries": 0,
     }
     assert _inputs(document) == [(JOB_SOURCE_ID, 1)]
-    stored_result = _object(document["result"])
-    assert stored_result["analysis_run_id"] == run_id
-    assert stored_result["replayed"] is False
+    assert document["result_available"] is True
+    assert "result" not in document
     assert _run_row(harness.engine, run_id) == ("complete", None)
 
 
@@ -1374,7 +1374,8 @@ def test_the_status_route_reports_a_run_pinned_before_its_result(harness: _Harne
     assert document["stage"] == "inputs_pinned"
     assert document["checkpoints"] == 1
     assert document["resumable"] is True
-    assert document["result"] is None
+    assert document["result_available"] is False
+    assert "result" not in document
     assert _inputs(document) == [(JOB_SOURCE_ID, 1)]
 
 
@@ -1427,7 +1428,7 @@ def test_a_progress_read_is_served_while_the_analysis_runs_off_the_event_loop(
     assert document["status"] == "needs_input"
     assert document["stage"] == "inputs_pinned"
     assert document["resumable"] is True
-    assert document["result"] is None
+    assert document["result_available"] is False
     assert document["checkpoints"] == 1
     assert _inputs(document) == [(JOB_SOURCE_ID, 1)]
     # The worker ran somewhere other than the loop, and it was reached exactly once.
@@ -1443,7 +1444,7 @@ def test_a_progress_read_is_served_while_the_analysis_runs_off_the_event_loop(
     )
     assert completed.status_code == 200
     assert _result(completed)["status"] == "complete"
-    assert _result(completed)["result"] is not None
+    assert _result(completed)["result_available"] is True
 
 
 # --------------------------------------------------------------------------------------------
@@ -1512,16 +1513,14 @@ def test_the_requirements_detail_carries_exact_spans_priority_basis_and_uncertai
     assert any(_text(item["uncertainty"]) for item in requirements if item["uncertainty"])
     assert len(_items(document["unknowns"])) == 2
 
-    # The status read and the detail read agree on the committed document; only the receipt
-    # marker differs, because the detail is a stored read and the status embeds the first result.
+    # The status read states only that the document is available; the detail is the one path that
+    # returns the text-bearing result, so no excerpt is reachable twice.
     status = harness.client.get(
         _status_path(harness.learner.journey, run_id), headers=harness.learner.headers()
     )
-    stored = _object(_result(status)["result"])
-    assert stored["analysis_run_id"] == document["analysis_run_id"]
-    assert stored["requirements"] == document["requirements"]
-    assert stored["unknowns"] == document["unknowns"]
-    assert stored["replayed"] is False
+    status_document = _result(status)
+    assert status_document["result_available"] is True
+    assert "result" not in status_document
 
 
 def test_the_requirements_detail_refuses_other_runs_without_returning_content(
@@ -1596,7 +1595,7 @@ def test_a_failed_run_keeps_its_pinned_inputs_and_failure_for_a_retry(harness: _
     assert document["stage"] == "inputs_pinned"
     assert document["checkpoints"] == 1
     assert document["resumable"] is True
-    assert document["result"] is None
+    assert document["result_available"] is False
     assert document["finished_at"] is not None
     assert _inputs(document) == [(JOB_SOURCE_ID, 1)]
     # The failure state carries no private text, prompt or provider message.
@@ -1627,42 +1626,54 @@ def test_a_failed_run_keeps_its_pinned_inputs_and_failure_for_a_retry(harness: _
         _status_path(harness.learner.journey, retried_run), headers=harness.learner.headers()
     )
     assert _result(retried_status)["status"] == "complete"
-    assert _result(retried_status)["result"] is not None
+    assert _result(retried_status)["result_available"] is True
     # The failure envelope itself names the closed code and no content.
     refused_body = json.dumps(_json(refused))
     assert JOB_PRIVATE_NEEDLE not in refused_body
     assert CV_PRIVATE_NEEDLE not in refused_body
 
 
-def test_the_status_read_of_a_completed_run_carries_no_private_text(
+def test_a_completed_status_read_carries_no_result_and_no_private_text(
     harness: _Harness,
 ) -> None:
-    """A completed status read reports identifiers and the derived document, never the input."""
+    """A completed status read reports identifiers and a flag, never the derived document."""
     started = _start(harness, _job_start(), key=JOB_KEY)
+    run_id = _started_run(started)
 
     status = harness.client.get(
-        _status_path(harness.learner.journey, _started_run(started)),
+        _status_path(harness.learner.journey, run_id),
         headers=harness.learner.headers(),
     )
 
+    assert status.status_code == 200
     document = _result(status)
-    without_result = json.dumps({key: value for key, value in document.items() if key != "result"})
+    # The derived result is the one document that quotes the posting, and the status read does not
+    # carry it: the field is absent rather than empty, and the flag is the only trace of it.
+    assert "result" not in document
+    assert document["result_available"] is True
+    rendered = json.dumps(document)
     for needle in (
         JOB_PRIVATE_NEEDLE,
         CV_PRIVATE_NEEDLE,
+        CSHARP_REQUIREMENT,
         "untrusted data",
         "ignore previous instructions",
     ):
-        assert needle not in without_result
-    # The result the run derived is the one document that quotes the posting, and it is reachable
-    # only through the authorized detail read.
-    assert CV_PRIVATE_NEEDLE not in json.dumps(document)
+        assert needle not in rendered
+    # The requirements detail is the one path that returns the text, and it does for this run, so
+    # the absence above is the status contract rather than a run without a stored result.
+    detail = harness.client.get(
+        _requirements_path(harness.learner.journey, run_id),
+        headers=harness.learner.headers(),
+    )
+    assert detail.status_code == 200
+    assert CSHARP_REQUIREMENT in json.dumps(_result(detail))
 
 
-def test_a_candidate_analysis_is_started_and_keeps_its_proposals_pending_review(
+def test_a_candidate_analysis_is_started_and_marks_its_result_available(
     harness: _Harness,
 ) -> None:
-    """The start routes to the candidate operation and the status carries its pending proposals."""
+    """The start routes to the candidate operation and the status flags its result as readable."""
     started = _start(harness, _candidate_start(), key=CANDIDATE_KEY)
 
     assert started.status_code == 201
@@ -1676,16 +1687,10 @@ def test_a_candidate_analysis_is_started_and_keeps_its_proposals_pending_review(
     document = _result(status)
     assert document["operation"] == "analyse_candidate"
     assert document["status"] == "complete"
-    stored = _object(document["result"])
-    assert stored["review_status"] == "pending_review"
-    experiences = [_object(item) for item in _items(stored["experiences"])]
-    assert experiences
-    span = _object(experiences[0]["span"])
-    assert _text(span["snapshot_id"]) == CV_SOURCE_ID
-    cv_text = _stored_text(harness.engine, harness.learner, CV_SOURCE_ID)
-    start = _offset(span, "start")
-    end = _offset(span, "end")
-    assert cv_text[start:end] == _text(span["excerpt"])
+    assert document["result_available"] is True
+    assert "result" not in document
+    # The candidate text the run derived its proposals from is not reachable through the status.
+    assert CV_PRIVATE_NEEDLE not in json.dumps(document)
     assert harness.gateway.calls == ["analyse-candidate"]
 
 
