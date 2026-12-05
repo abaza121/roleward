@@ -169,6 +169,13 @@ pinned in the analysis routes' `analysis_gateway()` composition root, which was 
 card's allowlist for that function alone, leaving the injected gateway contract, `contract-probe`
 and every other task on `v1`. Both are recorded here before the worker commits.
 
+A third consequence: because the analysts now read the stored catalog, the application must
+record the reviewed seed at start-up, which nothing in the deployed app did — tests were the only
+caller of `seed_committed_catalog()`. **I1.41** closes that in the application lifespan: one
+idempotent write, a structured skip when the schema is absent so an unmigrated process still
+answers `/healthz`, and no write on any request path. Until it lands, an attempt with no reviewed
+vocabulary answers `INVALID_DOCUMENT`, which is the honest refusal rather than a weakened guard.
+
 **Owner-approved exceptions, 2026-12-05.** Each extends one task by one path, for one documented edit:
 
 - I1.04 may edit `backend/tests/persistence/test_store_scope.py` solely to swap the seeded unsupported
