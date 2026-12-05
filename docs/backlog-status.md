@@ -215,6 +215,10 @@ the intent of the test must stay the same. Recorded applications:
 - I1.37 updates the two literals `ENTRY_COUNT` (43 → 45) and `CLAIM_COUNT` (129 → 135) in
   `backend/tests/invariants/test_i1_resolver.py`, because the seed addendum changes the catalog size
   those constants assert; no other line in that file changes.
+- I1.40 changes what `analyse_gaps` is (validator/composer of a model proposal), so
+  `backend/tests/invariants/test_i1_review_versions.py` may change its `_regenerated_analysis`
+  helper and its single call site to pass a small truthful proposal; every assertion is
+  unchanged.
 
 **Module naming convention, 2026-12-05.** New surface that an I1 card introduced carries an
 `i1_` prefix (`api/i1_analysis.py`, `i1_intake.py`, `i1_review.py`, the matching routers and the
