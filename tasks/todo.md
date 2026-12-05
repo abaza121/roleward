@@ -244,7 +244,8 @@ after the CP5 go/no-go. Verification commands apply from the repository root.
   register/sign-in/sign-out/restore, in-memory session view, CSRF on writes, `/journey` guard.
   verify: `npm run test -- --run && npm run test:e2e`. Passed after merge: 135 unit in 12 files,
   16 Playwright with axe 0 at every impact on six routes, build 576.89 kB, backend 740 passed / 1 skip.
-  No live-backend browser run; CP6's manual walkthrough remains.
+  No live-backend browser run; CP6's manual walkthrough remains. F-18: six date-dependent journey
+  tests failed after the calendar advanced; fixed in `627b9da`, suite now 141 unit.
 
 - [x] **H4 · Data inventory, retention defaults, disclosure** · 10 h · actual 0.3 h · deps: H1
   Inventory, provisional retention, ADR-007, `/settings/data` copy, sign-off checklist.
