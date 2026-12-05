@@ -138,9 +138,11 @@ The CP8 pre-review's five evidence-preserving seed fixes are merged; three prove
 a source that can be opened (OWASP revision, *Game Feel* chapter, resource-modelling reference).
 
 **Owner-approved scope addition, 2026-12-05.** I1.33 cannot wire the review page from the
-published contract, so the owner approved a prerequisite read card: a scoped gap-findings route,
-the current profile id/version on the gap-review read, and the analysis start request body, with
-regenerated OpenAPI/types. It adds no policy and enables I1.33's full acceptance.
+published contract, so the owner approved two prerequisite cards: (a) a scoped gap-findings route,
+the current profile id/version on the gap-review read, and the analysis start request body; (b) a
+`gaps` start kind that runs the registered policy over completed job and candidate runs and
+persists the result, because nothing produced a gap run. Both regenerate OpenAPI/types. They add
+no policy and enable I1.33's full acceptance.
 
 **Owner-approved exceptions, 2026-12-05.** Each extends one task by one path, for one documented edit:
 
