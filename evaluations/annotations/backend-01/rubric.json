@@ -1,0 +1,82 @@
+{
+  "criteria": [
+    {
+      "id": "rubric:idempotency-durable-key",
+      "required": true,
+      "statement": "Names a durable, shared request key that survives a process restart and is visible to more than one instance."
+    },
+    {
+      "id": "rubric:idempotency-atomic-coordination",
+      "required": true,
+      "statement": "Explains how two instances agree that only one of them runs the handler for one key, for example a unique constraint or a serialised transaction."
+    },
+    {
+      "id": "rubric:idempotency-stored-outcome",
+      "required": true,
+      "statement": "Replays the stored outcome for a duplicate key instead of repeating the effect."
+    },
+    {
+      "id": "rubric:idempotency-conflict-retry",
+      "required": true,
+      "statement": "States the conflict and retry behaviour for a duplicate key, including a same-key retry that carries a different body."
+    },
+    {
+      "id": "rubric:idempotency-failure-boundary",
+      "required": true,
+      "statement": "States the failure boundary: what the service does when the shared store is unavailable, instead of writing without a replayable record."
+    }
+  ],
+  "expected_outcomes": [
+    {
+      "answer": "in-memory-flag",
+      "answer_outcome": "insufficient_evidence",
+      "assistance_level": "unassisted",
+      "criteria": {
+        "rubric:idempotency-atomic-coordination": "not_met",
+        "rubric:idempotency-conflict-retry": "not_met",
+        "rubric:idempotency-durable-key": "not_met",
+        "rubric:idempotency-failure-boundary": "not_met",
+        "rubric:idempotency-stored-outcome": "not_met"
+      },
+      "evidence_eligible": false,
+      "note": "Engine Spec §9.1: the cross-instance coordination criterion fails and the answer suggests a misconception. It is recorded as a suspected misconception and never as a permanent label on the learner.",
+      "scope": "no evidence; the answer does not demonstrate the objective"
+    },
+    {
+      "answer": "assisted-persistent-key",
+      "answer_outcome": "partially_met",
+      "assistance_level": "hints",
+      "criteria": {
+        "rubric:idempotency-atomic-coordination": "partially_met",
+        "rubric:idempotency-conflict-retry": "not_met",
+        "rubric:idempotency-durable-key": "met",
+        "rubric:idempotency-failure-boundary": "not_met",
+        "rubric:idempotency-stored-outcome": "met"
+      },
+      "evidence_eligible": false,
+      "note": "Engine Spec §9.1 and §5.3: after a hint about the multi-instance limitation the learner repeats the suggested persistent-key approach. That is supported practice, not an independent demonstration, and it may not be recorded as unassisted evidence.",
+      "scope": "practice record only; eligible for progress, ineligible as evidence of the objective"
+    },
+    {
+      "answer": "independent-cross-instance",
+      "answer_outcome": "met",
+      "assistance_level": "unassisted",
+      "criteria": {
+        "rubric:idempotency-atomic-coordination": "met",
+        "rubric:idempotency-conflict-retry": "met",
+        "rubric:idempotency-durable-key": "met",
+        "rubric:idempotency-failure-boundary": "met",
+        "rubric:idempotency-stored-outcome": "met"
+      },
+      "evidence_eligible": true,
+      "note": "Engine Spec §9.1: the unseen follow-up scenario is answered independently and meets the criteria, so the answer is eligible for scoped evidence after human review. It establishes no distributed-systems mastery beyond the five scored criteria and must not be projected as a broader claim.",
+      "scope": "objective:api-idempotency written explanation only; no production API implementation is verified"
+    }
+  ],
+  "notes": "Outcomes use the IDD §5.2 rubric vocabulary. Criteria are scored per answer; the annotation claims nothing beyond them.",
+  "objective_id": "objective:api-idempotency",
+  "rubric_id": "rubric:api-idempotency-written-answer",
+  "rubric_version": 1,
+  "scenario_id": "backend-01",
+  "synthetic": true
+}

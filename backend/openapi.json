@@ -1,0 +1,1809 @@
+{
+  "components": {
+    "schemas": {
+      "ContractSection": {
+        "additionalProperties": false,
+        "description": "Contract facts reported by the engine's `describe_contracts` operation.\n\nAttributes:\n    contract_schema_version: The single wire-contract version this build speaks.\n    exported_models: Exported contract names in manifest order; a client can compare its own\n        generated set against it.",
+        "properties": {
+          "contract_schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Contract Schema Version",
+            "type": "integer"
+          },
+          "exported_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Exported Models",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "exported_models"
+        ],
+        "title": "ContractSection",
+        "type": "object"
+      },
+      "CreateJourneyRequest": {
+        "additionalProperties": false,
+        "description": "Body of `POST /api/v1/journeys`: the whole US-04 form for a new journey.\n\nIt adds no field to `JourneyForm`; naming the shape is what lets the route document it and the\nservice refuse a partial create.",
+        "properties": {
+          "duration_weeks": {
+            "anyOf": [
+              {
+                "maximum": 104.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Weeks"
+          },
+          "final_week_capacity_minutes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Week Capacity Minutes"
+          },
+          "hours_per_week": {
+            "maximum": 80.0,
+            "minimum": 1.0,
+            "title": "Hours Per Week",
+            "type": "integer"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/JourneyMode"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "target_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Date"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "total_cap_minutes": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Cap Minutes"
+          }
+        },
+        "required": [
+          "mode",
+          "starts_on",
+          "hours_per_week"
+        ],
+        "title": "CreateJourneyRequest",
+        "type": "object"
+      },
+      "DevFixtureEnvelope": {
+        "additionalProperties": false,
+        "description": "Success document of the fetch-one route.\n\nAttributes:\n    result: One scenario's identity, file set and typed inputs.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/DevFixtureResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "DevFixtureEnvelope",
+        "type": "object"
+      },
+      "DevFixtureFile": {
+        "additionalProperties": false,
+        "description": "Identity of one verified fixture file, exactly as the scenario manifest froze it.\n\nAttributes:\n    path: Canonical scenario-relative POSIX path the manifest keys the file by, for example\n        `job.txt` or `sources/request-idempotency.md`.\n    bytes: Exact stored length in bytes, not a character count.\n    sha256: Lowercase hex SHA-256 of the stored bytes.",
+        "properties": {
+          "bytes": {
+            "minimum": 0.0,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "path": {
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "bytes",
+          "sha256"
+        ],
+        "title": "DevFixtureFile",
+        "type": "object"
+      },
+      "DevFixtureResult": {
+        "additionalProperties": false,
+        "description": "Payload of the fetch-one route: identity, verified file set and the loader's typed inputs.\n\nThe payload mirrors what `ScenarioInputs` offers today and is extended deliberately when the\nloader gains an input; it is not a second manifest, so the file set is reported separately and\na file with no typed slot is still named in `unknown_entries`.\n\nAttributes:\n    scenario_id: Scenario directory name.\n    manifest_sha256: Identity digest, identical to the value the list route reports.\n    synthetic: Always `True`.\n    files: Every verified fixture file of the scenario, sorted by path.\n    job_text: `job.txt`, or `None`. Untrusted advert text: an instruction inside it stays data.\n    candidate_text: `candidate.txt`, or `None`. Untrusted self-report text.\n    constraints: `constraints.json` as the journey contract, or `None` when the file is absent\n        or carries another representation.\n    constraints_note: Why `constraints` is set or `None`, in one sentence.\n    answers: Assessment answer text keyed by file name without its suffix.\n    sources: Source passage text keyed by file name without its suffix.\n    pack: Parsed `pack.json`, or `None`.\n    review_corrections: Parsed `review-corrections.json`, or `None`.\n    unknown_entries: Manifest entries the loader reports without a typed slot.",
+        "properties": {
+          "answers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Answers",
+            "type": "object"
+          },
+          "candidate_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Text"
+          },
+          "constraints": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JourneyConstraints"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "constraints_note": {
+            "title": "Constraints Note",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/DevFixtureFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "job_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Text"
+          },
+          "manifest_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Manifest Sha256",
+            "type": "string"
+          },
+          "pack": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review_corrections": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scenario_id": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "title": "Scenario Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Sources",
+            "type": "object"
+          },
+          "synthetic": {
+            "const": true,
+            "default": true,
+            "title": "Synthetic",
+            "type": "boolean"
+          },
+          "unknown_entries": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unknown Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "scenario_id",
+          "manifest_sha256",
+          "files",
+          "job_text",
+          "candidate_text",
+          "constraints",
+          "constraints_note",
+          "answers",
+          "sources",
+          "pack",
+          "review_corrections",
+          "unknown_entries"
+        ],
+        "title": "DevFixtureResult",
+        "type": "object"
+      },
+      "DevFixturesEnvelope": {
+        "additionalProperties": false,
+        "description": "Success document of the fixture-list route.\n\nAttributes:\n    result: The scenario metadata list.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/DevFixturesResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "DevFixturesEnvelope",
+        "type": "object"
+      },
+      "DevFixturesResult": {
+        "additionalProperties": false,
+        "description": "Payload of the fixture-list route.\n\nAttributes:\n    scenarios: One metadata entry per scenario directory, sorted by identifier. The list is\n        not a closed set in the document: a scenario added to the frozen tree appears here\n        without a code change.",
+        "properties": {
+          "scenarios": {
+            "items": {
+              "$ref": "#/components/schemas/DevScenarioSummary"
+            },
+            "title": "Scenarios",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "scenarios"
+        ],
+        "title": "DevFixturesResult",
+        "type": "object"
+      },
+      "DevScenarioSummary": {
+        "additionalProperties": false,
+        "description": "Metadata of one frozen scenario; carries no fixture content and no filesystem path.\n\nAttributes:\n    scenario_id: Scenario directory name under `evaluations/scenarios`, which the manifest\n        itself does not record.\n    manifest_sha256: Lowercase hex SHA-256 over the canonical file identities of the validated\n        manifest, so two builds of the same frozen set report the same value and a changed\n        fixture changes it. It is derived, never read from the file system.\n    synthetic: Always `True`; the loader rejects a manifest that does not declare the literal.",
+        "properties": {
+          "manifest_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Manifest Sha256",
+            "type": "string"
+          },
+          "scenario_id": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "title": "Scenario Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "synthetic": {
+            "const": true,
+            "default": true,
+            "title": "Synthetic",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "scenario_id",
+          "manifest_sha256"
+        ],
+        "title": "DevScenarioSummary",
+        "type": "object"
+      },
+      "ErrorCode": {
+        "description": "Closed error vocabulary of the engine and the HTTP layer (D-06, plan section 17.3).\n\nThe first ten members are the documented set in Engine Spec section 4.1. `NOT_FOUND` and\n`IDEMPOTENCY_CONFLICT` were added by the confirmed D-06 decision; they keep missing and unseen\nrecords indistinguishable and make idempotency conflicts typed. H1 adds `UNAUTHENTICATED` so a\nrefused session has a typed code instead of reusing `ACCESS_DENIED`, which D-06 reserves for an\nauthenticated caller that may not perform an action. `INTERNAL` closes the set: plan section\n6.6 maps an unhandled failure to a 500, so the HTTP layer needs a code for it even though no\nengine operation may raise one. Every addition so far is additive; removing or renaming a member\nis a contract version event.",
+        "enum": [
+          "SOURCE_UNAVAILABLE",
+          "INVALID_DOCUMENT",
+          "INVALID_MODEL_OUTPUT",
+          "UNKNOWN_REFERENCE",
+          "AMBIGUOUS_ENTITY",
+          "POLICY_REJECTED",
+          "STALE_VERSION",
+          "BUDGET_EXCEEDED",
+          "PROVIDER_UNAVAILABLE",
+          "ACCESS_DENIED",
+          "UNAUTHENTICATED",
+          "NOT_FOUND",
+          "IDEMPOTENCY_CONFLICT",
+          "INTERNAL"
+        ],
+        "title": "ErrorCode",
+        "type": "string"
+      },
+      "ErrorDetailValue": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object"
+          }
+        ]
+      },
+      "FailureEnvelope": {
+        "additionalProperties": false,
+        "description": "Stable failure shape of every non-2xx response, including unknown routes.\n\nThe success envelope is `OperationResult`, which has no error member; this model is the\nfailure counterpart and shares only the `status` and `result` vocabulary. A client recognises a\nfailure by `status == \"failed\"` and reads `result.code` for the typed reason.\n\nAttributes:\n    status: Always `failed`; the envelope never claims a partial or complete result on failure.\n    result: The validated error document.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/OperationFailure"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "failed",
+            "default": "failed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "FailureEnvelope",
+        "type": "object"
+      },
+      "FeatureFlags": {
+        "additionalProperties": false,
+        "description": "Feature flags this build can honour, derived from settings only.\n\nAttributes:\n    dev_fixtures: Whether the dev-only fixture routes may be served. True only when the\n        environment is exactly `dev`, so an unknown environment fails closed.\n    live_provider: Whether a real provider endpoint is configured (`fixture` mode makes no\n        HTTP call).\n    streaming_chat: Reserved for S4-02; no streaming route exists at I0, so it stays False\n        rather than claiming a capability.",
+        "properties": {
+          "dev_fixtures": {
+            "title": "Dev Fixtures",
+            "type": "boolean"
+          },
+          "live_provider": {
+            "title": "Live Provider",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "streaming_chat": {
+            "title": "Streaming Chat",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "dev_fixtures",
+          "live_provider",
+          "streaming_chat"
+        ],
+        "title": "FeatureFlags",
+        "type": "object"
+      },
+      "HealthResponse": {
+        "additionalProperties": false,
+        "description": "Liveness document.\n\nAttributes:\n    status: Always `ok`; a failing process cannot return this body.",
+        "properties": {
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "ok",
+            "default": "ok",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "JourneyConstraints": {
+        "additionalProperties": false,
+        "description": "Frozen preparation constraints every plan version of one journey is validated against.\n\nAttributes:\n    mode: Preparation mode (PRD §1.3).\n    starts_on: First day of the first study week. A plain date, because a study week is a date\n        interval and no time of day is meaningful for capacity.\n    duration_weeks: Number of full study weeks, or `None` when the journey is deadline-bound.\n    target_date: Deadline in the learner's own calendar, or `None` when the journey is\n        duration-bound. Exactly one of this field and `duration_weeks` is set.\n    week_capacity_minutes: Explicit capacity for each study week, in order, first week first.\n        Engine Spec §5.2: \"`week_capacity_minutes` is explicit\"; the final entry carries the\n        partial final week of a deadline-bound journey.\n    total_cap_minutes: Optional hard ceiling on total scheduled minutes. It is a ceiling, not a\n        target to pad, and planning honours \"the lower of any hard total cap and weekly\n        capacity\" (IDD §7.2), so a cap above the weekly sum is accepted and simply not binding.",
+        "properties": {
+          "duration_weeks": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Weeks"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/JourneyMode"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "target_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Date"
+          },
+          "total_cap_minutes": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Cap Minutes"
+          },
+          "week_capacity_minutes": {
+            "items": {
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "minItems": 1,
+            "title": "Week Capacity Minutes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mode",
+          "starts_on",
+          "week_capacity_minutes"
+        ],
+        "title": "JourneyConstraints",
+        "type": "object"
+      },
+      "JourneyDetailResult": {
+        "additionalProperties": false,
+        "description": "The journey document a create, read or update returns.\n\nAttributes:\n    journey_id: Journey identifier (`journey:<uuid7>`) the client uses to resume it.\n    title: Display title, trimmed and never blank.\n    status: Stored journey status; `active` for every journey H2 writes.\n    constraints: The authoritative record's frozen constraints — mode, start, horizon, explicit\n        weekly minutes and the optional total cap — so a resumed form can be rebuilt exactly.\n    hours_per_week: The declared full-week study hours.\n    final_week_capacity_minutes: Explicit capacity of the partial final week, if supplied.\n    updated_at: ISO-8601 UTC instant of the last change, with a `Z` suffix.\n    version: Record and projection version of this view; a replacement sends it back as\n        `expected_version`.",
+        "properties": {
+          "constraints": {
+            "$ref": "#/components/schemas/JourneyConstraints"
+          },
+          "final_week_capacity_minutes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Week Capacity Minutes"
+          },
+          "hours_per_week": {
+            "minimum": 1.0,
+            "title": "Hours Per Week",
+            "type": "integer"
+          },
+          "journey_id": {
+            "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Journey Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "minLength": 1,
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "minLength": 1,
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "journey_id",
+          "title",
+          "status",
+          "constraints",
+          "hours_per_week",
+          "final_week_capacity_minutes",
+          "updated_at",
+          "version"
+        ],
+        "title": "JourneyDetailResult",
+        "type": "object"
+      },
+      "JourneyEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of a single-journey response.\n\nAttributes:\n    status: Always `complete`; a client reads one field to choose the failure envelope instead.\n    result: The journey document.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/JourneyDetailResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "JourneyEnvelope",
+        "type": "object"
+      },
+      "JourneyListEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of the journey list response.\n\nAttributes:\n    status: Always `complete`.\n    result: The list payload.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/JourneyListResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "JourneyListEnvelope",
+        "type": "object"
+      },
+      "JourneyListResult": {
+        "additionalProperties": false,
+        "description": "Result payload of the journey list.\n\nAttributes:\n    journeys: The caller's journeys, newest `updated_at` first with ties broken by\n        `journey_id`; empty when the account has none.",
+        "properties": {
+          "journeys": {
+            "items": {
+              "$ref": "#/components/schemas/JourneySummaryResult"
+            },
+            "title": "Journeys",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "journeys"
+        ],
+        "title": "JourneyListResult",
+        "type": "object"
+      },
+      "JourneyMode": {
+        "description": "Preparation mode of one journey (PRD §1.3 \"Modes\"; Engine Spec §5.2).\n\nMember names are the two modes PRD §1.3 names; each wire value is the snake-case form of that\nname, the convention B2 fixed for `EndpointKind`, so the value is derived from a specification\nname rather than invented.\n\nAttributes:\n    CAREER_TRANSITION: A longer transition programme; Engine Spec §5.2 and §5.3 use the value\n        `career_transition` in their synthetic examples. IDD §7.2 keeps the skill's\n        20/50/20/10 split as a starting template for this mode only.\n    INTERVIEW_SPRINT: A short rehearsal-focused sprint; PRD §1.3 names \"Interview Sprint\" and\n        Engine Spec §5.2 says the split is \"not a hard invariant in Interview Sprint mode\".",
+        "enum": [
+          "career_transition",
+          "interview_sprint"
+        ],
+        "title": "JourneyMode",
+        "type": "string"
+      },
+      "JourneySummaryResult": {
+        "additionalProperties": false,
+        "description": "One entry of the journey list.\n\nAttributes:\n    journey_id: Journey identifier.\n    title: Display title.\n    status: Stored journey status.\n    mode: Preparation mode.\n    target_date: Deadline, or `None` for a duration-bound journey.\n    hours_per_week: Declared weekly hours.\n    capacity_minutes: Exact per-week capacity in minutes, first week first.\n    updated_at: ISO-8601 UTC instant of the last change, with a `Z` suffix.\n    version: Projection version of the view.",
+        "properties": {
+          "capacity_minutes": {
+            "items": {
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "title": "Capacity Minutes",
+            "type": "array"
+          },
+          "hours_per_week": {
+            "minimum": 1.0,
+            "title": "Hours Per Week",
+            "type": "integer"
+          },
+          "journey_id": {
+            "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Journey Id",
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/JourneyMode"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "minLength": 1,
+            "title": "Status",
+            "type": "string"
+          },
+          "target_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Date"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "minLength": 1,
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "journey_id",
+          "title",
+          "status",
+          "mode",
+          "target_date",
+          "hours_per_week",
+          "capacity_minutes",
+          "updated_at",
+          "version"
+        ],
+        "title": "JourneySummaryResult",
+        "type": "object"
+      },
+      "JsonValue": {},
+      "LlmMode": {
+        "description": "How the engine reaches model output (plan section 7).",
+        "enum": [
+          "fixture",
+          "live"
+        ],
+        "title": "LlmMode",
+        "type": "string"
+      },
+      "LoginRequest": {
+        "additionalProperties": false,
+        "description": "Body of `POST /api/v1/auth/login`: the credential shapes a sign-in may present.\n\nDeliberately looser than `RegisterRequest`. A sign-in validates nothing but the types and one\nupper bound, so any credential-shaped submission reaches the same comparison and produces the\nsame 401. A stricter rule here would answer 422 for a short or malformed guess while answering\n401 for a well-formed one, and that difference is a hint about the account rather than about the\nrequest.\n\nAttributes:\n    email: Address to sign in with; normalised but not required to be registrable, because an\n        address that could never be registered simply matches no account.\n    password: Submitted password, bounded only to keep one body from being unbounded. It is\n        never required to satisfy the registration policy.",
+        "properties": {
+          "email": {
+            "maxLength": 254,
+            "title": "Email",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 128,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "title": "LoginRequest",
+        "type": "object"
+      },
+      "LogoutEnvelope": {
+        "additionalProperties": false,
+        "description": "Success document of the logout route.\n\nAttributes:\n    result: The logout acknowledgement.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/LogoutResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "LogoutEnvelope",
+        "type": "object"
+      },
+      "LogoutResult": {
+        "additionalProperties": false,
+        "description": "Payload of the logout route.\n\nAttributes:\n    logged_out: Always `true`. The route answers after the session row is deleted and the cookie\n        expired, so a `false` here would have to describe a failure as a success.",
+        "properties": {
+          "logged_out": {
+            "const": true,
+            "default": true,
+            "title": "Logged Out",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "title": "LogoutResult",
+        "type": "object"
+      },
+      "MetaResponse": {
+        "additionalProperties": false,
+        "description": "The whole `/api/v1/meta` document.\n\nAttributes:\n    contract: Contract version and exported names from the engine operation.\n    prompts: Prompt manifest version.\n    policies: Independent policy versions.\n    build_id: Build identifier, for example `roleward/0.0.0`.\n    mode: Provider mode, `fixture` or `live`.\n    environment: Environment name the process was started with.\n    feature_flags: Capabilities this build can honour.",
+        "properties": {
+          "build_id": {
+            "minLength": 1,
+            "title": "Build Id",
+            "type": "string"
+          },
+          "contract": {
+            "$ref": "#/components/schemas/ContractSection"
+          },
+          "environment": {
+            "minLength": 1,
+            "title": "Environment",
+            "type": "string"
+          },
+          "feature_flags": {
+            "$ref": "#/components/schemas/FeatureFlags"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/LlmMode"
+          },
+          "policies": {
+            "$ref": "#/components/schemas/PolicySection"
+          },
+          "prompts": {
+            "$ref": "#/components/schemas/PromptSection"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contract",
+          "prompts",
+          "policies",
+          "build_id",
+          "mode",
+          "environment",
+          "feature_flags"
+        ],
+        "title": "MetaResponse",
+        "type": "object"
+      },
+      "OperationFailure": {
+        "additionalProperties": false,
+        "description": "The error document a failed request carries in the envelope's `result`.\n\nAttributes:\n    code: Closed `ErrorCode` the API mapped to a status; the one value a client switches on.\n    message: Safe human-readable text. It contains no payload, prompt, provider or other-actor\n        text, and for `INTERNAL` it is a fixed generic sentence.\n    details: Allowlisted structured facts (D-06), always an object and empty when the failure\n        has nothing safe to add. Keys are limited to the engine's `D06_ERROR_DETAIL_KEYS`.\n    retryable: Whether retrying may succeed; the table floor widened by the raising site.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "details": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ErrorDetailValue"
+            },
+            "title": "Details",
+            "type": "object"
+          },
+          "message": {
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "retryable": {
+            "title": "Retryable",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "details",
+          "retryable"
+        ],
+        "title": "OperationFailure",
+        "type": "object"
+      },
+      "PolicySection": {
+        "additionalProperties": false,
+        "description": "Independent policy versions the engine's contracts were written against (plan section 5).\n\nAttributes:\n    evidence_policy_version: Evidence policy version recorded on projections. Enforcement is\n        I4 work; the placeholder version is reported now so the UI cannot imply it is final.\n    source_policy_version: Source selection policy version recorded on a lesson source pack.",
+        "properties": {
+          "evidence_policy_version": {
+            "title": "Evidence Policy Version",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_policy_version": {
+            "title": "Source Policy Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "evidence_policy_version",
+          "source_policy_version"
+        ],
+        "title": "PolicySection",
+        "type": "object"
+      },
+      "PromptSection": {
+        "additionalProperties": false,
+        "description": "Prompt asset facts.\n\nAttributes:\n    prompt_manifest_version: Version of `prompts/manifest.json`, loaded and validated once at\n        application startup so a broken prompt set fails the process instead of a request.",
+        "properties": {
+          "prompt_manifest_version": {
+            "minimum": 1.0,
+            "title": "Prompt Manifest Version",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "prompt_manifest_version"
+        ],
+        "title": "PromptSection",
+        "type": "object"
+      },
+      "RegisterRequest": {
+        "additionalProperties": false,
+        "description": "Body of `POST /api/v1/auth/register`: a new address and a password meeting the policy.\n\nAttributes:\n    email: Address to register; normalised to trimmed lowercase before the shape rule.\n    password: Password that must satisfy `require_valid_password`. Spaces and Unicode are\n        allowed inside it; it is never trimmed.",
+        "properties": {
+          "email": {
+            "maxLength": 254,
+            "title": "Email",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 128,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "title": "RegisterRequest",
+        "type": "object"
+      },
+      "SessionEnvelope": {
+        "additionalProperties": false,
+        "description": "Success document of register, login and the session read.\n\nAttributes:\n    result: The session view.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/SessionResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "SessionEnvelope",
+        "type": "object"
+      },
+      "SessionResult": {
+        "additionalProperties": false,
+        "description": "The session view: what a client needs to act as itself and to prove an unsafe request.\n\nIt is deliberately the same document for registration, sign-in and the session read, so a\nreload reports exactly what the sign-in did.\n\nAttributes:\n    owner_id: Authenticated principal identifier, taken from the request's authorisation scope.\n        A client may display it; it is not a credential and cannot be presented in place of the\n        cookie.\n    email: Address the account signs in with, already trimmed and lowercase.\n    csrf_token: Token the client must echo in `X-CSRF-Token` on a state-changing request. It is\n        returned here rather than set as a cookie, because a cookie would be sent by a\n        cross-site request and would therefore prove nothing.\n    expires_at: ISO-8601 UTC instant the session stops being valid. There is no sliding\n        renewal, so this value never moves.",
+        "properties": {
+          "csrf_token": {
+            "minLength": 1,
+            "title": "Csrf Token",
+            "type": "string"
+          },
+          "email": {
+            "minLength": 1,
+            "title": "Email",
+            "type": "string"
+          },
+          "expires_at": {
+            "minLength": 1,
+            "title": "Expires At",
+            "type": "string"
+          },
+          "owner_id": {
+            "minLength": 1,
+            "title": "Owner Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "owner_id",
+          "email",
+          "csrf_token",
+          "expires_at"
+        ],
+        "title": "SessionResult",
+        "type": "object"
+      },
+      "UpdateJourneyRequest": {
+        "additionalProperties": false,
+        "description": "Body of `PATCH /api/v1/journeys/{journey_id}`: a full replacement plus the version read.\n\nAttributes:\n    expected_version: Version the client last read. A different stored version is\n        `STALE_VERSION` and writes nothing; there is no partial update, because a journey's\n        constraints have to stay one coherent set (Engine Spec section 5.2).",
+        "properties": {
+          "duration_weeks": {
+            "anyOf": [
+              {
+                "maximum": 104.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Weeks"
+          },
+          "expected_version": {
+            "minimum": 1.0,
+            "title": "Expected Version",
+            "type": "integer"
+          },
+          "final_week_capacity_minutes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Week Capacity Minutes"
+          },
+          "hours_per_week": {
+            "maximum": 80.0,
+            "minimum": 1.0,
+            "title": "Hours Per Week",
+            "type": "integer"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/JourneyMode"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "target_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Date"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "total_cap_minutes": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Cap Minutes"
+          }
+        },
+        "required": [
+          "mode",
+          "starts_on",
+          "hours_per_week",
+          "expected_version"
+        ],
+        "title": "UpdateJourneyRequest",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Job-specific, source-grounded learning workspace API. Errors use the documented failure envelope, never a traceback.",
+    "title": "Roleward API",
+    "version": "roleward/0.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/auth/login": {
+      "post": {
+        "description": "Verify a stored credential and mint a fresh server-side session. An unknown address and a wrong password are answered by the identical 401 body, headers and message.",
+        "operationId": "signIn",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The submitted credentials match no account."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The submitted credential does not satisfy the documented shape."
+          }
+        },
+        "summary": "Sign in and open a new session",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "description": "Delete the session row and expire the cookie. Requires the session's X-CSRF-Token header; the old cookie is refused from then on.",
+        "operationId": "signOut",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogoutEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid."
+          }
+        },
+        "summary": "Sign out and delete the session",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/register": {
+      "post": {
+        "description": "Create the owner, the credential and the first server-side session in one transaction. The response sets the session cookie and returns the same session view a reload reports.",
+        "operationId": "registerAccount",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The address already has an account; nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The submitted credential does not satisfy the documented shape."
+          }
+        },
+        "summary": "Register a local account and sign in",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/session": {
+      "get": {
+        "description": "Resolve the session cookie to its principal and report the session view. This is the safe route that proves principal-to-scope plumbing: it answers with the owner of the request's own authorisation scope.",
+        "operationId": "readSession",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          }
+        },
+        "summary": "Read the current session",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/dev/fixtures": {
+      "get": {
+        "description": "Scenario identities, manifest digests and the synthetic marker. Served only when ROLEWARD_ENV=dev; the route is absent otherwise.",
+        "operationId": "listDevFixtures",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevFixturesEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List the frozen evaluation scenarios (dev only)",
+        "tags": [
+          "dev"
+        ]
+      }
+    },
+    "/api/v1/dev/fixtures/{scenario_id}": {
+      "get": {
+        "description": "Identity, verified file set and typed inputs of one scenario, read through the fixture loader. Served only when ROLEWARD_ENV=dev; the route is absent otherwise.",
+        "operationId": "getDevFixture",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scenario_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+              "title": "Scenario Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevFixtureEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No scenario with that identifier, in the standard failure envelope."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The scenario identifier does not match the documented pattern."
+          }
+        },
+        "summary": "Read one frozen evaluation scenario (dev only)",
+        "tags": [
+          "dev"
+        ]
+      }
+    },
+    "/api/v1/journeys": {
+      "get": {
+        "description": "List every journey of the authenticated owner, newest change first with ties broken by journey identifier. Another account's journeys are never listed.",
+        "operationId": "listJourneys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JourneyListEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          }
+        },
+        "summary": "List the account's journeys",
+        "tags": [
+          "journeys"
+        ]
+      },
+      "post": {
+        "description": "Commit the account's one active journey from the US-04 form: mode, start date, exactly one horizon, weekly hours and an optional total cap. The weekly capacity in minutes and the study-week count are derived and validated here, and the record, its read-model row and the idempotency receipt are written in one transaction. A repeated request with the same key returns the same journey; a second active journey is refused.",
+        "operationId": "createJourney",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 8,
+              "pattern": "^[A-Za-z0-9._~-]+$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateJourneyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JourneyEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The idempotency key already committed a different request, or the journey changed since the version the request asserts; nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body, path, header or derived constraints do not satisfy the journey contract, or the account already has an active journey; nothing was written."
+          }
+        },
+        "summary": "Create the account's journey",
+        "tags": [
+          "journeys"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}": {
+      "get": {
+        "description": "Read one journey of the authenticated owner, including the full constraints a resumed form is rebuilt from. An identifier of another account is answered exactly like an unknown one.",
+        "operationId": "readJourney",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JourneyEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The journey identifier is not a `journey:<uuid7>` value; the failure names the path parameter and nothing was read."
+          }
+        },
+        "summary": "Read one journey",
+        "tags": [
+          "journeys"
+        ]
+      },
+      "patch": {
+        "description": "Replace the journey's title and constraint fields as a whole, asserting the version the client last read. The new record version and its read-model row are written in one transaction; a stale version is refused with both versions and nothing is written.",
+        "operationId": "updateJourney",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 8,
+              "pattern": "^[A-Za-z0-9._~-]+$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateJourneyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JourneyEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The idempotency key already committed a different request, or the journey changed since the version the request asserts; nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body, path, header or derived constraints do not satisfy the journey contract, or the account already has an active journey; nothing was written."
+          }
+        },
+        "summary": "Replace one journey's title and constraints",
+        "tags": [
+          "journeys"
+        ]
+      }
+    },
+    "/api/v1/meta": {
+      "get": {
+        "description": "Contract, prompt, policy, mode and feature facts for this build.",
+        "operationId": "meta_api_v1_meta_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetaResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Report build, contract and mode",
+        "tags": [
+          "operations"
+        ]
+      }
+    },
+    "/healthz": {
+      "get": {
+        "description": "Liveness only: no database, filesystem or provider is consulted.",
+        "operationId": "healthz_healthz_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Report process liveness"
+      }
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "$defs": {
+    "PlanInputKind": {
+      "description": "One frozen planning input (Engine Spec §5.2 step 1).\n\nEngine Spec §5.2 starts planning with \"Freeze reviewed job/profile/evidence/ontology versions\nand constraints\"; each member is one of those five words and the value is its snake-case form.\nA plan version that records which versions it read can be re-validated later without guessing.\n\nAttributes:\n    JOB: Reviewed job snapshot and requirement versions.\n    PROFILE: Reviewed candidate profile version.\n    EVIDENCE: Accepted evidence and skill-state projection version.\n    ONTOLOGY: Skill, concept and prerequisite graph version.\n    CONSTRAINTS: Journey constraints version.",
+      "enum": [
+        "job",
+        "profile",
+        "evidence",
+        "ontology",
+        "constraints"
+      ],
+      "title": "PlanInputKind",
+      "type": "string"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Version of one frozen planning input.\n\nAttributes:\n    kind: Which input this version identifies.\n    version: Monotonic version of that input at the time the plan was generated. A stale\n        expected version is what `STALE_VERSION` (D-06) exists for at commit time; here the\n        value makes a regenerated draft auditable.",
+  "properties": {
+    "kind": {
+      "$ref": "#/$defs/PlanInputKind"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "version": {
+      "$ref": "#/$defs/RecordVersion"
+    }
+  },
+  "required": [
+    "kind",
+    "version"
+  ],
+  "title": "PlanInputVersion",
+  "type": "object"
+}

@@ -1,0 +1,128 @@
+{
+  "$defs": {
+    "KnowledgeStatus": {
+      "description": "Review lifecycle of one shared entity or one relation edge.\n\nEvery member is named by a cited section; the graph lifecycle (IDD §3.5) is otherwise I1 work,\nwhich is why this vocabulary carries no quarantine or supersession member yet.\n\nAttributes:\n    PROPOSED: Recorded proposal, not yet reviewed (IDD §3.4 node and edge example, §3.5 step 3).\n    PENDING_REVIEW: Proposal routed for review before it may be used (Engine Spec §3.3\n        \"review-required\"; LKRES §3 review decision `pending_review`).\n    ACCEPTED: Reviewed and accepted into the graph (IDD §3.5 step 5; Engine Spec §3.3).\n    REJECTED: Reviewed and refused; retained only where a caller needs the decision (Engine Spec\n        §3.3).",
+      "enum": [
+        "proposed",
+        "pending_review",
+        "accepted",
+        "rejected"
+      ],
+      "title": "KnowledgeStatus",
+      "type": "string"
+    },
+    "RelationBasis": {
+      "description": "Whether a relation is stated by a source or inferred by the engine.\n\nAttributes:\n    EXPLICIT: A source states the relation; the edge traces back to a passage (Engine Spec\n        §3.2 `\"basis\": \"explicit\"`, §4.2).\n    INFERRED: The engine inferred the relation, for example a pedagogical prerequisite. It must\n        stay distinguishable from a sourced fact (IDD §3.4; Engine Spec §4.2).",
+      "enum": [
+        "explicit",
+        "inferred"
+      ],
+      "title": "RelationBasis",
+      "type": "string"
+    },
+    "RelationType": {
+      "description": "Closed ontology of graph relations (IDD section 3.3).\n\nDirection and semantics are part of the contract; the comment on each member repeats the\nallowed direction from the IDD table so a validator can reject a reversed or incompatible edge.",
+      "enum": [
+        "REQUIRES",
+        "MAPS_TO_SKILL",
+        "HAS_PREREQUISITE",
+        "IS_SPECIALISATION_OF",
+        "RELATED_TO",
+        "TRANSFERABLE_TO",
+        "USES_TECHNOLOGY",
+        "HAS_EXPERIENCE",
+        "CLAIMS_COMPETENCY",
+        "ABOUT_SKILL",
+        "SUPPORTS",
+        "CONTRADICTS",
+        "TARGETS",
+        "TEACHES",
+        "ASSESSES",
+        "EVALUATES",
+        "REVEALS",
+        "ADDRESSES"
+      ],
+      "title": "RelationType",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One typed, directed edge between two graph nodes (IDD §3.3).\n\nDirection is the IDD's own. An edge is stored from the node it is stated about to the node it\npoints at: `skill:api-idempotency HAS_PREREQUISITE skill:concurrency-fundamentals` is stored as\n`from_id=\"skill:api-idempotency\"`, `to_id=\"skill:concurrency-fundamentals\"`, meaning \"API\nidempotency has concurrency fundamentals as a prerequisite\" (IDD §3.3 and §3.4, Engine Spec §3.3\nchange-set example). That is the stored target→source orientation recorded in the decision log:\nthe dependent node is stored as `from_id`, while scheduling precedence runs `to_id` before\n`from_id`. Reading the stored edge as execution order is therefore wrong; see ADR-004's recorded\nclarification and IDD §3.3 \"Prerequisite orientation\".\n\nBoth endpoints are D-04 identifiers, canonical (`skill:api-idempotency`) or instance\n(`requirement:0190…`), and the endpoint kind each one must be is fixed by\n`RELATION_ENDPOINT_KINDS`; `validate_relation_graph` enforces it. A record type that D-04 gives\nno identifier prefix — currently only `CompetencyClaim` — is not representable yet, so the rows\nthat need one are rejected with a message naming the missing kind rather than given an invented\nprefix.\n\nAttributes:\n    type: Closed relation vocabulary member (B1 `RelationType`); it fixes direction and meaning.\n    from_id: D-04 identifier of the node the relation is stated about.\n    to_id: D-04 identifier of the node the relation points at.\n    basis: Whether a source states the edge or the engine inferred it.\n    condition: Optional qualifier that limits when the edge applies. Required for\n        `TRANSFERABLE_TO`, whose \"conditions required\" constraint is what keeps a plausible\n        transfer from reading as proof of competence (IDD §3.3); allowed for `HAS_PREREQUISITE`,\n        whose IDD §3.4 example carries one; refused everywhere else, because no specification\n        gives it meaning there.\n    source_refs: Source snapshots that state the edge, each once (Engine Spec §3.1 \"source\n        refs\"; IDD §3.4 edge example). An inferred edge names none, which is what keeps it from\n        reading as a source-established fact (IDD §3.4 \"The empty source list on the inferred\n        edge\").\n    status: Review lifecycle of this edge.",
+  "properties": {
+    "basis": {
+      "$ref": "#/$defs/RelationBasis"
+    },
+    "condition": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Condition"
+    },
+    "from_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^(?:skill|concept|technology|role|objective|resource|exercise|rubric):[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        {
+          "pattern": "^(?:journey|profile|experience|requirement|gap|plan|activity|session|attempt|evaluation|evidence|observation|note|pack|source|span|run|event):[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      ],
+      "title": "From Id"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "source_refs": {
+      "default": [],
+      "items": {
+        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Source Refs",
+      "type": "array"
+    },
+    "status": {
+      "$ref": "#/$defs/KnowledgeStatus"
+    },
+    "to_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^(?:skill|concept|technology|role|objective|resource|exercise|rubric):[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        {
+          "pattern": "^(?:journey|profile|experience|requirement|gap|plan|activity|session|attempt|evaluation|evidence|observation|note|pack|source|span|run|event):[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      ],
+      "title": "To Id"
+    },
+    "type": {
+      "$ref": "#/$defs/RelationType"
+    }
+  },
+  "required": [
+    "type",
+    "from_id",
+    "to_id",
+    "basis",
+    "status"
+  ],
+  "title": "Relation",
+  "type": "object"
+}

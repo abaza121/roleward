@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One objective the plan does not cover, with the reason the learner is shown.\n\nAttributes:\n    objective_id: Objective that no activity in this plan covers.\n    reason: Why it is deferred, so an incomplete plan is honest rather than silent\n        (Engine Spec §5.2; IDD §7.2 \"declare a required objective deferred\").",
+  "properties": {
+    "objective_id": {
+      "maxLength": 64,
+      "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Objective Id",
+      "type": "string"
+    },
+    "reason": {
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "objective_id",
+    "reason"
+  ],
+  "title": "UncoveredObjective",
+  "type": "object"
+}

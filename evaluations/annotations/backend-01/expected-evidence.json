@@ -1,0 +1,87 @@
+{
+  "citations": [
+    {
+      "claim_end": 1139,
+      "claim_start": 1047,
+      "display_locator": "Section 3, Recording the outcome",
+      "pack_id": "pack:01a24276-7600-71e9-a083-f9311c22d389",
+      "pack_version": 1,
+      "schema_version": 1,
+      "snapshot_id": "source:01a24276-7600-71e9-a083-f933fd592533",
+      "span_id": "span:01a24276-7600-71e9-a083-f932b7e2d623",
+      "support": null,
+      "validation": "validated"
+    }
+  ],
+  "claims": [
+    {
+      "answer": "independent-cross-instance",
+      "citation": 0,
+      "note": "The citation resolves structurally to the passage; semantic support is deliberately not judged at I0 (LKRES §7, E3 and L3-02 own it), so the citation records support as null rather than asserting entailment.",
+      "span": {
+        "document": "answer:independent-cross-instance",
+        "end": 1139,
+        "start": 1047,
+        "text": "When the stored outcome exists, the service replays it instead of running the handler again."
+      }
+    }
+  ],
+  "evidence_expectations": [
+    {
+      "answer": "in-memory-flag",
+      "evidence_eligible": false,
+      "reason": "the answer does not demonstrate the objective"
+    },
+    {
+      "answer": "assisted-persistent-key",
+      "evidence_eligible": false,
+      "reason": "assisted practice; assistance level hints keeps it ineligible as independent evidence (Engine Spec §5.3)"
+    },
+    {
+      "answer": "independent-cross-instance",
+      "assistance_level": "unassisted",
+      "evidence_eligible": true,
+      "evidence_id": "evidence:01a24276-7600-71e9-a083-f93d4d1a9bc1",
+      "method": "written_explanation",
+      "objective_id": "objective:api-idempotency",
+      "reason": "eligible for a scoped evidence record after human review of the answer against the frozen rubric",
+      "scope": "objective:api-idempotency written explanation only; no distributed-systems or production-implementation claim",
+      "skill_id": "skill:api-idempotency"
+    }
+  ],
+  "notes": "One permitted passage carries objective:api-idempotency. The passage span and the citation claim span are recorded with their exact offsets; the excerpt is the slice of the source file at those offsets.",
+  "objective_id": "objective:api-idempotency",
+  "pack_id": "pack:01a24276-7600-71e9-a083-f9311c22d389",
+  "pack_version": 1,
+  "permitted_passage": {
+    "document": "source:request-idempotency",
+    "span": {
+      "end": 1305,
+      "excerpt": "When a request arrives with a key that already has a stored outcome, the service replays the stored\nstatus code and body and does not run the handler again.",
+      "index_state": "indexed",
+      "locator": "Section 3, Recording the outcome",
+      "schema_version": 1,
+      "snapshot_id": "source:01a24276-7600-71e9-a083-f933fd592533",
+      "start": 1149
+    },
+    "span_id": "span:01a24276-7600-71e9-a083-f932b7e2d623"
+  },
+  "scenario_id": "backend-01",
+  "source_snapshot": {
+    "access_state": "available",
+    "applicability": "technology-independent; one synthetic service's handling of retried writes",
+    "content_hash": "sha256:bc097c9736e963605851deb187e1b3b958b6ff4b5a1ee04fd0f662a42ae7d4d5",
+    "extraction_status": "extracted",
+    "fetched_at": "2026-12-04T18:30:00+00:00",
+    "id": "source:01a24276-7600-71e9-a083-f933fd592533",
+    "kind": "documentation",
+    "locator": "evaluations/scenarios/backend-01/sources/request-idempotency.md",
+    "publisher": "Meridian Harbour Systems (synthetic fixture)",
+    "reuse_policy": "permitted",
+    "schema_version": 1,
+    "title": "Synthetic operations note: request keys and duplicate writes",
+    "version": 1,
+    "visibility": "journey_private"
+  },
+  "synthetic": true
+}

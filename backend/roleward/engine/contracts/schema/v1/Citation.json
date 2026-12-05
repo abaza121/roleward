@@ -1,0 +1,105 @@
+{
+  "$defs": {
+    "CitationSupportStatus": {
+      "description": "Whether a passage actually supports the claim it is cited for (LKRES §7).\n\nLKRES §7 separates this from structural validity: \"A semantic support check ... judges whether\nthe passage actually entails the claim in its version/context. Structural validity alone does\nnot imply entailment.\" The members are the judgements that section names; a citation whose\nsupport was never judged records `None` instead, so no value here can be inferred from a\nresolved offset.\n\nAttributes:\n    SUPPORTED: The passage entails the claim in its version and context (LKRES §7 semantic\n        support check; §10 \"human-reviewed claim/citation pairs supported\").\n    UNSUPPORTED: The claim is not entailed, so it must be revised, qualified or omitted (LKRES\n        §7 \"Unsupported claims must be revised, qualified or omitted\").\n    CONTRADICTORY: The passage contradicts the claim, which must be surfaced rather than hidden\n        (LKRES §5 `validate_citations` \"contradictory claims\"; §7 \"contradictory evidence must\n        be surfaced\").",
+      "enum": [
+        "supported",
+        "unsupported",
+        "contradictory"
+      ],
+      "title": "CitationSupportStatus",
+      "type": "string"
+    },
+    "CitationValidationState": {
+      "description": "Runtime result of checking one citation (LKRES §3 \"validation result\", §5, §7).\n\nThe three values are the vocabulary E3's structural validator returns, and E3 owns the checks\nbehind them; this contract only fixes the wire values so a citation cannot claim an outcome the\nruntime does not have.\n\nAttributes:\n    VALIDATED: The cited snapshot and passage were retrieved and authorised for the turn, the\n        offsets and excerpt matched the stored text and the locator resolved (LKRES §5\n        `validate_citations` \"validated citations\"; §7 structural checks; §10 \"100% of committed\n        citations resolve to authorised retrieved spans\").\n    UNSUPPORTED: The citation could not be supported and the claim was revised, qualified or\n        omitted instead (LKRES §5 \"unsupported/contradictory claims\"; §7 \"If still unsupported,\n        emit an honest limitation\").\n    UNAVAILABLE: The cited source can no longer be read or has been revoked, so the citation is\n        marked rather than silently re-pointed (LKRES §5 `refresh_source` \"unavailable status\";\n        §7 \"access unavailable\"; §3 deletion rules).",
+      "enum": [
+        "validated",
+        "unsupported",
+        "unavailable"
+      ],
+      "title": "CitationValidationState",
+      "type": "string"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One claim-to-passage citation, pinned to a pack version (LKRES §3, §7).\n\nIt has no identifier of its own: D-04 defines no `citation:` prefix (finding F-03), so a\ncitation is keyed by the tuple it already carries — pack version, snapshot, passage and claim\nspan — and is embedded in the answer record whose claim it supports. `validate_pack_citations`\nis the pack-side check; a single citation cannot see whether its snapshot is one its pack\nselected.\n\nAttributes:\n    pack_id: `pack:<uuid7>` pack the citation was produced from (LKRES §3).\n    pack_version: Exact pack version the citation is valid against. LKRES §3 requires that new\n        contents are never substituted under an old citation, so the version travels with it.\n    snapshot_id: `source:<uuid7>` snapshot the cited passage belongs to (LKRES §3).\n    span_id: `span:<uuid7>` passage the claim rests on (LKRES §3 \"source span ID\"). E3 owns the\n        check that the span exists in that snapshot and that its offsets match the stored text.\n    claim_start: Zero-based code-point offset of the first character of the claim in the answer\n        text (LKRES §3 \"claim ID or answer span\"). D-04 has no prefix for a claim, so the answer\n        span is used rather than an invented claim identifier.\n    claim_end: Exclusive code-point offset of the end of the claim; strictly greater than\n        `claim_start`, so no empty claim can be cited.\n    display_locator: Section or page locator shown with the citation, when the passage has one\n        (LKRES §3 \"display locator\"; §7 \"inline citation anchors tied to ... section/page\").\n    support: Semantic support judgement, or `None` when support was never judged. LKRES §7 makes\n        structural validity insufficient for entailment, so `None` is the honest value for a\n        structurally validated citation and is never read as support.\n    validation: Runtime validation result (LKRES §3 \"validation result\"; E3 owns the checks).",
+  "properties": {
+    "claim_end": {
+      "minimum": 0,
+      "title": "Claim End",
+      "type": "integer"
+    },
+    "claim_start": {
+      "minimum": 0,
+      "title": "Claim Start",
+      "type": "integer"
+    },
+    "display_locator": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Display Locator"
+    },
+    "pack_id": {
+      "pattern": "^pack:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Pack Id",
+      "type": "string"
+    },
+    "pack_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "snapshot_id": {
+      "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Snapshot Id",
+      "type": "string"
+    },
+    "span_id": {
+      "pattern": "^span:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Span Id",
+      "type": "string"
+    },
+    "support": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CitationSupportStatus"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "validation": {
+      "$ref": "#/$defs/CitationValidationState"
+    }
+  },
+  "required": [
+    "pack_id",
+    "pack_version",
+    "snapshot_id",
+    "span_id",
+    "claim_start",
+    "claim_end",
+    "validation"
+  ],
+  "title": "Citation",
+  "type": "object"
+}

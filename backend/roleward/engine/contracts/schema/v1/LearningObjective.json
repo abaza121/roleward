@@ -1,0 +1,84 @@
+{
+  "$defs": {
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One testable learning outcome an activity can be scheduled against.\n\nIDD §3.2 defines the type as \"Testable learning outcome | observable action, depth, target\nskill, criteria\", and IDD §3.3 restricts `TARGETS` to a Skill or a Concept. The identifier is a\ncanonical `objective:` slug because objectives persist across plan revisions (\"Preserve stable\nobjective IDs across plan revisions\", IDD §7.2).\n\nAttributes:\n    id: `objective:<slug>` canonical identifier (D-04).\n    target_id: Canonical skill or concept the outcome is about (IDD §3.3 `TARGETS`).\n    observable_action: What the learner demonstrably does, not what they read.\n    depth: Approved depth of the outcome, when the reviewer states one.\n    essential: Whether this objective must be covered for the plan to be complete. The set a\n        plan is validated against is frozen from the reviewed objective version and passed to\n        `validate_schedule`, so the validator never has to read storage.\n    evidence_criteria: Criteria that decide whether the objective was met, at least one\n        (IDD §3.3 `TARGETS` \"Explicit criteria\").\n    version: Content version; changing the action, depth or criteria creates a new version\n        rather than mutating this one (Engine Spec §3.1 LearningObjective \"version\").",
+  "properties": {
+    "depth": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Depth"
+    },
+    "essential": {
+      "title": "Essential",
+      "type": "boolean"
+    },
+    "evidence_criteria": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Evidence Criteria",
+      "type": "array"
+    },
+    "id": {
+      "maxLength": 64,
+      "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Id",
+      "type": "string"
+    },
+    "observable_action": {
+      "minLength": 1,
+      "title": "Observable Action",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "target_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        {
+          "maxLength": 64,
+          "pattern": "^concept:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        }
+      ],
+      "title": "Target Id"
+    },
+    "version": {
+      "$ref": "#/$defs/RecordVersion"
+    }
+  },
+  "required": [
+    "id",
+    "target_id",
+    "observable_action",
+    "essential",
+    "evidence_criteria",
+    "version"
+  ],
+  "title": "LearningObjective",
+  "type": "object"
+}

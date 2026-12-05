@@ -1,0 +1,34 @@
+{
+  "mcpServers": {
+    "playwright": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@playwright/mcp@0.0.86",
+        "--browser",
+        "chrome",
+        "--headless",
+        "--isolated",
+        "--console-level",
+        "warning",
+        "--allowed-origins",
+        "http://localhost:5173;http://127.0.0.1:5173;http://localhost:8000;http://127.0.0.1:8000"
+      ],
+      "exposure": "deferred",
+      "description": "Browser automation for localhost UI verification."
+    },
+    "chrome-devtools": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "chrome-devtools-mcp@1.15.0",
+        "--headless",
+        "--isolated",
+        "--viewport",
+        "1280x720"
+      ],
+      "exposure": "deferred",
+      "description": "Chrome DevTools: traces, network and console for localhost."
+    }
+  }
+}

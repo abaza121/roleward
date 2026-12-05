@@ -1,0 +1,6 @@
+I would keep the request identifiers in a HashSet in memory in the request handler. When a request
+arrives I check whether its identifier is already in the set; if it is, I return 409 Conflict, and
+if it is not, I add the identifier and process the request.
+
+This rejects a duplicate only when it reaches the same process, so it does not survive a restart and
+two instances do not share the set.

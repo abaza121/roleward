@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Provider usage actually reported for one operation.\n\nAttributes:\n    input_tokens: Prompt tokens the provider reported, or `None` when it reported none.\n    output_tokens: Completion tokens the provider reported, or `None` when it reported none.\n    cost: Provider-reported cost as a non-negative decimal amount, or `None` when unreported.\n    unknown: True when at least one usage figure was not reported. Callers must treat the\n        missing figures as unknown, never as zero.",
+  "properties": {
+    "cost": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cost"
+    },
+    "input_tokens": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Input Tokens"
+    },
+    "output_tokens": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Tokens"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "unknown": {
+      "title": "Unknown",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "unknown"
+  ],
+  "title": "Usage",
+  "type": "object"
+}

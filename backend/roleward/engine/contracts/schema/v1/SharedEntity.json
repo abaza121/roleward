@@ -1,0 +1,71 @@
+{
+  "$defs": {
+    "KnowledgeStatus": {
+      "description": "Review lifecycle of one shared entity or one relation edge.\n\nEvery member is named by a cited section; the graph lifecycle (IDD §3.5) is otherwise I1 work,\nwhich is why this vocabulary carries no quarantine or supersession member yet.\n\nAttributes:\n    PROPOSED: Recorded proposal, not yet reviewed (IDD §3.4 node and edge example, §3.5 step 3).\n    PENDING_REVIEW: Proposal routed for review before it may be used (Engine Spec §3.3\n        \"review-required\"; LKRES §3 review decision `pending_review`).\n    ACCEPTED: Reviewed and accepted into the graph (IDD §3.5 step 5; Engine Spec §3.3).\n    REJECTED: Reviewed and refused; retained only where a caller needs the decision (Engine Spec\n        §3.3).",
+      "enum": [
+        "proposed",
+        "pending_review",
+        "accepted",
+        "rejected"
+      ],
+      "title": "KnowledgeStatus",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Common metadata of one canonical shared-knowledge entity (IDD §3.2).\n\nThe closed field set is the contract. A shared entity carries a label, a definition, aliases,\nthe source snapshots it was established from and a status — and no owner, journey or other\nperson-scoped field — so a private record that tries to become shared fails validation instead\nof being narrowed silently (T08). `id` is narrowed by each concrete type, so a `concept:`\nidentifier can never be stored in a `Skill`.\n\nAttributes:\n    id: Canonical D-04 identifier; narrowed by every concrete entity type.\n    label: Human-readable name shown to a learner and used for review.\n    definition: What the entity means; never empty and never merely the label (IDD §3.2).\n    aliases: Known synonyms or surface forms in any order; not unique across entities.\n    source_refs: Source snapshots the entity was established from, each once (Engine Spec §3.1\n        \"source refs\"; IDD §3.4 node example). Empty is allowed for recorded or inferred\n        knowledge, which must then stay distinguishable from a sourced fact (Engine Spec §4.2).\n    status: Review lifecycle of this record.",
+  "properties": {
+    "aliases": {
+      "default": [],
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Aliases",
+      "type": "array"
+    },
+    "definition": {
+      "minLength": 1,
+      "title": "Definition",
+      "type": "string"
+    },
+    "id": {
+      "maxLength": 64,
+      "pattern": "^(?:skill|concept|technology|role|objective|resource|exercise|rubric):[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Id",
+      "type": "string"
+    },
+    "label": {
+      "minLength": 1,
+      "title": "Label",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "source_refs": {
+      "default": [],
+      "items": {
+        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Source Refs",
+      "type": "array"
+    },
+    "status": {
+      "$ref": "#/$defs/KnowledgeStatus"
+    }
+  },
+  "required": [
+    "id",
+    "label",
+    "definition",
+    "status"
+  ],
+  "title": "SharedEntity",
+  "type": "object"
+}

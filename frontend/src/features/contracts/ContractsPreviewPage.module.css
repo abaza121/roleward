@@ -1,0 +1,124 @@
+/*
+ * Contracts preview: a metadata list, not a data viewer. Each scenario is a card whose identifier
+ * is a heading and whose facts sit in a definition list, so a screen reader reads a label with its
+ * value instead of a bare hash.
+ */
+.page {
+  max-width: 52rem;
+}
+
+.lede {
+  max-width: 44rem;
+  line-height: 1.6;
+  color: var(--roleward-text-muted);
+}
+
+.panel {
+  margin-block-start: var(--roleward-space-block);
+}
+
+.panelTitle {
+  margin-block: 0 0.75rem;
+  font-size: 1.25rem;
+}
+
+.list {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.scenario {
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+.scenarioId {
+  margin-block: 0 0.5rem;
+  font-family: var(--roleward-font-mono);
+  font-size: 1rem;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+  margin: 0;
+}
+
+.factTerm {
+  color: var(--roleward-text-muted);
+  font-size: 0.875rem;
+}
+
+.factValue {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+/* The digest is long: allow it to wrap instead of forcing a horizontal scrollbar. */
+.hash {
+  font-family: var(--roleward-font-mono);
+  overflow-wrap: anywhere;
+}
+
+.failure {
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-text);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+.failureText {
+  margin-block: 0 0.75rem;
+  line-height: 1.6;
+}
+
+.retry {
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--roleward-text);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.retry:hover {
+  background-color: var(--roleward-text);
+  color: var(--roleward-surface);
+}
+
+/*
+ * Source panel under the rendered answer: a quieter card than a scenario, marked with the same rule
+ * as a citation list so the reader can tell the passage it shows belongs to the answer above. The
+ * focus ring matters here because activating a marker moves focus into this panel.
+ */
+.sourcePanel {
+  margin-block-start: 1rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-focus);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+.sourcePanel:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+.sourcePanelTitle {
+  margin-block: 0 0.5rem;
+  font-size: 1rem;
+}
+
+.sourceExcerpt {
+  margin-block: 0.75rem 0;
+  line-height: 1.6;
+}

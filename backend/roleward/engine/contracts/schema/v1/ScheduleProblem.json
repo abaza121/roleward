@@ -1,0 +1,51 @@
+{
+  "$defs": {
+    "ScheduleProblemKind": {
+      "description": "Closed set of ways a plan exceeds a declared budget (Engine Spec §5.2; IDD §7.2).\n\nThese are the infeasibilities a scheduler reports rather than drops the plan for: a learner can\nstill be offered a smaller coherent plan or an explicit deferral (T12).\n\nAttributes:\n    WEEK_CAPACITY_EXCEEDED: A week schedules more minutes than its own capacity (IDD §7.2\n        \"require sum(activity minutes) <= available minutes for that week\").\n    TOTAL_CAP_EXCEEDED: The plan schedules more minutes than its hard total cap (IDD §7.2\n        \"require total scheduled minutes <= declared hard cap, if present\").",
+      "enum": [
+        "week_capacity_exceeded",
+        "total_cap_exceeded"
+      ],
+      "title": "ScheduleProblemKind",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One reported budget overrun, with the numbers a learner needs to see why.\n\nAttributes:\n    kind: Which budget was exceeded.\n    week: Week the overrun belongs to, or `None` for the plan-wide total cap.\n    over_by_minutes: Exact minutes scheduled beyond the budget, always positive so a problem\n        never carries a meaningless zero.",
+  "properties": {
+    "kind": {
+      "$ref": "#/$defs/ScheduleProblemKind"
+    },
+    "over_by_minutes": {
+      "minimum": 1,
+      "title": "Over By Minutes",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "week": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Week"
+    }
+  },
+  "required": [
+    "kind",
+    "over_by_minutes"
+  ],
+  "title": "ScheduleProblem",
+  "type": "object"
+}

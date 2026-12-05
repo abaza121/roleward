@@ -1,0 +1,85 @@
+{
+  "$defs": {
+    "SourceAuthority": {
+      "description": "Authority tier of one source, for ranking and not for trust (LKRES §4 step 6, §4.1).\n\nLKRES §4 step 6 names the two tiers: prefer \"primary official documentation, standards and\noriginal research\", and let \"reputable secondary sources supplement rather than override primary\nevidence\". LKRES §4.1 adds that \"an authority tier is not a guarantee of correctness\", so this\nis a ranking input, never a validity claim.\n\nAttributes:\n    PRIMARY: Primary official documentation, a standard or original research (LKRES §4 step 6).\n    SECONDARY: A reputable secondary source, which supplements rather than overrides (LKRES §4\n        step 6).",
+      "enum": [
+        "primary",
+        "secondary"
+      ],
+      "title": "SourceAuthority",
+      "type": "string"
+    },
+    "SourceEvaluationDecision": {
+      "description": "Reviewed decision about one source (LKRES §3 `SourceEvaluation`).\n\nAttributes:\n    ACCEPTED: Usable as pack evidence within its reuse policy (LKRES §3 decision list).\n    LIMITED: Usable only with a stated limitation, for example one applicable version (LKRES §3\n        decision list).\n    REJECTED: Not usable; the reasons stay on the evaluation (LKRES §3 decision list).\n    PENDING_REVIEW: Decided by nobody yet, so it may not be used as evidence (LKRES §3 decision\n        list; the review vocabulary B2 shares for the graph).",
+      "enum": [
+        "accepted",
+        "limited",
+        "rejected",
+        "pending_review"
+      ],
+      "title": "SourceEvaluationDecision",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Reviewed assessment of one source snapshot (LKRES §3 `SourceEvaluation`).\n\nIt has no identifier of its own (D-04 defines no prefix, finding F-03): it is keyed by the\nsnapshot it reviews and embedded in the reviewed source-library record, which L1-02 owns. LKRES\n§3 requires the authority, relevance, applicable version, evidence of the licence and access\nreview, the decision and the reasons; LKRES §4 step 6 is the review it records.\n\nAttributes:\n    snapshot_id: `source:<uuid7>` snapshot this evaluation reviews.\n    authority: Primary or secondary tier (LKRES §4 step 6, §4.1).\n    relevance: Why the source is topically relevant, or not, to the objective it was found for.\n        A documented string: LKRES §4 step 6 names topical relevance but no section enumerates\n        relevance grades, and closing that vocabulary is L2's ranking work.\n    applicable_technology_ids: Canonical technologies and version families the source applies\n        to (LKRES §3 \"applicable technology/version\"; §4.1 version compatibility), or empty when\n        it applies independently of a version.\n    licence_review_evidence: What was checked about licence and access before the snapshot was\n        stored (LKRES §3 \"evidence of licence/access review\"; IDD §4.3 reuse policy). A\n        documented string, because no specification enumerates review outcomes beyond the\n        decision itself.\n    decision: Accepted, limited, rejected or pending review (LKRES §3 decision list).\n    reasons: Why the decision was made, at least one, so no source is rejected or accepted\n        without a recorded reason (LKRES §3 \"decision and reasons\").",
+  "properties": {
+    "applicable_technology_ids": {
+      "default": [],
+      "items": {
+        "maxLength": 64,
+        "pattern": "^technology:[a-z0-9]+(?:-[a-z0-9]+)*$",
+        "type": "string"
+      },
+      "title": "Applicable Technology Ids",
+      "type": "array"
+    },
+    "authority": {
+      "$ref": "#/$defs/SourceAuthority"
+    },
+    "decision": {
+      "$ref": "#/$defs/SourceEvaluationDecision"
+    },
+    "licence_review_evidence": {
+      "minLength": 1,
+      "title": "Licence Review Evidence",
+      "type": "string"
+    },
+    "reasons": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Reasons",
+      "type": "array"
+    },
+    "relevance": {
+      "minLength": 1,
+      "title": "Relevance",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "snapshot_id": {
+      "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Snapshot Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "snapshot_id",
+    "authority",
+    "relevance",
+    "licence_review_evidence",
+    "decision",
+    "reasons"
+  ],
+  "title": "SourceEvaluation",
+  "type": "object"
+}

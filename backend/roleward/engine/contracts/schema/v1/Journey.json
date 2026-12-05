@@ -1,0 +1,132 @@
+{
+  "$defs": {
+    "JourneyConstraints": {
+      "additionalProperties": false,
+      "description": "Frozen preparation constraints every plan version of one journey is validated against.\n\nAttributes:\n    mode: Preparation mode (PRD §1.3).\n    starts_on: First day of the first study week. A plain date, because a study week is a date\n        interval and no time of day is meaningful for capacity.\n    duration_weeks: Number of full study weeks, or `None` when the journey is deadline-bound.\n    target_date: Deadline in the learner's own calendar, or `None` when the journey is\n        duration-bound. Exactly one of this field and `duration_weeks` is set.\n    week_capacity_minutes: Explicit capacity for each study week, in order, first week first.\n        Engine Spec §5.2: \"`week_capacity_minutes` is explicit\"; the final entry carries the\n        partial final week of a deadline-bound journey.\n    total_cap_minutes: Optional hard ceiling on total scheduled minutes. It is a ceiling, not a\n        target to pad, and planning honours \"the lower of any hard total cap and weekly\n        capacity\" (IDD §7.2), so a cap above the weekly sum is accepted and simply not binding.",
+      "properties": {
+        "duration_weeks": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duration Weeks"
+        },
+        "mode": {
+          "$ref": "#/$defs/JourneyMode"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "starts_on": {
+          "format": "date",
+          "title": "Starts On",
+          "type": "string"
+        },
+        "target_date": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Date"
+        },
+        "total_cap_minutes": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total Cap Minutes"
+        },
+        "week_capacity_minutes": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "minItems": 1,
+          "title": "Week Capacity Minutes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "mode",
+        "starts_on",
+        "week_capacity_minutes"
+      ],
+      "title": "JourneyConstraints",
+      "type": "object"
+    },
+    "JourneyMode": {
+      "description": "Preparation mode of one journey (PRD §1.3 \"Modes\"; Engine Spec §5.2).\n\nMember names are the two modes PRD §1.3 names; each wire value is the snake-case form of that\nname, the convention B2 fixed for `EndpointKind`, so the value is derived from a specification\nname rather than invented.\n\nAttributes:\n    CAREER_TRANSITION: A longer transition programme; Engine Spec §5.2 and §5.3 use the value\n        `career_transition` in their synthetic examples. IDD §7.2 keeps the skill's\n        20/50/20/10 split as a starting template for this mode only.\n    INTERVIEW_SPRINT: A short rehearsal-focused sprint; PRD §1.3 names \"Interview Sprint\" and\n        Engine Spec §5.2 says the split is \"not a hard invariant in Interview Sprint mode\".",
+      "enum": [
+        "career_transition",
+        "interview_sprint"
+      ],
+      "title": "JourneyMode",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One learner's preparation run and the constraints it was created with.\n\nThe record carries no owner field: authorisation scope comes from the authenticated invocation\nand never from payload JSON (plan §5, Engine Spec §3.1), so `Scope` names the owner separately\nand a payload cannot promote itself into another owner's journey.\n\nAttributes:\n    id: `journey:<uuid7>` instance identifier, minted by the `IdFactory` port (D-04).\n    constraints: Frozen planning constraints; a regenerated plan version must reuse them or\n        declare a new journey configuration rather than drifting mid-plan.\n    created_at: Creation time with a timezone. IDD §3.2 requires every entity to carry\n        created/updated timestamps; the mutable `updated_at` and record version arrive with\n        persistence (C2) so this record stays immutable here.\n    declared_hours_per_week: The learner's full-week hours when the final partial week has an\n        explicit capacity. Older records and full-week journeys derive hours from capacity.",
+  "properties": {
+    "constraints": {
+      "$ref": "#/$defs/JourneyConstraints"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "declared_hours_per_week": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Declared Hours Per Week"
+    },
+    "id": {
+      "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "constraints",
+    "created_at"
+  ],
+  "title": "Journey",
+  "type": "object"
+}

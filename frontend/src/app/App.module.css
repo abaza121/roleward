@@ -1,0 +1,38 @@
+/*
+ * Design tokens and the shared page primitives of the shell.
+ *
+ * Every component module reads its colours, font and focus colour from these custom properties
+ * instead of repeating a literal, so one change reaches the whole shell. Colour never carries the
+ * only meaning: each badge, state and link also has a text label.
+ */
+:root {
+  --roleward-font-sans:
+    "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --roleward-font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --roleward-text: #1f2328;
+  --roleward-text-muted: #57606a;
+  --roleward-surface: #ffffff;
+  --roleward-surface-muted: #f6f8fa;
+  --roleward-border: #8c959f;
+  --roleward-focus: #0969da;
+  --roleward-space-block: 1.5rem;
+  --roleward-radius: 0.5rem;
+}
+
+.page {
+  max-width: 48rem;
+}
+
+.lede {
+  line-height: 1.6;
+  max-width: 40rem;
+}
+
+.textLink {
+  color: var(--roleward-focus);
+  text-underline-offset: 0.15em;
+}
+
+.textLink:hover {
+  text-decoration-thickness: 2px;
+}

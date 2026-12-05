@@ -1,0 +1,33 @@
+{
+  "$defs": {
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Reference to one frozen source-pack version (LKRES §3 \"active pack references\", §5).\n\nIt exists because a notebook must pin the pack *version* it uses: LKRES §3 makes a lesson\nreference a \"frozen pack version\", and D-04 never embeds a version inside an identifier, so the\nversion travels beside the `pack:<uuid7>` identifier rather than inside it.\n\nAttributes:\n    pack_id: `pack:<uuid7>` identifier of the pack.\n    version: Exact pack version the reference pins.",
+  "properties": {
+    "pack_id": {
+      "pattern": "^pack:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Pack Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "version": {
+      "$ref": "#/$defs/RecordVersion"
+    }
+  },
+  "required": [
+    "pack_id",
+    "version"
+  ],
+  "title": "SourcePackRef",
+  "type": "object"
+}

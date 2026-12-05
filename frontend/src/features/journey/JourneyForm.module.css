@@ -1,0 +1,224 @@
+/*
+ * Journey constraint form: one column of labelled controls, a save-status line, and alerts that are
+ * marked by a heavy border as well as colour. `--roleward-danger` is #a40e26, which keeps 7:1
+ * contrast on white; every invalid control also carries a border and its own message, so no state
+ * depends on hue alone.
+ */
+.page {
+  --roleward-danger: #a40e26;
+
+  max-width: 52rem;
+}
+
+.lede {
+  max-width: 44rem;
+  line-height: 1.6;
+  color: var(--roleward-text-muted);
+}
+
+.resumeNote {
+  max-width: 44rem;
+  margin-block: 1rem 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-focus);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  line-height: 1.6;
+}
+
+.statusBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 1rem;
+  max-width: 44rem;
+  margin-block-start: var(--roleward-space-block);
+}
+
+.status {
+  margin: 0;
+  font-weight: 600;
+}
+
+.alert {
+  max-width: 44rem;
+  margin-block-start: 1rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-danger);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  line-height: 1.6;
+}
+
+.alertTitle {
+  margin-block: 0 0.5rem;
+  font-weight: 700;
+}
+
+.alert p {
+  margin-block: 0 0.5rem;
+}
+
+.alertActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-block-start: 0.75rem;
+}
+
+.summary {
+  max-width: 44rem;
+  margin-block-start: var(--roleward-space-block);
+  padding: 1rem 1.25rem;
+  border: 2px solid var(--roleward-danger);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+}
+
+.summaryTitle {
+  margin-block: 0 0.5rem;
+  font-weight: 700;
+}
+
+.summaryList {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  line-height: 1.6;
+}
+
+.summaryLink {
+  color: var(--roleward-danger);
+  text-underline-offset: 0.15em;
+}
+
+.form {
+  max-width: 32rem;
+  margin-block-start: var(--roleward-space-block);
+}
+
+.field {
+  margin-block-end: 1rem;
+}
+
+.fieldset {
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+}
+
+.legend {
+  padding-inline: 0.25rem;
+  font-weight: 600;
+}
+
+.label {
+  display: block;
+  margin-block-end: 0.25rem;
+  font-weight: 600;
+}
+
+.input {
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+}
+
+/* Two pixels as well as the danger colour: an invalid control is not distinguished by hue alone. */
+.input[aria-invalid="true"] {
+  border: 2px solid var(--roleward-danger);
+}
+
+.radioGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-block: 0.5rem;
+}
+
+.radio {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.radio input {
+  margin: 0;
+}
+
+.hint {
+  margin-block: 0.25rem 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--roleward-text-muted);
+}
+
+.derivedWeeks {
+  margin-block: 0.5rem 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  font-weight: 600;
+}
+
+.error {
+  margin-block: 0.25rem 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  font-weight: 600;
+  color: var(--roleward-danger);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block-start: 1.25rem;
+}
+
+.button {
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--roleward-text);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background-color: var(--roleward-text);
+  color: var(--roleward-surface);
+}
+
+.button:disabled {
+  border-color: var(--roleward-border);
+  color: var(--roleward-text-muted);
+  cursor: not-allowed;
+}
+
+.secondaryButton {
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.secondaryButton:hover:not(:disabled) {
+  border-color: var(--roleward-text);
+}
+
+.secondaryButton:disabled {
+  color: var(--roleward-text-muted);
+  cursor: not-allowed;
+}

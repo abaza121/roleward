@@ -1,0 +1,161 @@
+{
+  "$defs": {
+    "ScheduleProblem": {
+      "additionalProperties": false,
+      "description": "One reported budget overrun, with the numbers a learner needs to see why.\n\nAttributes:\n    kind: Which budget was exceeded.\n    week: Week the overrun belongs to, or `None` for the plan-wide total cap.\n    over_by_minutes: Exact minutes scheduled beyond the budget, always positive so a problem\n        never carries a meaningless zero.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ScheduleProblemKind"
+        },
+        "over_by_minutes": {
+          "minimum": 1,
+          "title": "Over By Minutes",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "week": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Week"
+        }
+      },
+      "required": [
+        "kind",
+        "over_by_minutes"
+      ],
+      "title": "ScheduleProblem",
+      "type": "object"
+    },
+    "ScheduleProblemKind": {
+      "description": "Closed set of ways a plan exceeds a declared budget (Engine Spec §5.2; IDD §7.2).\n\nThese are the infeasibilities a scheduler reports rather than drops the plan for: a learner can\nstill be offered a smaller coherent plan or an explicit deferral (T12).\n\nAttributes:\n    WEEK_CAPACITY_EXCEEDED: A week schedules more minutes than its own capacity (IDD §7.2\n        \"require sum(activity minutes) <= available minutes for that week\").\n    TOTAL_CAP_EXCEEDED: The plan schedules more minutes than its hard total cap (IDD §7.2\n        \"require total scheduled minutes <= declared hard cap, if present\").",
+      "enum": [
+        "week_capacity_exceeded",
+        "total_cap_exceeded"
+      ],
+      "title": "ScheduleProblemKind",
+      "type": "string"
+    },
+    "WeekLoad": {
+      "additionalProperties": false,
+      "description": "Scheduled minutes against capacity for one plan week.\n\nAttributes:\n    week: One-based week index.\n    capacity_minutes: Effective capacity the plan declared for that week.\n    scheduled_minutes: Exact sum of the minutes of the week's activities.\n    over_by_minutes: Minutes the week schedules beyond its capacity, zero when it fits.",
+      "properties": {
+        "capacity_minutes": {
+          "minimum": 0,
+          "title": "Capacity Minutes",
+          "type": "integer"
+        },
+        "over_by_minutes": {
+          "minimum": 0,
+          "title": "Over By Minutes",
+          "type": "integer"
+        },
+        "scheduled_minutes": {
+          "minimum": 0,
+          "title": "Scheduled Minutes",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "week": {
+          "minimum": 1,
+          "title": "Week",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "week",
+        "capacity_minutes",
+        "scheduled_minutes",
+        "over_by_minutes"
+      ],
+      "title": "WeekLoad",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Typed outcome of `validate_schedule`, carrying both feasibility and omissions.\n\nIDD §7.2 requires a failing plan to \"return structured validation errors\", and T12 makes honest\ninfeasibility a valid planning outcome, so nothing here is an exception.\n\nAttributes:\n    feasible: False when any week or the total cap is exceeded.\n    complete: False when at least one essential objective is uncovered. A valid but incomplete\n        plan may only be approved when the omission is displayed (IDD §7.2).\n    scheduled_minutes: Exact sum of every scheduled activity's minutes.\n    total_capacity_minutes: Sum of the declared weekly capacities.\n    effective_total_minutes: Lower of `total_capacity_minutes` and the hard cap when one is set,\n        because IDD §7.2 honours \"the lower of any hard total cap and weekly capacity\".\n    week_loads: Per-week scheduled minutes against capacity, in week order.\n    uncovered_objective_ids: Every objective the plan declares uncovered, sorted, including the\n        essential ones whose display approval depends on.\n    problems: Every capacity or cap overrun, in week order, with the cap problem last.",
+  "properties": {
+    "complete": {
+      "title": "Complete",
+      "type": "boolean"
+    },
+    "effective_total_minutes": {
+      "minimum": 0,
+      "title": "Effective Total Minutes",
+      "type": "integer"
+    },
+    "feasible": {
+      "title": "Feasible",
+      "type": "boolean"
+    },
+    "problems": {
+      "items": {
+        "$ref": "#/$defs/ScheduleProblem"
+      },
+      "title": "Problems",
+      "type": "array"
+    },
+    "scheduled_minutes": {
+      "minimum": 0,
+      "title": "Scheduled Minutes",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "total_capacity_minutes": {
+      "minimum": 0,
+      "title": "Total Capacity Minutes",
+      "type": "integer"
+    },
+    "uncovered_objective_ids": {
+      "items": {
+        "maxLength": 64,
+        "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+        "type": "string"
+      },
+      "title": "Uncovered Objective Ids",
+      "type": "array"
+    },
+    "week_loads": {
+      "items": {
+        "$ref": "#/$defs/WeekLoad"
+      },
+      "title": "Week Loads",
+      "type": "array"
+    }
+  },
+  "required": [
+    "feasible",
+    "complete",
+    "scheduled_minutes",
+    "total_capacity_minutes",
+    "effective_total_minutes",
+    "week_loads",
+    "uncovered_objective_ids",
+    "problems"
+  ],
+  "title": "ScheduleValidation",
+  "type": "object"
+}

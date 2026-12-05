@@ -1,0 +1,221 @@
+# Roleward I0 CI gate (plan section 11 and tasks A4, C1, F2 and G1). Two independent jobs that
+# reproduce the local gate command for command, on push and pull request: no matrix, no live provider,
+# no secrets and no dependency the repository does not already install. Coverage is absent on purpose
+# until a task installs pytest-cov; the OpenAPI document and the generated client are drift-gated here
+# and the browser suite runs headless Chromium only.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+# Only reading the checked-out tree is needed; this keeps a fork PR from gaining more.
+permissions:
+  contents: read
+
+# A new push to the same branch or PR supersedes the run it replaces, so a stale queue entry never
+# reports on code that no longer exists.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend:
+    name: backend (uv, ruff, mypy, pytest)
+    runs-on: ubuntu-latest
+    # Generous ceiling: the local gate is well under a minute, and a hung install must fail rather
+    # than occupy a runner until the platform default.
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+
+      # Resolve the temporary path on the runner so both Alembic steps share a database outside
+      # the checkout. GitHub does not expose the runner context in job-level env.
+      - name: Set the temporary SQLite database path
+        run: printf 'ROLEWARD_DB_PATH=%s/roleward-ci.sqlite3\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      # The interpreter is pinned to the 3.14 the root `.python-version` declares. setup-uv exports
+      # `python-version` as UV_PYTHON (no python-version-file input exists), so uv downloads it on
+      # first use. The cache key follows backend/uv.lock, which fixes the resolved dependency set.
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.14"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      # `--frozen` fails the job when pyproject.toml and uv.lock disagree, which is the drift gate.
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Check formatting
+        run: uv run ruff format --check .
+
+      - name: Typecheck
+        run: uv run mypy roleward
+
+      # Offline by construction: tests/conftest.py installs an autouse socket guard and the job never
+      # sets ROLEWARD_ALLOW_NETWORK, so a test that reaches the network fails instead of passing.
+      - name: Test
+        run: uv run pytest --junitxml=junit.xml
+
+      # Migration gate (plan section 11): an empty database must reach head, the migrated database
+      # must still match `metadata.py`, and no already-released revision may have changed.
+      - name: Migrate a clean database to head
+        run: uv run alembic upgrade head
+
+      - name: Check for schema drift
+        run: uv run alembic check
+
+      # The committed `openapi.json` is the frontend's contract. Regenerating and comparing it here
+      # means a route or schema change that was not exported fails in the job that owns the server,
+      # instead of reaching the browser as a stale generated client.
+      - name: Check the committed OpenAPI document
+        run: uv run python -m roleward.dev export-openapi --check
+
+      - name: Verify migration revision checksums
+        run: uv run python -m roleward.dev check-migrations
+
+      # Diagnostics only: `if: always()` plus `if-no-files-found: ignore` means a missing report can
+      # never turn a green job red, and a red job still keeps the failure detail.
+      - name: Upload pytest results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-pytest-junit
+          path: backend/junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  frontend:
+    name: frontend (npm ci, typecheck, lint, vitest, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+
+      # Node 24 matches package.json `engines`; the npm cache follows frontend/package-lock.json so a
+      # dependency change invalidates it and nothing else does.
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The generated client is derived from the OpenAPI document the backend job verifies. Running
+      # the generator and failing on a diff proves the committed types are current without keeping a
+      # second copy of the schema here. `-C ..` puts git at the repository root so the pathspec names
+      # the file exactly as it is committed, not relative to this job's working directory.
+      - name: Check the generated API client is current
+        run: |
+          npm run gen:api
+          git -C .. diff --exit-code HEAD -- frontend/src/api/generated.d.ts
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      # Vitest starts in watch mode by default; `--run` is what makes the gate exit, so it stays.
+      - name: Test
+        run: npm run test -- --run
+
+      # `build` also runs `tsc --noEmit`; it stays a separate gate because it proves the bundle itself
+      # compiles, which no earlier step does.
+      - name: Build
+        run: npm run build
+
+      # Exit criterion 9's bundle half, and the one secret surface the backend job cannot cover
+      # because it never builds the frontend. The credential pattern is finding F-01's
+      # credential-shaped set, not the plan's literal `sk-`: that literal matches the SVG attribute
+      # `mask-type` inside React DOM's production bundle and would fail this job on a clean build
+      # forever. Both patterns are word for word the constants in
+      # `backend/tests/security/test_secret_handling.py`; change the two together.
+      - name: Scan the built bundle for secret-shaped content
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Fail closed: a build that produced nothing would otherwise make the scan prove nothing.
+          if [ ! -d dist ]; then
+            printf '::error::the build step produced no dist directory to scan\n'
+            exit 1
+          fi
+          if [ -z "$(find dist -type f -name '*.js' -print -quit)" ]; then
+            printf '::error::dist holds no JavaScript, so the bundle scan would prove nothing\n'
+            exit 1
+          fi
+
+          credential_pattern='sk_live_|sk_test_|sk-proj-|sk-[A-Za-z0-9]{20,}'
+          configuration_terms='VITE_|ROLEWARD_|api_key|Bearer '
+
+          # One readable failure per list, decided explicitly: `set -e` would otherwise turn grep's
+          # exit status 1 — the passing case, "no match" — into a failed job.
+          scan() {
+            local label="$1"
+            local pattern="$2"
+            local matches
+            matches="$(grep -rIlE -- "$pattern" dist || true)"
+            if [ -n "$matches" ]; then
+              printf '::error::%s found in the built bundle:\n%s\n' "$label" "$matches"
+              exit 1
+            fi
+          }
+
+          scan 'A credential-shaped string' "$credential_pattern"
+          scan 'A secret-bearing configuration term' "$configuration_terms"
+
+          printf 'Scanned %s file(s) under dist: no credential shape, no configuration term.\n' \
+            "$(find dist -type f | wc -l)"
+
+      # Browsers are not part of `npm ci`, and only Chromium is needed: the suite runs one project.
+      # Caching the browser bundle keeps the download off every run; `--with-deps` still resolves the
+      # Ubuntu libraries the browser needs, which apt does not cache across runners.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: End-to-end tests
+        run: npm run test:e2e
+
+      # Diagnostics only: a failed run keeps its trace and HTML report, a green one uploads nothing.
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-playwright-report
+          path: |
+            frontend/playwright-report
+            frontend/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload build output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: ignore
+          retention-days: 7

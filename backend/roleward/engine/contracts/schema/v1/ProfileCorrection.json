@@ -1,0 +1,60 @@
+{
+  "$defs": {
+    "CorrectionKind": {
+      "description": "What a learner did to one mapping or claim (PRD US-06 acceptance criteria).\n\nAttributes:\n    CONFIRM: The learner confirmed a proposed mapping as it stands.\n    CORRECT: The learner replaced a proposed mapping with their own wording or target.\n    REMOVE: The learner removed a proposed mapping.",
+      "enum": [
+        "confirm",
+        "correct",
+        "remove"
+      ],
+      "title": "CorrectionKind",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One recorded learner correction inside a profile version.\n\nA correction is self-report, and IDD §5.1 lists \"Candidate correction\" as evidence that \"Does\nnot directly establish competence\". It therefore changes what the candidate claims, never what\nthe candidate has demonstrated; only an accepted assessment can do that (IDD §5.2).\n\nThere is no `id` field: D-04 has no prefix for a correction, and this record is embedded in an\nimmutable `CandidateProfileVersion`, so (profile version, position) identifies it.\n\nAttributes:\n    kind: Whether the learner confirmed, corrected or removed the mapping.\n    target_id: D-04 identifier of what was corrected — a canonical entity, a requirement or\n        another persisted record the mapping referred to.\n    note: The learner's own reason, retained for the next plan version (PRD US-06).\n    corrected_at: When the learner made the correction; must carry a timezone.",
+  "properties": {
+    "corrected_at": {
+      "format": "date-time",
+      "title": "Corrected At",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/CorrectionKind"
+    },
+    "note": {
+      "minLength": 1,
+      "title": "Note",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "target_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^(?:skill|concept|technology|role|objective|resource|exercise|rubric):[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        {
+          "pattern": "^(?:journey|profile|experience|requirement|gap|plan|activity|session|attempt|evaluation|evidence|observation|note|pack|source|span|run|event):[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      ],
+      "title": "Target Id"
+    }
+  },
+  "required": [
+    "kind",
+    "target_id",
+    "note",
+    "corrected_at"
+  ],
+  "title": "ProfileCorrection",
+  "type": "object"
+}

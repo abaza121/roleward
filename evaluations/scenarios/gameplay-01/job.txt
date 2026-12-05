@@ -1,0 +1,22 @@
+Synthetic fixture - invented studio, advert and role. Not a real vacancy, studio or person.
+
+Senior Unreal Multiplayer Engineer (unannounced cooperative title)
+Glasswing Interactive - gameplay engineering
+Location: remote first | Contract: permanent
+
+About the studio
+Glasswing Interactive is a small studio building a four-player cooperative action game in Unreal
+Engine. Six people work on the project, and one engineer owns the multiplayer layer.
+
+What you will do
+- Own replication and authority decisions for player movement, weapons and shared objectives.
+- Review gameplay code for object lifecycle, tick order and network cost.
+- Profile network traffic and explain bandwidth regressions in writing before changing anything.
+- Agree acceptance criteria with the design team before implementation.
+
+What we expect
+- Shipped multiplayer work in Unreal Engine, or a comparable authoritative-server model.
+- Comfort explaining why an actor replicates where it does, not only that it does.
+
+Interview process
+One technical conversation, one short design exercise and one team conversation.

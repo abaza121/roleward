@@ -1,0 +1,63 @@
+{
+  "$defs": {
+    "SourceAccessState": {
+      "description": "Whether a source's content could be read (Engine Spec §3.2, LKRES §5, §7).\n\nBoth members are named by a specification section; no paywall, robots or login state is\ninvented.\n\nAttributes:\n    AVAILABLE: The content was retrieved and may be used within its reuse policy (Engine Spec\n        §3.2 `\"access_status\": \"available\"`).\n    UNAVAILABLE: The content could not be read, so no excerpt may be stored and no coverage\n        claimed (LKRES §5 `refresh_source` \"unavailable status\"; LKRES §7 \"access unavailable\").",
+      "enum": [
+        "available",
+        "unavailable"
+      ],
+      "title": "SourceAccessState",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The target posting of one journey, pinned to one immutable source version.\n\nD-04 defines no `job:` prefix and B2 maps the IDD `JobSnapshot` node onto `source:` (Engine Spec\n§3.2 records a job text as a source snapshot of kind `job_text`), so this record identifies the\nposting by the snapshot identifier it already has rather than inventing a second grammar.\n\nAttributes:\n    snapshot_id: `source:<uuid7>` identifier of the job-text snapshot.\n    title: Human-readable title shown with the posting and its citations.\n    role_title: The advertised role, when the posting states one. Free text, because no\n        specification enumerates role titles and IDD §3.2 makes `JobRole` an optional shared\n        taxonomy that this journey-scoped record does not depend on.\n    retrieved_at: When the posting text was saved, with a timezone (IDD §3.2 `fetchedAt`).\n    access_state: Whether the posting text could be read. An inaccessible URL must never be\n        reported as read (Engine Spec §5.1 acceptance), so the state is part of the record.",
+  "properties": {
+    "access_state": {
+      "$ref": "#/$defs/SourceAccessState"
+    },
+    "retrieved_at": {
+      "format": "date-time",
+      "title": "Retrieved At",
+      "type": "string"
+    },
+    "role_title": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Role Title"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "snapshot_id": {
+      "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Snapshot Id",
+      "type": "string"
+    },
+    "title": {
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "snapshot_id",
+    "title",
+    "retrieved_at",
+    "access_state"
+  ],
+  "title": "JobSnapshot",
+  "type": "object"
+}

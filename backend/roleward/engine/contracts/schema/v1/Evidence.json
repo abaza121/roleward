@@ -1,0 +1,149 @@
+{
+  "$defs": {
+    "AssistanceLevel": {
+      "description": "How much help the learner received while producing the evidence (Engine Spec §5.3).\n\nEngine Spec §5.3 requires the three cases to stay distinguishable: \"Hints, direct solutions, and\nunassisted answers must be distinguishable\", and \"if assistance is unknown or material, record\nsupported practice and request an unseen independent follow-up\". IDD §5.2 adds that \"a heavily\nassisted answer can show learning progress but must not be treated as independent mastery\".\n\nAttributes:\n    UNASSISTED: The learner answered independently.\n    HINTS: The learner used hints or partial guidance.\n    DIRECT_SOLUTION: The learner was shown a direct solution.\n    UNKNOWN: Assistance was not recorded, so independence cannot be claimed.",
+      "enum": [
+        "unassisted",
+        "hints",
+        "direct_solution",
+        "unknown"
+      ],
+      "title": "AssistanceLevel",
+      "type": "string"
+    },
+    "EvidenceClaimDirection": {
+      "description": "Whether one evidence record argues for or against a claim (IDD §3.3).\n\nAttributes:\n    SUPPORTS: Evidence for a claim (IDD §3.3 `SUPPORTS`).\n    CONTRADICTS: Evidence against a claim (IDD §3.3 `CONTRADICTS`).",
+      "enum": [
+        "supports",
+        "contradicts"
+      ],
+      "title": "EvidenceClaimDirection",
+      "type": "string"
+    },
+    "EvidenceMethod": {
+      "description": "How one piece of evidence was obtained (IDD §5.1 evidence-method table).\n\nOne member per row of the IDD §5.1 table; the value is the snake-case form of the row's method\nname. The row's limitation is repeated in each comment because it is the reason a method may or\nmay not appear in `DEMONSTRATION_METHODS`.\n\nAttributes:\n    CV_LINKEDIN_EXPORT: Documented claims of experience; not independently verified.\n    CANDIDATE_CORRECTION: Self-reported knowledge or a disputed mapping; never competence.\n    WRITTEN_EXPLANATION: Conceptual reasoning judged against a rubric.\n    PASTED_CODE: Static reasoning and visible code properties; no claim of execution or tests.\n    EXTERNAL_ARTEFACT_LINK: A reference for later or permitted review; unassessed until\n        genuinely inspected.\n    READING_OR_LESSON_COMPLETION: Activity exposure only; never sufficient for mastery.\n    OBJECTIVE_TEST_OR_HUMAN_REVIEW: Specific checked behaviour within the scope of the test or\n        review that was actually available.",
+      "enum": [
+        "cv_linkedin_export",
+        "candidate_correction",
+        "written_explanation",
+        "pasted_code",
+        "external_artefact_link",
+        "reading_or_lesson_completion",
+        "objective_test_or_human_review"
+      ],
+      "title": "EvidenceMethod",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One supporting or contradicting observation about a skill, with its provenance.\n\nIDD §5.1 lists the fields an evidence record carries; this model keeps every one that is not\nruntime-owned (see the module docstring for `owner_id`, `journey_id` and `status`) and adds the\nscope IDD §5.2 requires. The record is immutable provenance: nothing here can promote a skill,\nand the decision about what the evidence is worth is I4's.\n\nAttributes:\n    id: `evidence:<uuid7>` instance identifier (D-04).\n    skill_id: Canonical skill the evidence is about (IDD §5.1 `skill_id`).\n    objective_id: Objective the evidence was gathered for, when it was gathered for one.\n    scope: Stated scope of the claim, for example a target depth; IDD §5.2 allows demonstrated\n        status only at a stated scope.\n    method: How the evidence was obtained (IDD §5.1).\n    claim_direction: Whether it supports or contradicts the claim (IDD §3.3).\n    assistance_level: How much help the learner had (Engine Spec §5.3).\n    source_ids: Sources the evidence rests on, for example the CV snapshot (IDD §5.1\n        `source_ref`).\n    resource_ids: Canonical resources involved, for example the lesson a completion refers to.\n    attempt_id: Immutable attempt the evidence came from, when it came from one (IDD §5.1).\n    rubric_version: Rubric the work was judged against, when it was judged (IDD §5.1).\n    observed_at: When the observation was made; must carry a timezone.",
+  "properties": {
+    "assistance_level": {
+      "$ref": "#/$defs/AssistanceLevel"
+    },
+    "attempt_id": {
+      "anyOf": [
+        {
+          "pattern": "^attempt:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Attempt Id"
+    },
+    "claim_direction": {
+      "$ref": "#/$defs/EvidenceClaimDirection"
+    },
+    "id": {
+      "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "method": {
+      "$ref": "#/$defs/EvidenceMethod"
+    },
+    "objective_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Objective Id"
+    },
+    "observed_at": {
+      "format": "date-time",
+      "title": "Observed At",
+      "type": "string"
+    },
+    "resource_ids": {
+      "default": [],
+      "items": {
+        "maxLength": 64,
+        "pattern": "^resource:[a-z0-9]+(?:-[a-z0-9]+)*$",
+        "type": "string"
+      },
+      "title": "Resource Ids",
+      "type": "array"
+    },
+    "rubric_version": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rubric Version"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    },
+    "skill_id": {
+      "maxLength": 64,
+      "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Skill Id",
+      "type": "string"
+    },
+    "source_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Source Ids",
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "skill_id",
+    "scope",
+    "method",
+    "claim_direction",
+    "assistance_level",
+    "observed_at"
+  ],
+  "title": "Evidence",
+  "type": "object"
+}

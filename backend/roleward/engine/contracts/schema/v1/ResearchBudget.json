@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Limits one bounded research run may spend (LKRES §9).\n\nThe defaults are the provisional per-run limits LKRES §9 states: \"up to 3 public queries, 5\nfetched sources and 3 missing topics per research run ... 10 search results per query, 2 MiB\nextracted text per source, 30 seconds per fetch, subject to stricter provider/rights limits\".\nThey are transcribed once here; a caller or an operator policy may narrow them, never widen them\nsilently. The operator's cumulative cost ceiling is set before live calls and belongs to the\nprovider configuration, not to one run record (LKRES §9).\n\nAttributes:\n    max_queries: Public-safe queries one run may issue.\n    max_fetched_sources: Sources one run may fetch and extract.\n    max_missing_topics: Missing topics one run may research.\n    max_results_per_query: Search results considered per query.\n    max_extracted_bytes_per_source: Extracted text bytes stored per source; 2 MiB.\n    max_fetch_seconds: Wall-clock limit of one fetch.",
+  "properties": {
+    "max_extracted_bytes_per_source": {
+      "default": 2097152,
+      "minimum": 1,
+      "title": "Max Extracted Bytes Per Source",
+      "type": "integer"
+    },
+    "max_fetch_seconds": {
+      "default": 30,
+      "minimum": 1,
+      "title": "Max Fetch Seconds",
+      "type": "integer"
+    },
+    "max_fetched_sources": {
+      "default": 5,
+      "minimum": 1,
+      "title": "Max Fetched Sources",
+      "type": "integer"
+    },
+    "max_missing_topics": {
+      "default": 3,
+      "minimum": 1,
+      "title": "Max Missing Topics",
+      "type": "integer"
+    },
+    "max_queries": {
+      "default": 3,
+      "minimum": 1,
+      "title": "Max Queries",
+      "type": "integer"
+    },
+    "max_results_per_query": {
+      "default": 10,
+      "minimum": 1,
+      "title": "Max Results Per Query",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "title": "ResearchBudget",
+  "type": "object"
+}

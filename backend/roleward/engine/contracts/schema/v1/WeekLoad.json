@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Scheduled minutes against capacity for one plan week.\n\nAttributes:\n    week: One-based week index.\n    capacity_minutes: Effective capacity the plan declared for that week.\n    scheduled_minutes: Exact sum of the minutes of the week's activities.\n    over_by_minutes: Minutes the week schedules beyond its capacity, zero when it fits.",
+  "properties": {
+    "capacity_minutes": {
+      "minimum": 0,
+      "title": "Capacity Minutes",
+      "type": "integer"
+    },
+    "over_by_minutes": {
+      "minimum": 0,
+      "title": "Over By Minutes",
+      "type": "integer"
+    },
+    "scheduled_minutes": {
+      "minimum": 0,
+      "title": "Scheduled Minutes",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "week": {
+      "minimum": 1,
+      "title": "Week",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "week",
+    "capacity_minutes",
+    "scheduled_minutes",
+    "over_by_minutes"
+  ],
+  "title": "WeekLoad",
+  "type": "object"
+}

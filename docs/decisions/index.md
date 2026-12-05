@@ -1,0 +1,76 @@
+# Decision log
+
+This log records the decisions already confirmed in [plan §17](../../tasks/plan.md) so a reviewer can
+see why the foundation is shaped this way. The architecture decision records (ADRs) here do **not**
+make new policy, reopen a confirmed decision or edit a specification: they record the context,
+decision, alternatives, consequences, status and revisit trigger of choices taken in the
+implementation plan. Specification conflicts found during planning are listed below with their
+proposed resolution and current status; the specifications remain unchanged.
+
+All six I0 ADRs were accepted at CP1 on 2026-12-04, where a human reviewed the layout, the pinned
+versions and the green CI run. ADR-007 records H4's inventory and retention position and stays
+`proposed` until the owner completes the sign-off checklist.
+
+## ADRs
+
+| ADR | Scope | Status | Summary |
+|---|---|---|---|
+| [ADR-001](ADR-001-repository-layout.md) | Repository layout and approval scope | `accepted` | `backend/` + `frontend/` monorepo; engine is `backend/roleward/engine` behind a CI-enforced import boundary; A–G approved now, H reviewed at the CP5 gate. |
+| [ADR-002](ADR-002-persistence.md) | Persistence and migrations | `accepted` | SQLAlchemy 2.1.9 Core + Alembic 1.20.1 over SQLite WAL; metadata and migrations are the schema truth; one `BEGIN IMMEDIATE` commit path. |
+| [ADR-003](ADR-003-toolchain-and-versions.md) | Toolchain, versions and fixture root | `accepted` | Python 3.14.3, React 19.3 / Vite 7.3 / TS 5.9, frozen lockfiles, `evaluations/` as the reviewed fixture root. |
+| [ADR-004](ADR-004-identity-scope-versioning-errors.md) | Identity, scope, versioning, errors and retention | `accepted` | Hybrid canonical slugs + UUIDv7 instances, dev-only principal, typed error enum with no existence oracle, provisional retention. |
+| [ADR-005](ADR-005-model-gateway-and-prompts.md) | Model gateway and prompts | `accepted` | Scripted OpenAI-compatible gateway, versioned prompt assets, one bounded repair, honest usage, no live spend. |
+| [ADR-006](ADR-006-rendering-safety.md) | Rendering safety | `accepted` | `rehype-sanitize` allowlist, no raw HTML, URL scheme allowlist, inert Mermaid fence, no streaming announcement until S4-02. |
+| ADR-007 | [Data inventory and retention defaults](ADR-007-data-inventory-and-retention.md) | `proposed` | Adopts the data inventory and restates 90/30/14-day retention as provisional obligations pending legal review; no purge, export or deletion control exists yet. |
+
+ADR-005 and ADR-006 record confirmed positions from plan §7 and §9 that carry no `D-xx` identifier;
+the ten numbered decisions map to the other four ADRs below.
+
+## Confirmed decisions
+
+| ID | Decision | Answer | Owning ADR | Summary |
+|---|---|---|---|---|
+| D-01 | Repository layout | Confirmed: `backend/` + `frontend/`, empty `src/` removed | [ADR-001](ADR-001-repository-layout.md) | Two application roots; engine stays a package inside `backend/roleward` with an enforced import boundary. |
+| D-02 | Persistence | Confirmed: SQLAlchemy 2.1.9 + Alembic 1.20.1 | [ADR-002](ADR-002-persistence.md) | Core metadata and explicit selects, not the ORM identity map at I0; Alembic is the only migration path and `alembic check` gates CI. |
+| D-03 | Python runtime | Confirmed: 3.14.3, fallback 3.13.5 if a core dependency fails in A2 | [ADR-003](ADR-003-toolchain-and-versions.md) | `uuid.uuid7` is available for instance IDs; the fallback is taken before code is written. |
+| D-04 | Identifier strategy | Confirmed: option A, hybrid | [ADR-004](ADR-004-identity-scope-versioning-errors.md) | Immutable canonical slugs plus UUIDv7 instances; alias table and resolver in I1-03; temp IDs stay call-scoped. |
+| D-05 | Auth | Confirmed: dev-only principal at I0; local argon2id + server-side session delivered in H1 | [ADR-004](ADR-004-identity-scope-versioning-errors.md) | No real personal data before H4/S6; production auth and hosting remain open. |
+| D-06 | Error model | Confirmed: option A, plus `NOT_FOUND`, `IDEMPOTENCY_CONFLICT`, `INTERNAL` and `UNAUTHENTICATED` | [ADR-004](ADR-004-identity-scope-versioning-errors.md) | Typed `ErrorCode`, exception families, one `CODE_TO_STATUS` mapping; invisible records return the same 404 as missing ones. |
+| D-07 | Frontend majors | Confirmed: React 19.3, Vite 7.3, TS 5.9 | [ADR-003](ADR-003-toolchain-and-versions.md) | Conservative majors at I0; re-evaluate Vite 8 and TS 7 after CP5. |
+| D-08 | Fixture root | Confirmed: `evaluations/` for scenarios and annotations | [ADR-003](ADR-003-toolchain-and-versions.md) | `backend/tests/fixtures/` holds only unit-level JSON, keeping gold labels off the runtime path. |
+| D-09 | Retention defaults | Confirmed as provisional pending legal review; inventory recorded in ADR-007 (proposed) | [ADR-004](ADR-004-identity-scope-versioning-errors.md), [ADR-007](ADR-007-data-inventory-and-retention.md) | Journey content 90 days after last activity, telemetry 30 days, backups 14 days, no provider retention assumed; obligations, not enforced behaviour, until legal review. |
+| D-10 | Approval scope | Confirmed: approve A–G (I0) now; review again before H | [ADR-001](ADR-001-repository-layout.md) | CP5 is a hard go/no-go; no I1 implementation starts before it. |
+
+## Specification conflicts
+
+These conflicts were found while planning and are recorded in plan §18. None of them is resolved by
+editing a specification. The proposed resolution governs the build until a specification revision is
+approved.
+
+| ID | Conflict | Proposed resolution | Current status |
+|---|---|---|---|
+| X-01 | PRD duplicate IDs: `US-19`/`US-20` are P0 notebook stories in Epic D and also appear as deferred GitHub OAuth and code-execution items. | Treat Epic D `US-19`/`US-20` as authoritative, because LKRES and the backlog reference them; renumber the deferred items to US-21+ in a future PRD revision **with owner approval**. | `open` — Epic D stories are authoritative for now; the specification stays unedited. |
+| X-02 | `I5-02` priority: Engine Spec §11 lists it as E1; the backlog splits `I5-02/E0` (live gateway, moved to phase 2) and `I5-02/E1` (A/B extension). | Follow the backlog for sequencing, since it is authoritative for sequencing, and record the split so it is not re-litigated. | `proposed` — applied to sequencing; the split is not yet recorded in a status file. |
+| X-03 | Evidence policy at I0: IDD §12 puts it in I0, the backlog in `I4-02`; IDD also implies an I0 seed dataset while Engine Spec `I1-03` seeds canonical skills. | I0 defines evidence contracts, enums and a policy-version placeholder only; enforcement is `I4-02`. I0 fixtures carry an 8–12 skill annotation-only smoke seed; the reviewed 30–60 skill seed is `I1-03`. | `proposed` — applied as the I0 scope boundary for B3, D1–D3 and E1. |
+| X-04 | Web-shell milestone: Technical Design §9 puts a minimal API route, React shell and CI in I0; the backlog allocates them to `S1-01`. | The same work is delivered in I0 and reported under `S1-01`, so the backlog stays the single accounting source. | `proposed` — the plan delivers it in I0 and accounts it under S1-01. |
+| X-05 | Route prefix: PRD §7 shows `/api/journeys`; Technical Design §6 shows `/api/v1/journeys`. | The PRD labels its table illustrative, not frozen; use `/api/v1` and version the envelope. | `proposed` — `/api/v1` is the prefix for F1/F2 and G1. |
+
+## Recorded clarifications
+
+Two points from plan §18 are not conflicts but are worth recording next to the ADRs:
+
+- `HAS_PREREQUISITE` is stored target→source but scheduled source→target (IDD §3.3). The contract and
+  the scheduler must agree on that direction; B2 and B3 encode it.
+- "Immutable" records are append-only **within** retention policy and must still be deletable (IDD
+  §9). This is why ADR-004 keeps owner and journey columns on every private row and leaves the
+  cascade delete, retention and ADR-007 to H4/S6.
+
+## Sources
+
+- [Implementation plan](../../tasks/plan.md) — §4, §6–§7, §9, §12, §17–§18.
+- [Technical Design](../roleward-technical-design.md) — stack, layout, persistence, gateway, web
+  workspace.
+- [Intelligence Engine Specification](../job-readiness-platform-intelligence-engine-spec.md) —
+  contracts, error envelope, milestones.
+- [Intelligence Design](../job-readiness-platform-intelligence-design.md) — evidence policy,
+  retention and deletion boundaries.

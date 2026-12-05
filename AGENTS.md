@@ -4,7 +4,7 @@ Roleward is a Python/FastAPI application with a React/TypeScript/Vite web worksp
 
 ## Read before working
 
-Read README and the relevant requirements in `docs/`. For intelligence work, read IDD, Engine Spec and LKRES. For API/UI/storage work, read the Technical Design and applicable PRD stories. Use the Delivery Backlog IDs and acceptance checks. The original curriculum skill in `reference/` is a reference for expected content and validation, not a production runtime dependency.
+Read README and the relevant requirements in `docs/`. For intelligence work, read IDD, Engine Spec and LKRES. For API/UI/storage work, read the Technical Design and applicable PRD stories. Use the Delivery Backlog IDs and acceptance checks. For test work, load the `backend-testing` or `frontend-testing` skill from `.agents/skills/`. The original curriculum skill in `reference/` is a reference for expected content and validation, not a production runtime dependency.
 
 ## Non-negotiable boundaries
 
@@ -24,6 +24,15 @@ Read README and the relevant requirements in `docs/`. For intelligence work, rea
 3. Test offline with synthetic fixtures and a scripted model. Run relevant invariant, integration and regression tests. Live provider tests are explicit opt-in with a bounded budget.
 4. Report modified files, tests actually run, results, limitations, follow-up work, and any decision needing review. Do not claim an unrun test passed.
 5. Maintain decision records, prompt/schema/rubric versions and backlog status. Do not mark tasks complete without evidence.
+
+## Commit messages
+
+- The subject says what the change does to the repository, in the imperative: `Add contract primitives and a schema drift gate`, `Bump CI actions off the deprecated Node 20 runtime`. It never names the milestone, the branch or the plan's task identifier (`i0(B1):`, `I0-01`, `A2`) — the branch already scopes the milestone and `docs/backlog-status.md` maps tasks to commits.
+- Subject: sentence case, imperative mood, no trailing period, 72 characters or fewer. Use a body when the reason is not obvious: why the change was needed, the decision or trade-off taken, the migration or follow-up it implies. Wrap the body at 72 columns.
+- Reference an ADR, a specification section or a requirement ID in the body when it explains the reason; never as a prefix to the subject.
+- One logical change per commit. Keep formatting-only churn, dependency bumps and documentation updates in their own commits unless the change is inseparable from the code it describes.
+- Merge commits describe what was integrated, for example `Merge backend skeleton and local environment`, never `merge(i0): A2 …`.
+- Never rewrite published history to fix a message; correct it going forward and note the correction in the pull request or backlog status.
 
 ## Engineering defaults
 

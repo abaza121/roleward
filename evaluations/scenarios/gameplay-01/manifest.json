@@ -1,0 +1,19 @@
+{
+  "created_at": "2026-12-04T19:35:00+00:00",
+  "files": {
+    "candidate.txt": {
+      "bytes": 848,
+      "sha256": "e0dd59e39d46b1bb41ae09b137dd3a38899d47abae4516bae86dc095442596ed"
+    },
+    "constraints.json": {
+      "bytes": 143,
+      "sha256": "97b2791bb3e4ebc74f16415eb72633301b98f4555016dbfb1454a00fe46ba94f"
+    },
+    "job.txt": {
+      "bytes": 1093,
+      "sha256": "71707837616ac2efc5d4e61f6d2b8263e0b0cca74c091fd825cbb329ef2e7302"
+    }
+  },
+  "notes": "Synthetic held-out scenario for pairing gameplay.unreal-multiplayer.profile-3: one advert, one sparse-evidence candidate and a one-week, 90-minute interview sprint. Deliberately minimal, so the loader must walk more than one scenario directory and a heldout pairing must exist without development content or gold labels.",
+  "synthetic": true
+}
