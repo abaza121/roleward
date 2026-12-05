@@ -7,14 +7,16 @@ historical. Read it with [plan](plan.md), [task list](todo.md), [orchestration b
 
 ## Where things stand
 
-- Branch `milestone-i2-i4`, integration worktree `C:/Python Projects/roleward`, head `d22ec41`.
+- Branch `milestone-i2-i4`, integration worktree `C:/Python Projects/roleward`, head `6305ba9`
+  (the plan/task-list commit on top of the I1 tip `d22ec41`). Tree clean.
 - I1 is closed at CP10: [CP10 record](../docs/evidence/i1/cp10/README.md); the owner signed CP9 and
   CP10 and closed the I1 plan/todo. There is no I1 carry-over.
 - The active plan and task list are the combined I2–I4 plan: I2 planning, I3 teaching, I4 evidence,
   the S3/S4/S5 P0 web rows, local journey and account deletion, the Deploy live model and the free
   search path. P1 is included as wave 6 after CP13; breadth is wave 7.
-- **CP11 is not yet recorded.** No worker has been dispatched for I2–I4. The baseline, Orca run,
-  lane reset and CP11 receipt are the first actions.
+- **CP11 evidence is assembled and awaiting the owner's signature:** [CP11 pack](../docs/evidence/i2/cp11/README.md).
+  The baseline is green, the run is bound and the four lanes are synced; **no worker is dispatched**
+  until the sign-off block carries the owner's decision.
 - Owner decisions: O-1 I1 CP10 before I2 (done); O-2 all P0 + P1 after CP13; O-3 Deploy/GLM 5.3 Flash
   with a **$30** live-model cap; O-4 full local journey/account deletion and export rights; O-5 full
   streaming/evidence; O-6 continuous run, no morning cutoff; O-7 free search default, Brave optional.
@@ -40,21 +42,26 @@ historical. Read it with [plan](plan.md), [task list](todo.md), [orchestration b
   A `oystercatcher` (planning), B `terrapin` (sources/search), C `skate` (teaching), D `comber`
   (evidence/live).
 - Integration checkout reserved for the orchestrator. Do not create a fifth lane.
-- At the transition, A and D are ancestors of `d22ec41`; B and C carry one lane-side I1 merge each
-  with only stale docs/tests relative to integration. Back up the lane ref, verify clean, then reset
-  to `milestone-i2-i4`; if any unique feature or uncommitted file exists, stop.
-- `orca orchestration run-current --json` was null at handoff; create a fresh I2–I4 run and record it
-  in `.orca/state.json` under `i2i4`.
+- At the transition, A and D were ancestors of the integration head; B and C carried one lane-side
+  I1 merge each and no lane-only path, so all four were synced to `6305ba9` after a clean-tree check
+  and a `refs/backup/i2-lane-<name>-<sha>` backup ref. All four now report `6305ba9` with an empty
+  `git diff --stat milestone-i2-i4`. Never reset a dirty lane.
+- Orca run `run_b885cf08e710` ("Implement the approved Roleward I2–I4 plan") is created and bound,
+  with zero tasks. It is recorded in `.orca/state.json` under `i2i4`.
 
 ## First actions
 
-1. Confirm branch `milestone-i2-i4`, clean tree, head `d22ec41`, CP10 record and the four lane paths.
-2. Run the CP11 baseline (backend and frontend commands in the orchestration brief) and record counts.
-3. Create and bind the Orca run; write `docs/evidence/i2/cp11/`.
-4. Reset/fast-forward the four lanes; never reset a dirty lane.
-5. Dispatch wave 0 in dependency order: X.03→X.04→X.05 on A, X.06 on B, X.07 on C, X.08→X.09→
+Done at CP11: branch/head/CP10 confirmed, full backend and frontend baseline recorded, Orca run
+created and bound, four lanes synced, `docs/evidence/i2/cp11/` written.
+
+Remaining:
+
+1. Owner signs CP11. No dispatch before it.
+2. X.01 as orchestrator work: reconcile the I1 ledger, repair the F-15/F-16 merge fragments in
+   `docs/backlog-status.md`, confirm CLEANUP-I1 is merged (`251bd7f`).
+3. Dispatch wave 0 in dependency order: X.03→X.04→X.05 on A, X.06 on B, X.07 on C, X.08→X.09→
    LIVE.01/LIVE.02 on D. Merge contracts and migration before dependents.
-6. At Internal 0 run the full backend gate and dispatch wave 1.
+4. At Internal 0 run the full backend gate and dispatch wave 1.
 
 ## Known risks and reminders
 
