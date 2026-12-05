@@ -83,7 +83,7 @@ and its evidence is recorded in the ledger.
   `frontend/src/api/generated.d.ts` is stale until X.10 regenerates it; that is expected, not a
   regression, and the client was deliberately not edited outside its owning card.
 
-- [ ] **X.05 · Add the operation catalogue, telemetry and settings** · lane A · est 0.8 · deps: X.04
+- [x] **X.05 · Add the operation catalogue, telemetry and settings** · lane A · est 0.8 · deps: X.04
   Register the sixteen operations from plan §7.3 with strict payload/result models and one composition
   module. Add the closed domain-event vocabulary and allowlisted keys, plus validated settings for
   lease duration, attempt cap, retrieval ceiling, per-owner budget counters, live model mode, Deploy
@@ -95,6 +95,13 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/runtime/operation_registry.py`, `backend/roleward/api/composition.py`,
   `backend/roleward/api/telemetry.py`, `backend/roleward/api/settings.py`, `.env.example`,
   `backend/tests/contract/test_i2_i4_operations.py`.
+  **Done 2026-12-05:** `d612739` (merge `a4cfd00`). Sixteen operations with strict payload/result
+  models and one composition seam, the closed domain-event vocabulary, and validated runtime, live and
+  search settings with the $30 cap not raiseable by configuration. 88 focused tests in the integration
+  tree, schema export clean. Deliberate deviation: the Deploy base URL and model are documented empty
+  constants, not defaults, so fixture mode cannot contact a provider; the live-mode fail-fast test
+  requires an explicit endpoint and model. Deferred to their owning cards: X.10 mounts the surface,
+  handlers emit the new events, X.11 enforces the per-owner ceilings, LIVE.02 enforces the ledger.
 
 - [ ] **LIVE.01 · Implement the Deploy live gateway** · lane D · est 1.5 · deps: X.03, X.05
   Add `adapters/llm/live.py` behind the existing `ModelGateway` port: OpenAI-compatible Chat
