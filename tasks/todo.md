@@ -192,7 +192,7 @@ and its evidence is recorded in the ledger.
 
 ### Lane A — Planning
 
-- [ ] **I2.01 · Place activities deterministically** · lane A · est 0.8 · deps: X.03
+- [x] **I2.01 · Place activities deterministically** · lane A · est 0.8 · deps: X.03
   Implement the pure scheduler that takes proposed objectives/activities, prerequisite edges,
   priority reasons and effective weekly minutes, and returns a `PlanVersion`: topological order,
   greedy first-fit without splitting unless independently splittable, explicit deferral of what does
@@ -203,6 +203,14 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/runtime/planning.py`,
   `backend/roleward/engine/contracts/planning.py`, `backend/tests/invariants/test_i2_schedule.py`.
   Backlog: I2-01 · T11–T13.
+  **Done 2026-12-05:** `65cd0eb` (merge `78918d7`). Priority-ranked topological sort feeding greedy
+  first-fit; a week or the hard total cap is never overbooked; an activity splits only across its
+  declared `ActivityPart` sub-deliverables, all parts or none; anything unplaced returns a typed
+  deferral plus blocked-dependant and uncovered-objective reasons. T11 schedules 14 activities to
+  exactly 4,800 minutes, T12 returns a 60-minute plan or explicit infeasibility, T13 blocks on an
+  uncovered prerequisite unless accepted evidence satisfies it. 34 tests. No contract change and every
+  committed schema byte-identical. Decision recorded: `schedule_plan` returns a `SchedulingResult`
+  whose `.plan` is the `PlanVersion`, because the frozen plan contract has no field for deferrals.
 
 - [ ] **I2.02 · Validate planner proposals as proposals** · lane A · est 0.7 · deps: I2.01, X.06
   Validate the scripted planner proposal: every target is a reviewed catalog member, every objective
