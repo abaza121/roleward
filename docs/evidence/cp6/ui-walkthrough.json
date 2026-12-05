@@ -1,0 +1,16 @@
+{
+  "account": "cp6-ui-mx9n8gua@example.test",
+  "checks": {
+    "autosave_version_2": true,
+    "console_clean": true,
+    "create_journey": true,
+    "no_unexpected_http_errors": true,
+    "register_redirects_to_journey": true,
+    "reload_resumes": true,
+    "sign_in_resumes": true,
+    "sign_out_redirects": true
+  },
+  "screenshot": "ui-walkthrough.png (this directory)",
+  "status": "pass",
+  "url": "http://127.0.0.1:5173"
+}

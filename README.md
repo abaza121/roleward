@@ -4,16 +4,30 @@
 
 Roleward is a job-specific, source-grounded AI learning workspace that turns a candidate's experience and target role into a feasible curriculum, guided practice and evidence-linked readiness report.
 
-## Current state (I0)
+## Current state
 
-This repository is being built from its specification pack in milestone I0. The backend skeleton has
-landed (task A2): project packaging, pinned dependencies with a lockfile, the `roleward` package
-layout, and an offline pytest harness with a network guard and a temporary-database fixture.
+Milestone **I0** (contracts and repository foundation) and the first half of delivery phase 1 are
+implemented, merged and reviewed; the approved plan, its task list and the exit-criteria evidence are
+in [`tasks/plan.md`](tasks/plan.md), [`tasks/todo.md`](tasks/todo.md) and
+[`docs/backlog-status.md`](docs/backlog-status.md). Milestone **I1** (ingestion, extraction, gap
+analysis) is planned on branch `milestone-I1` and not started here.
 
-Nothing else exists yet. There are no contracts, no database schema, no API routes, no model gateway,
-no fixtures and no web interface, and there is no analysis or other product feature to try. The
-React/TypeScript frontend arrives in A3. The design documents below are the specification of record;
-the code in `backend/` is the small, working foundation that later I0 tasks extend.
+What exists and works today:
+
+| Area | What is implemented |
+|---|---|
+| Contracts | Strict, frozen Pydantic models for knowledge, sources, journeys, planning, evidence, notebook/packs and the operation envelope, exported to committed JSON Schema with a drift gate |
+| Persistence | SQLAlchemy 2.1 Core over SQLite, Alembic `0001`–`0003`, scoped record store, append-only journal, deterministic projection rebuild, idempotent commit path |
+| Engine | Transport-free operation facade with an enforced import boundary, typed error model, scripted model gateway with exact fixture resolution, structural citation validation |
+| API | FastAPI app with typed settings, request IDs, security headers, exhaustive error mapping, `/healthz`, `/api/v1/meta`, dev-only fixture routes, local authentication with sessions and CSRF, owner-scoped journeys, OpenAPI export |
+| Web | React 19 + Vite 7 shell with routing, accessible layout, safe Markdown/GFM rendering with citation anchors, journey constraint form with resume |
+| Fixtures | Frozen synthetic `backend-01` and `gameplay-01` scenarios, a locked 24-pairing split, reviewer protocol, deterministic pack hashes |
+| Privacy and telemetry | Data inventory, retention decision in ADR-007, local allowlisted telemetry sink with redaction |
+
+There is **no product analysis yet**: no job/CV ingestion, requirement extraction, gap analysis or
+learning plan. Those are I1 and later milestones. Only synthetic fixture data is accepted; the
+no-real-personal-data rule in [`docs/privacy/sign-off-checklist.md`](docs/privacy/sign-off-checklist.md)
+still applies.
 
 ## Confirmed stack
 
