@@ -400,7 +400,7 @@ and its evidence is recorded in the ledger.
   `backend/tests/invariants/test_i3_private_source.py`.
   Backlog: S4-06 · US-19.
 
-- [ ] **SEARCH.01 · Add the free search providers** · lane B · est 1.5 · deps: X.05, X.07
+- [x] **SEARCH.01 · Add the free search providers** · lane B · est 1.5 · deps: X.05, X.07
   Implement `SearchProvider` adapters for the free composite — Microsoft Learn search, MDN search,
   Wikipedia API and Stack Exchange API — plus an optional Brave Web Search adapter when
   `BRAVE_API_KEY`/`ROLEWARD_SEARCH_API_KEY` is set. Normalise results (provider, query, rank, title,
@@ -411,6 +411,14 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/ports/search.py`,
   `backend/roleward/engine/contracts/research.py`, `backend/roleward/adapters/search/**`,
   `backend/tests/adapters/test_search_providers.py`.
+  **Done 2026-12-05:** `a67eb2e` (merge `9caee4c`). Provider-neutral `SearchProvider` port, the keyless
+  free composite plus optional Brave, one seven-field normalised hit, canonical-URL dedupe naming the
+  survivor and the dropped providers, 3×3×10 caps as typed refusals or counted truncations, a URL-hash
+  cache, and typed limited outcomes for 429, quota, unexpected status, malformed body, non-JSON content
+  type and transport failure. 52 offline tests (MockTransport only). **Limitation:** the Brave
+  credential is read from `ROLEWARD_SEARCH_API_KEY` only; the `BRAVE_API_KEY` alias named in plan §7.6
+  would need an `api/settings.py` change owned by X.05, and no Brave key is present. **SEARCH.03** still
+  wires the composite into pack preparation and runs the owner-budgeted live smoke.
 
 - [x] **SEARCH.02 · Add the safe HTML extractor** · lane C · est 1.5 · deps: X.04, X.05
   Implement `ContentExtractor` over `httpx` and `beautifulsoup4==4.15.0`: HTTPS only, host allowlist,
