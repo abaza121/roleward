@@ -9,6 +9,7 @@ import { SignInPage } from "../features/auth/SignInPage";
 import { ContractsPreviewPage } from "../features/contracts/ContractsPreviewPage";
 import { IntakePage } from "../features/intake/IntakePage";
 import { JourneyPage } from "../features/journey/JourneyPage";
+import { AnalysisReviewPage } from "../features/review/AnalysisReviewPage";
 import { SettingsDataPage } from "../features/settings/SettingsDataPage";
 import styles from "./App.module.css";
 
@@ -107,6 +108,17 @@ export const APP_ROUTES: RouteObject[] = [
         element: (
           <RequireSession title="Job and experience">
             <IntakePage />
+          </RequireSession>
+        ),
+        errorElement: <RouteErrorBoundary />,
+      },
+      {
+        // The review page applies the same rule: the journey and every analysis run are read from
+        // identifiers the server issued to this session, never from a query string.
+        path: "journey/review",
+        element: (
+          <RequireSession title="Review the analysis">
+            <AnalysisReviewPage />
           </RequireSession>
         ),
         errorElement: <RouteErrorBoundary />,
