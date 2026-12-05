@@ -76,6 +76,13 @@ on the gap record identifier, because a regeneration mints new `gap:` identifier
 mapping. A stored analysis whose status is `PROPOSED` or `PENDING_REVIEW` is not a decision and is
 ignored, so a proposal can never look like a learner's choice.
 
+The carried kind is the learner's *intent*, not the mapping's basis: `carry_forward_reviews` reads
+the `kind` of the committed `ProfileCorrection` the review wrote against that mapping — `confirm`
+carries `CONFIRMED`, `correct` carries `CORRECTED`, `remove` carries `REMOVED` — so confirming a
+mapping the policy proposed on a self-reported basis stays a confirmation instead of being
+re-labelled as a correction. A committed decision whose correction the caller's profile versions do
+not record is refused rather than guessed from the basis.
+
 Out of scope
 ------------
 Minting a `gap:` identifier and choosing `objective_ids` for a regenerated analysis is the
@@ -1087,6 +1094,20 @@ class CarriedDecisionKind(StrEnum):
     REMOVED = "removed"
 
 
+#: The decision a regenerated finding carries for each committed correction kind.
+#:
+#: The correction's `kind` records what the learner did to the mapping; the analysis's `basis` only
+#: says what the mapping rests on. A learner may confirm a mapping the policy proposed as a
+#: self-report, and that decision is a confirmation, so carry-forward translates the intent and
+#: never re-derives it from the basis. Every correction kind states exactly one decision, and a kind
+#: this map does not hold has no carried decision at all.
+CORRECTION_DECISION_KINDS: Final[Mapping[CorrectionKind, CarriedDecisionKind]] = {
+    CorrectionKind.CONFIRM: CarriedDecisionKind.CONFIRMED,
+    CorrectionKind.CORRECT: CarriedDecisionKind.CORRECTED,
+    CorrectionKind.REMOVE: CarriedDecisionKind.REMOVED,
+}
+
+
 @dataclass(frozen=True, slots=True)
 class CarriedDecision:
     """One regenerated finding with the learner's decision carried forward onto it.
@@ -1175,7 +1196,10 @@ class CarriedForwardResult:
 
 
 def carry_forward_reviews(
-    result: GapAnalysisResult, *, reviewed: Sequence[GapAnalysis]
+    result: GapAnalysisResult,
+    *,
+    reviewed: Sequence[GapAnalysis],
+    profiles: Sequence[CandidateProfileVersion],
 ) -> CarriedForwardResult:
     """Re-apply the learner's committed decisions to a regenerated analysis.
 
@@ -1190,10 +1214,18 @@ def carry_forward_reviews(
     for the same requirement and skill. A stored analysis that is still `PROPOSED` or
     `PENDING_REVIEW` is a proposal, not a decision, and is ignored.
 
+    What the decision *was* comes from the committed correction, never from the mapped basis: the
+    `kind` of the `ProfileCorrection` the review wrote against that analysis states the learner's
+    intent (`confirm`, `correct` or `remove`), and the carried kind is that intent translated. A
+    confirmed self-reported mapping therefore stays confirmed, while a corrected one stays corrected
+    even though both rest on the same basis.
+
     Args:
         result: The finding set a regenerated analysis produced.
         reviewed: The current gap analyses the caller read in its authorised scope. Any analysis
             that states no decision is ignored.
+        profiles: The current profile versions the caller read in the same scope. The committed
+            correction in them states what each decided mapping's learner did.
 
     Returns:
         One decision per finding, in the finding result's order, with the applicable and removed
@@ -1201,11 +1233,14 @@ def carry_forward_reviews(
 
     Raises:
         ContractValidationError: With `INVALID_DOCUMENT` when two committed decisions name the same
-            requirement and skill, because a caller could then not tell which one applies, or when a
-            committed analysis names no requirement or skill. Nothing is written here.
+            requirement and skill, because a caller could then not tell which one applies; when a
+            committed analysis names no requirement or skill; or when a committed decision's
+            correction is absent from the supplied profile versions, because guessing the kind from
+            the basis would report a decision the learner did not make. Nothing is written here.
     """
     decisions = _committed_decisions(reviewed)
-    carried = tuple(_carried_decision(finding, decisions) for finding in result.gaps)
+    corrections = _committed_corrections(profiles)
+    carried = tuple(_carried_decision(finding, decisions, corrections) for finding in result.gaps)
     return CarriedForwardResult(policy_version=POLICY_VERSION, decisions=carried)
 
 
@@ -1238,35 +1273,83 @@ def _committed_decisions(reviewed: Sequence[GapAnalysis]) -> Mapping[tuple[str, 
 
 
 def _carried_decision(
-    finding: GapFinding, decisions: Mapping[tuple[str, str], GapAnalysis]
+    finding: GapFinding,
+    decisions: Mapping[tuple[str, str], GapAnalysis],
+    corrections: Mapping[str, CorrectionKind],
 ) -> CarriedDecision:
     """Pair one regenerated finding with the decision that applies to its mapping.
 
     Args:
         finding: The finding the policy just produced.
         decisions: Committed decisions indexed by requirement identifier and skill.
+        corrections: Committed correction kinds indexed by the record they were stated about.
 
     Returns:
         The finding, its decision kind and the committed analysis behind the decision.
     """
     reviewed = decisions.get((finding.requirement.id, finding.skill_id))
-    return CarriedDecision(finding=finding, kind=_decision_kind(reviewed), reviewed=reviewed)
+    if reviewed is None:
+        return CarriedDecision(finding=finding, kind=CarriedDecisionKind.PENDING, reviewed=None)
+    return CarriedDecision(
+        finding=finding, kind=_decision_kind(reviewed, corrections), reviewed=reviewed
+    )
 
 
-def _decision_kind(reviewed: GapAnalysis | None) -> CarriedDecisionKind:
-    """Classify one committed decision, refusing to guess one that is not stored yet.
+def _decision_kind(
+    reviewed: GapAnalysis, corrections: Mapping[str, CorrectionKind]
+) -> CarriedDecisionKind:
+    """Read the carried decision from the learner's committed intent for one decided mapping.
+
+    The basis a mapping rests on says nothing about what the learner decided: the policy can propose
+    a self-reported mapping that the learner then confirms, so the decision is read from the
+    correction's `kind` and a missing one is refused rather than guessed.
 
     Args:
-        reviewed: The committed analysis that decided the mapping, or `None` when there is none.
+        reviewed: The committed analysis that decided the mapping.
+        corrections: Committed correction kinds indexed by the record they were stated about.
 
     Returns:
-        `PENDING` without a decision, `REMOVED` for a rejected mapping, `CORRECTED` when the
-        decision rests on the learner's own statement, and `CONFIRMED` for every other accepted one.
+        `CONFIRMED` for a `confirm`, `CORRECTED` for a `correct` and `REMOVED` for a `remove`.
+
+    Raises:
+        ContractValidationError: With `INVALID_DOCUMENT` when the supplied profile versions record
+            no correction for this analysis, or record a kind that states no carried decision; the
+            committed analysis then disagrees with the committed profile and nothing is assumed.
     """
-    if reviewed is None:
-        return CarriedDecisionKind.PENDING
-    if reviewed.review_status is KnowledgeStatus.REJECTED:
-        return CarriedDecisionKind.REMOVED
-    if reviewed.basis is GapBasis.SELF_REPORTED:
-        return CarriedDecisionKind.CORRECTED
-    return CarriedDecisionKind.CONFIRMED
+    intent = corrections.get(reviewed.id)
+    if intent is None:
+        raise _invalid(
+            f"the committed decision on {reviewed.id} carries no correction in the supplied "
+            "profile versions, so what the learner did cannot be carried forward without "
+            "guessing it (D-04)."
+        )
+    carried = CORRECTION_DECISION_KINDS.get(intent)
+    if carried is None:
+        raise _invalid(
+            f"a correction of kind {intent} on {reviewed.id} states no decision this policy can "
+            "carry forward (PRD US-06)."
+        )
+    return carried
+
+
+def _committed_corrections(
+    profiles: Sequence[CandidateProfileVersion],
+) -> Mapping[str, CorrectionKind]:
+    """Index the newest committed correction kind per reviewed record.
+
+    A profile version accumulates the corrections made against it, so the last correction naming a
+    record is the one that decided it: a mapping confirmed and then corrected is a correction. The
+    versions are read in ascending order regardless of the order the caller supplied them in, so the
+    result cannot depend on that order.
+
+    Args:
+        profiles: Profile versions the caller read in its authorised scope.
+
+    Returns:
+        The target record identifier to the kind of the newest correction naming it.
+    """
+    stated: dict[str, CorrectionKind] = {}
+    for profile in sorted(profiles, key=lambda supplied: supplied.version):
+        for correction in profile.corrections:
+            stated[correction.target_id] = correction.kind
+    return stated
