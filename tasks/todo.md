@@ -123,7 +123,7 @@ and its evidence is recorded in the ledger.
   `backend/roleward/adapters/llm/scripted.py`, `backend/tests/adapters/test_i2_i4_assets.py`,
   `backend/tests/fixtures/**`.
 
-- [ ] **X.07 · Seed the objective corpus and passage fixtures** · lane C · est 2.0 · deps: X.03
+- [x] **X.07 · Seed the objective corpus and passage fixtures** · lane C · est 2.0 · deps: X.03
   Add four objective packs (API reliability, idempotency, DI lifetimes, distributed systems), at least
   twelve exact passages, eight questions covering adequate/missing/conflicting/version-sensitive
   cases, and labelled supporting/irrelevant passages. Extend the read-only fixture loader and pin
@@ -132,6 +132,13 @@ and its evidence is recorded in the ledger.
   roleward.dev check-fixtures`.
   Allowlist: `evaluations/scenarios/i2-i4/**`, `evaluations/manifests/**`,
   `backend/roleward/dev/fixtures.py`, `backend/tests/invariants/test_i2_i4_corpus.py`.
+  **Done 2026-12-05:** `5a023cf` + `848f29d` (merge `4cff9f7`). Four packs, fifteen exact passages,
+  eight labelled questions in one domain; corpus and manifest registries pin every hash. The lane
+  updated two direct scenario-count assertions under the owner-approved boundary rule; the split
+  assertion was sent back once and now states the real invariant (every content link resolves; the
+  split set is covered) instead of carving out the new scenario by name. 43 focused tests in the
+  integration tree, `check-fixtures` clean with 3 scenarios. `evaluations/README.md` corrected by the
+  orchestrator (`7ea5dbc`).
 
 - [x] **X.08 · Record ADRs 009–013 and the decision-index entries** · lane D · est 0.8 · deps: X.03
   Record runtime-owned scheduling and rubric/evidence (D-11–D-13), provisional streaming (D-14),
