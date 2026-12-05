@@ -16,7 +16,7 @@ I1 delivers private immutable job/CV input and exact spans, strict scripted extr
 | B | `C:/Users/abaza/orca/workspaces/roleward/terrapin` |
 | C | `C:/Users/abaza/orca/workspaces/roleward/skate` |
 
-Every worker starts with `--agent pi --model opencode-go/deepseek-v4.1-flash --effort max`. Product and verification paths use fixture mode and stay offline, including model, search, URL and scan verdict tests. Package provisioning from lockfiles is allowed. Use synthetic data only. Never upload real CVs, job ads, learner content or credentials. Never commit secrets, real `.env`, raw uploads or unredacted traces. Any model in the worker launch line is an Orca work agent, separate from the product's offline model gateway.
+Every worker starts with `--agent pi --model opencode-go/deepseek-v4.1-flash --effort high` (owner change, 2026-12-05: reduced from `max` to `high`; already-running workers keep the effort they started with). Product and verification paths use fixture mode and stay offline, including model, search, URL and scan verdict tests. Package provisioning from lockfiles is allowed. Use synthetic data only. Never upload real CVs, job ads, learner content or credentials. Never commit secrets, real `.env`, raw uploads or unredacted traces. Any model in the worker launch line is an Orca work agent, separate from the product's offline model gateway.
 
 Only the orchestrator writes `tasks/*`, `docs/backlog-status.md`, `docs/decisions/**`, the inventory/change records, Orca control files and merge commits. Worker allowlists are exact. Place approved decision/inventory/status changes in the integration record with the implementation they govern, before dispatching dependents. Keep the six specifications untouched unless the owner separately approves a specification change. The owner alone can grant a scope or allowlist exception.
 
@@ -75,7 +75,7 @@ $depsJson = ConvertTo-Json -InputObject @($dependencyIds) -Compress
 orca orchestration task-create --environment local --spec-file ".orca/specs/$taskCardId.md" --task-title "$taskCardId $taskTitle" --deps $depsJson --json
 # Use the returned task ID. Refuse to start unless the sync succeeds.
 git -C "$lanePath" merge --ff-only milestone-I1
-orca orchestration worker-start --environment local --task $orcaTaskId --worktree "path:$lanePath" --agent pi --model opencode-go/deepseek-v4.1-flash --effort max --json
+orca orchestration worker-start --environment local --task $orcaTaskId --worktree "path:$lanePath" --agent pi --model opencode-go/deepseek-v4.1-flash --effort high --json
 ```
 
 Trust prompts are person-only. Give the owner the terminal handle and prompt. Leave the lane and prompt alone until they return control. Read deliverable mail with `orca orchestration check --run $runId --terminal $terminalHandle --json`. If `consumer_fenced` follows a handle change, use `orca orchestration inbox --terminal "run:$runId" --limit 5 --full`; reply using `reply --id <message-id>` or steer with `send --to dispatch:<dispatch-id>`. Task specs are frozen at creation. When an approved correction changes the spec, mark the superseded task failed with `task-update --status failed --result "cancelled: …"` and recreate it. On a crashed worker, inspect and preserve uncommitted work. Pass the exact paths, base, failure, tests and remaining work in a **Recovery context** section and re-dispatch in the same idle lane from that checkout. Record why the normal clean fast-forward step was bypassed. Never reset, stash over or discard the predecessor's uncommitted files.

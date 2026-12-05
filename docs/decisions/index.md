@@ -69,8 +69,22 @@ decision, not a silent bump.
 formal privacy sign-off stays open: D-1 is accepted, D-2 is answered, D-3…D-7 remain open, and the
 synthetic-only rule applies through CP10.
 
-**CP8 input still owed by the owner.** The technical reviewer for the I1.03 canonical seed must be
-named before the wave 4 gate; the candidate seed is staged for that review at the wave 1 checkpoint.
+**CP8 (2026-12-05).** The owner is the named seed reviewer and accepted the corrected seed; the
+versioned export, synthetic analyst outputs and F-03 receipt passed. See the
+[CP8 pack](../evidence/i1/cp8/README.md).
+
+**Boundary-change test rule (2026-12-05).** A card that changes a boundary (a mount, a published
+contract or a schema version) may update the direct assertions of the old boundary in the affected
+tests, limited to those assertions. This keeps the negative test honest in the same commit without
+widening the card's scope; any other test change still needs an explicit allowlist decision.
+
+**CP9 input boundary (2026-12-05).** The owner approved two additive D-06 codes,
+`PAYLOAD_TOO_LARGE` (413) and `UNSUPPORTED_MEDIA_TYPE` (415), routed through the central error mapper
+instead of the route-local envelope. The live enum grows to 16 members; the committed
+`schema/v1/ErrorCode.json` is rendered from an explicit frozen 14-value snapshot and stays
+byte-identical, while the live vocabulary publishes as `schema/v2/ErrorCodeV2.json` so no v2 file
+reuses a v1 name. The 503 publication and the lineage read surface are fix-forward items from the
+input pre-review; the data inventory now covers the synthetic input flow and the audit log.
 
 ## Specification conflicts
 

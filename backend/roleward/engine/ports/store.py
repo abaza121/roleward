@@ -56,6 +56,14 @@ and writes one immutable snapshot, plus a receipt lookup so a retry replays the 
 instead of writing a second row. Both methods take the caller's `Scope` first and apply it inside
 the statement they run, exactly like every read on `RecordStore`.
 
+`AnalysisReviewCommitter` is the same shape for a learner review: `commit_review` writes the
+reviewed gap analysis version and the reviewed profile version that carries the correction in one
+transaction under one idempotency key, and `stored_review` reads the receipt that key already
+committed. `ChangedInputRef` is how a committed review states the analysis and profile versions it
+changed, which is what a later plan-approval check compares its pinned inputs against (T10). The
+review adds no record type and no field: it is a new version of the two records the contracts
+already define, so this port states only the request, the result and the two methods.
+
 Errors
 ------
 The D-06 families live in `roleward.engine.runtime.errors` (B5): that module owns `RolewardError`,
@@ -86,9 +94,11 @@ from typing import Annotated, ClassVar, Final, Protocol, cast
 
 from pydantic import Field, StringConstraints
 
-from roleward.engine.contracts.base import StrictModel
+from roleward.engine.contracts.base import CONTRACT_SCHEMA_VERSION, StrictModel
+from roleward.engine.contracts.claim import CompetencyClaim
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.evidence import Evidence
+from roleward.engine.contracts.gap_analysis import GAP_ANALYSIS_SCHEMA_VERSION, GapAnalysis
 from roleward.engine.contracts.ids import JourneyId, PersistedId, RunId
 from roleward.engine.contracts.journey import Journey, JourneyMode
 from roleward.engine.contracts.planning import Activity, LearningObjective, PlanVersion
@@ -304,7 +314,15 @@ class RecordType(StrEnum):
     Each member value is the D-04 identifier prefix of the record it stores, so
     `records.record_type` reads like the identifier it belongs to. `OBJECTIVE` is the one canonical
     (slug) prefix among them; `LearningObjective` identifiers persist across plan revisions and are
-    therefore versioned like any other record here.
+    therefore versioned like any other record here. `CLAIM` is the contract-version-2 prefix plan
+    §5 F-03 added, so a claim is a stored record with its own identity rather than a child of a
+    profile version.
+
+    One type can hold more than one contract version: `GAP` names the `gap:<uuid7>` identifier
+    space, and a stored `gap` row decodes as `GapRecord` when it declares version 1 and as
+    `GapAnalysis` when it declares version 2. A schema version is a version of the same record,
+    not a second identifier space, so the record type does not change when a gap gains its typed
+    basis.
 
     `JobSnapshot` is deliberately absent: D-04 gives the posting no prefix and B2 identifies it by
     its `source:<uuid7>` snapshot, whose identifier space belongs to the captured source record
@@ -318,7 +336,10 @@ class RecordType(StrEnum):
         PROFILE: A reviewed `CandidateProfileVersion` baseline.
         EXPERIENCE: One `Experience` claim with its source attribution.
         REQUIREMENT: One `Requirement` extracted from a job snapshot.
-        GAP: One `GapRecord` classification.
+        GAP: One gap record in the `gap:<uuid7>` identifier space: `GapRecord` at contract version
+            1, `GapAnalysis` at contract version 2.
+        CLAIM: One `CompetencyClaim`: a private, unassessed claim in the contract-version-2
+            `claim:<uuid7>` identifier space.
         OBJECTIVE: One `LearningObjective` with its canonical slug identifier.
         PLAN: One immutable `PlanVersion`.
         ACTIVITY: One scheduled `Activity`.
@@ -332,6 +353,7 @@ class RecordType(StrEnum):
     EXPERIENCE = "experience"
     REQUIREMENT = "requirement"
     GAP = "gap"
+    CLAIM = "claim"
     OBJECTIVE = "objective"
     PLAN = "plan"
     ACTIVITY = "activity"
@@ -427,13 +449,94 @@ class CapturedSourceRecord(StrictModel):
 #: The explicit record-type-to-model mapping. A stored type that is not a key here is refused on
 #: read and a payload whose model is not a value here is refused on write: the store never guesses
 #: which contract a payload belongs to, because a guess would decode one record as another.
-RECORD_MODELS: Final[Mapping[RecordType, type[StrictModel]]] = MappingProxyType(
+
+
+class GapRecordModel:
+    """Registry entry for the `gap:` identifier space, which two contract versions share.
+
+    `GapRecord` and `GapAnalysis` are two schema versions of one record, so the stored record type
+    cannot select between them; the contract version the stored payload declares does. This entry
+    is the only place that choice is made, which is why the identifier space can gain a version
+    without a second record type, a second `record_id` or a database migration.
+
+    Keeping the entry shaped like a model class — one `model_validate` call — is deliberate: the
+    adapter's decode path calls every registry value the same way, so no registry entry needs a
+    special case and no caller can bypass the version check.
+    """
+
+    @classmethod
+    def model_validate(cls, payload: object) -> GapRecord | GapAnalysis:
+        """Decode one stored gap payload as the contract version it declares.
+
+        Args:
+            payload: Stored JSON payload of a `gap:` record, of unknown shape because the column
+                is unvalidated JSON until a model has accepted it.
+
+        Returns:
+            `GapRecord` for a version-1 payload and `GapAnalysis` for a version-2 one.
+
+        Raises:
+            InvalidDocumentFailure: If the payload is not an object, declares no positive integer
+                `schema_version`, or declares a version this store does not decode. The message
+                names the versions it supports and carries no payload text.
+            ValidationError: If the payload matches the version's model shape poorly; the adapter
+                reports it as the same typed document failure.
+        """
+        declared = _declared_schema_version(payload)
+        if declared == CONTRACT_SCHEMA_VERSION:
+            return GapRecord.model_validate(payload)
+        if declared == GAP_ANALYSIS_SCHEMA_VERSION:
+            return GapAnalysis.model_validate(payload)
+        raise InvalidDocumentFailure(
+            "the stored gap record declares a contract version this store does not decode; a gap "
+            f"decodes as version {CONTRACT_SCHEMA_VERSION} (GapRecord) or version "
+            f"{GAP_ANALYSIS_SCHEMA_VERSION} (GapAnalysis)",
+            field="schema_version",
+        )
+
+
+def _declared_schema_version(payload: object) -> int:
+    """Read the contract version a stored payload declares.
+
+    Args:
+        payload: Stored JSON payload; an object with a positive integer `schema_version`.
+
+    Returns:
+        The declared version as a plain integer.
+
+    Raises:
+        InvalidDocumentFailure: If the payload is not a JSON object or its `schema_version` is not
+            a positive integer. A version is never defaulted here: defaulting would decode an
+            unversioned row as the oldest contract instead of reporting the defect.
+    """
+    if not isinstance(payload, Mapping):
+        raise InvalidDocumentFailure(
+            "the stored payload is not a JSON object, so it declares no contract version",
+            field="payload",
+        )
+    declared = cast(Mapping[object, object], payload).get("schema_version")
+    # `bool` is an `int` subclass, and `true` is not a contract version; it is refused explicitly.
+    if not isinstance(declared, int) or isinstance(declared, bool) or declared < 1:
+        raise InvalidDocumentFailure(
+            "the stored payload declares no positive integer schema_version, so the store cannot "
+            "select the contract that decodes it",
+            field="schema_version",
+        )
+    return declared
+
+
+#: One registry entry: a contract model class, or the version dispatch for an identifier space two
+#: contract versions share. Both answer `model_validate(payload)`.
+type RecordModelEntry = type[StrictModel] | type[GapRecordModel]
+
+RECORD_MODELS: Final[Mapping[RecordType, RecordModelEntry]] = MappingProxyType(
     {
         RecordType.JOURNEY: Journey,
         RecordType.PROFILE: CandidateProfileVersion,
         RecordType.EXPERIENCE: Experience,
         RecordType.REQUIREMENT: Requirement,
-        RecordType.GAP: GapRecord,
+        RecordType.GAP: GapRecordModel,
+        RecordType.CLAIM: CompetencyClaim,
         RecordType.OBJECTIVE: LearningObjective,
         RecordType.PLAN: PlanVersion,
         RecordType.ACTIVITY: Activity,
@@ -442,10 +545,33 @@ RECORD_MODELS: Final[Mapping[RecordType, type[StrictModel]]] = MappingProxyType(
     }
 )
 
+
+def _record_types_by_model() -> dict[type[StrictModel], RecordType]:
+    """Invert the record registry, keeping two contract versions of one record type distinct.
+
+    Deriving the map from `RECORD_MODELS` means a registry entry cannot be added on one side only.
+    The two versions of the `gap:` identifier space are named explicitly: `GapRecordModel` is the
+    registry's dispatch entry, not a contract model, and both versions of that record store under
+    `GAP`.
+
+    Returns:
+        Contract model class to stored record type, covering every plain model in `RECORD_MODELS`
+        plus both versions of the shared `gap:` identifier space.
+    """
+    by_model: dict[type[StrictModel], RecordType] = {}
+    for record_type, entry in RECORD_MODELS.items():
+        # The gap entry is the version dispatch class; its two models are added below.
+        if issubclass(entry, StrictModel):
+            by_model[entry] = record_type
+    by_model[GapRecord] = RecordType.GAP
+    by_model[GapAnalysis] = RecordType.GAP
+    return by_model
+
+
 #: Reverse lookup so `put` derives the stored type from the payload's own model class instead of
 #: asking the caller to repeat it, which is the one way the two could disagree.
 _RECORD_TYPES_BY_MODEL: Final[Mapping[type[StrictModel], RecordType]] = MappingProxyType(
-    {model: record_type for record_type, model in RECORD_MODELS.items()}
+    _record_types_by_model()
 )
 
 
@@ -456,7 +582,9 @@ def record_type_of(payload: StrictModel) -> RecordType:
         payload: Validated contract model about to be stored.
 
     Returns:
-        The `RecordType` whose registered model is exactly this payload's class.
+        The `RecordType` whose registered model is exactly this payload's class. A version-2
+        `GapAnalysis` resolves to `GAP`, the same record type its version-1 `GapRecord` uses, so a
+        new schema version never opens a second identifier space.
 
     Raises:
         InvalidDocumentFailure: If the class is not registered, for example a contract model this
@@ -641,6 +769,161 @@ class CapturedSourceCommitter(Protocol):
                 identifier belongs to another owner. Identical to what a read raises (D-06).
             InvalidDocumentFailure: If a second version of the snapshot would be written, or a
                 stored receipt no longer matches its response hash.
+        """
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class ChangedInputRef:
+    """One authoritative input version a committed operation changed.
+
+    A review is a change to the analysis the learner read and to the profile that records the
+    correction, so both are inputs a generated plan pins. Stating the identifier, the record type
+    and the new version lets the plan side compare its pinned input versions with what is current
+    and refuse a stale approval (T10, Engine Spec §4.2 `approve_plan`) without re-reading either
+    record or guessing which of the two changed.
+
+    Attributes:
+        record_id: D-04 identifier of the record the operation versioned.
+        record_type: Registered record type of that identifier, so a caller never has to infer the
+            kind from the identifier's prefix.
+        version: Version the commit assigned, positive and monotonic for that record.
+    """
+
+    record_id: PersistedId
+    record_type: RecordType
+    version: int
+
+    def __post_init__(self) -> None:
+        """Refuse a reference that does not name a committed version.
+
+        Raises:
+            ValueError: If `version` is not a positive integer. A committed version is at least 1,
+                and `0` would silently mean "no version", which no approval check can compare.
+        """
+        if isinstance(self.version, bool) or self.version < 1:
+            raise ValueError("a changed input reference names a positive committed record version")
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewCommitRequest:
+    """One review a committed operation should write under its idempotency key.
+
+    A plain value prepared before the transaction opens, exactly like `SourceCommitRequest`: it
+    holds validated models and the caller's clock values, never a connection or a callback. Both
+    reviewed records travel together because a review that wrote only the analysis would leave the
+    profile without the correction the learner made, and one that wrote only the profile would
+    leave the mapping at its unreviewed state.
+
+    Attributes:
+        operation: Registered operation name the commit is made under; `review_analysis` for the
+            engine's review operation, and part of the idempotency key's uniqueness.
+        idempotency_key: Caller-supplied replay key, unique per owner and operation.
+        run_id: `run:<uuid7>` identifier minted for this attempt. A retry mints a fresh one and the
+            stored receipt keeps the original.
+        started_at: When the operation started, timezone-aware.
+        finished_at: When the operation produced its request, timezone-aware; it becomes the
+            committed rows' creation time on a first attempt.
+        analysis: Reviewed version-2 gap analysis to store under its own `gap:<uuid7>` identifier.
+        profile: Reviewed candidate profile version that carries the correction.
+        expected_analysis_version: Analysis version the learner reviewed. A different stored
+            version is `STALE_VERSION` and nothing is written.
+        expected_profile_version: Profile version the caller last read, or `None` when it asserts
+            no profile version exists yet.
+        policy_version: Version of the review policy that produced the reviewed records, or
+            `None` when the caller records none. It is run provenance, not part of the request.
+    """
+
+    operation: str
+    idempotency_key: str
+    run_id: RunId
+    started_at: datetime
+    finished_at: datetime
+    analysis: GapAnalysis
+    profile: CandidateProfileVersion
+    expected_analysis_version: int
+    expected_profile_version: int | None
+    policy_version: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CommittedReview:
+    """The stored result of one review commit or replay.
+
+    A replay returns the first attempt's values, so two calls a caller cannot tell apart produce an
+    equal result. The two versions are the ones the commit assigned, never a value re-derived from
+    the request.
+
+    Attributes:
+        run_id: Run identifier of the attempt that committed the review; on a replay, the original
+            attempt's identifier rather than the retry's.
+        analysis_version: Version the commit assigned to the reviewed gap analysis.
+        profile_version: Version the commit assigned to the reviewed profile.
+        changed_input_refs: The analysis and profile versions this commit changed, in a stable
+            order, for a later approval check to compare (T10).
+        replayed: True when this result came from a stored receipt instead of a new write.
+    """
+
+    run_id: RunId
+    analysis_version: int
+    profile_version: int
+    changed_input_refs: tuple[ChangedInputRef, ...]
+    replayed: bool
+
+
+class AnalysisReviewCommitter(Protocol):
+    """The commit boundary a versioned learner review needs, implemented by the SQLite adapter.
+
+    Two methods, deliberately narrow: read the receipt a key already stored, and commit one review.
+    Both take the caller's `Scope` first and apply it inside the statement they run, so a foreign
+    owner or journey is the same `NOT_FOUND` an equivalent read raises, and neither method can be
+    called without the authorisation scope the runtime derived.
+    """
+
+    def stored_review(
+        self, scope: Scope, operation: str, idempotency_key: str
+    ) -> CommittedReview | None:
+        """Read the review one idempotency key already committed, if any.
+
+        Args:
+            scope: Owner and optional journey the key belongs to; the lookup is filtered on it.
+            operation: Registered operation name the key was used with.
+            idempotency_key: Caller-supplied replay key.
+
+        Returns:
+            The committed versions and changed input references, or `None` when this key has not
+            committed in the scope yet. Reading changes nothing.
+
+        Raises:
+            InvalidDocumentFailure: If the stored receipt does not name exactly one `gap:` record
+                and one `profile:` record, or cannot be rebuilt from its stored rows. Either means
+                the row was changed outside the commit path.
+        """
+        ...
+
+    def commit_review(self, scope: Scope, request: ReviewCommitRequest) -> CommittedReview:
+        """Commit one review idempotently, in one transaction with its receipt and run row.
+
+        Args:
+            scope: Owner and optional journey the reviewed records are scoped to; the rows' scope
+                columns are written from here and never from a payload.
+            request: Prepared reviewed records, expected versions and operation metadata.
+
+        Returns:
+            The committed versions and changed input references, or the identical stored result
+            when this key and request already committed. Nothing is written on a replay.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` if either expected version does not match the stored
+                one, with both versions in the allowlisted details, and `IDEMPOTENCY_CONFLICT` if
+                the key already committed a different request. Nothing is written either way.
+            NotFoundFailure: If the scope names a journey this owner does not have, or a record
+                identifier belongs to another owner. Identical to what a read raises (D-06).
+            InvalidDocumentFailure: If the receipt that stored the key does not name the records
+                this request names, or a stored row no longer decodes.
+            ValueError: If the request is malformed: a repeated identifier, a non-positive expected
+                version, a naive timestamp, or an analysis that records no review decision. A
+                caller defect, not a domain outcome (D-06).
         """
         ...
 

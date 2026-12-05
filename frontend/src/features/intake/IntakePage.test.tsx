@@ -319,6 +319,7 @@ function readAnswer(server: IntakeServer, inputId: string): Response {
     ...metadata,
     authoritative: true,
     publisher: metadata.publisher,
+    locator: `paste:${JOURNEY_ID}`,
     text,
   };
   return jsonResponse(200, successBody(stored));

@@ -21,16 +21,24 @@ Each test proves one acceptance item of the card:
   adapter types out of the contract, and resolves every reference it contains — which is what the
   pinned client generator needs to bundle it;
 * the committed `backend/openapi.json` already carries the mounted routes and schemas, so the
-  published artefact matches the application without a re-export.
+  published artefact matches the application without a re-export;
+* every status a refusal path can answer is declared on the operation that answers it, including
+  the `503` a refused fixture URL produces on the save route and the `503` a blocked document
+  produces on the preview route;
+* the read publishes the stored locator and lineage of an input, which is what lets a reload report
+  the provenance the application service claims it reports;
+* the input audit record reaches stderr when the process configures no logging at all, which is the
+  default server configuration PRD US-03 AC3's auditability rests on.
 
 Status mapping note
 -------------------
 The card asks whether the published contract still describes the actual statuses. It does: the save
 route documents `413` and `415` beside the mapped `422`, and this module performs all three, proving
-each answers the shared failure envelope. The body-limit and media-type refusals carry the existing
-`INVALID_DOCUMENT` code, whose single `CODE_TO_STATUS` row is `422`, so the transport status is
-documented per operation while the code's canonical mapping stays unchanged. No new error code is
-added here.
+each answers the shared failure envelope. Since CP9 the two transport refusals carry their own typed
+codes — `PAYLOAD_TOO_LARGE` (413) and `UNSUPPORTED_MEDIA_TYPE` (415) — each with exactly one
+`CODE_TO_STATUS` row, and the central mapper renders them instead of a route-local envelope.
+`INVALID_DOCUMENT` keeps its single 422 row for a document whose content is malformed or
+unsupported, which is why the blocked-signature preview below still answers it.
 
 Every value is synthetic: `example.test` addresses, invented advert text, a payload that is not a
 PDF, a migrated copy of the session's database template and telemetry switched off. Nothing here
@@ -41,6 +49,7 @@ in force.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -52,6 +61,7 @@ from fastapi.testclient import TestClient
 
 from roleward.api.app import create_app
 from roleward.api.auth import CSRF_HEADER_NAME
+from roleward.api.routes import i1_inputs
 from roleward.api.settings import LlmMode, Settings, TelemetryMode
 from roleward.dev import cli
 from roleward.engine.ports.pdf_preview import BAD_SIGNATURE_MESSAGE
@@ -552,6 +562,10 @@ def test_the_real_app_stores_reads_and_refuses_an_input_for_its_owner(
         assert read.status_code == 200
         assert _result(read)["text"] == PASTED_TEXT
         assert _result(read)["authoritative"] is True
+        # The read publishes what the save committed: the derived locator, and no lineage for a
+        # paste, which is the reload claim the application service makes.
+        assert _result(read)["locator"] == f"paste:{journey_id}"
+        assert _result(read)["lineage"] is None
 
         blocked = client.post(
             _preview_path(journey_id),
@@ -572,15 +586,22 @@ def test_the_real_app_stores_reads_and_refuses_an_input_for_its_owner(
 def test_the_transport_gates_answer_the_documented_statuses_with_the_shared_envelope(
     migrated_db_path: Path,
 ) -> None:
-    """`413` and `415` are documented and real, and both carry the existing `INVALID_DOCUMENT`."""
+    """`413`, `415` and `503` are documented and real, and each carries the shared envelope."""
     save_operation = _object(
         _object(_object(_document()["paths"])[_inputs_path("{journey_id}")])["post"]
     )
-    assert {"413", "415", "422"} <= set(_responses(save_operation))
-    for status in ("413", "415"):
+    assert {"413", "415", "422", "503"} <= set(_responses(save_operation))
+    for status in ("413", "415", "503"):
         assert _documented_failure(save_operation, status)["$ref"] == (
             "#/components/schemas/FailureEnvelope"
         )
+    # The transport refusals name their own typed codes, and the published vocabulary lists both,
+    # so a generated client switches on the code the operation documents.
+    for status, code in (("413", "PAYLOAD_TOO_LARGE"), ("415", "UNSUPPORTED_MEDIA_TYPE")):
+        description = _object(_responses(save_operation)[status])["description"]
+        assert isinstance(description, str) and code in description
+    published = _object(_object(_object(_document()["components"])["schemas"])["ErrorCode"])
+    assert {"PAYLOAD_TOO_LARGE", "UNSUPPORTED_MEDIA_TYPE"} <= set(_items(published["enum"]))
 
     with _client(migrated_db_path) as client:
         csrf = _text(_register(client)["csrf_token"])
@@ -598,9 +619,85 @@ def test_the_transport_gates_answer_the_documented_statuses_with_the_shared_enve
 
     for response, expected_status in ((wrong_type, 415), (oversize, 413)):
         assert response.status_code == expected_status, response.text
-        assert _failure_code(response) == "INVALID_DOCUMENT"
         assert _result(response)["retryable"] is False
         assert _json(response)["status"] == "failed"
+    assert _failure_code(wrong_type) == "UNSUPPORTED_MEDIA_TYPE"
+    assert _failure_code(oversize) == "PAYLOAD_TOO_LARGE"
+    # The refusals are the shared envelope: no submitted byte, path or filename is echoed, and the
+    # only details are the D-06 allowlisted facts a client needs to correct the request.
+    assert _result(oversize)["details"] == {"field": "body", "limit": 135_168}
+    assert _result(wrong_type)["details"] == {"field": "content_type"}
+    assert set(_result(oversize)) == {
+        "code",
+        "message",
+        "details",
+        "retryable",
+        "schema_version",
+    }
+    for response in (wrong_type, oversize):
+        assert PASTED_TEXT.strip() not in response.text
+        assert TITLE not in response.text
+        assert str(migrated_db_path) not in response.text
+
+
+def test_the_audit_record_is_delivered_by_the_default_logging_configuration(
+    migrated_db_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Building the application delivers the audit record to stderr with no logging configured."""
+    audit_logger = logging.getLogger(i1_inputs.AUDIT_LOGGER_NAME)
+    root = logging.getLogger()
+    # A test run configures logging for its own capture, so the default process configuration is
+    # reconstructed here: no handlers, the default root level and no level of the audit logger's
+    # own. Everything is restored afterwards, so no other test inherits this state.
+    saved_root_handlers = root.handlers[:]
+    saved_root_level = root.level
+    saved_audit_handlers = audit_logger.handlers[:]
+    saved_audit_level = audit_logger.level
+    saved_audit_propagate = audit_logger.propagate
+    root.handlers.clear()
+    audit_logger.handlers.clear()
+    audit_logger.setLevel(logging.NOTSET)
+    audit_logger.propagate = True
+    try:
+        with _client(migrated_db_path) as client:
+            csrf = _text(_register(client)["csrf_token"])
+            journey_id = _text(_create_journey(client, csrf)["journey_id"])
+            saved = client.post(
+                _inputs_path(journey_id), content=_submission(), headers=_save_headers(csrf)
+            )
+            assert saved.status_code == 201, saved.text
+            refused = client.post(
+                _preview_path(journey_id),
+                content=BLOCKED_UPLOAD,
+                headers={
+                    "Content-Type": "application/pdf",
+                    CSRF_HEADER_NAME: csrf,
+                    "Idempotency-Key": f"{INPUT_KEY}-preview",
+                },
+            )
+            assert refused.status_code == 422, refused.text
+
+        enabled = audit_logger.isEnabledFor(i1_inputs.AUDIT_LOG_LEVEL)
+        handler_levels = [handler.level for handler in audit_logger.handlers]
+    finally:
+        root.handlers[:] = saved_root_handlers
+        audit_logger.handlers[:] = saved_audit_handlers
+        audit_logger.setLevel(saved_audit_level)
+        audit_logger.propagate = saved_audit_propagate
+
+    assert enabled is True
+    assert handler_levels == [i1_inputs.AUDIT_LOG_LEVEL]
+    # Nothing else starts emitting: the root level and the other roleward loggers are untouched.
+    assert root.level == saved_root_level
+    delivered = capfd.readouterr().err
+    assert "input_action action=save_input outcome=succeeded" in delivered
+    assert "input_action action=preview_pdf outcome=refused code=INVALID_DOCUMENT" in delivered
+    assert f"journey_id={journey_id}" in delivered
+    assert f"input_id={_text(_result(saved)['source_id'])}" in delivered
+    # The record is still the closed set: no submitted byte, title or page text is in it.
+    assert PASTED_TEXT.strip() not in delivered
+    assert TITLE not in delivered
+    assert BLOCKED_UPLOAD.decode("utf-8").strip() not in delivered
 
 
 def test_a_foreign_journey_is_the_identical_not_found_as_an_unknown_one(
@@ -723,6 +820,32 @@ def test_the_published_contract_documents_the_input_and_preview_operations() -> 
             assert _documented_failure(responses, status)["$ref"] == (
                 "#/components/schemas/FailureEnvelope"
             )
+
+    # Both unsafe operations declare the 503 their content port answers, so a typed caller can
+    # represent the paste-fallback refusal PRD US-02 AC2 depends on.
+    for operation in (collection["post"], preview["post"]):
+        responses = _object(operation)
+        assert "503" in _responses(responses)
+        assert _documented_failure(responses, "503")["$ref"] == (
+            "#/components/schemas/FailureEnvelope"
+        )
+
+    # The read publishes the locator and the stored lineage, and lineage is nullable because a row
+    # written before the field existed carries none.
+    read_schema = _object(_object(schemas["StoredInputResult"])["properties"])
+    assert read_schema["locator"] == {"minLength": 1, "title": "Locator", "type": "string"}
+    assert _object(read_schema["lineage"])["anyOf"] == [
+        {"$ref": "#/components/schemas/StoredPreviewLineage"},
+        {"type": "null"},
+    ]
+    stored_lineage = _object(schemas["StoredPreviewLineage"])["properties"]
+    assert set(_object(stored_lineage)) == {
+        "captured_at",
+        "content_hash",
+        "edited",
+        "page_locators_retained",
+        "schema_version",
+    }
 
     submission = _object(
         _object(_object(_object(collection["post"])["requestBody"])["content"])["application/json"]

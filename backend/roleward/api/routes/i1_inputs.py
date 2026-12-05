@@ -1,10 +1,11 @@
 """Authenticated input routes: bounded save, scoped read, PDF preview and confirm (I1.19).
 
-Four paths under `/api/v1/journeys/{journey_id}`, and the router is deliberately **unmounted**:
-`I1.23` mounts it on the application, publishes the document and regenerates the TypeScript client.
-Nothing in this module reaches the application factory, the router package's `__init__`, the intake
-service's own shapes, the telemetry vocabulary, the settings, the error-code table or the frontend;
-it reuses the shared failure envelope and the one error handler, and adds no vocabulary of its own.
+Four paths under `/api/v1/journeys/{journey_id}`. The application factory mounts the router in
+every environment, the document is exported to `backend/openapi.json` and the TypeScript client is
+generated from that file. Nothing in this module reaches the application factory's composition, the
+router package's `__init__`, the intake service's own shapes, the telemetry vocabulary or the
+settings; it reuses the shared failure envelope and the one error handler, and adds no vocabulary of
+its own beyond the two typed transport codes it raises.
 
 * **`POST /inputs`** stores one input: a pasted text, a fixture URL resolved through the intake
   service, or the text a learner confirmed from a PDF preview. It requires an `Idempotency-Key`, so
@@ -12,8 +13,10 @@ it reuses the shared failure envelope and the one error handler, and adds no voc
   same key with a different body is the existing `IDEMPOTENCY_CONFLICT`.
 * **`GET /inputs`** lists the inputs this journey holds: metadata only, ordered by input identifier,
   read inside the caller's scope.
-* **`GET /inputs/{input_id}`** reads one input: its metadata and the exact stored text, with the
-  text re-verified against the hash the snapshot recorded.
+* **`GET /inputs/{input_id}`** reads one input: its metadata, its locator, the exact stored text —
+  re-verified against the hash the snapshot recorded — and, for a text confirmed from a preview,
+  the lineage stored beside it. Lineage is optional, because a row written before the field existed
+  carries none.
 * **`POST /inputs/pdf-preview`** previews one uploaded PDF and stores nothing. The extracted text is
   non-authoritative and editable; only a later confirmation stores text.
 
@@ -43,18 +46,20 @@ A text submission is capped at `MAX_SUBMISSION_BODY_BYTES` — the engine's 128 
 ceiling plus `SUBMISSION_ENVELOPE_BYTES` for the JSON envelope, its descriptive fields and ordinary
 escaping. The slack covers the envelope only: the engine's own rule still refuses a decoded text
 larger than 128 KiB, and the transport cap keeps a body from being read at all past the ceiling. A
-PDF body is capped at the approved 10,000,000 bytes. Both caps answer `413` and read no further.
+PDF body is capped at the approved 10,000,000 bytes. Both caps refuse an oversize body before it is
+read, without a byte reaching a parser.
 
-Three statuses, one envelope
-----------------------------
-A body-gate refusal answers `413` (over the cap) or `415` (wrong declared media type) with the
-shared failure envelope, the typed `INVALID_DOCUMENT` code and only the allowlisted `field`/`limit`
-details; everything the service, the store or a port refuses keeps the one D-06 mapping to `422`,
-`403`, `404`, `409` or `503`. The card asks for that `413`/`415`/`422` family, while
-`CODE_TO_STATUS` is outside this card's allowlist and holds exactly one status per code, so the
-route renders the two transport statuses itself and records `INVALID_DOCUMENT` on the request for
-the request's one telemetry event. Folding them into the mapping table is a reviewable follow-up
-for `I1.23`, which publishes the contract.
+Transport refusals are typed codes
+----------------------------------
+A body-gate refusal raises `PAYLOAD_TOO_LARGE` (413) or `UNSUPPORTED_MEDIA_TYPE` (415), which
+`CODE_TO_STATUS` maps exactly once in `roleward.api.errors`, and the shared `failure_response`
+renders it. The route therefore keeps no envelope of its own: the 413/415 body, status, correlation
+header and security headers are the same ones every other refusal carries, and the request's one
+telemetry event reports the typed code from the same central function. The two codes describe the
+request rather than the document — a body past its byte cap, or one declared as a media type this
+route does not read — while `INVALID_DOCUMENT` (422) keeps its meaning for content a gate or a
+parser judged malformed or unsupported. The audited path is unchanged: the raise happens inside
+`_audited`, so one redacted record still reports the action, the outcome and the typed code.
 
 Gates stay in the port
 ----------------------
@@ -98,14 +103,13 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import AwareDatetime, Field, ValidationError, model_validator
 from sqlalchemy import Engine
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse
 
 from roleward.adapters.pdf_preview import FixturePdfPreview
 from roleward.adapters.persistence.sqlite.commit import SqliteCommitter
 from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
 from roleward.adapters.source_fixtures import FixtureSourceAcquisition
 from roleward.api.auth import application_engine, principal_scope
-from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope, OperationFailure
+from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope
 from roleward.api.i1_intake import (
     IngestedSourceResult,
     IntakeService,
@@ -121,15 +125,15 @@ from roleward.api.i1_intake import (
     UrlSubmission,
     build_intake_service,
 )
-from roleward.api.middleware import REQUEST_ID_HEADER, apply_security_headers, ensure_request_id
+from roleward.api.middleware import ensure_request_id
 from roleward.api.routes.auth import CACHE_CONTROL_HEADER, NO_STORE
 from roleward.api.routes.journeys import IdempotencyKeyHeader
-from roleward.api.telemetry import record_error_code
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.contracts.ids import JourneyId, RunId, SourceId
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
+    CapturedPreviewLineage,
     SourceApplicability,
     SourcePublisher,
     SourceTitle,
@@ -162,9 +166,8 @@ from roleward.engine.runtime.facade import SAFE_FIELD_PATTERN
 from roleward.engine.runtime.ingestion import SourceIngestionService, mint_run_id
 from roleward.engine.runtime.input_text import MAX_INPUT_TEXT_BYTES, verify_text_hash
 
-#: Prefix every input route carries. `I1.23` mounts this router; the prefix is a path fragment of
-#: the journey collection rather than a second `/api/v1` root, so the mounted document has one
-#: spelling of the journey resource.
+#: Prefix every input route carries. It is a path fragment of the journey collection rather than a
+#: second `/api/v1` root, so the published document has one spelling of the journey resource.
 ROUTER_PREFIX: Final[str] = "/api/v1/journeys"
 
 #: Tag the four routes share in the OpenAPI document.
@@ -206,18 +209,13 @@ UPLOAD_LOCATOR_PREFIX: Final[str] = "upload:"
 #: Status a save answers with, because it committed a snapshot or replayed one.
 CREATED_STATUS: Final[int] = status.HTTP_201_CREATED
 
-#: Status a body over its cap answers with.
-CONTENT_TOO_LARGE_STATUS: Final[int] = status.HTTP_413_CONTENT_TOO_LARGE
-
-#: Status a body declared as another media type answers with.
-UNSUPPORTED_MEDIA_TYPE_STATUS: Final[int] = status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
-
-#: Safe text a text submission carries when the request declared another media type.
+#: Safe message the text route carries when the request declared another media type. It names the
+#: expected type, which is the one fact a client needs and no non-allowlisted detail key carries.
 SUBMISSION_MEDIA_TYPE_MESSAGE: Final[str] = (
     "an input must be submitted as application/json; the request declared another media type"
 )
 
-#: Safe text a text submission carries when its body exceeds the cap; it names the ceiling only.
+#: Safe message the text route carries when the body is over its cap; it names the ceiling only.
 SUBMISSION_OVERSIZE_MESSAGE: Final[str] = (
     f"the submitted input is larger than the {MAX_SUBMISSION_BODY_BYTES}-byte body limit; shorten "
     "it and submit again"
@@ -246,20 +244,29 @@ CONFLICT_RESPONSE_DESCRIPTION: Final[str] = (
 
 #: Description of the 413 the two upload routes document.
 CONTENT_TOO_LARGE_RESPONSE_DESCRIPTION: Final[str] = (
-    "The request body exceeded its byte cap and was refused without reading further; nothing was "
-    "written."
+    "The request body exceeded its byte cap and was refused without reading further, so the "
+    "`PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written."
 )
 
 #: Description of the 415 the two upload routes document.
 UNSUPPORTED_MEDIA_TYPE_RESPONSE_DESCRIPTION: Final[str] = (
-    "The request declared a media type this route does not accept, so its body was not read; "
-    "nothing was written."
+    "The request declared a media type this route does not accept, so its body was not read; the "
+    "`UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was "
+    "written."
 )
 
 #: Description of the 422 every input route documents.
 REJECTED_REQUEST_RESPONSE_DESCRIPTION: Final[str] = (
     "The body, path or header does not satisfy the input contract, or the document was refused by "
     "a validation gate; nothing was written."
+)
+
+#: Description of the 503 the URL save and the PDF preview document. Both answer it for the same
+#: reason: the port that had to resolve the content refused or could not check it, and nothing was
+#: stored, so the client's documented fallback is to submit the same fields as a paste.
+SOURCE_UNAVAILABLE_RESPONSE_DESCRIPTION: Final[str] = (
+    "The content could not be resolved or checked in time; the refusal is retryable and nothing "
+    "was stored."
 )
 
 #: One non-blank response string.
@@ -273,15 +280,80 @@ AUDIT_LOGGER_NAME: Final[str] = "roleward.api.inputs.audit"
 #: Fixed message of the one audit record, so a sink can select it without parsing fields.
 AUDIT_MESSAGE: Final[str] = "input_action"
 
+#: Level the audit record is written at, and the level the application delivers it at.
+#:
+#: The record is an INFO event, while the default root level is WARNING, so a process that
+#: configures no logging drops it. `configure_audit_delivery` closes that gap for this one logger.
+AUDIT_LOG_LEVEL: Final[int] = logging.INFO
+
+#: Format the default audit handler renders: the fixed message followed by the closed field set.
+#:
+#: The fields travel on the record's `extra`, so a handler without this format would deliver the
+#: bare message and none of the facts PRD US-03 AC3 needs. Named placeholders keep a sink able to
+#: select a field without parsing the line.
+AUDIT_LOG_FORMAT: Final[str] = (
+    "%(asctime)s %(levelname)s %(name)s %(message)s action=%(action)s outcome=%(outcome)s "
+    "code=%(code)s request_id=%(request_id)s journey_id=%(journey_id)s input_id=%(input_id)s "
+    "content_hash=%(content_hash)s"
+)
+
 _AUDIT_LOGGER: Final[logging.Logger] = logging.getLogger(AUDIT_LOGGER_NAME)
 
 router = APIRouter(prefix=ROUTER_PREFIX, tags=[ROUTER_TAG])
 
 
+def configure_audit_delivery() -> None:
+    """Make the audit record observable under the default logging configuration.
+
+    The application factory calls this once per process. The record is written at `INFO`, while a
+    process that configures no logging keeps its root level at `WARNING` and has no handler at all,
+    so without this step the record is discarded before it reaches any sink (PRD US-03 AC3 would
+    then rest on a test that set the level itself).
+
+    The level is set on this one logger and nothing else: no root level changes and no other
+    `roleward` logger starts emitting, so no unrelated log volume appears. When no handler in the
+    logger's chain would emit an `INFO` record, one stderr handler with `AUDIT_LOG_FORMAT` is added
+    for this logger alone and propagation is switched off, because there was nothing else to deliver
+    it. A process that already configured logging keeps its own handlers, level and propagation: an
+    operator's sink receives the record unchanged, and a second call is a no-op.
+    """
+    logger = _AUDIT_LOGGER
+    logger.setLevel(AUDIT_LOG_LEVEL)
+    if _delivering_handler(logger) is not None:
+        return
+    handler = logging.StreamHandler()
+    handler.setLevel(AUDIT_LOG_LEVEL)
+    handler.setFormatter(logging.Formatter(AUDIT_LOG_FORMAT))
+    logger.addHandler(handler)
+    logger.propagate = False
+
+
+def _delivering_handler(logger: logging.Logger) -> logging.Handler | None:
+    """Return the handler in one logger's chain that would emit an audit record.
+
+    Args:
+        logger: Logger the audit record is written to; its ancestors are searched too, because a
+            record propagates to every ancestor handler. Propagation does not consult an ancestor's
+            level, only the handler's own, which is why the handler level is the test here.
+
+    Returns:
+        The first handler whose level admits `AUDIT_LOG_LEVEL`, or `None` when nothing in the chain
+        configured so far would deliver the record.
+    """
+    current: logging.Logger | None = logger
+    while current is not None:
+        for handler in current.handlers:
+            if handler.level <= AUDIT_LOG_LEVEL:
+                return handler
+        current = current.parent
+    return None
+
+
 class InputAuditAction(StrEnum):
     """The unsafe action one audit record reports.
 
-    Members are the two requests that touch an upload. The read routes are deliberately absent:
+    Members are the two unsafe requests this boundary audits: a save, which stores a paste, resolves
+    a fixture URL or confirms a preview, and a PDF upload. The read routes are deliberately absent:
     PRD US-03 AC3 asks for upload and deletion actions to be auditable, and the request's own
     telemetry event already reports that a read happened, on which route, and with which status.
     """
@@ -291,7 +363,7 @@ class InputAuditAction(StrEnum):
 
 
 class InputAuditOutcome(StrEnum):
-    """How the action finished, in the closed three-way vocabulary of one attempt."""
+    """How the action finished, in the closed four-member vocabulary of one attempt."""
 
     SUCCEEDED = "succeeded"  # The action completed; a save committed a new snapshot.
     REPLAYED = "replayed"  # The action answered from an earlier commit; nothing was written.
@@ -408,14 +480,45 @@ class InputSummaryResult(StrictModel):
     created_at: AwareDatetime
 
 
-class StoredInputResult(InputSummaryResult):
-    """One input with its exact stored text, as the scoped read reports it.
+class StoredPreviewLineage(StrictModel):
+    """How one stored text relates to the preview it was confirmed from, as the read reports it.
+
+    Every member is the value persisted beside the stored text, so a reload reports the same answer
+    a first save did without re-deriving it. The preview's page count, parser identity and locator
+    offsets are not here on purpose: they were display values the confirmation echoed, they are not
+    stored, and a read has no echo to repeat. The lineage proves text provenance — the saved text
+    against the hash the learner confirmed — and not that the confirmed text came from the document
+    that was previewed.
 
     Attributes:
+        content_hash: SHA-256 of the preview text the confirmation asserted.
+        edited: True when the stored text differs from the preview text.
+        page_locators_retained: True only for an unedited text whose page locators still reconstruct
+            it; always `False` once the text was edited.
+        captured_at: Capture date the source reported, or `None`. A PDF preview reports none, so a
+            confirmation stores `None`; the snapshot's commit instant is never substituted for it.
+    """
+
+    content_hash: NonBlankText
+    edited: bool
+    page_locators_retained: bool
+    captured_at: AwareDatetime | None = None
+
+
+class StoredInputResult(InputSummaryResult):
+    """One input with its locator, lineage and exact stored text, as the scoped read reports it.
+
+    Attributes:
+        locator: The stored locator the text came from — a canonical fixture URL, `paste:<journey>`
+            or `upload:<journey>`. Derived server-side, never read from a submission.
+        lineage: The preview lineage stored beside the text, or `None` for a pasted text and for a
+            row written before lineage was persisted.
         text: The exact stored text, re-verified against `content_hash` before it is returned.
         authoritative: Always `True`; unlike a preview, this text is the committed snapshot.
     """
 
+    locator: NonBlankText
+    lineage: StoredPreviewLineage | None = None
     text: str
     authoritative: Literal[True] = True
 
@@ -447,7 +550,7 @@ class InputReadEnvelope(StrictModel):
 
     Attributes:
         status: Always `complete`.
-        result: The input document with its exact text.
+        result: The input document with its locator, stored lineage and exact text.
     """
 
     status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
@@ -455,7 +558,7 @@ class InputReadEnvelope(StrictModel):
 
 
 #: OpenAPI request body of the PDF preview route. The body is read by hand rather than declared, so
-#: the document states it here; `I1.23` publishes this description when it mounts the router.
+#: the document states it here.
 PDF_PREVIEW_REQUEST_BODY: Final[dict[str, object]] = {
     "required": True,
     "description": (
@@ -577,6 +680,7 @@ def journey_scope(
         413: {"model": FailureEnvelope, "description": CONTENT_TOO_LARGE_RESPONSE_DESCRIPTION},
         415: {"model": FailureEnvelope, "description": UNSUPPORTED_MEDIA_TYPE_RESPONSE_DESCRIPTION},
         422: {"model": FailureEnvelope, "description": REJECTED_REQUEST_RESPONSE_DESCRIPTION},
+        503: {"model": FailureEnvelope, "description": SOURCE_UNAVAILABLE_RESPONSE_DESCRIPTION},
     },
 )
 async def create_journey_input(
@@ -586,7 +690,7 @@ async def create_journey_input(
     idempotency_key: IdempotencyKeyHeader,
     store: Annotated[RecordStore, Depends(record_store)],
     service: Annotated[IntakeService, Depends(intake_service)],
-) -> InputEnvelope | JSONResponse:
+) -> InputEnvelope:
     """Store one input for the authenticated owner's journey.
 
     The journey's ownership is proved first, then the body is read here — one bounded chunk at a
@@ -603,19 +707,21 @@ async def create_journey_input(
         service: Intake service bound to the application's engine and ports.
 
     Returns:
-        The success envelope with the committed snapshot, or — for a body that declared another
-        media type or exceeded its cap — the failure envelope with `415` or `413`.
+        The success envelope with the committed snapshot.
 
     Raises:
         NotFoundFailure: `NOT_FOUND` (404) if the journey is not visible in the caller's scope. The
             guard runs before the media-type check and before a byte of the body is read, so a
             foreign journey is refused identically for every body.
-        ValidationFailure: `INVALID_DOCUMENT` (422) when the body is not a valid submission, the
-            text breaks the input-text rule, or a stored provenance hash no longer matches.
+        ValidationFailure: `UNSUPPORTED_MEDIA_TYPE` (415) when the body declares another media type,
+            `PAYLOAD_TOO_LARGE` (413) when it exceeds the transport cap — both before the body is
+            parsed — or `INVALID_DOCUMENT` (422) when the body is not a valid submission, the text
+            breaks the input-text rule, or a stored provenance hash no longer matches.
         ConflictFailure: `IDEMPOTENCY_CONFLICT` (409) when the key already committed a different
             request; nothing was written.
-        SourceAcquisitionError: The URL flow's typed refusal, rendered with its own mapped status
-            and the port's safe text; nothing was stored.
+        SourceAcquisitionError: The URL flow's typed refusal, rendered with its mapped status —
+            `SOURCE_UNAVAILABLE` (503) for a locator the port could not resolve, `422` for one it
+            refuses as invalid — and the port's safe text; nothing was stored.
         PermissionFailure: `UNAUTHENTICATED` (401) without a session or `ACCESS_DENIED` (403)
             without the session's `X-CSRF-Token`; both are raised before this handler runs.
     """
@@ -625,22 +731,18 @@ async def create_journey_input(
         # submitted body can influence whether a journey appears to exist.
         _require_journey(store, scope)
         if _media_type(request) != JSON_MEDIA_TYPE:
-            return _gate_refusal(
-                request,
-                action=InputAuditAction.SAVE_INPUT,
-                journey_id=journey,
-                status_code=UNSUPPORTED_MEDIA_TYPE_STATUS,
-                message=SUBMISSION_MEDIA_TYPE_MESSAGE,
+            # Raised inside the audit context, so the one redacted record and the central failure
+            # renderer both see the typed refusal; the route builds no envelope of its own.
+            raise ValidationFailure(
+                ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+                SUBMISSION_MEDIA_TYPE_MESSAGE,
                 details={"field": "content_type"},
             )
         body = await _bounded_body(request, MAX_SUBMISSION_BODY_BYTES)
         if body is None:
-            return _gate_refusal(
-                request,
-                action=InputAuditAction.SAVE_INPUT,
-                journey_id=journey,
-                status_code=CONTENT_TOO_LARGE_STATUS,
-                message=SUBMISSION_OVERSIZE_MESSAGE,
+            raise ValidationFailure(
+                ErrorCode.PAYLOAD_TOO_LARGE,
+                SUBMISSION_OVERSIZE_MESSAGE,
                 details={"field": "body", "limit": MAX_SUBMISSION_BODY_BYTES},
             )
         submission = _submission(body)
@@ -707,9 +809,13 @@ def list_journey_inputs(
     operation_id="readJourneyInput",
     summary="Read one input with its exact text",
     description=(
-        "Read one input of the journey: its metadata and the exact stored text, re-verified "
-        "against the hash the snapshot recorded. An input of another journey, of another account "
-        "and an unknown identifier are answered identically."
+        "Read one input of the journey: its metadata, its locator, the exact stored text, "
+        "re-verified against the hash the snapshot recorded, and the lineage stored beside a text "
+        "confirmed from a preview — the preview hash, whether the text was edited, whether its "
+        "page locators were retained and the capture date, which is null on this path. The lineage "
+        "proves the saved text against the hash the learner confirmed, not that the text came from "
+        "the document that was previewed. An input of another journey, of another account and an "
+        "unknown identifier are answered identically."
     ),
     responses={
         401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
@@ -732,7 +838,8 @@ def read_journey_input(
         store: Scope-filtered record store.
 
     Returns:
-        The success envelope with the input document and its exact text, uncacheable.
+        The success envelope with the input document, its locator, the stored lineage when there is
+        one, and the exact text, uncacheable.
 
     Raises:
         NotFoundFailure: `NOT_FOUND` (404) if the input is not visible in this owner and journey,
@@ -766,13 +873,7 @@ def read_journey_input(
         413: {"model": FailureEnvelope, "description": CONTENT_TOO_LARGE_RESPONSE_DESCRIPTION},
         415: {"model": FailureEnvelope, "description": UNSUPPORTED_MEDIA_TYPE_RESPONSE_DESCRIPTION},
         422: {"model": FailureEnvelope, "description": REJECTED_REQUEST_RESPONSE_DESCRIPTION},
-        503: {
-            "model": FailureEnvelope,
-            "description": (
-                "The document could not be checked or read in time; the refusal is retryable and "
-                "nothing was stored."
-            ),
-        },
+        503: {"model": FailureEnvelope, "description": SOURCE_UNAVAILABLE_RESPONSE_DESCRIPTION},
     },
 )
 async def preview_journey_input_pdf(
@@ -781,7 +882,7 @@ async def preview_journey_input_pdf(
     scope: Annotated[Scope, Depends(journey_scope)],
     store: Annotated[RecordStore, Depends(record_store)],
     service: Annotated[IntakeService, Depends(intake_service)],
-) -> PreviewEnvelope | JSONResponse:
+) -> PreviewEnvelope:
     """Preview one private PDF for the authenticated owner's journey.
 
     Args:
@@ -792,10 +893,12 @@ async def preview_journey_input_pdf(
         service: Intake service whose preview port applies the document gates.
 
     Returns:
-        The success envelope with the non-authoritative preview, or the failure envelope with `415`
-        or `413` when the transport refused the body before the port saw it.
+        The success envelope with the non-authoritative preview.
 
     Raises:
+        ValidationFailure: `UNSUPPORTED_MEDIA_TYPE` (415) when the upload declares another media
+            type, `PAYLOAD_TOO_LARGE` (413) when it exceeds the PDF cap, or `INVALID_DOCUMENT`
+            (422) when the port's own content gates refuse the document.
         NotFoundFailure: `NOT_FOUND` (404) if the journey is not visible in the caller's scope. The
             guard runs before the media-type check, before a byte of the body is read and before the
             port is reached, so a foreign journey is refused identically for every upload.
@@ -811,22 +914,16 @@ async def preview_journey_input_pdf(
         # see.
         _require_journey(store, scope)
         if _media_type(request) != PDF_MEDIA_TYPE:
-            return _gate_refusal(
-                request,
-                action=InputAuditAction.PREVIEW_PDF,
-                journey_id=journey,
-                status_code=UNSUPPORTED_MEDIA_TYPE_STATUS,
-                message=WRONG_MEDIA_TYPE_MESSAGE,
+            raise ValidationFailure(
+                ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+                WRONG_MEDIA_TYPE_MESSAGE,
                 details={"field": "declared_media_type"},
             )
         content = await _bounded_body(request, MAX_PDF_BODY_BYTES)
         if content is None:
-            return _gate_refusal(
-                request,
-                action=InputAuditAction.PREVIEW_PDF,
-                journey_id=journey,
-                status_code=CONTENT_TOO_LARGE_STATUS,
-                message=OVERSIZE_FILE_MESSAGE,
+            raise ValidationFailure(
+                ErrorCode.PAYLOAD_TOO_LARGE,
+                OVERSIZE_FILE_MESSAGE,
                 details={"field": "content", "limit": MAX_PDF_BODY_BYTES},
             )
         # The declared type travels to the port unchanged: this route decided only that the body was
@@ -1121,7 +1218,8 @@ def _stored_input(record: StoredRecord[StrictModel]) -> StoredInputResult:
         record: Record the scope-filtered read returned.
 
     Returns:
-        The metadata document with the exact stored text and its byte count.
+        The metadata document with the stored locator, the lineage persisted beside the text when
+        there is one, and the exact stored text with its byte count.
 
     Raises:
         InvalidDocumentFailure: If the row does not hold a captured source, or its text no longer
@@ -1134,8 +1232,28 @@ def _stored_input(record: StoredRecord[StrictModel]) -> StoredInputResult:
     text = verify_text_hash(text=source.text, content_hash=source.snapshot.content_hash)
     return StoredInputResult(
         **_summary(source).model_dump(),
+        locator=source.snapshot.locator,
+        lineage=None if source.lineage is None else _stored_lineage(source.lineage),
         text=text.text,
         authoritative=True,
+    )
+
+
+def _stored_lineage(captured: CapturedPreviewLineage) -> StoredPreviewLineage:
+    """Render the preview lineage persisted beside one stored text.
+
+    Args:
+        captured: Lineage the commit stored; every reported member is read from it, so a reload
+            repeats the first save's answer instead of re-deriving one.
+
+    Returns:
+        The read document's lineage, with the capture date `None` on this path.
+    """
+    return StoredPreviewLineage(
+        content_hash=captured.preview_content_hash,
+        edited=captured.edited,
+        page_locators_retained=captured.page_locators_retained,
+        captured_at=captured.captured_at,
     )
 
 
@@ -1211,53 +1329,6 @@ def _preview_refusal(fallback: PasteFallback) -> PdfPreviewError:
     if not isinstance(fallback.reason, PreviewRefusal):
         raise ValueError("a PDF preview was refused by the URL acquisition port")
     return PdfPreviewError(fallback.reason, fallback.message)
-
-
-def _gate_refusal(
-    request: Request,
-    *,
-    action: InputAuditAction,
-    journey_id: JourneyId,
-    status_code: int,
-    message: str,
-    details: ErrorDetails,
-) -> JSONResponse:
-    """Render one transport-gate refusal as the shared failure envelope and audit it.
-
-    Args:
-        request: Request being answered; its correlation identifier is echoed and no body is read.
-        action: Audit action the refusal belongs to.
-        journey_id: Journey the caller named; it is the caller's own scope in this branch.
-        status_code: `413` for an over-cap body, `415` for a declared media type this route refuses.
-        message: Safe fixed text naming the rule; it never quotes the body or a submitted value.
-        details: Allowlisted D-06 facts only — `field`, and `limit` when the refusal is about size.
-
-    Returns:
-        A JSON response carrying `FailureEnvelope` with `INVALID_DOCUMENT`, the typed code the
-        request's one telemetry event then reports, plus the correlation header, the security
-        headers and `Cache-Control: no-store`, which the middleware chain would otherwise apply.
-    """
-    _audit(
-        request,
-        action=action,
-        outcome=InputAuditOutcome.REFUSED,
-        code=ErrorCode.INVALID_DOCUMENT,
-        journey_id=journey_id,
-    )
-    record_error_code(request, ErrorCode.INVALID_DOCUMENT)
-    envelope = FailureEnvelope(
-        result=OperationFailure(
-            code=ErrorCode.INVALID_DOCUMENT,
-            message=message,
-            details=dict(details),
-            retryable=False,
-        )
-    )
-    response = JSONResponse(status_code=status_code, content=envelope.model_dump(mode="json"))
-    response.headers[REQUEST_ID_HEADER] = ensure_request_id(request.scope)
-    response.headers[CACHE_CONTROL_HEADER] = NO_STORE
-    apply_security_headers(response)
-    return response
 
 
 @contextmanager
