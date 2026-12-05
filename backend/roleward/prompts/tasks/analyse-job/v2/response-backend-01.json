@@ -10,7 +10,6 @@
       "priority": "uncertain",
       "spans": [
         {
-          "snapshot_id": "source:01a24276-7600-71e9-a083-f934c1b2d4e5",
           "start": 739,
           "end": 796,
           "excerpt": "Design reliable HTTP APIs that other teams can depend on."
@@ -28,7 +27,6 @@
       "priority": "essential",
       "spans": [
         {
-          "snapshot_id": "source:01a24276-7600-71e9-a083-f934c1b2d4e5",
           "start": 799,
           "end": 821,
           "excerpt": "C# experience required"
@@ -46,7 +44,6 @@
       "priority": "desirable",
       "spans": [
         {
-          "snapshot_id": "source:01a24276-7600-71e9-a083-f934c1b2d4e5",
           "start": 1017,
           "end": 1065,
           "excerpt": "Experience with distributed systems is desirable"

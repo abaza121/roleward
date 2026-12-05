@@ -6,10 +6,12 @@ properties that decision depends on, and they run the committed assets offline t
 `ExtractionRunner` and a test-local manifest, because the shared `prompts/manifest.json` is frozen
 until `I1.15`:
 
-* **Exact spans.** Every explicit requirement quotes a passage that equals its own slice of the
-  pinned `backend-01` job text. A fabricated range, a foreign snapshot identifier, a re-typed
-  excerpt and an empty span all invalidate the response, and a refusal spends the single bounded
-  repair before it ends as `INVALID_MODEL_OUTPUT` with a failed run and no analysis.
+* **Exact spans, no identity.** Every explicit requirement quotes a passage that equals its own
+  slice of the pinned `backend-01` job text, and the span carries offsets and text only: one frozen
+  response verifies against the seeded snapshot and against a freshly ingested one, because the task
+  names the snapshot rather than the model. A fabricated range, a re-typed excerpt, an empty span
+  and a span that adds a snapshot identifier all invalidate the response, and a refusal spends the
+  single bounded repair before it ends as `INVALID_MODEL_OUTPUT` with a failed run and no analysis.
 * **Priority from the quoted wording only.** Must wording can only be `essential`, nice-to-have
   wording only `desirable`, and an unmarked responsibility only `uncertain`. The test also drives
   the classifier directly, so the marker vocabulary and its negations are proven rather than
@@ -55,7 +57,14 @@ from roleward.engine.contracts.ids import RunId
 from roleward.engine.contracts.requirements import RequirementBasis, RequirementPriority
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.knowledge_catalog import CatalogClaims, KnowledgeCatalog
-from roleward.engine.ports.model_gateway import ModelGatewayError
+from roleward.engine.ports.model_gateway import (
+    Capabilities,
+    GenerationLimits,
+    ModelGateway,
+    ModelGatewayError,
+    ModelResult,
+    TutorStream,
+)
 from roleward.engine.runtime.errors import ValidationFailure
 from roleward.engine.runtime.extraction import (
     SPAN_REASON_TEXT,
@@ -106,11 +115,12 @@ PROMPT_VERSION: Final[str] = "v2"
 #: Output schema name the scripted gateway resolves the response by.
 OUTPUT_SCHEMA_NAME: Final[str] = "JobAnalystProposal"
 
-#: Snapshot identifier the fixture response quotes. It is synthetic and minted for this card; the
-#: evaluation fixtures do not record a job-text snapshot identifier.
+#: Identifier of the seeded capture every attempt is pinned to. The committed response names no
+#: snapshot at all; this value is the identity the task binds to the quotes it extracts.
 SNAPSHOT_ID: Final[str] = "source:01a24276-7600-71e9-a083-f934c1b2d4e5"
 
-#: A second synthetic snapshot identifier, standing in for a re-saved snapshot of one advert.
+#: A second synthetic snapshot identifier, standing in for a freshly ingested snapshot of one
+#: advert, as `POST /api/v1/journeys/{id}/inputs` mints it.
 RESAVED_SNAPSHOT_ID: Final[str] = "source:01a24276-7600-71e9-a083-f9350a7c11d2"
 
 #: Owner and journey every attempt is scoped to; never read from a payload or the model.
@@ -295,20 +305,19 @@ def _committed_requirements() -> list[dict[str, object]]:
     return [cast("dict[str, object]", item) for item in cast("list[object]", requirements)]
 
 
-def _span(needle: str, *, snapshot_id: str = SNAPSHOT_ID) -> dict[str, object]:
+def _span(needle: str) -> dict[str, object]:
     """Build the span document a correct response reports for one exact passage.
 
     Args:
         needle: Passage of the pinned advert the requirement quotes.
-        snapshot_id: Snapshot the span claims to quote.
 
     Returns:
-        A span document whose offsets are the passage's own half-open code-point range.
+        A span document whose offsets are the passage's own half-open code-point range. It carries
+        no snapshot identifier: the engine names the snapshot, and the response must not.
     """
     job_text = _job_text()
     start = job_text.index(needle)
     return {
-        "snapshot_id": snapshot_id,
         "start": start,
         "end": start + len(needle),
         "excerpt": needle,
@@ -373,37 +382,6 @@ def _response(
         "requirements": [dict(requirement) for requirement in requirements],
         "unknowns": list(unknowns),
     }
-
-
-def _renamed_snapshot(document: Mapping[str, object], snapshot_id: str) -> dict[str, object]:
-    """Return a response document whose spans quote a different snapshot identifier.
-
-    A scripted response is model output for one pinned snapshot, so a test that pins another
-    snapshot rewrites the identifier the way a model answering that pin would: the text and the
-    offsets stay the scenario's own.
-
-    Args:
-        document: Response document to copy.
-        snapshot_id: Snapshot identifier every span should name.
-
-    Returns:
-        A mutable copy of the document with the rewritten spans.
-    """
-    renamed = copy.deepcopy(dict(document))
-    documents = renamed["requirements"]
-    if not isinstance(documents, list):
-        raise AssertionError("the response document must list its requirements")
-    for entry in cast("list[object]", documents):
-        if not isinstance(entry, dict):
-            raise AssertionError("a requirement document must be an object")
-        spans = cast("dict[str, object]", entry)["spans"]
-        if not isinstance(spans, list):
-            raise AssertionError("a requirement document must list its spans")
-        for item in cast("list[object]", spans):
-            if not isinstance(item, dict):
-                raise AssertionError("a span document must be an object")
-            cast("dict[str, object]", item)["snapshot_id"] = snapshot_id
-    return renamed
 
 
 def _prompt_tree(tmp_path: Path, calls: Mapping[int, Mapping[str, object]]) -> Path:
@@ -558,14 +536,85 @@ def _harness(catalog: KnowledgeCatalog, root: Path) -> tuple[ExtractionRunner, R
     Returns:
         The runner and the committer it records into.
     """
+    return _runner(_gateway(root, catalog))
+
+
+def _runner(gateway: ModelGateway) -> tuple[ExtractionRunner, RecordingCommitter]:
+    """Build a runner over one gateway with deterministic provenance.
+
+    Args:
+        gateway: Model gateway the attempt generates through, possibly a recording decorator.
+
+    Returns:
+        The runner and the committer it records into.
+    """
     committer = RecordingCommitter()
     runner = ExtractionRunner(
-        gateway=_gateway(root, catalog),
+        gateway=gateway,
         committer=committer,
         new_run_id=_RunIds(),
         clock=_SteppedClock(),
     )
     return runner, committer
+
+
+class _ContextSpy:
+    """Gateway decorator that records the exact context each generation was asked for.
+
+    Attributes:
+        contexts: Contexts the runner passed, in call order.
+    """
+
+    def __init__(self, inner: ModelGateway) -> None:
+        """Wrap one gateway.
+
+        Args:
+            inner: Gateway that performs the generation.
+        """
+        self._inner = inner
+        self.contexts: list[str] = []
+
+    def generate[ProposalT: StrictModel](
+        self,
+        task: str,
+        context: str,
+        output_schema: type[ProposalT],
+        limits: GenerationLimits,
+    ) -> ModelResult[ProposalT]:
+        """Record the context, then generate through the wrapped gateway.
+
+        Args:
+            task: Task slug the gateway resolves.
+            context: Prompt-ready context; untrusted data.
+            output_schema: Strict proposal model the response must satisfy.
+            limits: Generation budget.
+
+        Returns:
+            The wrapped gateway's result.
+        """
+        self.contexts.append(context)
+        return self._inner.generate(task, context, output_schema, limits)
+
+    def stream(self, task: str, context: str, limits: GenerationLimits) -> TutorStream:
+        """Delegate streaming to the wrapped gateway.
+
+        Args:
+            task: Task slug the gateway resolves.
+            context: Prompt-ready context.
+            limits: Generation budget.
+
+        Returns:
+            The wrapped gateway's stream.
+        """
+        return self._inner.stream(task, context, limits)
+
+    def capabilities(self) -> Capabilities:
+        """Return the capability record of the wrapped gateway.
+
+        Returns:
+            The same static record the wrapped gateway reports.
+        """
+        return self._inner.capabilities()
 
 
 def _analyse(
@@ -828,7 +877,9 @@ def test_an_inferred_item_needs_a_labelled_basis_and_stays_uncertain(
 @pytest.mark.parametrize(
     ("case", "expected_reason"),
     [
-        ("foreign-snapshot", "foreign_snapshot"),
+        # The model may not name its own snapshot: the strict span model has no such field, so the
+        # response is refused before any offset of it is trusted.
+        ("named-snapshot", None),
         ("beyond-the-text", "unverified_span"),
         ("re-typed-excerpt", "mismatched_span"),
         # An empty range quotes nothing, so the strict proposal refuses it before any span audit.
@@ -838,37 +889,36 @@ def test_an_inferred_item_needs_a_labelled_basis_and_stays_uncertain(
 def test_a_span_must_quote_the_pinned_job_text(
     tmp_path: Path, catalog: KnowledgeCatalog, case: str, expected_reason: str | None
 ) -> None:
-    """Fabricated, foreign, re-typed and empty spans all invalidate the response.
+    """A named snapshot, a fabricated range, a re-typed excerpt and an empty span all fail.
 
     Each case keeps the response otherwise valid, so the refusal is attributable: the quoted
     wording still states the priority it reports, and only the span is impossible. The recorded
     failure kind says which rule refused it, so a case cannot pass because an unrelated rule fired.
+    Dropping the identifier therefore removed a field the model must not have, not the citation
+    audit: the offsets and the excerpt are still proved against the pinned text.
     """
     requirement = _committed_requirements()[1]
     job_text = _job_text()
     start = job_text.index(MANDATORY_NEEDLE)
-    if case == "foreign-snapshot":
-        quoted = _span(MANDATORY_NEEDLE, snapshot_id="source:01a24276-7600-71e9-a083-f93ffeed0001")
+    if case == "named-snapshot":
+        quoted = _span(MANDATORY_NEEDLE) | {"snapshot_id": RESAVED_SNAPSHOT_ID}
     elif case == "beyond-the-text":
         # The excerpt is exactly as wide as the fabricated range and still states the must, so only
         # the range rule can refuse it.
         end = len(job_text) + 5
         quoted = {
-            "snapshot_id": SNAPSHOT_ID,
             "start": start,
             "end": end,
             "excerpt": MANDATORY_NEEDLE + "-" * (end - start - len(MANDATORY_NEEDLE)),
         }
     elif case == "re-typed-excerpt":
         quoted = {
-            "snapshot_id": SNAPSHOT_ID,
             "start": start,
             "end": start + len(MANDATORY_NEEDLE),
             "excerpt": MANDATORY_NEEDLE.upper(),
         }
     else:
         quoted = {
-            "snapshot_id": SNAPSHOT_ID,
             "start": start,
             "end": start,
             "excerpt": "",
@@ -967,6 +1017,94 @@ def test_logical_keys_ignore_proposal_order_and_call_local_references(
         assert all(character in "0123456789abcdef" for character in digest)
 
 
+def _observable_findings(analysis: JobAnalysis) -> list[tuple[object, ...]]:
+    """Return everything about one analysis that the snapshot identifier must not change.
+
+    Args:
+        analysis: One accepted job analysis.
+
+    Returns:
+        Per requirement: its wording, mapping, basis, priority, notes and each span's offsets and
+        excerpt, in result order. The snapshot identifier is deliberately absent, because it is the
+        one value two analyses of the same text over different captures are expected to differ in.
+    """
+    return [
+        (
+            requirement.text,
+            requirement.skill,
+            requirement.mapping_rationale,
+            requirement.basis,
+            requirement.priority,
+            requirement.basis_note,
+            requirement.uncertainty,
+            tuple((span.start, span.end, span.excerpt) for span in requirement.spans),
+        )
+        for requirement in analysis.requirements
+    ]
+
+
+def test_one_frozen_response_verifies_against_two_snapshot_identifiers(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
+    """The committed response quotes offsets only, so a seeded and an ingested advert both analyse.
+
+    Before this card the response named one literal snapshot identifier in every span, so only a
+    capture seeded with that exact identifier could be analysed and an advert ingested through the
+    API answered `INVALID_MODEL_OUTPUT`. The same frozen document now answers both captures, which
+    is the fixture-level proof that the task — not the model — supplies the identity.
+    """
+    document = _committed_document()
+    seeded = _analyse(catalog, _prompt_tree(tmp_path / "seeded", {0: document}), _captured())
+    ingested = _analyse(
+        catalog,
+        _prompt_tree(tmp_path / "ingested", {0: document}),
+        _captured(RESAVED_SNAPSHOT_ID),
+    )
+
+    assert (seeded.snapshot_id, ingested.snapshot_id) == (SNAPSHOT_ID, RESAVED_SNAPSHOT_ID)
+    # One response, two identifiers: identical findings, which is what makes it snapshot-agnostic.
+    assert _observable_findings(ingested) == _observable_findings(seeded)
+    assert ingested.unknowns == seeded.unknowns
+    # Each quote is named against the capture the attempt was pinned to, never the other one.
+    for analysis in (seeded, ingested):
+        for requirement in analysis.requirements:
+            for span in requirement.spans:
+                assert span.snapshot_id == analysis.snapshot_id
+    # The identity the model never sees still separates the two captures' logical items.
+    assert {requirement.logical_key for requirement in seeded.requirements}.isdisjoint(
+        requirement.logical_key for requirement in ingested.requirements
+    )
+
+
+def test_the_model_is_never_given_the_snapshot_identifier(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
+    """The context names the catalog and the advert only, so identity cannot be echoed."""
+    spy = _ContextSpy(_gateway(_prompt_tree(tmp_path, {0: _committed_document()}), catalog))
+    runner, _ = _runner(spy)
+
+    analysis = analyse_job(
+        runner,
+        SCOPE,
+        job=_captured(),
+        catalog_version=CATALOG_VERSION,
+        idempotency_key=IDEMPOTENCY_KEY,
+    )
+
+    assert len(spy.contexts) == 1
+    assert spy.contexts[0].startswith(f"catalog_version: {CATALOG_VERSION}\ncanonical_skills:\n")
+    assert spy.contexts[0].endswith(f"job_text:\n{_job_text()}")
+    assert SNAPSHOT_ID not in spy.contexts[0]
+    assert RESAVED_SNAPSHOT_ID not in spy.contexts[0]
+    # The identifier the model never received is still the one every quote was verified against.
+    assert analysis.snapshot_id == SNAPSHOT_ID
+    assert all(
+        span.snapshot_id == SNAPSHOT_ID
+        for requirement in analysis.requirements
+        for span in requirement.spans
+    )
+
+
 def test_a_new_snapshot_version_keeps_the_earlier_analysis_reachable(
     tmp_path: Path, catalog: KnowledgeCatalog
 ) -> None:
@@ -1022,10 +1160,12 @@ def test_a_new_snapshot_version_keeps_the_earlier_analysis_reachable(
     assert [requirement.logical_key for requirement in first.requirements] == first_keys
     assert first.content_hash == job.content_hash
 
-    # A re-saved snapshot is a different record, so its findings may not share keys with it.
+    # A re-saved snapshot is a different record, so its findings may not share keys with it. The
+    # same frozen response answers it: the engine binds the new identifier, the response names none.
     resaved = _captured(RESAVED_SNAPSHOT_ID)
-    resaved_response = _renamed_snapshot(_committed_document(), RESAVED_SNAPSHOT_ID)
-    fourth = _analyse(catalog, _prompt_tree(tmp_path / "resaved", {0: resaved_response}), resaved)
+    fourth = _analyse(
+        catalog, _prompt_tree(tmp_path / "resaved", {0: _committed_document()}), resaved
+    )
 
     assert fourth.snapshot_id == RESAVED_SNAPSHOT_ID
     assert fourth.content_hash == first.content_hash
@@ -1237,8 +1377,18 @@ def test_the_prompt_asset_states_the_analyst_contract() -> None:
         "There are no tools; do not request any",
         "Do not merge two different requirements that merely share a subject, a technology or a "
         "team",
+        # The prompt stops asking for a snapshot identifier and says who supplies it instead.
+        "The engine names the snapshot: you never supply, repeat or guess a snapshot identifier",
+        "A span carries `start`, `end` and `excerpt` and no other field",
+        "the engine names the snapshot on every span",
     ):
         assert " ".join(required.split()) in prompt, required
+    # No identifier is asked for anywhere: the schema's span object has no `snapshot_id` field, and
+    # the context the prompt describes carries no source identity.
+    assert '"snapshot_id"' not in prompt
+    assert "snapshot_id`" not in prompt
     document = _json_object(RESPONSE_ASSET)
     assert set(document) == {"schema_version", "requirements", "unknowns"}
+    assert "snapshot_id" not in json.dumps(document)
+    assert SNAPSHOT_ID not in json.dumps(document)
     assert JobAnalystProposal.model_validate(document).schema_version == 1
