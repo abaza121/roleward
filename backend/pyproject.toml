@@ -12,6 +12,9 @@ dependencies = [
   "fastapi==0.165.1",
   "pydantic==2.14.4",
   "pydantic-settings==2.16.4",
+  # Local PDF text extraction for the I1.09 preview adapter, approved with the PDF option at CP7;
+  # pure Python, BSD-3-Clause, no runtime dependency. Replacing it is a new recorded decision.
+  "pypdf==7.2.0",
   "sqlalchemy==2.1.9",
   "uvicorn[standard]==0.55.0",
 ]
