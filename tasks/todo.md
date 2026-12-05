@@ -125,7 +125,7 @@ and its evidence is recorded in the ledger.
   usage — the compatibility note was pessimistic, so it is recorded as measured acceptance rather
   than assumed support.
 
-- [ ] **LIVE.02 · Enforce the $30 spend ledger** · lane D · est 1.2 · deps: LIVE.01, X.04, X.09
+- [x] **LIVE.02 · Enforce the $30 spend ledger** · lane D · est 1.2 · deps: LIVE.01, X.04, X.09
   Add the typed `SpendRecord`/`BudgetState`, the `spend_ledger` adapter and integer micro-USD cost
   arithmetic using Deploy's published prices. Reserve a conservative per-call estimate before a live
   call, refuse with `BUDGET_EXCEEDED` when the remaining $30 cannot cover it, record reported or
@@ -135,6 +135,16 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/contracts/live.py`, `backend/roleward/engine/runtime/live_budget.py`,
   `backend/roleward/adapters/persistence/spend.py`, `backend/roleward/dev/live.py`,
   `backend/roleward/dev/cli.py`, `backend/tests/invariants/test_live_budget.py`.
+  **Done 2026-12-05:** `c10e9cf` (merge `c2a40a5`). Integer micro-USD at 50,000/170,000/10,000 per
+  million input/output/cached tokens, per-component ceiling rounding, a `CallCeiling` reserve and a
+  `before_call` re-read so a retry after a possibly billed attempt is decided on the current balance.
+  Refusal raises `BUDGET_EXCEEDED` with limit/usage and writes nothing; a live call with no
+  reservation is `POLICY_REJECTED`; unknown usage stores basis `unknown` with no zero. **Opening
+  balance recorded, not assumed:** the LIVE.01 probe (95 prompt + 879 completion, cost `null`) is
+  charged 155 micro-USD as estimated, and the unmetered LIVE.01 suite generation is charged 278
+  micro-USD as `unknown`; spent 433 micro-USD, remaining **29,999,567 micro-USD** of the unchanged
+  $30 cap. 57 focused tests; two CLI refusals proved no request and no spend row. **No live call was
+  made by this card.**
 
 - [x] **X.06 · Author the scripted prompts, responses and stream contract** · lane B · est 1.5 · deps: X.03
   Add `planner/v1`, `lesson-materialiser/v1`, `tutor/v1`, `assessor/v1`, `citation-support/v1` and
