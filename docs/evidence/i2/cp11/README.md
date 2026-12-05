@@ -4,9 +4,8 @@ Gate: plan §3 entry conditions and owner decision O-1 ("the owner finishes the 
 starts"). Baseline run offline from the integration worktree at `6305ba9` on `milestone-i2-i4`, with
 fixture mode, no credentials and synthetic data only.
 
-**Status: evidence assembled 2026-12-05 — owner signature pending.** Nothing here is a pass until the
-owner signs the block at the end. No worker is dispatched before that signature; CP11 is the only
-entry gate and it is not delegated.
+**Status: passed 2026-12-05 — owner sign-off recorded.** CP11 is the only entry gate and it is not
+delegated; the wave-0 dispatch follows this signature.
 
 ## §3 entry conditions
 
@@ -104,10 +103,9 @@ decision-log and backlog-status update. The six specification files and `referen
 |---|---|
 | Gate | CP11 — I2–I4 entry |
 | Reviewer | owner |
-| Decision | `pending` |
-| Date | — |
-| Conditions | — |
+| Decision | **passed** |
+| Date | 2026-12-05 |
+| Conditions | none. The §3 entry conditions are accepted on the evidence shown above; the two advisories (the Windows symlink skip and the pre-existing chunk-size advisory) and the npm `esbuild` postinstall advisory are recorded, not waived |
 
-To sign: record `passed` (or `passed with conditions`), name any condition that must hold before
-dispatch, and confirm the §3 entry conditions above are accepted on the evidence shown rather than on
-assertion. Dispatch of wave 0 begins only after this block carries the owner's decision.
+The owner authorized dispatch on 2026-12-05 after reading this pack. Wave 0 starts with the serial
+contract card on lane A and fans out as the dependencies in `tasks/todo.md` unlock.
