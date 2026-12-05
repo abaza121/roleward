@@ -55,15 +55,29 @@ The result wraps the plan instead of being the plan for one reason: `PlanVersion
 contract with no field for a deferral or a blocked dependant, and the card requires both to be
 explicit. `SchedulingResult.plan` is the `PlanVersion`; the other fields are the scheduler's
 decisions about it.
+
+**The proposal gate (I2.02).** `validate_plan_proposal` is the check a `PlanProposal` passes before
+anything is scheduled from it, and it returns the proposal it was given: every target is a member of
+the reviewed catalogue version the generation pinned, every objective criterion and every rubric's
+observable evidence names behaviour an assessor can see, every activity carries a deliverable, a
+positive integer estimate, at least one declared objective and prerequisites that resolve, every
+rubric states at least one criterion with a unique identifier and a required criterion, no free-text
+field states a mastery, readiness or hiring-probability claim, and every narrative and assumption is
+one plain paragraph free of markup the document renderer would read as structure or HTML. A defect
+raises `ProposalRefusal`, a `ContractValidationError` that carries the field path a caller repairs,
+so the gateway's single permitted repair can act on one precise refusal instead of guessing
+(ADR-005). The reviewed catalogue arrives as an argument, so the gate reads no file, clock, store or
+model of its own.
 """
 
 from __future__ import annotations
 
 import heapq
+import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import NamedTuple, NoReturn
+from typing import Final, NamedTuple, NoReturn
 
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import RecordVersion
@@ -78,9 +92,12 @@ from roleward.engine.contracts.planning import (
     LearningObjective,
     PlanApprovalState,
     PlanInputVersion,
+    PlanProposal,
     PlanVersion,
     PlanWeek,
     ProposalKey,
+    ProposedRubric,
+    RubricCriterion,
     ScheduleValidation,
     UncoveredObjective,
     UncoveredReason,
@@ -1169,3 +1186,668 @@ class _Scheduler:
             )
             for objective_key, prerequisite_key in sorted(satisfied)
         )
+
+
+# -------------------------------------------------------------------------------------------------
+# Proposal validation (I2.02; Engine Spec §4.2, §5.2 step 6; IDD §7.2; ADR-009 decision 2).
+#
+# `schedule_plan` places what a planner proposed; this gate is what the proposal passes first. The
+# planner is a model helper, so its output is untrusted: a slug may not exist, a criterion may
+# restate "understanding", an activity may carry no deliverable, a rubric may judge two criteria
+# under one identifier, and a narrative may assert a verdict about the person. Each of those is
+# refused with a typed error naming the field, never repaired in place, because validation that
+# rewrites the output would hide what the model actually asserted (ADR-008 decision 2).
+# -------------------------------------------------------------------------------------------------
+
+#: Phrases that state a mastery, readiness or hiring-probability judgement about the learner.
+#:
+#: ADR-009 and the planner prompt forbid such a claim about a person, and I2.02 requires it to be
+#: refused rather than stripped: a removed sentence would leave a criterion nobody can judge while
+#: hiding that the model asserted a verdict (D-12; IDD §5.2 "no unsupported readiness assertions").
+#: The entries are phrases rather than bare nouns on purpose. A rubric criterion may legitimately
+#: *forbid* a claim — the scripted planner's own criterion reads "makes no claim of
+#: distributed-systems mastery beyond the compared patterns" — and a probe for the noun would
+#: refuse that prohibition as if it were the claim it forbids.
+FORBIDDEN_CLAIM_PHRASES: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
+    (
+        "mastery",
+        (
+            "mastery of",
+            "has mastery",
+            "achieves mastery",
+            "achieved mastery",
+            "demonstrates mastery",
+            "mastered",
+            "mastering",
+            "expert level",
+            "expert-level",
+        ),
+    ),
+    (
+        "readiness",
+        (
+            "readiness",
+            "job-ready",
+            "job ready",
+            "work-ready",
+            "career-ready",
+            "is ready for",
+            "are ready for",
+            "ready for a role",
+            "ready for the role",
+            "ready to apply for",
+            "ready to be hired",
+            "ready for employment",
+        ),
+    ),
+    (
+        "hiring probability",
+        (
+            "hiring probability",
+            "probability of being hired",
+            "chance of being hired",
+            "chances of being hired",
+            "employability",
+            "guaranteed job",
+            "guaranteed hire",
+            "guaranteed offer",
+            "guarantee of a job",
+            "guarantees employment",
+            "will be hired",
+            "likely to be hired",
+        ),
+    ),
+)
+
+#: Phrases that name a mental state instead of a behaviour an assessor can observe.
+#:
+#: Engine Spec §3.1 makes an objective's action observable and IDD §5.1 requires a criterion
+#: judgement to "point to the actual response excerpt or artefact observation", so a criterion or
+#: an evidence statement resting on "understanding" cannot be judged at all. Matched case-folded
+#: against the whole field, which is why `knows` and `knowledge` are listed separately.
+NON_OBSERVABLE_PHRASES: Final[tuple[str, ...]] = (
+    "understand",
+    "knows",
+    "knowledge",
+    "appreciates",
+    "appreciation",
+    "is aware",
+    "awareness",
+    "familiar with",
+    "familiarity",
+    "comprehends",
+    "comprehension",
+    "grasps",
+    "grasp of",
+    "insight into",
+    "intuitively",
+    "feels confident",
+    "confidence with",
+    "realises",
+    "realizes",
+    "internalises",
+    "internalizes",
+)
+
+#: Stems of actions an assessor can see in submitted work.
+#:
+#: Each stem is matched with any suffix and any case, so `name`, `names` and `named` all count, and
+#: a stem such as `stat` covers `state`, `states`, `stated` and `statement`. The list is
+#: deliberately broad: its only job is to require a behaviour, because the mental-state rule above
+#: is what refuses a criterion that is really a claim about understanding. A text with no action at
+#: all — a bare slug, a level, an adjective — is what it still catches.
+OBSERVABLE_ACTION_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:"
+    r"nam|stat|design|compar|choos|explan|writ|wrote|written|show|shown|produc|implement|identif|"
+    r"describ|demonstrat|calculat|trac|select|list|outlin|justif|refactor|debug|build|built|quot|"
+    r"pair|map|sketch|test|appl|match|label|record|annotat|reproduc|diagnos|carr|contain|answer|"
+    r"run|set|plac|giv|check|review|document|summaris|summariz|decompos|estimat|prioritis|"
+    r"prioritiz|enumerat|articulat|classif|group|order|rank|configure|measur|profil|validat|reject|"
+    r"handl|retry|illustrat|assert|mention"
+    r")\w*",
+    re.IGNORECASE,
+)
+
+#: Markup a narrative or assumption must not carry, as `(description, pattern)` pairs.
+#:
+#: Narratives and assumptions are the only model prose in the plan document: the renderer inserts
+#: each one as a paragraph, so a tag would rely on the sanitiser and a block opener would turn
+#: prose into document structure the reader did not approve (ADR-006; I2.05 renders the section
+#: shape from records, not from text). The patterns are matched against the stripped paragraph.
+FORBIDDEN_MARKUP: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
+    ("a raw HTML tag or comment", re.compile(r"<\s*/?\s*[A-Za-z!][^<>]*>")),
+    ("a Markdown block opener", re.compile(r"^(?:#|>|\||```|~~~|[-*+]\s|\d+[.)]\s)")),
+    ("inline Markdown formatting", re.compile(r"\*\*|__|`|!?\[[^\]\n]*\]\(")),
+)
+
+
+class ProposalRefusal(ContractValidationError):
+    """Typed refusal of one planner proposal, carrying the location a caller repairs.
+
+    `ContractValidationError` carries the D-06 code, so a caller can map the refusal without
+    parsing text; this subclass adds the one fact a repair needs, the path of the offending field.
+    The path names identifiers the proposal itself declared — a proposal key, a section name or a
+    criterion id — rather than a list position, so it still finds the field after an edit reorders
+    the tuple. The offending sentence is never included: D-06 allows an identifier, a version or a
+    count in a detail, and prose is untrusted content (T09).
+
+    Attributes:
+        field: Dotted path of the field that failed, for example
+            `activities[idempotent-write-design].rubric.criteria[rubric:x].observable_evidence`.
+    """
+
+    def __init__(self, code: ErrorCode, message: str, *, field: str) -> None:
+        """Build one located refusal.
+
+        Args:
+            code: Closed D-06 error code the refusal maps to.
+            message: Safe explanation naming the invariant and the offending key or slug.
+            field: Dotted path of the field the caller repairs.
+        """
+        super().__init__(code, message)
+        self.field = field
+
+
+class _LocatedText(NamedTuple):
+    """One free-text field of a proposal, beside the path a refusal reports.
+
+    Attributes:
+        field: Dotted path of the field, for example `objectives[api-idempotency].criteria[0]`.
+        text: The text the planner wrote there, checked and never echoed in a refusal.
+    """
+
+    field: str
+    text: str
+
+
+def validate_plan_proposal(
+    proposal: PlanProposal,
+    *,
+    reviewed_target_ids: Collection[SkillId | ConceptId],
+) -> PlanProposal:
+    """Validate one planner proposal as a proposal, before anything is scheduled from it.
+
+    Pure and deterministic: no clock, no randomness, no I/O and no model call. The reviewed
+    catalogue arrives as an argument, so the same proposal and the same catalogue always produce
+    either the same object back or the same refusal. The checks run in the order a repair needs
+    them — the key space, catalog membership, forbidden claims, then objective criteria, activity
+    completeness, rubric integrity and plain text — so the first refusal is the one to fix first.
+    The claim rule runs before the per-record rules because a verdict about the person is refused
+    wherever it appears, while a criterion that also carries one is re-judged after the claim is
+    gone.
+
+    Args:
+        proposal: Proposal the planner returned, already parsed by its strict model.
+        reviewed_target_ids: Canonical identifiers of the reviewed catalogue version the generation
+            pinned; the only targets a proposal may name (I2.02; Engine Spec §5.2 step 1).
+
+    Returns:
+        The very object that was passed in. Validation never rewrites, reorders or narrows the
+        planner's output, so a reviewer reads exactly what the model asserted.
+
+    Raises:
+        ProposalRefusal: With `UNKNOWN_REFERENCE` for a target, objective key or prerequisite key
+            the reviewed catalogue or the proposal does not contain, and with `INVALID_DOCUMENT`
+            for every other defect this gate names. Each refusal carries the field to repair.
+    """
+    reviewed = frozenset(reviewed_target_ids)
+    _require_unique_keys(proposal)
+    _require_reviewed_targets(proposal, reviewed)
+    _require_no_forbidden_claim(proposal)
+    _require_observable_criteria(proposal)
+    _require_complete_activities(proposal)
+    _require_rubric_integrity(proposal)
+    _require_plain_prose(proposal)
+    return proposal
+
+
+def _reject(code: ErrorCode, field: str, message: str) -> NoReturn:
+    """Raise one located proposal refusal.
+
+    Args:
+        code: Closed error code the refusal maps to.
+        field: Dotted path of the offending field.
+        message: Safe explanation naming the invariant and the offending key or slug.
+
+    Raises:
+        ProposalRefusal: Always; the function exists so no raising site spells a code as a string.
+    """
+    raise ProposalRefusal(code, message, field=field)
+
+
+def _require_unique_keys(proposal: PlanProposal) -> None:
+    """Require every objective and activity key in a proposal to name exactly one thing.
+
+    `PlanProposal` refuses a repeated key already, so this guard only fires for a value built
+    without model validation. It stays first because a repeated key makes every later field path
+    ambiguous, and it is the defect a repair should fix before anything else.
+
+    Args:
+        proposal: Proposal under validation.
+
+    Raises:
+        ProposalRefusal: With `INVALID_DOCUMENT` when an objective or an activity key is declared
+            twice; the message names the key and the tuple it repeats in.
+    """
+    for noun, group, keys in (
+        (
+            "objective",
+            "objectives",
+            tuple(objective.key for objective in proposal.objectives),
+        ),
+        (
+            "activity",
+            "activities",
+            tuple(activity.key for activity in proposal.activities),
+        ),
+    ):
+        seen: set[str] = set()
+        for key in keys:
+            if key in seen:
+                _reject(
+                    ErrorCode.INVALID_DOCUMENT,
+                    f"{group}[{key}].key",
+                    f"{noun} key {key} is proposed twice; the runtime mints one identifier "
+                    "from each key, so a repeated key would name two records with one "
+                    "identifier (Engine Spec §3.1; I2.02 rejects a duplicate key).",
+                )
+            seen.add(key)
+
+
+def _require_reviewed_targets(proposal: PlanProposal, reviewed: frozenset[str]) -> None:
+    """Require every proposed target to be a member of the reviewed catalogue.
+
+    A proposal's only target field is `ProposedObjective.target_id`. `ProposedRubric` carries no
+    target of its own because it judges the activity it is attached to, so the target set a rubric
+    judges is exactly the objective set this rule checks; an activity's objectives are required to
+    resolve and to be reviewed, which is what makes its rubric's target reviewed too.
+
+    Args:
+        proposal: Proposal under validation.
+        reviewed: Canonical identifiers of the reviewed catalogue version.
+
+    Raises:
+        ProposalRefusal: With `UNKNOWN_REFERENCE` when an objective names a target the reviewed
+            catalogue does not contain; the refusal names the objective key, the slug and the field.
+    """
+    for objective in proposal.objectives:
+        if objective.target_id in reviewed:
+            continue
+        _reject(
+            ErrorCode.UNKNOWN_REFERENCE,
+            f"objectives[{objective.key}].target_id",
+            f"objective {objective.key} targets {objective.target_id}, which the reviewed "
+            "catalogue version does not contain; I2.02 admits only catalogue members, because a "
+            "plan cannot schedule work towards a target nothing reviewed (Engine Spec §5.2).",
+        )
+
+
+def _require_observable_criteria(proposal: PlanProposal) -> None:
+    """Require every objective criterion to name behaviour an assessor can observe.
+
+    IDD §3.3 `TARGETS` requires explicit criteria and Engine Spec §3.1 makes an objective's action
+    observable. A criterion the assessor can only read as a mental state — "understands the replay
+    rule" — cannot be judged from a submitted answer, and a criterion with no action at all names
+    no behaviour either, so both are refused.
+
+    Args:
+        proposal: Proposal under validation.
+
+    Raises:
+        ProposalRefusal: With `INVALID_DOCUMENT` when an objective carries no criterion, when one
+            restates a mental state, or when one names no observable action.
+    """
+    for objective in proposal.objectives:
+        _require_observable(f"objectives[{objective.key}].criteria", tuple(objective.criteria))
+
+
+def _require_observable(field: str, texts: Sequence[str]) -> None:
+    """Require a criterion tuple to be non-empty and every statement in it to be observable.
+
+    Args:
+        field: Path of the tuple, for the refusal.
+        texts: Criterion statements in declaration order.
+
+    Raises:
+        ProposalRefusal: With `INVALID_DOCUMENT` when the tuple is empty or a statement fails
+            `_require_observable_text`.
+    """
+    if not texts:
+        _reject(
+            ErrorCode.INVALID_DOCUMENT,
+            field,
+            f"{field} carries no criterion; IDD §3.3 requires explicit criteria for every "
+            "objective, so an objective with none could never be judged (I2.02).",
+        )
+    for position, text in enumerate(texts):
+        _require_observable_text(f"{field}[{position}]", text)
+
+
+def _require_observable_text(field: str, text: str) -> None:
+    """Require one criterion or evidence statement to name observable behaviour.
+
+    Args:
+        field: Path of the statement, for the refusal.
+        text: Statement the planner wrote.
+
+    Raises:
+        ProposalRefusal: With `INVALID_DOCUMENT` when the statement restates a mental state, or
+            when it contains no observable action at all. The refusal names the field, never the
+            sentence.
+    """
+    folded = text.casefold()
+    for phrase in NON_OBSERVABLE_PHRASES:
+        if phrase in folded:
+            _reject(
+                ErrorCode.INVALID_DOCUMENT,
+                field,
+                f"{field} restates a mental state rather than observable behaviour; IDD §5.1 "
+                "requires a criterion judgement to point at the response excerpt or the "
+                "artefact, so a claim about understanding cannot be judged (I2.02).",
+            )
+    if OBSERVABLE_ACTION_PATTERN.search(text) is None:
+        _reject(
+            ErrorCode.INVALID_DOCUMENT,
+            field,
+            f"{field} names no observable behaviour; Engine Spec §3.1 makes an objective's "
+            "action something the learner demonstrably does, so a criterion without an action "
+            "leaves the assessor nothing to check (I2.02).",
+        )
+
+
+def _require_complete_activities(proposal: PlanProposal) -> None:
+    """Require every activity to be checkable, budgeted, purposeful and schedulable.
+
+    The strict model already refuses a blank deliverable, a non-positive estimate, an empty
+    objective tuple and an unknown reference, so this guard only fires for a value built without
+    validation. It stays because these four fields are exactly what the scheduler and the reviewer
+    read: minutes for capacity, a deliverable to inspect, an objective to cover and prerequisites
+    to order by.
+
+    Args:
+        proposal: Proposal under validation.
+
+    Raises:
+        ProposalRefusal: With `INVALID_DOCUMENT` for a blank deliverable, a minute budget that is
+            not a positive integer, or an activity that advances no objective; with
+            `UNKNOWN_REFERENCE` for an objective or prerequisite key the proposal does not declare.
+    """
+    objectives = frozenset(objective.key for objective in proposal.objectives)
+    activities = frozenset(activity.key for activity in proposal.activities)
+    for activity in proposal.activities:
+        base = f"activities[{activity.key}]"
+        if not activity.deliverable.strip():
+            _reject(
+                ErrorCode.INVALID_DOCUMENT,
+                f"{base}.deliverable",
+                f"activity {activity.key} states no deliverable; Engine Spec §5.2 step 6 "
+                "requires what the learner produces, or a reviewer has nothing to inspect "
+                "(I2.02).",
+            )
+        minutes = activity.minutes
+        if not _is_positive_integer(minutes):
+            _reject(
+                ErrorCode.INVALID_DOCUMENT,
+                f"{base}.minutes",
+                f"activity {activity.key} estimates {minutes!r} minutes; Engine Spec §5.2 "
+                "stores minutes as positive integers, so a fractional, boolean or non-positive "
+                "estimate cannot be placed or summed (I2.02).",
+            )
+        if not activity.objective_keys:
+            _reject(
+                ErrorCode.INVALID_DOCUMENT,
+                f"{base}.objective_keys",
+                f"activity {activity.key} advances no objective; Engine Spec §3.1 requires "
+                "every activity to serve at least one objective, or nothing could count it as "
+                "coverage (I2.02).",
+            )
+        for key in activity.objective_keys:
+            if key not in objectives:
+                _reject(
+                    ErrorCode.UNKNOWN_REFERENCE,
+                    f"{base}.objective_keys",
+                    f"activity {activity.key} advances objective {key}, which the proposal does "
+                    "not declare; I2.02 rejects an unresolved key because nothing would mint its "
+                    "identifier.",
+                )
+        for key in activity.depends_on_keys:
+            if key not in activities:
+                _reject(
+                    ErrorCode.UNKNOWN_REFERENCE,
+                    f"{base}.depends_on_keys",
+                    f"activity {activity.key} depends on activity {key}, which the proposal does "
+                    "not declare; I2.02 rejects an unresolved prerequisite because no schedule "
+                    "could satisfy it.",
+                )
+
+
+def _is_positive_integer(value: object) -> bool:
+    """Return whether one value is a positive integer minute budget.
+
+    A boolean is refused even though Python treats it as an `int`, because a model that answered
+    `true` for a duration has not estimated minutes. The parameter is typed `object` on purpose:
+    the guard exists for a proposal built without model validation, where the field can hold
+    anything.
+
+    Args:
+        value: Candidate estimate the activity carries.
+
+    Returns:
+        True when the value is an integer of at least one minute.
+    """
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _require_rubric_integrity(proposal: PlanProposal) -> None:
+    """Require every proposed rubric to be judgeable before it is frozen.
+
+    ADR-009 decision 2 freezes a rubric only after its criteria have unique identifiers,
+    observable evidence and at least one required criterion. The strict rubric model refuses a
+    repeated criterion id already; the remaining rules are this gate's, because a rubric that is
+    ambiguous, unjudgeable or unable to fail would be frozen before the learner answers and could
+    never be corrected.
+
+    Args:
+        proposal: Proposal under validation.
+
+    Raises:
+        ProposalRefusal: With `INVALID_DOCUMENT` when a rubric carries no criterion, states no
+            required criterion, repeats a criterion id, reuses another activity's rubric
+            identifier, or carries evidence that is not observable.
+    """
+    booked: dict[str, str] = {}
+    for activity in proposal.activities:
+        rubric = activity.rubric
+        if rubric is None:
+            continue
+        field = f"activities[{activity.key}].rubric"
+        holder = booked.get(rubric.id)
+        if holder is not None:
+            _reject(
+                ErrorCode.INVALID_DOCUMENT,
+                f"{field}.id",
+                f"activities {holder} and {activity.key} both propose rubric {rubric.id}; a "
+                "frozen rubric is keyed by its own identifier, so one identifier cannot name two "
+                "rubrics (ADR-009 decision 2; I2.02).",
+            )
+        booked[rubric.id] = activity.key
+        _require_required_criterion(field, rubric)
+        seen: set[str] = set()
+        for criterion in rubric.criteria:
+            if criterion.id in seen:
+                _reject(
+                    ErrorCode.INVALID_DOCUMENT,
+                    f"{field}.criteria[{criterion.id}].id",
+                    f"rubric {rubric.id} states criterion {criterion.id} twice; I4.02 validates "
+                    "exactly one result per criterion id, so a repeated id leaves that "
+                    "criterion's verdict undefined (ADR-009 decision 2; I2.02).",
+                )
+            seen.add(criterion.id)
+            _require_observable_text(
+                f"{field}.criteria[{criterion.id}].observable_evidence",
+                criterion.observable_evidence,
+            )
+
+
+def _require_required_criterion(field: str, rubric: ProposedRubric) -> None:
+    """Require a rubric to state at least one criterion and at least one required criterion.
+
+    Args:
+        field: Path of the rubric, for the refusal.
+        rubric: Proposed rubric under validation.
+
+    Raises:
+        ProposalRefusal: With `INVALID_DOCUMENT` when the rubric carries no criterion, or when no
+            criterion is required. I4.02 fails an assessment only on a required criterion, so a
+            rubric without one could never report a failure (ADR-009 decision 2).
+    """
+    if not rubric.criteria:
+        _reject(
+            ErrorCode.INVALID_DOCUMENT,
+            f"{field}.criteria",
+            f"rubric {rubric.id} states no criterion; IDD §7.3 shows the learner the criteria "
+            "before an attempt, so a rubric with none judges nothing (I2.02).",
+        )
+    if not any(criterion.required for criterion in rubric.criteria):
+        _reject(
+            ErrorCode.INVALID_DOCUMENT,
+            f"{field}.criteria",
+            f"rubric {rubric.id} states no required criterion; I4.02 fails an assessment only on "
+            "a required criterion, so a rubric whose criteria are all optional could never report "
+            "a failure (ADR-009 decision 2).",
+        )
+
+
+def _require_no_forbidden_claim(proposal: PlanProposal) -> None:
+    """Refuse a proposal that states a mastery, readiness or hiring-probability claim.
+
+    D-12 and the planner prompt forbid a verdict about the person, and I2.02 requires the claim to
+    be refused rather than removed: a stripped sentence leaves a criterion nobody can judge while
+    hiding that the model asserted one. The scan covers every free-text field of the proposal,
+    including the narratives and assumptions that reach the rendered document, and the refusal
+    names the field and the claim family but never quotes the sentence.
+
+    Args:
+        proposal: Proposal under validation.
+
+    Raises:
+        ProposalRefusal: With `INVALID_DOCUMENT` when any free-text field carries such a claim.
+    """
+    for located in _proposal_texts(proposal):
+        folded = located.text.casefold()
+        for family, phrases in FORBIDDEN_CLAIM_PHRASES:
+            if any(phrase in folded for phrase in phrases):
+                _reject(
+                    ErrorCode.INVALID_DOCUMENT,
+                    located.field,
+                    f"{located.field} states a {family} claim about the learner; D-12 and IDD "
+                    "§5.2 refuse an unsupported verdict about a person, and I2.02 requires the "
+                    "claim to be rejected rather than stripped.",
+                )
+
+
+def _require_plain_prose(proposal: PlanProposal) -> None:
+    """Require every narrative and assumption to be one plain paragraph.
+
+    Narratives and assumptions are the only model prose the plan document renders, each inserted
+    as a paragraph. `PlainProse` already refuses a line break; this gate refuses the markup a
+    single line can still carry, so the renderer never has to interpret model text as structure
+    or HTML (ADR-006; I2.05 derives the section shape from records).
+
+    Args:
+        proposal: Proposal under validation.
+
+    Raises:
+        ProposalRefusal: With `INVALID_DOCUMENT` when a narrative or assumption carries raw HTML
+            or Markdown that would render as structure; the refusal names the section and the
+            markup kind, never the text.
+    """
+    for narrative in proposal.narratives:
+        _require_plain_text(f"narratives[{narrative.section.value}].text", narrative.text)
+    for position, assumption in enumerate(proposal.assumptions):
+        _require_plain_text(f"assumptions[{position}]", assumption)
+
+
+def _require_plain_text(field: str, text: str) -> None:
+    """Require one narrative or assumption to carry no markup.
+
+    Args:
+        field: Path of the field, for the refusal.
+        text: Text the planner wrote.
+
+    Raises:
+        ProposalRefusal: With `INVALID_DOCUMENT` when the paragraph carries markup; the refusal
+            names the kind of markup it carries and never the text itself.
+    """
+    paragraph = text.strip()
+    for description, pattern in FORBIDDEN_MARKUP:
+        if pattern.search(paragraph) is not None:
+            _reject(
+                ErrorCode.INVALID_DOCUMENT,
+                field,
+                f"{field} carries {description}; a narrative or assumption is one plain "
+                "paragraph, because the renderer would otherwise treat model prose as document "
+                "structure or HTML (ADR-006; I2.02).",
+            )
+
+
+def _proposal_texts(proposal: PlanProposal) -> tuple[_LocatedText, ...]:
+    """Collect every free-text field of a proposal with the path a refusal reports.
+
+    Args:
+        proposal: Proposal under validation.
+
+    Returns:
+        Each field the planner wrote prose in, in document order, so "anywhere in the proposal" is
+        a single loop a reviewer can check against the model's field set.
+    """
+    located: list[_LocatedText] = []
+    for objective in proposal.objectives:
+        base = f"objectives[{objective.key}]"
+        located.append(_LocatedText(f"{base}.observable_action", objective.observable_action))
+        if objective.depth is not None:
+            located.append(_LocatedText(f"{base}.depth", objective.depth))
+        located.extend(
+            _LocatedText(f"{base}.criteria[{position}]", criterion)
+            for position, criterion in enumerate(objective.criteria)
+        )
+    for activity in proposal.activities:
+        base = f"activities[{activity.key}]"
+        located.extend(
+            (
+                _LocatedText(f"{base}.title", activity.title),
+                _LocatedText(f"{base}.activity_type", activity.activity_type),
+                _LocatedText(f"{base}.deliverable", activity.deliverable),
+                _LocatedText(f"{base}.rationale", activity.rationale),
+            )
+        )
+        rubric = activity.rubric
+        if rubric is not None:
+            for criterion in rubric.criteria:
+                located.extend(_rubric_criterion_texts(base, criterion))
+    located.extend(
+        _LocatedText(f"narratives[{narrative.section.value}].text", narrative.text)
+        for narrative in proposal.narratives
+    )
+    located.extend(
+        _LocatedText(f"assumptions[{position}]", assumption)
+        for position, assumption in enumerate(proposal.assumptions)
+    )
+    return tuple(located)
+
+
+def _rubric_criterion_texts(base: str, criterion: RubricCriterion) -> tuple[_LocatedText, ...]:
+    """Collect the two prose fields of one rubric criterion with their paths.
+
+    Args:
+        base: Path of the activity whose rubric carries the criterion.
+        criterion: Criterion to read.
+
+    Returns:
+        The statement and the observable evidence, each with its own field path.
+    """
+    field = f"{base}.rubric.criteria[{criterion.id}]"
+    return (
+        _LocatedText(f"{field}.statement", criterion.statement),
+        _LocatedText(f"{field}.observable_evidence", criterion.observable_evidence),
+    )
