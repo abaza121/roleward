@@ -439,7 +439,7 @@ and its evidence is recorded in the ledger.
 
 ### Lane C — Lessons, sessions and tutor
 
-- [ ] **I3.05 · Materialise a lesson and freeze its rubric** · lane C · est 0.9 · deps: I2.03, I3.01
+- [x] **I3.05 · Materialise a lesson and freeze its rubric** · lane C · est 0.9 · deps: I2.03, I3.01
   Implement `materialise_lesson`: require a `ready` or explicitly accepted `limited` pack, freeze the
   activity's rubric and objective version, attach the exact pack version, generate the exercise and
   citations, validate every citation structurally against the pack, and persist a new lesson version.
@@ -450,6 +450,17 @@ and its evidence is recorded in the ledger.
   `backend/roleward/adapters/persistence/lessons.py` (new),
   `backend/tests/invariants/test_i3_lesson.py`.
   Backlog: I3-02 · L3-02.
+  **Done 2026-12-05:** `ac88df8` (merge `39924fd`). 20 tests. Refuses a blocked pack, requires
+  `accept_limited_pack=True` for a limited pack or an objective with no readable covered passage,
+  refuses a pack built for a stale objective version with `STALE_VERSION`, pins pack/objective/rubric
+  exactly, reuses an identical pin set, and commits one immutable lesson version. Ten named citation
+  refusals (`span_exists`, `claim_span`, `pack_id`, `pack_version`, `snapshot_selected`,
+  `span_snapshot`, `excerpt`, `offsets`, `text_retrievable`, `snapshot_retrievable`). A rubric or
+  objective revision leaves stored lesson 1 unchanged; a refresh yields lesson 2 while an attempt
+  pinned to lesson 1 keeps its references. **Decision for review:** acceptance and limited-mode
+  provenance live inside the `citation_manifest` JSON envelope because the frozen `lessons` table has
+  no column for them and the card adds no migration. X.10 binds `SqliteLessonStore` behind the
+  five-method `LessonStore`.
 
 - [ ] **I3.06 · Start and resume a study session** · lane C · est 0.7 · deps: I3.05
   Implement `start_session`: scoped activity/lesson lookup, resume the latest session for the same
