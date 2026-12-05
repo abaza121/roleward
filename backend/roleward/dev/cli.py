@@ -6,6 +6,8 @@ Usage:
     uv run python -m roleward.dev check-migrations
     uv run python -m roleward.dev check-fixtures [--evaluations-root PATH]
     uv run python -m roleward.dev hash-pack --scenario ID [--evaluations-root PATH]
+    uv run python -m roleward.dev reindex-passages [--db PATH] [--owner ID] [--journey ID]
+    uv run python -m roleward.dev verify-passages [--db PATH] [--owner ID] [--journey ID]
     uv run python -m roleward.dev verify [--db PATH]
 
 `export-schemas` regenerates `roleward/engine/contracts/schema/v1/` and
@@ -51,8 +53,15 @@ code's head is reported as a problem and left untouched. The probes write into t
 namespace only, keyed by fixed idempotency keys, so a second run against the same file replays its
 first receipt and adds no record version, event, receipt or operation run.
 
-This is developer tooling only: it is not a learner interface, it opens no database except for
-`verify`, and it never contacts a provider.
+`reindex-passages` rebuilds the derived passage index from the authoritative source records of one
+database (`roleward.dev.passages`). A passage identifier is allocated once and reused, so a second
+run writes nothing, and a chunk whose source text changed is rewritten in place. `verify-passages`
+recomputes the plan, reports every missing, extra and stale-text chunk with the two index digests,
+and writes nothing. Both print one machine-readable JSON summary line and exit non-zero on drift;
+both are developer tooling, and the adapter they drive is not reachable from a learner route.
+
+This is developer tooling only: it is not a learner interface, and it never contacts a provider.
+Only `verify` and the two passage commands open a database; the export and hash commands read files.
 """
 
 from __future__ import annotations
@@ -113,6 +122,7 @@ from roleward.api.settings import (
 )
 from roleward.dev import packs
 from roleward.dev.fixtures import check_fixtures
+from roleward.dev.passages import reindex_passages, verify_passages
 from roleward.engine.contracts import schema_manifest
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.profile import CandidateProfileVersion
@@ -836,7 +846,58 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="database file to verify; defaults to ROLEWARD_DB_PATH",
     )
+    reindex_parser = subcommands.add_parser(
+        "reindex-passages",
+        help="rebuild the derived passage index from the authoritative sources",
+        description=(
+            "Rebuild every passage of the source records a database holds, reusing the identifiers "
+            "of boundaries that are already indexed, then print one JSON summary line."
+        ),
+    )
+    _add_passage_scope_arguments(reindex_parser)
+    passage_verify_parser = subcommands.add_parser(
+        "verify-passages",
+        help="report passage-index drift without writing",
+        description=(
+            "Recompute the passage plan from the stored source text, report every missing, extra "
+            "and stale-text chunk with both index digests, and exit non-zero on drift."
+        ),
+    )
+    _add_passage_scope_arguments(passage_verify_parser)
     return parser
+
+
+def _add_passage_scope_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the database and scope options the two passage commands share.
+
+    Args:
+        parser: Subcommand parser receiving the options.
+
+    Notes:
+        Both options are optional: without them the command visits every owner that stores a source
+        record, which is what a developer rerunning a local demo database wants. `--journey` needs
+        `--owner`, which the command itself checks so the refusal carries a sentence rather than
+        argparse's exit status.
+    """
+    parser.add_argument(
+        "--db",
+        metavar="PATH",
+        type=Path,
+        default=None,
+        help="database file to work on; defaults to ROLEWARD_DB_PATH",
+    )
+    parser.add_argument(
+        "--owner",
+        metavar="ID",
+        default=None,
+        help="owner whose passages are rebuilt or verified; defaults to every owner with a source",
+    )
+    parser.add_argument(
+        "--journey",
+        metavar="ID",
+        default=None,
+        help="journey of that owner; requires --owner",
+    )
 
 
 def _openapi_settings() -> Settings:
@@ -1089,6 +1150,72 @@ def _verify(database: Path | None) -> int:
     return EXIT_STALE if report.problems else 0
 
 
+def _reindex_passages(database: Path | None, owner_id: str | None, journey_id: str | None) -> int:
+    """Run the `reindex-passages` subcommand and print its machine-readable summary.
+
+    Args:
+        database: Database file to reindex, or `None` for the configured `ROLEWARD_DB_PATH`.
+        owner_id: Owner to reindex, or `None` for every owner with a source record.
+        journey_id: Journey to reindex, or `None` for the whole owner.
+
+    Returns:
+        `0` when every scope rebuilt, `EXIT_STALE` when one failed or could not be reached.
+    """
+    try:
+        report = reindex_passages(
+            database_path_from_env() if database is None else database,
+            owner_id=owner_id,
+            journey_id=journey_id,
+        )
+    except ValueError as error:
+        print(
+            json.dumps(
+                {
+                    "command": "reindex-passages",
+                    "problems": [str(error)],
+                    "status": "drift",
+                },
+                sort_keys=True,
+            )
+        )
+        return EXIT_STALE
+    print(json.dumps(report.as_summary(), sort_keys=True))
+    return EXIT_STALE if report.problems else 0
+
+
+def _verify_passages(database: Path | None, owner_id: str | None, journey_id: str | None) -> int:
+    """Run the `verify-passages` subcommand and print its machine-readable summary.
+
+    Args:
+        database: Database file to verify, or `None` for the configured `ROLEWARD_DB_PATH`.
+        owner_id: Owner to verify, or `None` for every owner with a source record.
+        journey_id: Journey to verify, or `None` for the whole owner.
+
+    Returns:
+        `0` when nothing drifted, `EXIT_STALE` when a scope failed or an index is stale.
+    """
+    try:
+        report = verify_passages(
+            database_path_from_env() if database is None else database,
+            owner_id=owner_id,
+            journey_id=journey_id,
+        )
+    except ValueError as error:
+        print(
+            json.dumps(
+                {
+                    "command": "verify-passages",
+                    "problems": [str(error)],
+                    "status": "drift",
+                },
+                sort_keys=True,
+            )
+        )
+        return EXIT_STALE
+    print(json.dumps(report.as_summary(), sort_keys=True))
+    return EXIT_STALE if report.status != "clean" else 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one developer command and return its process exit code.
 
@@ -1115,6 +1242,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if arguments.command == "verify":
         return _verify(cast("Path | None", arguments.db))
+    if arguments.command == "reindex-passages":
+        return _reindex_passages(
+            cast("Path | None", arguments.db),
+            cast("str | None", arguments.owner),
+            cast("str | None", arguments.journey),
+        )
+    if arguments.command == "verify-passages":
+        return _verify_passages(
+            cast("Path | None", arguments.db),
+            cast("str | None", arguments.owner),
+            cast("str | None", arguments.journey),
+        )
     # `required=True` on the subparsers means no other command can reach this branch.
     raise AssertionError(f"unhandled developer command {arguments.command!r}")
 
