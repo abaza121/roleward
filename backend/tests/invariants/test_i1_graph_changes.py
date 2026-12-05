@@ -917,11 +917,16 @@ def test_the_v2_relation_schema_publishes_the_claim_endpoint_beside_a_frozen_v1(
 
 
 def test_the_v2_relation_schema_is_in_the_v2_manifest_and_the_v1_set_is_untouched() -> None:
-    """The additive publication adds a v2 file and moves no v1 contract into v2."""
+    """The additive publication adds v2 files and moves no v1 contract into v2."""
     names = {
         schema_manifest.export_name(target) for target in schema_manifest.SCHEMA_V2_SET.exports
     }
-    assert names == {"CompetencyClaim.json", "GapAnalysis.json", "RelationV2.json"}
+    assert names == {
+        "CompetencyClaim.json",
+        "ErrorCodeV2.json",
+        "GapAnalysis.json",
+        "RelationV2.json",
+    }
     v1_names = {
         schema_manifest.export_name(target) for target in schema_manifest.SCHEMA_V1_SET.exports
     }

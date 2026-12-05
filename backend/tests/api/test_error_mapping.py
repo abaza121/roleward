@@ -9,6 +9,11 @@ module proves the two properties that keep it honest:
 * **Exact.** Every row is compared with the documented status and retryability from plan section
   6.6, including the "conditional" 409 pair and the transient 503 pair.
 
+The transport pair CP9 added is part of the same table: `PAYLOAD_TOO_LARGE` (413) and
+`UNSUPPORTED_MEDIA_TYPE` (415) each have exactly one row, both final, and the input routes raise
+them as `ValidationFailure` so the one handler here renders them instead of a route-local envelope.
+`INVALID_DOCUMENT` keeps its single 422 row for malformed or unsupported document content.
+
 The second half checks the rendered failure envelope: one row per code produces its mapped status,
 the safe message and the allowlisted details; an unhandled defect becomes a generic `INTERNAL` 500
 with a server-side traceback and nothing readable in the body; and an unknown route and a
@@ -48,8 +53,9 @@ from roleward.engine.runtime.errors import (
 
 #: The documented mapping from plan section 6.6, written out so a table edit must face review.
 #:
-#: H1 adds one additive row: `UNAUTHENTICATED` maps to 401. It is not a rename or a removal, so no
-#: other row changes and the contract version stays 1.
+#: H1 adds one additive row: `UNAUTHENTICATED` maps to 401. CP9 adds two more: the body-cap and
+#: declared-type refusals map to 413 and 415. No existing row changes, so the contract version stays
+#: 1 and the v1 error vocabulary stays frozen.
 EXPECTED_MAPPING: Final[dict[ErrorCode, tuple[int, bool]]] = {
     ErrorCode.INVALID_DOCUMENT: (HTTPStatus.UNPROCESSABLE_CONTENT, False),
     ErrorCode.UNKNOWN_REFERENCE: (HTTPStatus.UNPROCESSABLE_CONTENT, False),
@@ -65,6 +71,8 @@ EXPECTED_MAPPING: Final[dict[ErrorCode, tuple[int, bool]]] = {
     ErrorCode.PROVIDER_UNAVAILABLE: (HTTPStatus.SERVICE_UNAVAILABLE, True),
     ErrorCode.SOURCE_UNAVAILABLE: (HTTPStatus.SERVICE_UNAVAILABLE, True),
     ErrorCode.INTERNAL: (HTTPStatus.INTERNAL_SERVER_ERROR, False),
+    ErrorCode.PAYLOAD_TOO_LARGE: (HTTPStatus.CONTENT_TOO_LARGE, False),
+    ErrorCode.UNSUPPORTED_MEDIA_TYPE: (HTTPStatus.UNSUPPORTED_MEDIA_TYPE, False),
 }
 
 #: Environment name the status-mapping tests report through the meta route settings.
@@ -156,6 +164,30 @@ def test_each_mapping_matches_plan_section_6_6(code: ErrorCode) -> None:
 def test_the_expected_table_covers_every_enum_member() -> None:
     """The reviewed expectation cannot quietly omit a code the table maps."""
     assert set(EXPECTED_MAPPING) == set(ErrorCode)
+
+
+def test_the_transport_codes_share_one_failure_family_and_one_status_each() -> None:
+    """Both CP9 refusals are `ValidationFailure`s with a final, distinct transport status."""
+    refusals = (
+        ValidationFailure(
+            ErrorCode.PAYLOAD_TOO_LARGE,
+            "the submitted input is too large",
+            details={"field": "body", "limit": 135_168},
+        ),
+        ValidationFailure(
+            ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+            "the request declared another media type",
+            details={"field": "content_type"},
+        ),
+    )
+
+    assert [type(refusal) for refusal in refusals] == [ValidationFailure, ValidationFailure]
+    assert len({CODE_TO_STATUS[refusal.code] for refusal in refusals}) == 2
+    assert [CODE_TO_STATUS[refusal.code].status_code for refusal in refusals] == [
+        HTTPStatus.CONTENT_TOO_LARGE,
+        HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+    ]
+    assert not any(CODE_TO_STATUS[refusal.code].retryable for refusal in refusals)
 
 
 @pytest.mark.parametrize("code", list(ErrorCode))

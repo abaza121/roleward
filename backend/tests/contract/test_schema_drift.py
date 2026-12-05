@@ -8,12 +8,15 @@ Five properties live here because they share the manifest:
    on every run, so the committed files are reproducible without rewriting an unchanged file.
 2. The manifest and both schema directories agree in both directions: nothing exported is missing
    and no stale file is left behind, and every entry records its version and SHA-256.
-3. Every enum in `enums.py` is a closed `StrEnum` and is exported with exactly its member values.
+3. Every live enum in `enums.py` is a closed `StrEnum` and is exported with exactly its member
+   values; the one frozen enum grammar, v1's `ErrorCode`, is pinned separately to the fourteen
+   values it published.
 4. Version 1 is frozen: the committed set still has its recorded digest, and no v1 identifier
    grammar admits the v2 `claim:` prefix.
 5. Version 2 is additive: `schema/v2/CompetencyClaim.json` declares draft 2020-12, constrains
    `schema_version` to 2, exports the `claim:<uuid7>` pattern on `id` and keeps the closed field
-   set.
+   set; CP9's `schema/v2/ErrorCodeV2.json` publishes the live sixteen-value error vocabulary beside
+   the frozen fourteen-value v1 file.
 
 ## Compatibility rule
 
@@ -27,7 +30,9 @@ gate also carries the evidence that publishing v2 changed no committed v1 byte:
 - `CONTRACT_SCHEMA_VERSION` remains 1 for the v1 set, because the claim event added history beside
   the shared version rather than moving it.
 - A v2 schema is never substituted for a v1 name: `schema/v2/` adds files, and the two sets share no
-  file name, so a consumer that names a v1 contract cannot receive a v2 document.
+  file name, so a consumer that names a v1 contract cannot receive a v2 document. The error
+  vocabulary is the one contract with a file in each version, and it obeys the rule by spelling:
+  v1's `ErrorCode.json` is the frozen grammar and v2's live vocabulary is `ErrorCodeV2.json`.
 
 Adding an enum member or changing a model without regenerating the schemas makes the byte-for-byte
 test fail, and the message names the version and file to regenerate.
@@ -406,22 +411,43 @@ def test_v2_claim_schema_publishes_the_versioned_grammar() -> None:
     ]
 
 
+def test_the_v2_manifest_publishes_the_live_error_vocabulary_beside_the_frozen_v1_file() -> None:
+    """CP9's two codes are v2 only: v1 lists fourteen values and v2 lists all sixteen."""
+    v1 = _committed_schema(schema_manifest.SCHEMA_V1_SET, "ErrorCode.json")
+    assert v1.get("title") == "ErrorCode"
+    assert v1.get("enum") == list(enums.V1_ERROR_CODES)
+    assert "PAYLOAD_TOO_LARGE" not in cast("list[object]", v1.get("enum"))
+
+    v2 = _committed_schema(schema_manifest.SCHEMA_V2_SET, "ErrorCodeV2.json")
+    assert v2.get("$schema") == schema_manifest.JSON_SCHEMA_DIALECT
+    assert v2.get("title") == "ErrorCode"
+    assert v2.get("enum") == [code.value for code in enums.ErrorCode]
+    assert {"PAYLOAD_TOO_LARGE", "UNSUPPORTED_MEDIA_TYPE"} <= set(
+        cast("list[object]", v2.get("enum"))
+    )
+    assert schema_manifest.export_name(enums.ErrorCode) == "ErrorCodeV2.json"
+
+
 def test_a_missing_v2_entry_is_reported_by_the_drift_check(tmp_path: Path) -> None:
     """An absent v2 directory fails `--check` instead of passing because v1 alone is clean."""
     assert schema_manifest.schema_drift(schema_manifest.SCHEMA_V2_SET, tmp_path) == (
         "missing v2/CompetencyClaim.json",
+        "missing v2/ErrorCodeV2.json",
         "missing v2/GapAnalysis.json",
         "missing v2/RelationV2.json",
     )
     assert schema_manifest.schema_sets_drift() == ()
 
 
-def test_every_enum_is_closed_and_exported_with_exactly_its_members() -> None:
-    """Each `enums.py` vocabulary is exported as a closed string enum with no extra values."""
+def test_every_live_enum_is_closed_and_exported_with_exactly_its_members() -> None:
+    """Each live `enums.py` vocabulary is exported as a closed string enum with no extra values."""
+    # The frozen v1 `ErrorCode` grammar is a pinned value list, not a class, so only class targets
+    # are live enums; the frozen one is checked by its own test below.
     exported_enums = {
         target.__name__: target
-        for target in schema_manifest.SCHEMA_EXPORTS
-        if issubclass(target, StrEnum)
+        for schema_set in schema_manifest.SCHEMA_SETS
+        for target in schema_set.exports
+        if isinstance(target, type) and issubclass(target, StrEnum)
     }
     discovered_enums = {
         name: member
@@ -431,7 +457,7 @@ def test_every_enum_is_closed_and_exported_with_exactly_its_members() -> None:
 
     assert discovered_enums, "the contract enums module defines at least one vocabulary"
     assert set(discovered_enums) == set(exported_enums), (
-        "every enum in enums.py must be listed in SCHEMA_EXPORTS"
+        "every live enum in enums.py must be listed in one schema set"
     )
 
     for name, enum_type in discovered_enums.items():
