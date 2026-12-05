@@ -1,0 +1,26 @@
+{
+  "activity_id": "activity:01a24276-7600-71e9-a083-f934820f105c",
+  "version": 1,
+  "pack": {
+    "pack_id": "pack:01a24276-7600-71e9-a083-f9311c22d389",
+    "version": 1
+  },
+  "objective_id": "objective:api-idempotency",
+  "objective_version": 1,
+  "rubric_version": "1",
+  "body": "# Request keys and duplicate writes\n\nA write endpoint needs a key the client chooses, so that a retry is recognised as the same intent\nrather than as a new request.\n\n## The rule the selected note states\n\nA duplicate request whose key already has a stored outcome is answered from that record: the service\nreplays the stored status code and body, and the handler does not run a second time.\n\n## What the note leaves open\n\nThe note keeps the retention window as a product decision and fixes no duration, and it places\ncross-instance coordination in the storage layer, so this lesson answers neither question.\n\n## Before you answer\n\nThe exercise is judged against the visible rubric, criterion by criterion. Submit one written\nanswer: a table sketch, the transaction boundary and what a duplicate request receives.\n",
+  "exercise": "Exercise: design the idempotent write path for one endpoint.\n\nState the request key, where it is stored, the transaction boundary that writes the key and the effect together, what a duplicate request receives, and what the service does when the shared store is unavailable.\n\nVisible rubric (rubric:api-idempotency-written-answer version 1):\n1. A durable, shared request key that survives a process restart and is visible to more than one instance.\n2. How two instances agree that only one of them runs the handler for one key.\n3. The stored outcome is replayed for a duplicate instead of repeating the effect.\n4. The conflict and retry behaviour for a duplicate key, including a same-key retry that carries a different body.\n5. The failure boundary: what the service does when the shared store is unavailable.\n\nThe rubric is shown before you submit, and each criterion is judged on its own with the exact sentence of your answer it rests on.",
+  "citations": [
+    {
+      "pack_id": "pack:01a24276-7600-71e9-a083-f9311c22d389",
+      "pack_version": 1,
+      "snapshot_id": "source:01a24276-7600-71e9-a083-f933fd592533",
+      "span_id": "span:01a24276-7600-71e9-a083-f932b7e2d623",
+      "claim_start": 293,
+      "claim_end": 389,
+      "display_locator": "Section 3, Recording the outcome",
+      "support": null,
+      "validation": "validated"
+    }
+  ]
+}

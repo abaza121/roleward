@@ -1,0 +1,10 @@
+{
+  "verdicts": [
+    {
+      "span_id": "span:01a24276-7600-71e9-a083-f9600d24b1e2",
+      "claim": "The retention window is a product decision and no fixed duration applies.",
+      "status": "contradictory",
+      "rationale": "The cited passage fixes the window at a flat 24 hours and discards an older key, which contradicts a claim that no duration is fixed; the passage is also a withdrawn revision, so it cannot be used as the selected guidance."
+    }
+  ]
+}

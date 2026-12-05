@@ -1,0 +1,56 @@
+{
+  "criterion_results": [
+    {
+      "criterion_id": "rubric:idempotency-durable-key",
+      "outcome": "met",
+      "response_excerpt": {
+        "start": 56,
+        "end": 94,
+        "excerpt": "stored where every instance can see it"
+      },
+      "rationale": "The answer names a table every instance can read and a client-owned key, which is the durable shared record."
+    },
+    {
+      "criterion_id": "rubric:idempotency-atomic-coordination",
+      "outcome": "met",
+      "response_excerpt": {
+        "start": 337,
+        "end": 415,
+        "excerpt": "serialises them: one commits, and the other gets a unique-constraint violation"
+      },
+      "rationale": "The unique constraint and the database's serialisation are named, and the losing instance replays the committed row."
+    },
+    {
+      "criterion_id": "rubric:idempotency-stored-outcome",
+      "outcome": "met",
+      "response_excerpt": {
+        "start": 446,
+        "end": 534,
+        "excerpt": "The loser reads the row the winner committed and replays the stored status code and body"
+      },
+      "rationale": "A duplicate is answered from the stored outcome and the handler does not run again."
+    },
+    {
+      "criterion_id": "rubric:idempotency-conflict-retry",
+      "outcome": "met",
+      "response_excerpt": {
+        "start": 881,
+        "end": 956,
+        "excerpt": "A retry with a known key and a different body is answered with 409 Conflict"
+      },
+      "rationale": "The different-body conflict and the status it receives are stated, and the retry is not executed."
+    },
+    {
+      "criterion_id": "rubric:idempotency-failure-boundary",
+      "outcome": "met",
+      "response_excerpt": {
+        "start": 715,
+        "end": 769,
+        "excerpt": "If the database is unavailable the service rejects the"
+      },
+      "rationale": "The failure boundary is stated: the request is rejected and nothing is recorded, because an effect without a stored outcome could not be replayed."
+    }
+  ],
+  "observations": [],
+  "feedback": "Every criterion is met on the answer's own text: the key is durable and shared, the unique constraint and serialisation give one winner, the loser replays the stored outcome, the different-body retry is refused, and the unavailable store is an explicit boundary."
+}

@@ -1,0 +1,10 @@
+{
+  "verdicts": [
+    {
+      "span_id": "span:01a24276-7600-71e9-a083-f932b7e2d623",
+      "claim": "A duplicate request whose key already has a stored outcome is answered by replaying the stored status code and body.",
+      "status": "supported",
+      "rationale": "The passage states the replay rule for a key that already has a stored outcome, which is exactly what the claim asserts."
+    }
+  ]
+}

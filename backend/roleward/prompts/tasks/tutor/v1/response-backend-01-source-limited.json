@@ -1,0 +1,4 @@
+{
+  "answer_text": "The selected note does not answer the cross-instance part of your question. It states that how two instances receiving the same key at the same moment agree on which one runs the handler belongs to the storage layer and is out of scope, so the permitted passages leave that question open.\n\nWhat I can state from the note is the replay rule for a duplicate whose key already has a stored outcome. Anything about a unique constraint, a serialised transaction or a lock would be a design suggestion rather than a sourced answer, so it stays outside what the retrieval supports.",
+  "claim_citations": []
+}

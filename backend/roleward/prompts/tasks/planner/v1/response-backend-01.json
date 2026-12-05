@@ -1,0 +1,308 @@
+{
+  "objectives": [
+    {
+      "key": "api-reliability",
+      "target_id": "skill:http-conditional-requests",
+      "observable_action": "Design one write path whose request carries a validator, and state which stale or concurrent update it refuses instead of overwriting, so another team's retry cannot silently replace a newer value.",
+      "depth": "explain and apply",
+      "essential": true,
+      "criteria": [
+        "The design names the validator the client sends and the header it travels in.",
+        "The design states which update is refused and that the newer stored value is left unchanged."
+      ]
+    },
+    {
+      "key": "api-idempotency",
+      "target_id": "skill:api-idempotency",
+      "observable_action": "Design a write path in which a repeated request key leaves one stored outcome, and state what a duplicate request receives instead of running the handler twice.",
+      "depth": "explain and apply",
+      "essential": true,
+      "criteria": [
+        "The design names where the request key is stored and that more than one instance can read it.",
+        "The design states the transaction boundary that writes the key and the effect together.",
+        "The design states what a duplicate request receives and what happens when the shared store is unavailable."
+      ]
+    },
+    {
+      "key": "di-lifetimes",
+      "target_id": "skill:aspnet-core-dependency-injection",
+      "observable_action": "Choose a lifetime for two registrations in the framework's container, and state what is shared between requests, what is not, and what breaks when a longer-lived service takes a shorter-lived dependency.",
+      "depth": "explain and apply",
+      "essential": true,
+      "criteria": [
+        "The answer names one lifetime per registration and what that lifetime shares.",
+        "The answer states the failure a longer-lived service creates when it captures a shorter-lived dependency."
+      ]
+    },
+    {
+      "key": "distributed-coordination",
+      "target_id": "skill:distributed-systems",
+      "observable_action": "State what a chosen coordination primitive promises when two instances race for one request key, and which failure it leaves for the application to handle.",
+      "depth": "explain",
+      "essential": false,
+      "criteria": [
+        "The answer names the primitive and what it guarantees about the loser of the race.",
+        "The answer names a failure the primitive leaves to the application, for example a lost response after commit."
+      ]
+    }
+  ],
+  "activities": [
+    {
+      "key": "read-idempotency-note",
+      "title": "Read the selected operations note on request keys",
+      "activity_type": "reading",
+      "objective_keys": [
+        "api-idempotency"
+      ],
+      "minutes": 45,
+      "deliverable": "Three quoted lines from the note: the replay rule, the retention rule and the scope limit the note states.",
+      "rationale": "The note is the only permitted passage set, so its replay rule is read before any design work builds on it.",
+      "depends_on_keys": []
+    },
+    {
+      "key": "coordination-gap-note",
+      "title": "Write the coordination gap analysis",
+      "activity_type": "exercise",
+      "objective_keys": [
+        "api-idempotency",
+        "distributed-coordination"
+      ],
+      "minutes": 60,
+      "deliverable": "One paragraph naming the question the note leaves open and one candidate coordination primitive.",
+      "rationale": "The frozen analysis records the cross-instance question as uncovered, so it is named explicitly before a pattern is chosen.",
+      "depends_on_keys": [
+        "read-idempotency-note"
+      ],
+      "rubric": {
+        "id": "rubric:coordination-gap",
+        "version": "1",
+        "criteria": [
+          {
+            "id": "rubric:coordination-gap-named",
+            "statement": "Names the cross-instance coordination question the selected note excludes.",
+            "observable_evidence": "The paragraph states that the note does not say which instance runs the handler for one key.",
+            "required": true,
+            "critical": false
+          },
+          {
+            "id": "rubric:coordination-gap-candidate",
+            "statement": "Proposes one coordination primitive and states what it guarantees.",
+            "observable_evidence": "The paragraph names a unique constraint or a serialised transaction and says what it prevents.",
+            "required": true,
+            "critical": false
+          }
+        ]
+      }
+    },
+    {
+      "key": "idempotent-write-design",
+      "title": "Design the idempotent write path",
+      "activity_type": "project",
+      "objective_keys": [
+        "api-idempotency",
+        "api-reliability"
+      ],
+      "minutes": 150,
+      "deliverable": "A design note with a table sketch, the transaction boundary and the behaviour of a duplicate request.",
+      "rationale": "Idempotency is the frozen analysis's confirmed gap and the advert's reliability requirement, so the design exercise carries the largest effort.",
+      "depends_on_keys": [
+        "read-idempotency-note"
+      ],
+      "rubric": {
+        "id": "rubric:api-idempotency-written-answer",
+        "version": "1",
+        "criteria": [
+          {
+            "id": "rubric:idempotency-durable-key",
+            "statement": "Names a durable, shared request key that survives a process restart and is visible to more than one instance.",
+            "observable_evidence": "The answer names the store the key lives in and states that another instance can read it.",
+            "required": true,
+            "critical": false
+          },
+          {
+            "id": "rubric:idempotency-atomic-coordination",
+            "statement": "Explains how two instances agree that only one of them runs the handler for one key, for example a unique constraint or a serialised transaction.",
+            "observable_evidence": "The answer names the mechanism and states what the losing instance does.",
+            "required": true,
+            "critical": false
+          },
+          {
+            "id": "rubric:idempotency-stored-outcome",
+            "statement": "Replays the stored outcome for a duplicate key instead of repeating the effect.",
+            "observable_evidence": "The answer states that the duplicate receives the stored status code and body and that the handler does not run again.",
+            "required": true,
+            "critical": false
+          },
+          {
+            "id": "rubric:idempotency-conflict-retry",
+            "statement": "States the conflict and retry behaviour for a duplicate key, including a same-key retry that carries a different body.",
+            "observable_evidence": "The answer names the status a same-key retry with a different body receives and states that it is not executed.",
+            "required": true,
+            "critical": false
+          },
+          {
+            "id": "rubric:idempotency-failure-boundary",
+            "statement": "States the failure boundary: what the service does when the shared store is unavailable, instead of writing without a replayable record.",
+            "observable_evidence": "The answer states the response the service returns when the shared store cannot be reached and that nothing is written.",
+            "required": true,
+            "critical": false
+          }
+        ]
+      }
+    },
+    {
+      "key": "conditional-write-exercise",
+      "title": "Add a validator to one write path",
+      "activity_type": "exercise",
+      "objective_keys": [
+        "api-reliability"
+      ],
+      "minutes": 90,
+      "deliverable": "A request and response pair showing a stale write refused, with the validator and the status it receives.",
+      "rationale": "The advert asks for reliable APIs other teams can depend on, and refusing a stale write is the reliability behaviour the reviewed catalogue names for that.",
+      "depends_on_keys": [
+        "idempotent-write-design"
+      ],
+      "rubric": {
+        "id": "rubric:api-conditional-write",
+        "version": "1",
+        "criteria": [
+          {
+            "id": "rubric:api-conditional-write-validator",
+            "statement": "Names the validator the client sends and the header it travels in.",
+            "observable_evidence": "The request example carries the validator and the answer names its header.",
+            "required": true,
+            "critical": false
+          },
+          {
+            "id": "rubric:api-conditional-write-refusal",
+            "statement": "States the status a stale write receives and that the newer value is not overwritten.",
+            "observable_evidence": "The response example shows the refusal status and the answer states the stored value is unchanged.",
+            "required": true,
+            "critical": false
+          }
+        ]
+      }
+    },
+    {
+      "key": "di-lifetime-exercise",
+      "title": "Choose lifetimes for two registrations",
+      "activity_type": "exercise",
+      "objective_keys": [
+        "di-lifetimes"
+      ],
+      "minutes": 120,
+      "deliverable": "A written answer choosing a lifetime for a shared cache and for a request-scoped unit of work, with what each lifetime shares.",
+      "rationale": "The advert asks for framework familiarity and the reviewed catalogue names lifetime choice as the observable behaviour, so it is one written exercise.",
+      "depends_on_keys": [],
+      "rubric": {
+        "id": "rubric:di-lifetimes-registration",
+        "version": "1",
+        "criteria": [
+          {
+            "id": "rubric:di-lifetimes-choice",
+            "statement": "Names one lifetime per registration and what is shared between requests.",
+            "observable_evidence": "Each registration is paired with a lifetime and a statement of what the instances share.",
+            "required": true,
+            "critical": false
+          },
+          {
+            "id": "rubric:di-lifetimes-captive-dependency",
+            "statement": "States what breaks when a longer-lived service takes a shorter-lived dependency.",
+            "observable_evidence": "The answer describes the captured instance and why it outlives the scope it was created for.",
+            "required": true,
+            "critical": true
+          },
+          {
+            "id": "rubric:di-lifetimes-scope",
+            "statement": "Scopes the claim to the framework's container rather than to dependency injection in general.",
+            "observable_evidence": "The answer names the container's lifetimes rather than a general composition rule.",
+            "required": false,
+            "critical": false
+          }
+        ]
+      }
+    },
+    {
+      "key": "coordination-pattern-comparison",
+      "title": "Compare two coordination patterns for one request key",
+      "activity_type": "exercise",
+      "objective_keys": [
+        "distributed-coordination",
+        "api-idempotency"
+      ],
+      "minutes": 120,
+      "deliverable": "A comparison of a unique constraint and a serialised transaction for one request key, with the failure each leaves.",
+      "rationale": "Cross-instance coordination is the uncovered facet, and comparing two primitives is the smallest exercise that states a guarantee and a residual failure.",
+      "depends_on_keys": [
+        "coordination-gap-note"
+      ],
+      "rubric": {
+        "id": "rubric:distributed-coordination-comparison",
+        "version": "1",
+        "criteria": [
+          {
+            "id": "rubric:coordination-guarantee",
+            "statement": "States what each pattern guarantees about the loser of the race.",
+            "observable_evidence": "The comparison names what the losing instance receives under each pattern.",
+            "required": true,
+            "critical": false
+          },
+          {
+            "id": "rubric:coordination-residual-failure",
+            "statement": "Names a failure each pattern leaves to the application.",
+            "observable_evidence": "The comparison names a failure such as a lost response after commit and what the application must do about it.",
+            "required": true,
+            "critical": false
+          },
+          {
+            "id": "rubric:coordination-no-mastery-claim",
+            "statement": "Makes no claim of distributed-systems mastery beyond the compared patterns.",
+            "observable_evidence": "The answer stays with the two patterns and claims no broader ability.",
+            "required": false,
+            "critical": false
+          }
+        ]
+      }
+    }
+  ],
+  "narratives": [
+    {
+      "section": "preparation_strategy",
+      "text": "Start from the advert's reliability requirement and the selected note, then work outward: read the replay rule, name the coordination gap, and only then design a write path. The order matters because two activities ask for a decision the note does not make for you."
+    },
+    {
+      "section": "weekly_roadmap",
+      "text": "The six activities total 585 minutes, which fits inside the journey's declared 600-minute weeks; the runtime decides which week holds which activity, and this proposal assigns none."
+    },
+    {
+      "section": "portfolio_project",
+      "text": "The idempotent write design and the conditional write pair form one small artefact: a design note, a table sketch and two request and response examples a reviewer can check without running a service."
+    },
+    {
+      "section": "certification_strategy",
+      "text": "No certification is proposed: the advert names no credential, and adding one would be an unsourced claim about what the employer wants."
+    },
+    {
+      "section": "essential_resources",
+      "text": "The only permitted resource is the frozen synthetic operations note on request keys; the dependency-injection objective has no selected passage in this journey's pack, so it stays an exercise a reviewer marks."
+    },
+    {
+      "section": "interview_preparation",
+      "text": "Rehearse two explanations: why a request key has to be durable and shared, and what a conditional write refuses; both answer questions the advert's own wording raises."
+    },
+    {
+      "section": "progress_tracking",
+      "text": "Five written answers carry rubrics, so progress is the per-criterion result of each attempt rather than a completion count, and the reading activity is unassessed."
+    },
+    {
+      "section": "personalised_priorities",
+      "text": "Idempotency and cross-instance coordination come first because the frozen analysis records them as gaps; the dependency-injection objective follows because the advert asks for framework familiarity rather than for lifetime reasoning."
+    }
+  ],
+  "assumptions": [
+    "The advert states reliable HTTP APIs and the reviewed catalogue has no reliability entry of its own, so the reliability objective targets conditional requests and the mapping stays reviewable.",
+    "The journey allows eight weeks at 600 minutes each; the proposal asks for 585 minutes, which the runtime may place in any week it can schedule.",
+    "The dependency-injection objective targets the framework container skill, because the reviewed seed has no separate service-lifetime entry."
+  ]
+}
