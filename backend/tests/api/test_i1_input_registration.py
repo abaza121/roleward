@@ -61,7 +61,7 @@ from fastapi.testclient import TestClient
 
 from roleward.api.app import create_app
 from roleward.api.auth import CSRF_HEADER_NAME
-from roleward.api.routes import i1_inputs
+from roleward.api.routes import inputs
 from roleward.api.settings import LlmMode, Settings, TelemetryMode
 from roleward.dev import cli
 from roleward.engine.ports.pdf_preview import BAD_SIGNATURE_MESSAGE
@@ -644,7 +644,7 @@ def test_the_audit_record_is_delivered_by_the_default_logging_configuration(
     migrated_db_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     """Building the application delivers the audit record to stderr with no logging configured."""
-    audit_logger = logging.getLogger(i1_inputs.AUDIT_LOGGER_NAME)
+    audit_logger = logging.getLogger(inputs.AUDIT_LOGGER_NAME)
     root = logging.getLogger()
     # A test run configures logging for its own capture, so the default process configuration is
     # reconstructed here: no handlers, the default root level and no level of the audit logger's
@@ -677,7 +677,7 @@ def test_the_audit_record_is_delivered_by_the_default_logging_configuration(
             )
             assert refused.status_code == 422, refused.text
 
-        enabled = audit_logger.isEnabledFor(i1_inputs.AUDIT_LOG_LEVEL)
+        enabled = audit_logger.isEnabledFor(inputs.AUDIT_LOG_LEVEL)
         handler_levels = [handler.level for handler in audit_logger.handlers]
     finally:
         root.handlers[:] = saved_root_handlers
@@ -686,7 +686,7 @@ def test_the_audit_record_is_delivered_by_the_default_logging_configuration(
         audit_logger.propagate = saved_audit_propagate
 
     assert enabled is True
-    assert handler_levels == [i1_inputs.AUDIT_LOG_LEVEL]
+    assert handler_levels == [inputs.AUDIT_LOG_LEVEL]
     # Nothing else starts emitting: the root level and the other roleward loggers are untouched.
     assert root.level == saved_root_level
     delivered = capfd.readouterr().err

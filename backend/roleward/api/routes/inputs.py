@@ -110,7 +110,7 @@ from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
 from roleward.adapters.source_fixtures import FixtureSourceAcquisition
 from roleward.api.auth import application_engine, principal_scope
 from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope
-from roleward.api.i1_intake import (
+from roleward.api.intake import (
     IngestedSourceResult,
     IntakeService,
     PasteFallback,

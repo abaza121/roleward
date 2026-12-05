@@ -67,7 +67,7 @@ from roleward.adapters.persistence.sqlite.store import SqliteRecordStore, read_t
 from roleward.api.app import create_app
 from roleward.api.auth import CSRF_HEADER_NAME, SESSION_COOKIE_NAME
 from roleward.api.middleware import REQUEST_ID_HEADER
-from roleward.api.routes.i1_inputs import AUDIT_LOGGER_NAME
+from roleward.api.routes.inputs import AUDIT_LOGGER_NAME
 from roleward.api.settings import LlmMode, Settings, TelemetryMode
 from roleward.dev.fixtures import load_scenario
 from roleward.engine.contracts.base import StrictModel

@@ -97,9 +97,7 @@ from roleward.adapters.persistence.sqlite.analysis_runs import SqliteAnalysisRun
 from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
 from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
 from roleward.adapters.topic_fixtures import FixtureTopicAcquisition
-from roleward.api.auth import application_engine
-from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope
-from roleward.api.i1_analysis import (
+from roleward.api.analysis import (
     AnalyseCandidateResult,
     AnalyseGapsResult,
     AnalyseJobResult,
@@ -109,8 +107,10 @@ from roleward.api.i1_analysis import (
     build_analysis_service,
     fixture_gateway,
 )
+from roleward.api.auth import application_engine
+from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope
 from roleward.api.routes.auth import CACHE_CONTROL_HEADER, NO_STORE
-from roleward.api.routes.i1_inputs import journey_scope
+from roleward.api.routes.inputs import journey_scope
 from roleward.api.routes.journeys import IdempotencyKeyHeader
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus

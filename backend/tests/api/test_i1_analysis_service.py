@@ -77,7 +77,7 @@ from roleward.adapters.persistence.sqlite.store import (
     write_transaction,
 )
 from roleward.adapters.topic_fixtures import FixtureTopicAcquisition
-from roleward.api.i1_analysis import (
+from roleward.api.analysis import (
     ANALYST_PROMPT_VERSION,
     GAP_MAPPING_MESSAGE,
     GAP_PROMPT_VERSION,

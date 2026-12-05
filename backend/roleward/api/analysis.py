@@ -151,7 +151,7 @@ from roleward.adapters.persistence.sqlite.analysis_runs import (
     StoredAnalysisRun,
 )
 from roleward.adapters.topic_fixtures import FixtureTopicAcquisition
-from roleward.api.i1_intake import IdempotencyKey
+from roleward.api.intake import IdempotencyKey
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.claim import ClaimBasis, CompetencyClaim
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus

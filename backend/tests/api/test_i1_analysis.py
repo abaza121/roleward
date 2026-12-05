@@ -1,6 +1,6 @@
 """I1.28 acceptance tests for the analysis start, status, gaps and detail routes.
 
-These tests build a minimal application around `roleward.api.routes.i1_analysis.router` and seed
+These tests build a minimal application around `roleward.api.routes.analysis.router` and seed
 two synthetic principals, their sessions, their journeys and the frozen `backend-01` inputs
 directly, so nothing here needs the real application factory, the sign-in routes or a password
 hash. One test asks the real factory whether it mounts this router, so the mounted boundary is
@@ -105,15 +105,7 @@ from roleward.adapters.persistence.sqlite.store import (
     write_transaction,
 )
 from roleward.adapters.topic_fixtures import FixtureTopicAcquisition
-from roleward.api.app import create_app
-from roleward.api.auth import (
-    CSRF_HEADER_NAME,
-    SESSION_COOKIE_NAME,
-    SignInThrottle,
-    hash_session_token,
-)
-from roleward.api.errors import register_error_handlers
-from roleward.api.i1_analysis import (
+from roleward.api.analysis import (
     ANALYST_PROMPT_VERSION,
     NO_RESULT_MESSAGE,
     WRONG_OPERATION_MESSAGE,
@@ -125,9 +117,17 @@ from roleward.api.i1_analysis import (
     SpanDocument,
     fixture_gateway,
 )
+from roleward.api.app import create_app
+from roleward.api.auth import (
+    CSRF_HEADER_NAME,
+    SESSION_COOKIE_NAME,
+    SignInThrottle,
+    hash_session_token,
+)
+from roleward.api.errors import register_error_handlers
 from roleward.api.middleware import add_http_middleware
-from roleward.api.routes import i1_analysis, i1_review
-from roleward.api.routes.i1_analysis import MAX_START_BODY_BYTES
+from roleward.api.routes import analysis, review
+from roleward.api.routes.analysis import MAX_START_BODY_BYTES
 from roleward.api.settings import Settings, TelemetryMode
 from roleward.api.telemetry import build_sink
 from roleward.dev.fixtures import load_scenario
@@ -564,14 +564,14 @@ def _build_app(
     application.state.telemetry_sink = build_sink(settings.telemetry_mode, settings.storage_path)
     add_http_middleware(application)
     register_error_handlers(application)
-    application.include_router(i1_analysis.router)
-    application.include_router(i1_review.router)
+    application.include_router(analysis.router)
+    application.include_router(review.router)
     # The replaceable collaborators are overridden rather than replaced, so the router still
     # builds its service through the same dependency a deployment uses.
-    application.dependency_overrides[i1_analysis.analysis_gateway] = lambda: gateway
-    application.dependency_overrides[i1_analysis.analysis_acquisition] = FixtureTopicAcquisition
-    application.dependency_overrides[i1_analysis.analysis_run_ids] = lambda: run_ids
-    application.dependency_overrides[i1_analysis.analysis_clock] = lambda: clock
+    application.dependency_overrides[analysis.analysis_gateway] = lambda: gateway
+    application.dependency_overrides[analysis.analysis_acquisition] = FixtureTopicAcquisition
+    application.dependency_overrides[analysis.analysis_run_ids] = lambda: run_ids
+    application.dependency_overrides[analysis.analysis_clock] = lambda: clock
     return application
 
 
@@ -2621,10 +2621,10 @@ def test_the_application_factory_mounts_the_analysis_router(migrated_db_path: Pa
 
 def test_the_router_serves_exactly_the_four_analysis_paths() -> None:
     """The surface is the start, the status read, the gap findings and the detail."""
-    routes = [route for route in i1_analysis.router.routes if isinstance(route, APIRoute)]
+    routes = [route for route in analysis.router.routes if isinstance(route, APIRoute)]
 
-    assert i1_analysis.ROUTER_PREFIX == "/api/v1/journeys"
-    assert i1_analysis.MAX_START_BODY_BYTES < 1024 * 1024
+    assert analysis.ROUTER_PREFIX == "/api/v1/journeys"
+    assert analysis.MAX_START_BODY_BYTES < 1024 * 1024
     assert {(route.path, tuple(sorted(route.methods or ()))) for route in routes} == {
         ("/api/v1/journeys/{journey_id}/analyses", ("POST",)),
         ("/api/v1/journeys/{journey_id}/analyses/{run_id}/status", ("GET",)),
@@ -2639,9 +2639,9 @@ def test_the_router_serves_exactly_the_four_analysis_paths() -> None:
     }
     assert all(route.tags == ["analysis"] for route in routes)
     # The one service factory is the service module's own composition function, not a copy.
-    assert i1_analysis.analysis_service.__name__ == "analysis_service"
+    assert analysis.analysis_service.__name__ == "analysis_service"
     # A strict envelope is what every response is validated against.
-    assert issubclass(i1_analysis.AnalysisStartEnvelope, StrictModel)
+    assert issubclass(analysis.AnalysisStartEnvelope, StrictModel)
 
 
 def test_a_malformed_run_identifier_is_refused_without_a_scope_read(harness: _Harness) -> None:

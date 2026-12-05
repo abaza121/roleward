@@ -52,7 +52,7 @@ from roleward.adapters.persistence.sqlite.store import (
     read_transaction,
     write_transaction,
 )
-from roleward.api.i1_analysis import (
+from roleward.api.analysis import (
     AnalyseGapsResult,
     AnalyseSnapshotPayload,
     AnalysisService,
