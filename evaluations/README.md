@@ -30,14 +30,19 @@ evaluations/
   adversarial/                     # added with the adversarial content
 ```
 
-Two scenario directories exist at I0: `backend-01`, D2's golden development scenario with every
+Two scenario directories existed at I0: `backend-01`, D2's golden development scenario with every
 optional input, and `gameplay-01`, D3's deliberately minimal held-out scenario (job, candidate and
-constraints only). A scenario does not need every file in the layout: the manifest decides what the
-set contains, and an absent optional input is absence, not drift. `adversarial/` appears when its
-first content lands, because an empty directory cannot be committed without a placeholder file, and
-a placeholder would itself have to be a frozen fixture. Only scenario directories belong directly
-under `scenarios/`: a stray file there — `.gitkeep` included — is reported as a problem, not
-skipped.
+constraints only). The I2–I4 milestone adds a third, `i2-i4`, the synthetic objective corpus behind
+lesson, pack and retrieval work: four objective packs (API reliability, idempotency, DI lifetimes,
+distributed systems), fifteen exact passages, eight labelled questions covering adequate, missing,
+conflicting and version-sensitive cases, and a rights/access state per source. It is a seed, not a
+gold benchmark: it is smaller than LKRES §10's 12 packs, 24 questions and three domains, and the
+corpus manifest records that honestly rather than implying coverage it does not have. A scenario
+does not need every file in the layout: the manifest decides what the set contains, and an absent
+optional input is absence, not drift. `adversarial/` appears when its first content lands, because
+an empty directory cannot be committed without a placeholder file, and a placeholder would itself
+have to be a frozen fixture. Only scenario directories belong directly under `scenarios/`: a stray
+file there — `.gitkeep` included — is reported as a problem, not skipped.
 
 ## Manifest contract
 
