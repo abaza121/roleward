@@ -92,7 +92,6 @@ from pydantic import Field, ValidationError
 from sqlalchemy import Engine
 from starlette.concurrency import run_in_threadpool
 
-from roleward.adapters.llm.scripted import ScriptedGateway
 from roleward.adapters.persistence.sqlite.analysis_runs import SqliteAnalysisRuns
 from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
 from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
@@ -100,15 +99,14 @@ from roleward.adapters.topic_fixtures import FixtureTopicAcquisition
 from roleward.api.auth import application_engine
 from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope
 from roleward.api.i1_analysis import (
-    ANALYST_PROMPT_VERSION,
     AnalyseCandidateResult,
     AnalyseGapsResult,
     AnalyseJobResult,
     AnalyseSnapshotPayload,
     AnalysisRunStatusDocument,
     AnalysisService,
-    analyst_business_rules,
     build_analysis_service,
+    fixture_gateway,
 )
 from roleward.api.routes.auth import CACHE_CONTROL_HEADER, NO_STORE
 from roleward.api.routes.i1_inputs import journey_scope
@@ -391,23 +389,21 @@ def analysis_gateway(
 ) -> ModelGateway:
     """Provide the model gateway an analysis request calls.
 
-    The gateway pins the analyst prompt version and gives the two analyst tasks the
-    catalog-membership rule, so every proposed skill is proved against the reviewed catalog inside
-    the attempt's single bounded repair. Every other task keeps its own gateway and stays on `v1`:
-    nothing else is constructed here, and no route reads a prompt version.
+    The gateway pins one prompt version per task tree: the two analyst extractions at the analyst
+    version with the catalog-membership rule, and the Gap Analyst at its own version with the
+    composer's rule, so a proposed skill and a proposed classification are both proved against the
+    reviewed catalog inside the attempt's single bounded repair. Every other task keeps its own
+    gateway and stays on `v1`: no route reads a prompt version.
 
     Args:
         engine: The application's engine, resolved by `application_engine`.
 
     Returns:
-        The committed scripted adapter over this request's reviewed catalog. A test overrides this
-        dependency to inject a recording or refusing gateway; the routes never construct one
-        themselves, so a replacement needs no route change.
+        The committed scripted adapters over this request's reviewed catalog, dispatched by task
+        slug. A test overrides this dependency to inject a recording or refusing gateway; the routes
+        never construct one themselves, so a replacement needs no route change.
     """
-    return ScriptedGateway(
-        prompt_version=ANALYST_PROMPT_VERSION,
-        business_rules=analyst_business_rules(SqliteKnowledgeCatalog(engine)),
-    )
+    return fixture_gateway(SqliteKnowledgeCatalog(engine))
 
 
 def analysis_acquisition() -> TopicAcquisition:

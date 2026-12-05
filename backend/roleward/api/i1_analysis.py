@@ -56,15 +56,20 @@ checkpoint only when the operation itself derived it — a committed analysis pr
 report or a rendered result — because that is the document the operation must be able to return
 without calling a model again.
 
-The gaps read is a stored document, never a recomputation
----------------------------------------------------------
-`analyse_gaps` is deterministic application policy: it returns its findings and writes no record of
-its own. `gap_result` therefore reads the result document a run committed — the priority, depth,
-basis, rationale, uncertainty, mapping, claim and source refs, transfer scope and exact spans the
-policy produced — and never runs the policy again from a request a read does not carry. A run of
-another operation, and a run that has not committed a result, are the reader's typed
-`INVALID_DOCUMENT`; a foreign, foreign-journey and unknown run are the one `NOT_FOUND` every scoped
-read answers.
+The gap analysis is an analyst run like the other two
+----------------------------------------------------
+`analyse_gaps` pins its reviewed inputs, calls the Gap Analyst task, and composes the findings from
+the pinned records. The composer is deterministic, but the classification is not: the model proposes
+it and `roleward.engine.runtime.gap_analysis` validates and composes it, so the handler treats the
+attempt exactly like the other extractions — a pin before the call, one run per attempt through the
+runner, a failed run and no analysis on a refusal, and the rendered result document at
+`result_ready`. The gap task carries no snapshot, so its pinned request lists the reviewed record
+versions, the reviewed catalog version and the accepted evidence identifiers instead of snapshot
+versions. `gap_result` then reads that committed document — the priority, depth, basis, rationale,
+uncertainty, mapping, claim and source refs, transfer scope and exact spans — and never re-runs the
+composer from a request a read does not carry. A run of another operation, and a run that has not
+committed a result, are the reader's typed `INVALID_DOCUMENT`; a foreign, foreign-journey and
+unknown run are the one `NOT_FOUND` every scoped read answers.
 
 Requirements and claims are minted, never returned
 The analysis document is what a reviewer reads; the records are what the rest of the journey reads.
@@ -315,6 +320,13 @@ RECORD_MISMATCH_MESSAGE: Final[str] = (
     "analysis is built from the stored records rather than from the request's copy of them."
 )
 
+#: Safe text a gap analysis whose reviewed catalog moved under its own pin carries.
+CATALOG_MOVED_MESSAGE: Final[str] = (
+    "The reviewed catalog gained a version while this analysis was in flight, so the vocabulary "
+    "the attempt was pinned to is no longer the stored one; the analysis is refused rather than "
+    "silently re-mapped against the newer version."
+)
+
 #: Most topics one fixture research run may name, matching the acquisition port's own ceiling.
 MAX_FIXTURE_TOPICS: Final[int] = 3
 
@@ -324,6 +336,11 @@ MAX_FIXTURE_TOPICS: Final[int] = 3
 #: because no other gateway is constructed here. A missing `v2` entry raises the gateway's
 #: `MissingFixtureError`; there is no fallback to an earlier version.
 ANALYST_PROMPT_VERSION: Final[str] = "v2"
+
+#: Prompt version the Gap Analyst task resolves its prompt tree and scripted response with. The gap
+#: analysis is its own task with its own output document, so it pins its own version: a later gap
+#: prompt is a new directory and a new manifest entry, never an in-place edit of the analyst trees.
+GAP_PROMPT_VERSION: Final[str] = "v1"
 
 #: Safe text a refused analyst attempt whose stored catalog holds no reviewed version carries.
 UNSEEDED_CATALOG_MESSAGE: Final[str] = (
@@ -1089,13 +1106,20 @@ class RequirementFindingInput(StrictModel):
 class AnalyseGapsPayload(StrictModel):
     """Input of one gap analysis: reviewed requirement mappings, candidate inputs and evidence.
 
+    The payload names records and versions the store holds, never text: the requirement, claim and
+    snapshot documents are read inside the caller's scope and compared with what the payload cites,
+    so a payload cannot introduce a record the caller does not hold.
+
     Attributes:
+        idempotency_key: Caller-supplied replay key. A gap analysis calls a model, so one attempt
+            is one run and a repeat with the same key returns the stored receipt.
         findings: Requirements to analyse, each with its reviewed mapping decision.
         candidate: The candidate side of the analysis.
         evidence_ids: Accepted evidence records to read from the caller's scope; an empty sequence
             is the normal case and never a reason to refuse a documented finding.
     """
 
+    idempotency_key: IdempotencyKey
     findings: tuple[RequirementFindingInput, ...]
     candidate: CandidateInputsDocument
     evidence_ids: tuple[EvidenceId, ...] = ()
@@ -1667,17 +1691,23 @@ class AnalysisService:
 
         Args:
             scope: Authenticated owner and journey; passed to the operation unchanged.
-            payload: Reviewed mappings, candidate inputs and accepted evidence identifiers.
+            payload: Replay key, reviewed mappings, candidate inputs and accepted evidence
+                identifiers.
 
         Returns:
-            One finding per analysed requirement and skill, with the envelope that carries them.
+            One finding per analysed requirement and skill, with the envelope that carries them, or
+            the stored receipt of an earlier attempt with the same key and request.
 
         Raises:
             NotFoundFailure: If a cited record is not visible in this scope, identical to an
                 unknown identifier.
-            ConflictFailure: `STALE_VERSION` when a cited requirement moved on from its pin.
-            ValidationFailure: `INVALID_DOCUMENT` when a cited record is not the stored one, or the
-                gap policy refuses an input.
+            ConflictFailure: `STALE_VERSION` when a cited requirement moved on from its pin, and
+                `IDEMPOTENCY_CONFLICT` when the key already committed another request.
+            ValidationFailure: `INVALID_DOCUMENT` when a cited record is not the stored one, when
+                the pinned records cannot support an analysis, or when the accepted proposal
+                contradicts them.
+            ModelGatewayError: `INVALID_MODEL_OUTPUT` when the response and its one repair fail.
+            ProviderFailure: When the gateway failed and no retry was allowed or left.
         """
         return self._served(ANALYSE_GAPS, scope, payload, AnalyseGapsResult)
 
@@ -1764,10 +1794,9 @@ class AnalysisService:
     def gap_result(self, scope: Scope, run_id: RunId) -> AnalyseGapsResult:
         """Read the stored result document of one committed gap analysis.
 
-        The gap policy is deterministic and returns a document rather than writing a record, so
-        this read serves only a run that committed one: it reports the persisted findings, their
-        pinned spans and their lineage exactly as the run stored them and never re-runs the policy.
-        No composition mints an `analyse_gaps` run at this milestone, so a run of the other
+        This read serves only a run that committed one: it reports the persisted findings, their
+        pinned spans and their lineage exactly as the run stored them and never re-runs the
+        composition, which would need the request a read does not carry. A run of the other
         analysis operations is refused by its own operation, and a run that has not committed a
         result is refused as unfinished — neither is answered with a recomputed document.
 
@@ -2146,52 +2175,138 @@ class AnalysisService:
         return _extraction_document(payload.research_run_id, extract_knowledge(report))
 
     def _handle_analyse_gaps(self, request: OperationRequest) -> AnalyseGapsResult:
-        """Handler of `analyse_gaps`: prove scope, read every cited record, then classify.
+        """Handler of `analyse_gaps`: pin the reviewed records, then compose the analyst's proposal.
+
+        The reviewed catalog version is read once for the attempt, before the run is pinned, so the
+        pinned request, the context the prompt carries and the composed result all name one
+        vocabulary, and the composer refuses a transfer endpoint that version did not review. The
+        attempt's own input rules run before the pin, so a request that could never compose costs no
+        model call and writes no run row.
 
         Args:
             request: Validated invocation; `payload` is the caller's `AnalyseGapsPayload`.
 
         Returns:
-            The deterministic findings with the policy version that produced them.
+            The composed findings with the envelope that carries them, or the stored receipt of an
+            earlier attempt with the same key and request.
 
         Raises:
             NotFoundFailure: If a cited record is not visible in this scope.
-            ConflictFailure: `STALE_VERSION` when a cited record moved on from its pin.
-            ValidationFailure: `INVALID_DOCUMENT` when a cited record is not the stored one, or the
-                policy refuses an input.
+            ConflictFailure: `STALE_VERSION` when a cited record moved on from its pin, and
+                `IDEMPOTENCY_CONFLICT` when the key already committed another request.
+            ValidationFailure: `INVALID_DOCUMENT` when a cited record is not the stored one, when
+                the pinned records cannot support an analysis, or when the accepted proposal
+                contradicts them.
+            ModelGatewayError: `INVALID_MODEL_OUTPUT` when the response and its one repair fail.
+            ProviderFailure: When the gateway failed and no retry was allowed or left.
         """
         payload = _payload(request, AnalyseGapsPayload)
         self._require_journey(request.scope)
-        findings = tuple(
-            _requirement_finding(self._store, request.scope, item) for item in payload.findings
-        )
-        candidate = gap_analysis.CandidateInputs(
-            sources=tuple(
-                _stored_snapshot(self._store, request.scope, source)
-                for source in payload.candidate.sources
+        catalog_version = self._pinned_catalog_version()
+        attempt = gap_analysis.GapAttempt(
+            findings=tuple(
+                _requirement_finding(self._store, request.scope, item) for item in payload.findings
             ),
-            claims=tuple(
-                _stored_claim(self._store, request.scope, item) for item in payload.candidate.claims
+            candidate=gap_analysis.CandidateInputs(
+                sources=tuple(
+                    _stored_snapshot(self._store, request.scope, source)
+                    for source in payload.candidate.sources
+                ),
+                claims=tuple(
+                    _stored_claim(self._store, request.scope, item)
+                    for item in payload.candidate.claims
+                ),
+                transfers=tuple(_transfer_hypothesis(item) for item in payload.candidate.transfers),
+                resolutions=tuple(item.to_resolution() for item in payload.candidate.resolutions),
             ),
-            transfers=tuple(_transfer_hypothesis(item) for item in payload.candidate.transfers),
-            resolutions=tuple(item.to_resolution() for item in payload.candidate.resolutions),
+            catalog_version=catalog_version,
+            reviewed_skills=gap_analysis.reviewed_skill_ids(catalog_version),
+            accepted_evidence=tuple(
+                _stored_evidence(self._store, request.scope, evidence_id)
+                for evidence_id in payload.evidence_ids
+            ),
         )
         try:
-            result = gap_analysis.analyse_gaps(
-                findings,
-                candidate,
-                accepted_evidence=tuple(
-                    _stored_evidence(self._store, request.scope, evidence_id)
-                    for evidence_id in payload.evidence_ids
-                ),
-            )
+            # The composer's own input rules run once here, so an unusable request is refused
+            # before a run is pinned and before any model call is made.
+            gap_analysis.require_gap_attempt(attempt)
         except ContractValidationError as error:
             raise _translated_failure(error) from error
-        return AnalyseGapsResult(
-            analysis_run_id=request.run_id,
+        opened = self._runs.open_run(
+            request.scope,
+            AnalysisRunPin(
+                run_id=request.run_id,
+                operation=ANALYSE_GAPS,
+                idempotency_key=payload.idempotency_key,
+                request=_gap_request(payload, catalog_version=catalog_version),
+                inputs=(),
+                policy_version=gap_analysis.POLICY_VERSION,
+                prompt_version=GAP_PROMPT_VERSION,
+                output_schema_name=gap_analysis.GAP_ANALYST_TASK.output_schema_name,
+                output_schema_version=gap_analysis.GAP_ANALYST_TASK.output_schema_version,
+                budget=FIXTURE_BUDGET,
+                started_at=self._clock(),
+            ),
+        )
+        if opened.phase is AnalysisRunPhase.REPLAY:
+            return _stored_result(opened.run, ANALYSE_GAPS, AnalyseGapsResult, replayed=True)
+        committer = AnalysisRecordCommitter(self._runs)
+        # A re-render replays the committed proposal through the same composition, so a restart
+        # between the analysis and its result document re-derives it without contacting a model.
+        runner = (
+            self._replay_runner(opened.run, committer)
+            if opened.phase is AnalysisRunPhase.RENDER
+            else self._runner(run_id=opened.run.run_id, committer=committer)
+        )
+        try:
+            # The gap rule validates the response against these exact pinned records, so the
+            # attempt is bound for the call and released afterwards even when the call fails.
+            with gap_analysis.bound_attempt(attempt):
+                extracted = runner.extract(
+                    request.scope,
+                    gap_analysis.GAP_ANALYST_TASK,
+                    inputs=(),
+                    context=gap_analysis.gap_analysis_context(attempt),
+                    idempotency_key=payload.idempotency_key,
+                    limits=FIXTURE_EXTRACTION_LIMITS,
+                )
+            # A gap analysis derives no record of its own: the run and its accepted proposal are
+            # the whole write, so the derived tuple is empty on purpose.
+            committer.commit_derived(())
+            result = gap_analysis.analyse_gaps(attempt, extracted.proposal)
+            # A catalog that gained a version while the call was in flight would leave the
+            # composition pinned to a vocabulary that is no longer the stored one.
+            _require_pinned_catalog(self._catalog, catalog_version)
+        except ContractValidationError as error:
+            failure = _translated_failure(error)
+            self._runs.fail_run(
+                request.scope,
+                opened.run.run_id,
+                error_code=failure.code,
+                finished_at=self._clock(),
+            )
+            raise failure from error
+        except RolewardError as error:
+            self._runs.fail_run(
+                request.scope,
+                opened.run.run_id,
+                error_code=error.code,
+                finished_at=self._clock(),
+            )
+            raise
+        document = AnalyseGapsResult(
+            analysis_run_id=opened.run.run_id,
             policy_version=result.policy_version,
             findings=tuple(_gap_document(gap) for gap in result.gaps),
         )
+        self._runs.commit_result(
+            request.scope,
+            opened.run.run_id,
+            stage=AnalysisRunStage.RESULT_READY,
+            payload=document.model_dump(mode="json"),
+            finished_at=self._clock(),
+        )
+        return document
 
     def _store_job_result(
         self, scope: Scope, run_id: RunId, analysis: job_analysis.JobAnalysis
@@ -2364,6 +2479,126 @@ class AnalysisService:
         return version
 
 
+class TaskPinnedGateway:
+    """Answer each task from the gateway pinned to that task's own prompt version.
+
+    The model gateway port pins one prompt version per deployment — `generate` carries no version
+    argument (Engine Spec section 2.2) — while this milestone runs the two analyst extractions at
+    `v2` and the Gap Analyst at `v1`. A deployment therefore resolves one gateway per task tree and
+    dispatches by task slug, which keeps each pin where the prompt lives instead of moving a version
+    into a request. A task no gateway answers is a composition defect and is refused rather than
+    guessed at, and two members that disagree about their capabilities are refused at construction,
+    because the runner reads the record once per attempt.
+
+    Attributes:
+        _gateways: Task slug to the gateway pinned to that task's prompt version.
+        _capabilities: The capability record every member reported, or the first member's.
+    """
+
+    def __init__(self, gateways: Mapping[str, ModelGateway]) -> None:
+        """Bind one gateway per task slug and prove the members agree on capabilities.
+
+        Args:
+            gateways: Task slug to gateway. At least one entry is required.
+
+        Raises:
+            ValueError: If no gateway is supplied, or two members report different capabilities.
+                Both are deployment defects rather than model output.
+        """
+        if not gateways:
+            raise ValueError("a task-pinned gateway answers at least one task")
+        records = {gateway.capabilities() for gateway in gateways.values()}
+        if len(records) != 1:
+            raise ValueError(
+                "every task-pinned gateway must report one capability record; the run records it "
+                "once per attempt, so two windows could not both be honoured"
+            )
+        self._gateways: Mapping[str, ModelGateway] = dict(gateways)
+        self._capabilities = next(iter(records))
+
+    def capabilities(self) -> Capabilities:
+        """Return the capability record the pinned gateways reported.
+
+        Returns:
+            The one record every member agreed on.
+        """
+        return self._capabilities
+
+    def generate[ProposalT: StrictModel](
+        self,
+        task: str,
+        context: str,
+        output_schema: type[ProposalT],
+        limits: GenerationLimits,
+    ) -> ModelResult[ProposalT]:
+        """Delegate one generation to the gateway pinned to that task.
+
+        Args:
+            task: Task slug selecting the gateway, and through it the prompt version.
+            context: Prompt-ready engine context, passed through as untrusted data.
+            output_schema: Strict model the response must satisfy.
+            limits: Generation budget.
+
+        Returns:
+            The delegated gateway's validated result.
+
+        Raises:
+            ValueError: If no gateway is pinned to this task, which would mean an operation was
+                registered without a prompt tree.
+        """
+        gateway = self._gateways.get(task)
+        if gateway is None:
+            raise ValueError(f"no gateway is pinned to task {task!r}")
+        return gateway.generate(task, context, output_schema, limits)
+
+    def stream(self, task: str, context: str, limits: GenerationLimits) -> TutorStream:
+        """Delegate one stream to the gateway pinned to that task.
+
+        Args:
+            task: Task slug selecting the gateway.
+            context: Prompt-ready engine context.
+            limits: Generation budget.
+
+        Returns:
+            The delegated gateway's stream.
+
+        Raises:
+            ValueError: If no gateway is pinned to this task.
+        """
+        gateway = self._gateways.get(task)
+        if gateway is None:
+            raise ValueError(f"no gateway is pinned to task {task!r}")
+        return gateway.stream(task, context, limits)
+
+
+def fixture_gateway(catalog: KnowledgeCatalog) -> ModelGateway:
+    """Build the fixture deployment's gateway: one scripted member per pinned prompt version.
+
+    Args:
+        catalog: Read-only reviewed catalog the semantic rules are proved against.
+
+    Returns:
+        The task-pinned gateway over the two analyst tasks at `ANALYST_PROMPT_VERSION` and the Gap
+        Analyst task at `GAP_PROMPT_VERSION`. It reads the committed manifest once per member and
+        contacts nothing until an operation calls it.
+    """
+    rules = analyst_business_rules(catalog)
+    analysts = ScriptedGateway(
+        prompt_version=ANALYST_PROMPT_VERSION,
+        business_rules=rules,
+    )
+    return TaskPinnedGateway(
+        {
+            job_analysis.TASK: analysts,
+            candidate_analysis.CANDIDATE_TASK: analysts,
+            gap_analysis.GAP_ANALYST_TASK.name: ScriptedGateway(
+                prompt_version=GAP_PROMPT_VERSION,
+                business_rules=rules,
+            ),
+        }
+    )
+
+
 def build_analysis_service(
     *,
     store: RecordStore,
@@ -2384,7 +2619,8 @@ def build_analysis_service(
         new_run_id: Source of facade run identifiers.
         clock: Source of every instant a run records.
         acquisition: Passage acquisition port to use; `None` uses the frozen fixture corpus.
-        gateway: Model gateway to use; `None` uses the committed scripted manifest.
+        gateway: Model gateway to use; `None` uses the committed scripted manifest through the
+            task-pinned fixture gateway, so each task resolves the prompt version it pins.
         record_ids: Source of the identifiers a minted requirement or claim carries; `None` is not
             accepted because the application must never leave the choice to a caller payload.
 
@@ -2397,14 +2633,7 @@ def build_analysis_service(
         runs=runs,
         catalog=catalog,
         acquisition=FixtureTopicAcquisition() if acquisition is None else acquisition,
-        gateway=(
-            ScriptedGateway(
-                prompt_version=ANALYST_PROMPT_VERSION,
-                business_rules=analyst_business_rules(catalog),
-            )
-            if gateway is None
-            else gateway
-        ),
+        gateway=fixture_gateway(catalog) if gateway is None else gateway,
         new_run_id=new_run_id,
         clock=clock,
         record_ids=record_ids,
@@ -2533,24 +2762,26 @@ def _proposed_skills(proposal: StrictModel) -> tuple[str, ...]:
 def analyst_business_rules(
     catalog: KnowledgeCatalog,
 ) -> Mapping[str, Callable[[StrictModel], None]]:
-    """Return the catalog-membership rule each analyst task runs after schema validation.
+    """Return the semantic rule each analyst task runs after schema validation.
 
     The gateway's business-rule hook is the only place a semantic refusal still has the attempt's
-    single bounded repair behind it, so membership is proved there rather than after the response
-    was accepted: a bad identifier is repaired once and only then ends the attempt.
+    single bounded repair behind it, so the rule runs there rather than after the response was
+    accepted: a bad skill identifier or a classification the pinned records contradict is repaired
+    once and only then ends the attempt.
 
     Args:
         catalog: Read-only reviewed catalog the request already holds.
 
     Returns:
-        The rule keyed by both analyst task slugs. Reading the seed document is deferred to the
-        first analyst call, so a request that never analyses (a status read, a gap read) reads no
-        file.
+        The catalog-membership rule keyed by both extraction task slugs, and the gap composer's own
+        rule keyed by the Gap Analyst task. Reading the seed document is deferred to the first call
+        that needs it, so a request that never analyses (a status read, a gap read) reads no file.
     """
     membership = AnalystSkillMembership(catalog)
     return {
         job_analysis.TASK: membership,
         candidate_analysis.CANDIDATE_TASK: membership,
+        gap_analysis.GAP_ANALYST_TASK.name: gap_analysis.gap_proposal_rule,
     }
 
 
@@ -2875,6 +3106,45 @@ def _snapshot_request(captured: CapturedSource, *, catalog_version: int) -> dict
         "content_hash": captured.content_hash,
         "catalog_version": catalog_version,
     }
+
+
+def _gap_request(payload: AnalyseGapsPayload, *, catalog_version: int) -> dict[str, object]:
+    """Render one gap request as the JSON document its run pins before any call.
+
+    The document is the caller's whole request — reviewed record versions, candidate references,
+    accepted evidence identifiers and the reviewed catalog version — so a replay under the same key
+    compares exactly what the first attempt read, and a changed request conflicts instead of
+    returning a receipt for another analysis. It carries no record text: every cited document is
+    read from the store inside the caller's scope instead.
+
+    Args:
+        payload: The validated request.
+        catalog_version: Reviewed catalog version read once for this attempt.
+
+    Returns:
+        The request document, JSON-shaped and free of private text.
+    """
+    return {
+        "catalog_version": catalog_version,
+        "request": payload.model_dump(mode="json"),
+    }
+
+
+def _require_pinned_catalog(catalog: KnowledgeCatalog, catalog_version: int) -> None:
+    """Refuse an attempt whose reviewed catalog moved between its pin and its composition.
+
+    Args:
+        catalog: Read-only reviewed catalog the request holds.
+        catalog_version: Reviewed catalog version the attempt pinned.
+
+    Raises:
+        ValidationFailure: `INVALID_DOCUMENT` when the stored catalog now reports another version.
+            Re-mapping the composition against the newer vocabulary would answer a question the
+            caller did not ask, so the attempt is refused instead.
+    """
+    if catalog.current_version() == catalog_version:
+        return
+    raise ValidationFailure(ErrorCode.INVALID_DOCUMENT, CATALOG_MOVED_MESSAGE)
 
 
 def _committed_proposal(run: StoredAnalysisRun) -> Mapping[str, object]:
