@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { JSX, ReactNode } from "react";
 import {
@@ -8,6 +9,7 @@ import {
   signOut as requestSignOut,
 } from "../../api/client";
 import type { ApiErrorCode, SessionView } from "../../api/client";
+import { privateQueryKey } from "../../api/queryKeys";
 import {
   SESSION_EXPIRED_NOTICE,
   SessionContext,
@@ -57,9 +59,21 @@ export type SessionProviderProps = {
  * @returns The context provider element.
  */
 export function SessionProvider({ children }: SessionProviderProps): JSX.Element {
+  const queryClient = useQueryClient();
   const [state, setState] = useState<SessionState>(INITIAL_STATE);
   const [notice, setNotice] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const ownerId = state.session?.owner_id ?? null;
+
+  // Scope eviction to the outgoing owner. The next owner uses distinct keys even before cleanup.
+  useEffect(() => {
+    if (ownerId === null) {
+      return;
+    }
+    return () => {
+      queryClient.removeQueries({ queryKey: privateQueryKey(ownerId) });
+    };
+  }, [ownerId, queryClient]);
 
   // One session read per attempt. The cleanup flag keeps a slow response from writing state after
   // the provider unmounted, and StrictMode's double mount stays harmless because the read is a GET.

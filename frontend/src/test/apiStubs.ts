@@ -125,8 +125,8 @@ export type ApiStub = {
   path: string;
   /** Method this answer belongs to; `GET` when omitted. */
   method?: "GET" | "POST" | "PATCH" | "DELETE";
-  /** Builds the response, optionally from the request the client sent. */
-  respond(request: StubbedRequest): Response;
+  /** Builds the response, optionally waiting so the test can observe a pending request. */
+  respond(request: StubbedRequest): Response | Promise<Response>;
 };
 
 /**

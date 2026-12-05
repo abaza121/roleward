@@ -3,14 +3,12 @@ import { useCallback, useEffect, useState } from "react";
 import type { JSX } from "react";
 import { ApiError, getJourney, listJourneys } from "../../api/client";
 import type { ApiErrorCode, JourneyDetail, JourneySummary } from "../../api/client";
+import { privateQueryKey } from "../../api/queryKeys";
 import { LoadingState } from "../../components/LoadingState";
 import { useSession } from "../auth/sessionContext";
 import { JourneyForm } from "./JourneyForm";
 import type { JourneyEditorSource } from "./JourneyForm";
 import styles from "./JourneyPage.module.css";
-
-/** Query key of the account's journey list. One list is cached per application. */
-const LIST_QUERY_KEY = ["journeys"] as const;
 
 /**
  * Reads the documented error code of a failed read.
@@ -32,19 +30,25 @@ function errorCode(error: unknown): ApiErrorCode | null {
  * @returns The journey page.
  */
 export function JourneyPage(): JSX.Element {
-  const { expireSession } = useSession();
+  const { expireSession, session } = useSession();
   const [reloadToken, setReloadToken] = useState(0);
   const [activeJourneyLoaded, setActiveJourneyLoaded] = useState(false);
+  const ownerId = session?.owner_id ?? null;
+  const ownerKey = privateQueryKey(ownerId);
 
-  const list = useQuery({ queryKey: LIST_QUERY_KEY, queryFn: listJourneys });
+  const list = useQuery({
+    queryKey: [...ownerKey, "journeys", "list"],
+    queryFn: listJourneys,
+    enabled: ownerId !== null,
+  });
   const existing: JourneySummary | null = list.data?.[0] ?? null;
   const journeyId = existing?.journey_id ?? null;
 
   const detail = useQuery({
-    queryKey: ["journey", journeyId],
+    queryKey: [...ownerKey, "journeys", "detail", journeyId],
     queryFn: async (): Promise<JourneyDetail | null> =>
       journeyId === null ? null : getJourney(journeyId),
-    enabled: journeyId !== null,
+    enabled: ownerId !== null && journeyId !== null,
   });
 
   const readFailure = list.error ?? detail.error;
