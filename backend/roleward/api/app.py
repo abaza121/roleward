@@ -3,7 +3,8 @@
 `create_app(settings)` wires the transport to the engine and returns a configured FastAPI
 application. It opens no database, creates no directory and contacts no provider, so building an
 application for a test, an OpenAPI export or a process start has no side effect beyond reading the
-prompt manifest, which is a packaged asset validated once at startup.
+prompt manifest, which is a packaged asset validated once at startup, and configuring how the input
+audit record is delivered (see `i1_inputs.configure_audit_delivery`).
 
 Three boundaries are deliberately visible here:
 
@@ -263,9 +264,10 @@ def create_app(settings: Settings) -> FastAPI:
     Returns:
         A configured application with the strict security headers, the request-ID and access-log
         middleware, the failure-envelope handlers, the liveness and meta routes, the four
-        authentication routes, the four journey routes and the four authenticated input routes.
-        No database connection is opened, no telemetry file or directory is created and no external
-        call is made.
+        authentication routes, the four journey routes and the four authenticated input routes,
+        whose audit record is delivered under the default logging configuration. No database
+        connection is opened, no telemetry file or directory is created and no external call is
+        made.
 
     Raises:
         MissingFixtureError: If the packaged prompt manifest is absent. That is a broken build, and
@@ -305,6 +307,11 @@ def create_app(settings: Settings) -> FastAPI:
     # one place; Starlette builds it on first use.
     add_http_middleware(application)
     register_error_handlers(application)
+    # The input audit record is an INFO event on its own logger, which the default root level would
+    # discard. This sets that one logger's level and, when the process configured no logging at all,
+    # gives it the handler that delivers it; no root level changes and no other logger starts
+    # emitting, so building the application adds no unrelated log volume.
+    i1_inputs.configure_audit_delivery()
     application.include_router(health.router)
     application.include_router(auth.router)
     # The journey router is imported and mounted directly, so `routes/__init__.py` keeps listing

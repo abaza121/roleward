@@ -686,7 +686,7 @@
       },
       "InputReadEnvelope": {
         "additionalProperties": false,
-        "description": "Success envelope of a single input read.\n\nAttributes:\n    status: Always `complete`.\n    result: The input document with its exact text.",
+        "description": "Success envelope of a single input read.\n\nAttributes:\n    status: Always `complete`.\n    result: The input document with its locator, stored lineage and exact text.",
         "properties": {
           "result": {
             "$ref": "#/components/schemas/StoredInputResult"
@@ -1624,7 +1624,7 @@
       },
       "StoredInputResult": {
         "additionalProperties": false,
-        "description": "One input with its exact stored text, as the scoped read reports it.\n\nAttributes:\n    text: The exact stored text, re-verified against `content_hash` before it is returned.\n    authoritative: Always `True`; unlike a preview, this text is the committed snapshot.",
+        "description": "One input with its locator, lineage and exact stored text, as the scoped read reports it.\n\nAttributes:\n    locator: The stored locator the text came from — a canonical fixture URL, `paste:<journey>`\n        or `upload:<journey>`. Derived server-side, never read from a submission.\n    lineage: The preview lineage stored beside the text, or `None` for a pasted text and for a\n        row written before lineage was persisted.\n    text: The exact stored text, re-verified against `content_hash` before it is returned.\n    authoritative: Always `True`; unlike a preview, this text is the committed snapshot.",
         "properties": {
           "applicability": {
             "minLength": 1,
@@ -1660,6 +1660,21 @@
           "kind": {
             "minLength": 1,
             "title": "Kind",
+            "type": "string"
+          },
+          "lineage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StoredPreviewLineage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "locator": {
+            "minLength": 1,
+            "title": "Locator",
             "type": "string"
           },
           "publisher": {
@@ -1709,9 +1724,54 @@
           "content_hash",
           "byte_count",
           "created_at",
+          "locator",
           "text"
         ],
         "title": "StoredInputResult",
+        "type": "object"
+      },
+      "StoredPreviewLineage": {
+        "additionalProperties": false,
+        "description": "How one stored text relates to the preview it was confirmed from, as the read reports it.\n\nEvery member is the value persisted beside the stored text, so a reload reports the same answer\na first save did without re-deriving it. The preview's page count, parser identity and locator\noffsets are not here on purpose: they were display values the confirmation echoed, they are not\nstored, and a read has no echo to repeat. The lineage proves text provenance — the saved text\nagainst the hash the learner confirmed — and not that the confirmed text came from the document\nthat was previewed.\n\nAttributes:\n    content_hash: SHA-256 of the preview text the confirmation asserted.\n    edited: True when the stored text differs from the preview text.\n    page_locators_retained: True only for an unedited text whose page locators still reconstruct\n        it; always `False` once the text was edited.\n    captured_at: Capture date the source reported, or `None`. A PDF preview reports none, so a\n        confirmation stores `None`; the snapshot's commit instant is never substituted for it.",
+        "properties": {
+          "captured_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Captured At"
+          },
+          "content_hash": {
+            "minLength": 1,
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "edited": {
+            "title": "Edited",
+            "type": "boolean"
+          },
+          "page_locators_retained": {
+            "title": "Page Locators Retained",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "content_hash",
+          "edited",
+          "page_locators_retained"
+        ],
+        "title": "StoredPreviewLineage",
         "type": "object"
       },
       "UpdateJourneyRequest": {
@@ -2612,6 +2672,16 @@
               }
             },
             "description": "The body, path or header does not satisfy the input contract, or the document was refused by a validation gate; nothing was written."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The content could not be resolved or checked in time; the refusal is retryable and nothing was stored."
           }
         },
         "summary": "Store one job or candidate input",
@@ -2727,7 +2797,7 @@
                 }
               }
             },
-            "description": "The document could not be checked or read in time; the refusal is retryable and nothing was stored."
+            "description": "The content could not be resolved or checked in time; the refusal is retryable and nothing was stored."
           }
         },
         "summary": "Preview an uploaded PDF",
@@ -2738,7 +2808,7 @@
     },
     "/api/v1/journeys/{journey_id}/inputs/{input_id}": {
       "get": {
-        "description": "Read one input of the journey: its metadata and the exact stored text, re-verified against the hash the snapshot recorded. An input of another journey, of another account and an unknown identifier are answered identically.",
+        "description": "Read one input of the journey: its metadata, its locator, the exact stored text, re-verified against the hash the snapshot recorded, and the lineage stored beside a text confirmed from a preview — the preview hash, whether the text was edited, whether its page locators were retained and the capture date, which is null on this path. The lineage proves the saved text against the hash the learner confirmed, not that the text came from the document that was previewed. An input of another journey, of another account and an unknown identifier are answered identically.",
         "operationId": "readJourneyInput",
         "parameters": [
           {

@@ -2,8 +2,9 @@
 
 These tests build a minimal application around `roleward.api.routes.i1_inputs.router` and seed two
 synthetic principals, their sessions and their journeys directly, so nothing here needs the real
-application factory, the sign-in routes or a password hash. The router stays unmounted, exactly as
-the card requires: `I1.23` mounts it and regenerates the published contract.
+application factory, the sign-in routes or a password hash. The real factory mounts the same router
+and the published contract is the same object a deployment serves; `test_i1_input_registration.py`
+proves that end.
 
 Each test proves one part of the card:
 
@@ -13,7 +14,8 @@ Each test proves one part of the card:
   is decided before a byte of the body is read;
 * the text body is capped at the 128 KiB private-text ceiling plus its documented envelope
   allowance, and the PDF body at the approved 10,000,000 bytes, both refused with `413` before
-  parsing — including for a chunked body that declares no length at all;
+  parsing — including for a chunked body that declares no length, which is read chunk by chunk and
+  stops at the cap, so no parser is ever reached;
 * a wrong declared media type is refused with `415` before the body is read, and the preview port is
   never reached for it;
 * a wrong signature and an unregistered digest are still refused by the port's own gates, a scan
@@ -24,8 +26,9 @@ Each test proves one part of the card:
   and the same key with a different body is the existing `409` conflict;
 * a preview stores nothing and is marked non-authoritative, and only the explicit confirmation saves
   the text, with lineage that keeps page locators for an unedited text and drops them once edited;
-* a scoped read returns metadata only from the list and the exact, re-verified text from one input,
-  while an input of another journey or account answers the identical `404`;
+* a scoped read returns metadata only from the list, and from one input the exact, re-verified text,
+  the locator the commit derived and the lineage stored beside a confirmed preview, while an input
+  of another journey or account answers the identical `404`;
 * the audit record carries an action, an outcome, a typed code and identifiers only, and neither the
   audit record nor any refusal body echoes a submitted byte, title, locator or page text.
 
@@ -36,9 +39,10 @@ socket, calls a provider or touches a real CV. The suite's autouse network guard
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import AsyncIterator, Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -1144,6 +1148,59 @@ def test_a_pdf_body_of_exactly_the_cap_still_reaches_the_port_gates(harness: _Ha
     assert harness.preview.calls == [(MAX_PDF_BYTES, PDF_MEDIA_TYPE)]
 
 
+def test_a_chunked_pdf_body_over_the_cap_is_refused_without_a_declared_length(
+    harness: _Harness,
+) -> None:
+    """A PDF streamed in chunks with no `Content-Length` is refused at the cap, before the port."""
+    chunk = b"0" * (MAX_PDF_BODY_BYTES // 8)
+    total_chunks = MAX_PDF_BODY_BYTES // len(chunk) + 2
+    served: list[int] = []
+
+    async def body() -> AsyncIterator[bytes]:
+        """Yield PDF-shaped chunks past the cap, recording each one the route pulls.
+
+        Yields:
+            The signature, then one chunk at a time. A chunk is recorded as it is produced, so the
+            count is exactly what the route read: a route that read the whole stream would record
+            every chunk, and one that stopped at the ceiling records fewer.
+        """
+        yield b"%PDF-"
+        for _ in range(total_chunks):
+            served.append(len(chunk))
+            yield chunk
+
+    async def send() -> httpx.Response:
+        """Send the streamed upload to the application without buffering it first.
+
+        Returns:
+            The application's response. `httpx.ASGITransport` pulls the request body from the app's
+            own `receive` callable, so the count of produced chunks is the route's read behaviour
+            and not the client's; `TestClient` buffers the body before the app runs and cannot show
+            this.
+        """
+        transport = httpx.ASGITransport(app=harness.app)
+        async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
+            return await client.post(
+                _preview_path(LEARNER_JOURNEY),
+                content=body(),
+                headers={"Content-Type": PDF_MEDIA_TYPE, **harness.learner.headers()},
+            )
+
+    response = asyncio.run(send())
+
+    assert response.status_code == 413
+    assert _failure_code(response) == "INVALID_DOCUMENT"
+    assert _text(_result(response)["message"]) == OVERSIZE_FILE_MESSAGE
+    assert _details(response) == {"field": "content", "limit": MAX_PDF_BODY_BYTES}
+    # The route streamed rather than refusing a declared length: at least one chunk was pulled, and
+    # the body was still in progress when the ceiling was crossed.
+    assert 1 <= len(served) < total_chunks
+    assert sum(served) >= MAX_PDF_BODY_BYTES
+    # No partial document reached the port, and the parser behind it was never built or called.
+    assert harness.preview.calls == []
+    assert _counts(harness.engine).records == 0
+
+
 # --------------------------------------------------------------------------------------------
 # Idempotency and the store
 # --------------------------------------------------------------------------------------------
@@ -1373,6 +1430,9 @@ def test_the_input_read_returns_exact_text_and_the_list_returns_metadata_only(
     assert summary["kind"] == KIND
     assert summary["title"] == TITLE
     assert "text" not in summary
+    # A summary is metadata only: locator and lineage belong to the one input a learner read.
+    assert "locator" not in summary
+    assert "lineage" not in summary
     assert listed.headers["Cache-Control"] == "no-store"
 
     read = harness.client.get(
@@ -1384,7 +1444,74 @@ def test_the_input_read_returns_exact_text_and_the_list_returns_metadata_only(
     assert document["authoritative"] is True
     assert document["byte_count"] == len(PASTED_TEXT.encode("utf-8"))
     assert document["content_hash"] == normalise_input_text(PASTED_TEXT).content_hash
+    # The read publishes the locator the commit derived, and a paste carries no preview lineage.
+    assert document["locator"] == f"paste:{LEARNER_JOURNEY}"
+    assert document["lineage"] is None
     assert read.headers["Cache-Control"] == "no-store"
+
+
+def test_the_input_read_reports_the_lineage_stored_with_a_confirmed_preview(
+    harness: _Harness,
+) -> None:
+    """A reload reports the persisted preview hash, edited flag, locator answer and capture date."""
+    previewed = _preview(harness, FIXTURE_PATH.read_bytes())
+    assert previewed.status_code == 200
+    preview = _result(previewed)
+    provenance = {
+        "content_hash": preview["content_hash"],
+        "page_count": preview["page_count"],
+        "parser": preview["parser"],
+        "pages": preview["pages"],
+    }
+    confirmed = harness.client.post(
+        _inputs_path(LEARNER_JOURNEY),
+        content=_json_body({**_submission(text=EXPECTED_PREVIEW_TEXT), "preview": provenance}),
+        headers=_json_headers(harness.learner, CONFIRM_KEY),
+    )
+    assert confirmed.status_code == 201
+    source_id = _text(_result(confirmed)["source_id"])
+
+    def read_document(input_id: str) -> dict[str, object]:
+        """Read one stored input back through the published read route.
+
+        Args:
+            input_id: Identifier the save returned.
+
+        Returns:
+            The read route's result document.
+        """
+        response = harness.client.get(
+            _input_path(LEARNER_JOURNEY, input_id), headers=harness.learner.headers()
+        )
+        assert response.status_code == 200
+        return _result(response)
+
+    unedited = read_document(source_id)
+    lineage = _object(unedited["lineage"])
+    assert unedited["locator"] == f"upload:{LEARNER_JOURNEY}"
+    assert _text(lineage["content_hash"]) == _text(preview["content_hash"])
+    assert lineage["edited"] is False
+    assert lineage["page_locators_retained"] is True
+    # A PDF preview reports no capture date, and the commit instant is never substituted for it.
+    assert lineage["captured_at"] is None
+    # The read reports the persisted answer; the echoed page count and parser are save-only details.
+    assert "page_count" not in lineage
+    assert "parser" not in lineage
+    assert "pages" not in lineage
+
+    edited = harness.client.post(
+        _inputs_path(LEARNER_JOURNEY),
+        content=_json_body(
+            {**_submission(text=EDITED_TEXT, title=EDITED_TITLE), "preview": provenance}
+        ),
+        headers=_json_headers(harness.learner, EDIT_KEY),
+    )
+    assert edited.status_code == 201
+    edited_lineage = _object(read_document(_text(_result(edited)["source_id"]))["lineage"])
+    # An edited text keeps the hash of the preview it came from and retains no stale locator.
+    assert _text(edited_lineage["content_hash"]) == _text(preview["content_hash"])
+    assert edited_lineage["edited"] is True
+    assert edited_lineage["page_locators_retained"] is False
 
 
 def test_a_url_submission_stores_the_canonical_text_or_falls_back_to_paste(
@@ -1515,7 +1642,7 @@ def test_no_refusal_body_echoes_the_submitted_content(harness: _Harness) -> None
 
 
 def test_the_input_routes_are_published_with_their_operations(harness: _Harness) -> None:
-    """The unmounted router still documents four operations, their bodies and their statuses."""
+    """The router documents four operations, their bodies and every status they can answer."""
     document = harness.app.openapi()
     paths = cast("dict[str, object]", document["paths"])
     collection = _object(paths[_inputs_path("{journey_id}")])
@@ -1528,7 +1655,7 @@ def test_the_input_routes_are_published_with_their_operations(harness: _Harness)
     assert _object(single["get"])["operationId"] == "readJourneyInput"
 
     created = _object(collection["post"])
-    assert {"201", "401", "403", "404", "409", "413", "415", "422"} <= set(
+    assert {"201", "401", "403", "404", "409", "413", "415", "422", "503"} <= set(
         cast("dict[str, object]", created["responses"])
     )
     previewed = _object(preview["post"])
@@ -1539,3 +1666,33 @@ def test_the_input_routes_are_published_with_their_operations(harness: _Harness)
     assert "application/json" in submission_body
     preview_body = _object(_object(previewed["requestBody"])["content"])
     assert PDF_MEDIA_TYPE in preview_body
+    # Every refusal a caller can meet is documented with the same shared envelope, including the
+    # retryable 503 a refused fixture locator answers.
+    for operation in (created, previewed):
+        for status in ("413", "415", "503"):
+            response = _object(_object(operation["responses"])[status])
+            schema = _object(_object(_object(response["content"])["application/json"])["schema"])
+            assert schema["$ref"] == "#/components/schemas/FailureEnvelope"
+
+
+def test_the_published_save_operation_declares_the_503_a_refused_locator_answers(
+    harness: _Harness,
+) -> None:
+    """The paste-fallback refusal is declared: a blocked fixture URL is a 503 the contract names."""
+    blocked = harness.client.post(
+        _inputs_path(LEARNER_JOURNEY),
+        content=_json_body({**_submission(), "text": None, "url": BLOCKED_FIXTURE_URL}),
+        headers=_json_headers(harness.learner, URL_KEY),
+    )
+
+    assert blocked.status_code == 503
+    assert _failure_code(blocked) == "SOURCE_UNAVAILABLE"
+
+    document = harness.app.openapi()
+    paths = _object(document["paths"])
+    created = _object(_object(paths[_inputs_path("{journey_id}")])["post"])
+    declared = _object(created["responses"])["503"]
+    response = _object(declared)
+    schema = _object(_object(_object(response["content"])["application/json"])["schema"])
+    assert schema["$ref"] == "#/components/schemas/FailureEnvelope"
+    assert _text(response["description"]) == i1_inputs.SOURCE_UNAVAILABLE_RESPONSE_DESCRIPTION
