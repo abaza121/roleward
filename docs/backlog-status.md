@@ -235,15 +235,16 @@ the intent of the test must stay the same. Recorded applications:
   helper and its single call site to pass a small truthful proposal; every assertion is
   unchanged.
 
-**Module naming convention, 2026-12-05.** New surface that an I1 card introduced carries an
-`i1_` prefix (`api/i1_analysis.py`, `i1_intake.py`, `i1_review.py`, the matching routers and the
-`test_i1_*` modules), so a milestone's new files are visible in review and an allowlist can name
-them unambiguously. The prefix is a milestone marker, not a version or a subsystem name: in the
-tests it is card provenance and stays, while in the production modules it ages badly because
-`i1_analysis.py` is the product's analysis API rather than a milestone artifact. Renaming those
-modules to subsystem names is deferred to the **CLEANUP-I1** card after I1.36, because I1.39 and
-I1.40 hold `api/i1_analysis.py` in their allowlists and a rename mid-flight would invalidate
-them and collide with the live lanes.
+**Module naming convention, 2026-12-05.** New surface that an I1 card introduced carried an
+`i1_` prefix (`api/i1_analysis.py`, `i1_intake.py`, `i1_review.py` and the matching routers, plus
+the `test_i1_*` modules), so a milestone's new files were visible in review and an allowlist could
+name them unambiguously. The prefix is a milestone marker, not a version or a subsystem name, and in
+the production modules it aged badly because `i1_analysis.py` is the product's analysis API rather
+than a milestone artifact. **CLEANUP-I1 renamed the six backend modules** (`analysis`, `intake`,
+`review`, and `routes/analysis`, `routes/inputs`, `routes/review`) by `git mv`, with imports and
+prose paths updated and the OpenAPI document, schema set and generated client byte-identical; the
+`test_i1_*` names stay, because there the prefix is genuine card provenance. `frontend/src/api/i1Analysis.ts`
+still carries it and renames with the next frontend touch (F-41).
 
 **Worker settings, 2026-12-05 (owner).** New workers launch as `pi` on
 `opencode-go/deepseek-v4.1-flash` with `--effort max`, raised from `high`. Workers already running
