@@ -124,6 +124,7 @@ this worktree.
 | I1.23 | S2-01 | done | `ee11e19` (merge `078b8d1`) | 43 tests; mounted in all environments, 401 without session, foreign/unknown identical; OpenAPI/generated clean after `$defs` hoist | 3 / 0.2 |
 | I1.26 | S2-01 | done | `57d4867` (merge `bffd7a9`) | 11 page tests / 172 unit / 16 Playwright; typed client, CSRF and per-draft idempotency, metadata-only refresh, explicit preview | 4 / 0.3 |
 | Seed flip | I1-03 | done | `8c9a357` (merge `d22ea75`); doc `719741e` | `review_status` accepted, owner recorded as CP8 reviewer; entries unchanged; loader sentence synced | 0.2 |
+| Docs-I1 | — | done | `da97d1c` (merge `594e63e`) | Documentation only: the review router docstring now states the mounted truth, `ValidationFailure` lists `PAYLOAD_TOO_LARGE` (413) and `UNSUPPORTED_MEDIA_TYPE` (415), and two test modules stop calling the router unmounted; 46 focused tests, ruff/format clean, mypy 89 files, Pyright 0, OpenAPI and schema `--check` clean with no artifact edit | 0.3 |
 
 Actuals are wall-clock from the approval/base commit to the worker commit, including spec, dispatch and any owner hold,
 not human-equivalent effort. The `store.put` finding is closed by I1.04; I1.13 still must confirm alias normalisation.
@@ -302,3 +303,4 @@ file is edited to resolve a conflict.
 | X-03 | applied | I0 defines evidence contracts, enums and a policy-version placeholder; enforcement is `I4-02`; fixtures carry an annotation-only smoke seed and `I1-03` seeds the reviewed skill set. |
 | X-04 | applied | Web-foundation work is delivered in I0 and reported under `S1-01` so the backlog stays the accounting source. |
 | X-05 | applied | Routes use the `/api/v1` prefix; the PRD table is labelled illustrative. |
+| 2026-12-05 | ADR-008 card sequence recorded (I1.37–I1.40) and the stale docstrings corrected; I1.34's first dispatch cancelled with no commit | `7139893`, `594e63e` (worker `da97d1c`) | `pytest tests/api/test_i1_review.py tests/api/test_i1_inputs.py` 46 passed; ruff check/format clean (168 files); mypy clean (89 files); Pyright 0 errors; `export-openapi --check` and `export-schemas --check` clean |
