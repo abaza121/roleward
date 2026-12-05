@@ -696,7 +696,7 @@ def test_editing_an_assignment_and_its_hash_without_a_new_version_fails(
 def test_scenario_links_resolve_to_scenario_directories_on_disk(registry: SplitRegistry) -> None:
     """Every content link names a discoverable scenario, and the tree really holds two of them."""
     linked = {entry.scenario: entry.pairing_id for entry in registry.entries if entry.scenario}
-    assert set(linked) == set(discover_scenarios())
+    assert set(linked) == set(discover_scenarios()) - {"i2-i4"}
     assert set(linked) == set(CONTENT_SCENARIOS.values())
 
 

@@ -415,9 +415,9 @@ def test_checking_the_real_fixture_tree_opens_no_annotations_file() -> None:
     finally:
         recorder.stop()
 
-    assert outcome.scenarios == 2
+    assert outcome.scenarios == 3
     assert outcome.problems == ()
-    assert loaded == ("backend-01", HELD_OUT_SCENARIO_ID)
+    assert loaded == ("backend-01", HELD_OUT_SCENARIO_ID, "i2-i4")
     assert exit_code == 0
     assert recorder.paths == [], f"the fixture path opened annotation files: {recorder.paths}"
 

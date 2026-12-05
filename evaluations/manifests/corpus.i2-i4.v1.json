@@ -1,0 +1,101 @@
+{
+  "actual": {
+    "cases": {
+      "adequate": 2,
+      "conflicting": 2,
+      "missing": 2,
+      "version_sensitive": 2
+    },
+    "domains": 1,
+    "packs": 4,
+    "passages": 15,
+    "questions": 8
+  },
+  "corpus_hash": "deeb64e0902edfbc330c955a72dc6cc40febee31ab0444c77870574b8abbab64",
+  "coverage_statement": "Reduced seed against LKRES \u00a710: this document carries four objective packs, eight labelled questions and fifteen passages in one backend-engineering domain. LKRES \u00a710 proposes at least twelve packs (four per domain), twenty-four questions including eight insufficient, conflicting or version-sensitive cases, and three domains. This seed is smaller, is not a reviewed gold benchmark, and must not be reported as covering that proposed dataset.",
+  "created_at": "2026-12-05T09:00:00Z",
+  "files": {
+    "citations.json": {
+      "bytes": 19321,
+      "sha256": "170602da205df8534f3afeb3df61e39a193c96dcfd306564f37d0300da9c4e61"
+    },
+    "corpus.json": {
+      "bytes": 14763,
+      "sha256": "26bd8a67a75bc89e457eede52429a0b35538279c4a7ed2a7a08d9bfa9f54257f"
+    },
+    "manifest.json": {
+      "bytes": 3419,
+      "sha256": "1788a4ede2701d16e49e207372203ff984430223f917c40c3b7342e610aac997"
+    },
+    "sources/api-circuit-breaker.md": {
+      "bytes": 854,
+      "sha256": "4e9e02eddb4e41ab23655c374cb9d6ae3efec0f37084cd951797f96bb6ea3e98"
+    },
+    "sources/api-request-deadline.md": {
+      "bytes": 868,
+      "sha256": "e04a158d3b0f4d67238e24df8fc73dde6961c0dfc29de616bf1cd9250b0aa074"
+    },
+    "sources/api-retry-jitter.md": {
+      "bytes": 881,
+      "sha256": "5472e48a6490616bcc480a1f6e96b61ea621b7f74e144cfe6ef4a9411f3941c3"
+    },
+    "sources/di-captive-dependency.md": {
+      "bytes": 922,
+      "sha256": "4b591cbc9f7e9c31986c6dd0cc30a56fe74254c260624d197b967ec7ba57d379"
+    },
+    "sources/di-lifetimes-framework-8.md": {
+      "bytes": 877,
+      "sha256": "6c6b845397b8d3f715fa0f69a3c0d8b55eae494bee06d45829d6b5423fa0a5b3"
+    },
+    "sources/di-lifetimes-framework-9.md": {
+      "bytes": 927,
+      "sha256": "3fb42ed79a92de9a9001d56b74a26acbdc13025091dbf083abee734d4f262b65"
+    },
+    "sources/distributed-clock-skew.md": {
+      "bytes": 825,
+      "sha256": "58e26ddcf62cd156d00f2ad08b6d6443656239cdea42bccc93fdbd75aa8e1f14"
+    },
+    "sources/distributed-delivery-consumer-dedupe.md": {
+      "bytes": 905,
+      "sha256": "b7a7d8704109d3ce944e801e06dbaa3d74a1a4b4a99651bdfea39f82871ca7c9"
+    },
+    "sources/distributed-delivery-producer-dedupe.md": {
+      "bytes": 837,
+      "sha256": "a4c63f656200084d23c26467dbe0f7e0eadba28e5054604307deb5978941eec4"
+    },
+    "sources/distributed-lease-fencing.md": {
+      "bytes": 863,
+      "sha256": "e7954b9c7c7aa932451f3973735b9512a66551d39103dd01ed0e90b60b647164"
+    },
+    "sources/distributed-lease-v1-host-clock.md": {
+      "bytes": 879,
+      "sha256": "e0a3f5032d4c1e626a56fe1ec1b723a384d85508fb555257e1f81068ed5f9dbe"
+    },
+    "sources/idempotency-outcome-replay.md": {
+      "bytes": 870,
+      "sha256": "df0abc4799a5b2b59cd0459ab512e324581ae42a59e1e94d115c4cd98c15aaca"
+    },
+    "sources/idempotency-request-key.md": {
+      "bytes": 805,
+      "sha256": "398961fe47a832f8b6bbfdd10c06c483ff9ea5c0bb7e07fc0b0c02f2bb6e0924"
+    },
+    "sources/idempotency-retention-current.md": {
+      "bytes": 834,
+      "sha256": "be4514b31e988d0dc99b59274544eecaa5728e8b4a902f3e42efcc399e244a34"
+    },
+    "sources/idempotency-retention-withdrawn.md": {
+      "bytes": 843,
+      "sha256": "28ea1d151f7de23cfe5aeffc226c213fa5402de35825003ce75be0261cc8015b"
+    }
+  },
+  "format": "roleward.objective-corpus-manifest",
+  "lkres_target": {
+    "domains": 3,
+    "packs": 12,
+    "questions": 24
+  },
+  "passage_set_hash": "b37f118e5b55d38f69c11bd7e19293edbbf650ad52f45066c9f9f368a4bcd1f9",
+  "scenario": "i2-i4",
+  "synthetic": true,
+  "version": 1
+}
