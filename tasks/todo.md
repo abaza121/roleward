@@ -63,7 +63,7 @@ and its evidence is recorded in the ledger.
   `backend/tests/contract/test_i2_i4_contracts.py`, `backend/tests/contract/test_schema_drift.py`
   (direct v2 inventory assertions only).
 
-- [ ] **X.04 · Add revision 0005 and register the record types** · lane A · est 1.0 · deps: X.03
+- [x] **X.04 · Add revision 0005 and register the record types** · lane A · est 1.0 · deps: X.03
   Add the single migration from plan §7.2: plan documents, lessons, notebooks, passages/FTS5,
   projections, deletion receipts, the spend ledger, run lease/attempt columns and journey plan
   pointers. Register the additive `RecordType` members. Tutor turns and exposure events stay in
@@ -74,6 +74,14 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/migrations/versions/0005_i2_i4_derived.py`, `backend/roleward/adapters/persistence/**`,
   `backend/roleward/engine/ports/store.py`, `backend/tests/persistence/**`, `backend/roleward/dev/**`
   (migration helpers only).
+  **Done 2026-12-05:** `2d12cf3` (merge `9e269ed`). Seven tables, the FTS5 index with three
+  maintenance triggers, eight indexes, eight additive columns and seven record types. 37 persistence
+  tests, `check-migrations` clean with 5 revisions, OpenAPI and schema exports clean. Three paths
+  outside the card allowlist were reviewed and taken as mechanical consequences of the deliverable:
+  `migrations/env.py` (FTS5 autogenerate filter), `migrations/manifest.json` (the hash
+  `check-migrations` requires) and the regenerated `openapi.json` (RecordType widened). Consequence:
+  `frontend/src/api/generated.d.ts` is stale until X.10 regenerates it; that is expected, not a
+  regression, and the client was deliberately not edited outside its owning card.
 
 - [ ] **X.05 · Add the operation catalogue, telemetry and settings** · lane A · est 0.8 · deps: X.04
   Register the sixteen operations from plan §7.3 with strict payload/result models and one composition
