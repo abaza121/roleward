@@ -206,7 +206,9 @@ export function JourneyForm({
   const pendingKey = useRef<{ signature: string; key: string } | null>(null);
 
   const today = todayIso(new Date());
-  const errors = validateJourneyForm(values, today);
+  // A resumed journey keeps its saved dates as the baseline: the start date is legitimately in the
+  // past after the first day, and the exact saved value must stay saveable.
+  const errors = validateJourneyForm(values, today, initial.values);
   const invalid = hasJourneyErrors(errors);
   const created = journeyId !== null;
   const dirty = savedSignature !== null && journeySignature(values) !== savedSignature;

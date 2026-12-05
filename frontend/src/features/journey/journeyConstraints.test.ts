@@ -111,6 +111,62 @@ describe("validateJourneyForm", () => {
     expect(errors.startsOn).toBeUndefined();
   });
 
+  it("keeps a saved start date that has since become past", () => {
+    // Arrange: the next day makes a resumed journey's own start date historical.
+    const saved = { ...VALID, startsOn: "2026-12-01" };
+
+    // Act
+    const errors = validateJourneyForm({ ...saved, hoursPerWeek: "5" }, TODAY, saved);
+
+    // Assert
+    expect(errors).toEqual({});
+  });
+
+  it("still refuses changing a resumed start date to another past day", () => {
+    // Arrange
+    const saved = { ...VALID, startsOn: "2026-12-01" };
+
+    // Act
+    const errors = validateJourneyForm({ ...saved, startsOn: "2026-12-02" }, TODAY, saved);
+
+    // Assert
+    expect(errors.startsOn).toBe("The start date cannot be before today.");
+  });
+
+  it("keeps a saved target date that has since become past", () => {
+    // Arrange: both saved dates are historical, and the deadline was after the start.
+    const saved = {
+      ...VALID,
+      startsOn: "2026-10-01",
+      horizon: "target_date" as const,
+      durationWeeks: "",
+      targetDate: "2026-11-01",
+    };
+
+    // Act
+    const errors = validateJourneyForm(saved, TODAY, saved);
+
+    // Assert
+    expect(errors).toEqual({});
+  });
+
+  it("still refuses changing a resumed target date to another past day", () => {
+    // Arrange
+    const saved = {
+      ...VALID,
+      startsOn: "2026-10-01",
+      horizon: "target_date" as const,
+      durationWeeks: "",
+      targetDate: "2026-11-01",
+    };
+
+    // Act
+    const errors = validateJourneyForm({ ...saved, targetDate: "2026-11-02" }, TODAY, saved);
+
+    // Assert
+    expect(errors.targetDate).toBe("The target date must be after today.");
+  });
+
   it("requires a duration when the horizon is a duration", () => {
     // Act
     const errors = errorsFor({ durationWeeks: "" });

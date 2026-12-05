@@ -225,15 +225,21 @@ export function formFromJourney(
  *
  * The rules mirror the server's contract where the form has to know them — positive integers, the
  * weekly-hours bound, exactly one horizon, a deadline after the start — and add the one the PRD
- * gives the interface: a start date in the past cannot be selected. The email and password rules,
- * and the journey's derived capacity, stay on the server; nothing here re-derives them.
+ * gives the interface: a date in the past cannot be newly selected. The saved start and target dates
+ * are a deliberate exception: a resumed journey's own start date is in the past as soon as the next
+ * day arrives, and rejecting it would make every later edit unsaveable. The exception is the exact
+ * saved value, not a general permission for past dates. The email and password rules, and the
+ * journey's derived capacity, stay on the server; nothing here re-derives them.
  * @param values Current text of every control.
  * @param today Local calendar day as `YYYY-MM-DD`; the boundary for "not before today".
+ * @param saved Values the editor loaded for a resumed journey, or `null` for a new one. Only the
+ *     exact saved date values are exempt from the past-date rule; any other past value is refused.
  * @returns One message per invalid field, keyed by the field the summary links to.
  */
 export function validateJourneyForm(
   values: JourneyFormValues,
   today: string,
+  saved: JourneyFormValues | null = null,
 ): JourneyErrors {
   const errors: JourneyErrors = {};
 
@@ -242,7 +248,7 @@ export function validateJourneyForm(
     errors.startsOn = "Enter the date your journey starts.";
   } else if (!startsOnKnown) {
     errors.startsOn = "Enter the start date as a real date, for example 2026-01-05.";
-  } else if (values.startsOn < today) {
+  } else if (values.startsOn < today && values.startsOn !== saved?.startsOn) {
     errors.startsOn = "The start date cannot be before today.";
   }
 
@@ -261,7 +267,7 @@ export function validateJourneyForm(
     errors.targetDate = "Enter the date you are aiming for.";
   } else if (parseIsoDate(values.targetDate) === null) {
     errors.targetDate = "Enter the target date as a real date, for example 2026-03-02.";
-  } else if (values.targetDate <= today) {
+  } else if (values.targetDate <= today && values.targetDate !== saved?.targetDate) {
     errors.targetDate = "The target date must be after today.";
   } else if (startsOnKnown && values.targetDate <= values.startsOn) {
     errors.targetDate = "The target date must be after the start date.";
