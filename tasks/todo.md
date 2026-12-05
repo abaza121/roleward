@@ -30,12 +30,15 @@ and its evidence is recorded in the ledger.
 
 ## Wave 0 — Preflight and foundations
 
-- [ ] **X.01 · Verify I1 CP10 and reconcile the ledger** · lane A/orchestrator · est 0.5 · deps: CP11
+- [x] **X.01 · Verify I1 CP10 and reconcile the ledger** · lane A/orchestrator · est 0.5 · deps: CP11
   Confirm the owner's CP10 record, that I1.33–I1.36 are merged and that CLEANUP-I1 is either merged or
   explicitly deferred. Do not carry I1 cards into I2. Repair the F-15/F-16 merge fragments in
   `docs/backlog-status.md`; do not rewrite the I1 evidence.
   Acceptance: `git status --short` clean; every I1 card has a commit and CP10 evidence;
   `docs/evidence/i1/cp10/README.md` exists and names the evidence.
+  **Done 2026-12-05 (orchestrator):** I1.33–I1.36 and CLEANUP-I1 all read `done` in the I1 ledger with
+  worker and merge SHAs, the CP10 record carries the owner's pass, and the two stale merge fragments
+  that gave F-15 and F-16 a fourth table cell are removed. No I1 evidence was rewritten.
   Allowlist: `docs/backlog-status.md`, `docs/evidence/i1/**`, `tasks/plan.md`, `tasks/todo.md`,
   `tasks/handoff-i1.md`.
 
