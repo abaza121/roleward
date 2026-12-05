@@ -178,6 +178,15 @@ its reviewer.
   `backend/tests/invariants/test_i1_graph_changes.py` to add `GapAnalysis.json` to the two exact v2
   inventory assertions. No other line in either test changes.
 
+**Owner-approved boundary-change rule, 2026-12-05.** A card that legitimately changes a boundary may
+update *direct assertions of the old boundary* in the tests it affects, and only those assertions;
+the intent of the test must stay the same. Recorded applications:
+
+- I1.30 retargeted the two assertions that expected the analysis and review routers to be unmounted.
+- I1.37 updates the two literals `ENTRY_COUNT` (43 → 45) and `CLAIM_COUNT` (129 → 135) in
+  `backend/tests/invariants/test_i1_resolver.py`, because the seed addendum changes the catalog size
+  those constants assert; no other line in that file changes.
+
 ## Evidence log
 
 | Date | Event | Commit | Command / artefact |
