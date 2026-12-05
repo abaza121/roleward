@@ -225,7 +225,7 @@ export interface paths {
         };
         /**
          * Read one input with its exact text
-         * @description Read one input of the journey: its metadata and the exact stored text, re-verified against the hash the snapshot recorded. An input of another journey, of another account and an unknown identifier are answered identically.
+         * @description Read one input of the journey: its metadata, its locator, the exact stored text, re-verified against the hash the snapshot recorded, and the lineage stored beside a text confirmed from a preview — the preview hash, whether the text was edited, whether its page locators were retained and the capture date, which is null on this path. The lineage proves the saved text against the hash the learner confirmed, not that the text came from the document that was previewed. An input of another journey, of another account and an unknown identifier are answered identically.
          */
         get: operations["readJourneyInput"];
         put?: never;
@@ -728,7 +728,7 @@ export interface components {
          *
          *     Attributes:
          *         status: Always `complete`.
-         *         result: The input document with its exact text.
+         *         result: The input document with its locator, stored lineage and exact text.
          */
         InputReadEnvelope: {
             result: components["schemas"]["StoredInputResult"];
@@ -1421,9 +1421,13 @@ export interface components {
         SourceVisibility: "shared" | "journey_private";
         /**
          * StoredInputResult
-         * @description One input with its exact stored text, as the scoped read reports it.
+         * @description One input with its locator, lineage and exact stored text, as the scoped read reports it.
          *
          *     Attributes:
+         *         locator: The stored locator the text came from — a canonical fixture URL, `paste:<journey>`
+         *             or `upload:<journey>`. Derived server-side, never read from a submission.
+         *         lineage: The preview lineage stored beside the text, or `None` for a pasted text and for a
+         *             row written before lineage was persisted.
          *         text: The exact stored text, re-verified against `content_hash` before it is returned.
          *         authoritative: Always `True`; unlike a preview, this text is the committed snapshot.
          */
@@ -1449,6 +1453,9 @@ export interface components {
             input_id: string;
             /** Kind */
             kind: string;
+            lineage?: components["schemas"]["StoredPreviewLineage"] | null;
+            /** Locator */
+            locator: string;
             /** Publisher */
             publisher: string | null;
             /**
@@ -1464,6 +1471,41 @@ export interface components {
             /** Version */
             version: number;
             visibility: components["schemas"]["SourceVisibility"];
+        };
+        /**
+         * StoredPreviewLineage
+         * @description How one stored text relates to the preview it was confirmed from, as the read reports it.
+         *
+         *     Every member is the value persisted beside the stored text, so a reload reports the same answer
+         *     a first save did without re-deriving it. The preview's page count, parser identity and locator
+         *     offsets are not here on purpose: they were display values the confirmation echoed, they are not
+         *     stored, and a read has no echo to repeat. The lineage proves text provenance — the saved text
+         *     against the hash the learner confirmed — and not that the confirmed text came from the document
+         *     that was previewed.
+         *
+         *     Attributes:
+         *         content_hash: SHA-256 of the preview text the confirmation asserted.
+         *         edited: True when the stored text differs from the preview text.
+         *         page_locators_retained: True only for an unedited text whose page locators still reconstruct
+         *             it; always `False` once the text was edited.
+         *         captured_at: Capture date the source reported, or `None`. A PDF preview reports none, so a
+         *             confirmation stores `None`; the snapshot's commit instant is never substituted for it.
+         */
+        StoredPreviewLineage: {
+            /** Captured At */
+            captured_at?: string | null;
+            /** Content Hash */
+            content_hash: string;
+            /** Edited */
+            edited: boolean;
+            /** Page Locators Retained */
+            page_locators_retained: boolean;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
         };
         /**
          * UpdateJourneyRequest
@@ -2087,6 +2129,15 @@ export interface operations {
                     "application/json": components["schemas"]["FailureEnvelope"];
                 };
             };
+            /** @description The content could not be resolved or checked in time; the refusal is retryable and nothing was stored. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
         };
     };
     previewJourneyInputPdf: {
@@ -2168,7 +2219,7 @@ export interface operations {
                     "application/json": components["schemas"]["FailureEnvelope"];
                 };
             };
-            /** @description The document could not be checked or read in time; the refusal is retryable and nothing was stored. */
+            /** @description The content could not be resolved or checked in time; the refusal is retryable and nothing was stored. */
             503: {
                 headers: {
                     [name: string]: unknown;

@@ -1,10 +1,11 @@
 """Authenticated input routes: bounded save, scoped read, PDF preview and confirm (I1.19).
 
-Four paths under `/api/v1/journeys/{journey_id}`, and the router is deliberately **unmounted**:
-`I1.23` mounts it on the application, publishes the document and regenerates the TypeScript client.
-Nothing in this module reaches the application factory, the router package's `__init__`, the intake
-service's own shapes, the telemetry vocabulary, the settings, the error-code table or the frontend;
-it reuses the shared failure envelope and the one error handler, and adds no vocabulary of its own.
+Four paths under `/api/v1/journeys/{journey_id}`. The application factory mounts the router in
+every environment, the document is exported to `backend/openapi.json` and the TypeScript client is
+generated from that file. Nothing in this module reaches the application factory's composition, the
+router package's `__init__`, the intake service's own shapes, the telemetry vocabulary, the
+settings, the error-code table or the frontend; it reuses the shared failure envelope and the one
+error handler, and adds no vocabulary of its own.
 
 * **`POST /inputs`** stores one input: a pasted text, a fixture URL resolved through the intake
   service, or the text a learner confirmed from a PDF preview. It requires an `Idempotency-Key`, so
@@ -12,8 +13,10 @@ it reuses the shared failure envelope and the one error handler, and adds no voc
   same key with a different body is the existing `IDEMPOTENCY_CONFLICT`.
 * **`GET /inputs`** lists the inputs this journey holds: metadata only, ordered by input identifier,
   read inside the caller's scope.
-* **`GET /inputs/{input_id}`** reads one input: its metadata and the exact stored text, with the
-  text re-verified against the hash the snapshot recorded.
+* **`GET /inputs/{input_id}`** reads one input: its metadata, its locator, the exact stored text —
+  re-verified against the hash the snapshot recorded — and, for a text confirmed from a preview,
+  the lineage stored beside it. Lineage is optional, because a row written before the field existed
+  carries none.
 * **`POST /inputs/pdf-preview`** previews one uploaded PDF and stores nothing. The extracted text is
   non-authoritative and editable; only a later confirmation stores text.
 
@@ -53,8 +56,9 @@ details; everything the service, the store or a port refuses keeps the one D-06 
 `403`, `404`, `409` or `503`. The card asks for that `413`/`415`/`422` family, while
 `CODE_TO_STATUS` is outside this card's allowlist and holds exactly one status per code, so the
 route renders the two transport statuses itself and records `INVALID_DOCUMENT` on the request for
-the request's one telemetry event. Folding them into the mapping table is a reviewable follow-up
-for `I1.23`, which publishes the contract.
+the request's one telemetry event. Folding them into the mapping table would change the one
+`CODE_TO_STATUS` row per code that D-06 owns, so it stays an owner decision this module does not
+take; until then the deviation is stated here and pinned by the registration tests.
 
 Gates stay in the port
 ----------------------
@@ -130,6 +134,7 @@ from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.contracts.ids import JourneyId, RunId, SourceId
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
+    CapturedPreviewLineage,
     SourceApplicability,
     SourcePublisher,
     SourceTitle,
@@ -162,9 +167,8 @@ from roleward.engine.runtime.facade import SAFE_FIELD_PATTERN
 from roleward.engine.runtime.ingestion import SourceIngestionService, mint_run_id
 from roleward.engine.runtime.input_text import MAX_INPUT_TEXT_BYTES, verify_text_hash
 
-#: Prefix every input route carries. `I1.23` mounts this router; the prefix is a path fragment of
-#: the journey collection rather than a second `/api/v1` root, so the mounted document has one
-#: spelling of the journey resource.
+#: Prefix every input route carries. It is a path fragment of the journey collection rather than a
+#: second `/api/v1` root, so the published document has one spelling of the journey resource.
 ROUTER_PREFIX: Final[str] = "/api/v1/journeys"
 
 #: Tag the four routes share in the OpenAPI document.
@@ -262,6 +266,14 @@ REJECTED_REQUEST_RESPONSE_DESCRIPTION: Final[str] = (
     "a validation gate; nothing was written."
 )
 
+#: Description of the 503 the URL save and the PDF preview document. Both answer it for the same
+#: reason: the port that had to resolve the content refused or could not check it, and nothing was
+#: stored, so the client's documented fallback is to submit the same fields as a paste.
+SOURCE_UNAVAILABLE_RESPONSE_DESCRIPTION: Final[str] = (
+    "The content could not be resolved or checked in time; the refusal is retryable and nothing "
+    "was stored."
+)
+
 #: One non-blank response string.
 NonBlankText = Annotated[str, Field(min_length=1)]
 
@@ -273,15 +285,80 @@ AUDIT_LOGGER_NAME: Final[str] = "roleward.api.inputs.audit"
 #: Fixed message of the one audit record, so a sink can select it without parsing fields.
 AUDIT_MESSAGE: Final[str] = "input_action"
 
+#: Level the audit record is written at, and the level the application delivers it at.
+#:
+#: The record is an INFO event, while the default root level is WARNING, so a process that
+#: configures no logging drops it. `configure_audit_delivery` closes that gap for this one logger.
+AUDIT_LOG_LEVEL: Final[int] = logging.INFO
+
+#: Format the default audit handler renders: the fixed message followed by the closed field set.
+#:
+#: The fields travel on the record's `extra`, so a handler without this format would deliver the
+#: bare message and none of the facts PRD US-03 AC3 needs. Named placeholders keep a sink able to
+#: select a field without parsing the line.
+AUDIT_LOG_FORMAT: Final[str] = (
+    "%(asctime)s %(levelname)s %(name)s %(message)s action=%(action)s outcome=%(outcome)s "
+    "code=%(code)s request_id=%(request_id)s journey_id=%(journey_id)s input_id=%(input_id)s "
+    "content_hash=%(content_hash)s"
+)
+
 _AUDIT_LOGGER: Final[logging.Logger] = logging.getLogger(AUDIT_LOGGER_NAME)
 
 router = APIRouter(prefix=ROUTER_PREFIX, tags=[ROUTER_TAG])
 
 
+def configure_audit_delivery() -> None:
+    """Make the audit record observable under the default logging configuration.
+
+    The application factory calls this once per process. The record is written at `INFO`, while a
+    process that configures no logging keeps its root level at `WARNING` and has no handler at all,
+    so without this step the record is discarded before it reaches any sink (PRD US-03 AC3 would
+    then rest on a test that set the level itself).
+
+    The level is set on this one logger and nothing else: no root level changes and no other
+    `roleward` logger starts emitting, so no unrelated log volume appears. When no handler in the
+    logger's chain would emit an `INFO` record, one stderr handler with `AUDIT_LOG_FORMAT` is added
+    for this logger alone and propagation is switched off, because there was nothing else to deliver
+    it. A process that already configured logging keeps its own handlers, level and propagation: an
+    operator's sink receives the record unchanged, and a second call is a no-op.
+    """
+    logger = _AUDIT_LOGGER
+    logger.setLevel(AUDIT_LOG_LEVEL)
+    if _delivering_handler(logger) is not None:
+        return
+    handler = logging.StreamHandler()
+    handler.setLevel(AUDIT_LOG_LEVEL)
+    handler.setFormatter(logging.Formatter(AUDIT_LOG_FORMAT))
+    logger.addHandler(handler)
+    logger.propagate = False
+
+
+def _delivering_handler(logger: logging.Logger) -> logging.Handler | None:
+    """Return the handler in one logger's chain that would emit an audit record.
+
+    Args:
+        logger: Logger the audit record is written to; its ancestors are searched too, because a
+            record propagates to every ancestor handler. Propagation does not consult an ancestor's
+            level, only the handler's own, which is why the handler level is the test here.
+
+    Returns:
+        The first handler whose level admits `AUDIT_LOG_LEVEL`, or `None` when nothing in the chain
+        configured so far would deliver the record.
+    """
+    current: logging.Logger | None = logger
+    while current is not None:
+        for handler in current.handlers:
+            if handler.level <= AUDIT_LOG_LEVEL:
+                return handler
+        current = current.parent
+    return None
+
+
 class InputAuditAction(StrEnum):
     """The unsafe action one audit record reports.
 
-    Members are the two requests that touch an upload. The read routes are deliberately absent:
+    Members are the two unsafe requests this boundary audits: a save, which stores a paste, resolves
+    a fixture URL or confirms a preview, and a PDF upload. The read routes are deliberately absent:
     PRD US-03 AC3 asks for upload and deletion actions to be auditable, and the request's own
     telemetry event already reports that a read happened, on which route, and with which status.
     """
@@ -291,7 +368,7 @@ class InputAuditAction(StrEnum):
 
 
 class InputAuditOutcome(StrEnum):
-    """How the action finished, in the closed three-way vocabulary of one attempt."""
+    """How the action finished, in the closed four-member vocabulary of one attempt."""
 
     SUCCEEDED = "succeeded"  # The action completed; a save committed a new snapshot.
     REPLAYED = "replayed"  # The action answered from an earlier commit; nothing was written.
@@ -408,14 +485,45 @@ class InputSummaryResult(StrictModel):
     created_at: AwareDatetime
 
 
-class StoredInputResult(InputSummaryResult):
-    """One input with its exact stored text, as the scoped read reports it.
+class StoredPreviewLineage(StrictModel):
+    """How one stored text relates to the preview it was confirmed from, as the read reports it.
+
+    Every member is the value persisted beside the stored text, so a reload reports the same answer
+    a first save did without re-deriving it. The preview's page count, parser identity and locator
+    offsets are not here on purpose: they were display values the confirmation echoed, they are not
+    stored, and a read has no echo to repeat. The lineage proves text provenance — the saved text
+    against the hash the learner confirmed — and not that the confirmed text came from the document
+    that was previewed.
 
     Attributes:
+        content_hash: SHA-256 of the preview text the confirmation asserted.
+        edited: True when the stored text differs from the preview text.
+        page_locators_retained: True only for an unedited text whose page locators still reconstruct
+            it; always `False` once the text was edited.
+        captured_at: Capture date the source reported, or `None`. A PDF preview reports none, so a
+            confirmation stores `None`; the snapshot's commit instant is never substituted for it.
+    """
+
+    content_hash: NonBlankText
+    edited: bool
+    page_locators_retained: bool
+    captured_at: AwareDatetime | None = None
+
+
+class StoredInputResult(InputSummaryResult):
+    """One input with its locator, lineage and exact stored text, as the scoped read reports it.
+
+    Attributes:
+        locator: The stored locator the text came from — a canonical fixture URL, `paste:<journey>`
+            or `upload:<journey>`. Derived server-side, never read from a submission.
+        lineage: The preview lineage stored beside the text, or `None` for a pasted text and for a
+            row written before lineage was persisted.
         text: The exact stored text, re-verified against `content_hash` before it is returned.
         authoritative: Always `True`; unlike a preview, this text is the committed snapshot.
     """
 
+    locator: NonBlankText
+    lineage: StoredPreviewLineage | None = None
     text: str
     authoritative: Literal[True] = True
 
@@ -447,7 +555,7 @@ class InputReadEnvelope(StrictModel):
 
     Attributes:
         status: Always `complete`.
-        result: The input document with its exact text.
+        result: The input document with its locator, stored lineage and exact text.
     """
 
     status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
@@ -455,7 +563,7 @@ class InputReadEnvelope(StrictModel):
 
 
 #: OpenAPI request body of the PDF preview route. The body is read by hand rather than declared, so
-#: the document states it here; `I1.23` publishes this description when it mounts the router.
+#: the document states it here.
 PDF_PREVIEW_REQUEST_BODY: Final[dict[str, object]] = {
     "required": True,
     "description": (
@@ -577,6 +685,7 @@ def journey_scope(
         413: {"model": FailureEnvelope, "description": CONTENT_TOO_LARGE_RESPONSE_DESCRIPTION},
         415: {"model": FailureEnvelope, "description": UNSUPPORTED_MEDIA_TYPE_RESPONSE_DESCRIPTION},
         422: {"model": FailureEnvelope, "description": REJECTED_REQUEST_RESPONSE_DESCRIPTION},
+        503: {"model": FailureEnvelope, "description": SOURCE_UNAVAILABLE_RESPONSE_DESCRIPTION},
     },
 )
 async def create_journey_input(
@@ -614,8 +723,9 @@ async def create_journey_input(
             text breaks the input-text rule, or a stored provenance hash no longer matches.
         ConflictFailure: `IDEMPOTENCY_CONFLICT` (409) when the key already committed a different
             request; nothing was written.
-        SourceAcquisitionError: The URL flow's typed refusal, rendered with its own mapped status
-            and the port's safe text; nothing was stored.
+        SourceAcquisitionError: The URL flow's typed refusal, rendered with its mapped status —
+            `SOURCE_UNAVAILABLE` (503) for a locator the port could not resolve, `422` for one it
+            refuses as invalid — and the port's safe text; nothing was stored.
         PermissionFailure: `UNAUTHENTICATED` (401) without a session or `ACCESS_DENIED` (403)
             without the session's `X-CSRF-Token`; both are raised before this handler runs.
     """
@@ -707,9 +817,13 @@ def list_journey_inputs(
     operation_id="readJourneyInput",
     summary="Read one input with its exact text",
     description=(
-        "Read one input of the journey: its metadata and the exact stored text, re-verified "
-        "against the hash the snapshot recorded. An input of another journey, of another account "
-        "and an unknown identifier are answered identically."
+        "Read one input of the journey: its metadata, its locator, the exact stored text, "
+        "re-verified against the hash the snapshot recorded, and the lineage stored beside a text "
+        "confirmed from a preview — the preview hash, whether the text was edited, whether its "
+        "page locators were retained and the capture date, which is null on this path. The lineage "
+        "proves the saved text against the hash the learner confirmed, not that the text came from "
+        "the document that was previewed. An input of another journey, of another account and an "
+        "unknown identifier are answered identically."
     ),
     responses={
         401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
@@ -732,7 +846,8 @@ def read_journey_input(
         store: Scope-filtered record store.
 
     Returns:
-        The success envelope with the input document and its exact text, uncacheable.
+        The success envelope with the input document, its locator, the stored lineage when there is
+        one, and the exact text, uncacheable.
 
     Raises:
         NotFoundFailure: `NOT_FOUND` (404) if the input is not visible in this owner and journey,
@@ -766,13 +881,7 @@ def read_journey_input(
         413: {"model": FailureEnvelope, "description": CONTENT_TOO_LARGE_RESPONSE_DESCRIPTION},
         415: {"model": FailureEnvelope, "description": UNSUPPORTED_MEDIA_TYPE_RESPONSE_DESCRIPTION},
         422: {"model": FailureEnvelope, "description": REJECTED_REQUEST_RESPONSE_DESCRIPTION},
-        503: {
-            "model": FailureEnvelope,
-            "description": (
-                "The document could not be checked or read in time; the refusal is retryable and "
-                "nothing was stored."
-            ),
-        },
+        503: {"model": FailureEnvelope, "description": SOURCE_UNAVAILABLE_RESPONSE_DESCRIPTION},
     },
 )
 async def preview_journey_input_pdf(
@@ -1121,7 +1230,8 @@ def _stored_input(record: StoredRecord[StrictModel]) -> StoredInputResult:
         record: Record the scope-filtered read returned.
 
     Returns:
-        The metadata document with the exact stored text and its byte count.
+        The metadata document with the stored locator, the lineage persisted beside the text when
+        there is one, and the exact stored text with its byte count.
 
     Raises:
         InvalidDocumentFailure: If the row does not hold a captured source, or its text no longer
@@ -1134,8 +1244,28 @@ def _stored_input(record: StoredRecord[StrictModel]) -> StoredInputResult:
     text = verify_text_hash(text=source.text, content_hash=source.snapshot.content_hash)
     return StoredInputResult(
         **_summary(source).model_dump(),
+        locator=source.snapshot.locator,
+        lineage=None if source.lineage is None else _stored_lineage(source.lineage),
         text=text.text,
         authoritative=True,
+    )
+
+
+def _stored_lineage(captured: CapturedPreviewLineage) -> StoredPreviewLineage:
+    """Render the preview lineage persisted beside one stored text.
+
+    Args:
+        captured: Lineage the commit stored; every reported member is read from it, so a reload
+            repeats the first save's answer instead of re-deriving one.
+
+    Returns:
+        The read document's lineage, with the capture date `None` on this path.
+    """
+    return StoredPreviewLineage(
+        content_hash=captured.preview_content_hash,
+        edited=captured.edited,
+        page_locators_retained=captured.page_locators_retained,
+        captured_at=captured.captured_at,
     )
 
 
