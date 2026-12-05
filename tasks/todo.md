@@ -275,13 +275,22 @@ and its evidence is recorded in the ledger.
   per-record analysis pin, and the projection is deliberately narrative-free in this card (I2.05 adds
   the narratives and the `plan_documents` row).
 
-- [ ] **I2.04 · Approve a plan with expected versions** · lane A · est 0.7 · deps: I2.03
+- [x] **I2.04 · Approve a plan with expected versions** · lane A · est 0.7 · deps: I2.03
   Implement `approve_plan`: draft→active only, expected input versions checked inside the commit,
   stale approval returns `STALE_VERSION` and leaves the active plan unchanged, a replay returns the
   original receipt, a superseded version cannot be activated, and the journey pointer moves in the
   same transaction. Prove T10's post-plan half and T14.
   Acceptance: `uv run pytest tests/invariants/test_i2_plan_approval.py -q`.
   Allowlist: `backend/roleward/engine/runtime/planning.py`, `backend/tests/invariants/test_i2_plan_approval.py`.
+  **Done 2026-12-05:** `7e80e8c` (merge `24840a3`). 31 tests. Reads the exact reviewed plan version;
+  refuses a non-draft with `POLICY_REJECTED`; writes the same content at the next record version with
+  `APPROVED`; moves the journey pointer in the same commit; returns the approved version read back
+  from the receipt. The expected-version check sits **inside** the commit after the replay lookup and
+  before the first insert, so a review landing after the read is `STALE_VERSION` with no write; an
+  injected mid-commit failure rolls back plan version and pointer together; a replay returns the stored
+  receipt with no second version, and a different decision under one key is `IDEMPOTENCY_CONFLICT`.
+  X.10 implements four port methods: `stored_approval`, `stored_plan`, `stored_objectives`,
+  `commit_approval`.
 
 - [ ] **I2.05 · Render the eight-section plan document** · lane A · est 0.8 · deps: I2.03
   Implement the deterministic `PlanDocument` projection used by both the web and the export: the eight
