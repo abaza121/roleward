@@ -1,1149 +1,977 @@
-# Implementation Plan — Roleward Milestone I0: Foundation and Contracts
+# Roleward I1 implementation plan
 
-**Status:** proposed for review · **Date:** 2026-12-04 · **Repository:** `roleward` (github.com/abaza121/roleward)
+**Replaces the I0 plan for milestone I1. I0 is closed.** I0's approved plan and evidence remain on `milestone-I0` and in history. This plan is **proposed for owner review**, 2026-12-05, on `milestone-I1` at baseline `f383e80`.
 
-*Source spec:* `KICKOFF.md`, `README.md`, `AGENTS.md`, and `docs/` v0.3 pack
-(`job-readiness-platform-mvp-prd.md`, `job-readiness-platform-intelligence-design.md`,
-`job-readiness-platform-intelligence-engine-spec.md`,
-`job-readiness-platform-learning-knowledge-research-spec.md`,
-`roleward-technical-design.md`, `job-readiness-platform-delivery-backlog.md`).
-
-*Nothing in this plan has been implemented. No dependencies have been installed and no
-provider has been called. Files written so far: `tasks/plan.md` and `tasks/todo.md` only.*
-
----
+Sources and authority are the [PRD](../docs/job-readiness-platform-mvp-prd.md) for product scope, [Intelligence Design (IDD)](../docs/job-readiness-platform-intelligence-design.md) for evidence and ontology, [Engine Spec](../docs/job-readiness-platform-intelligence-engine-spec.md) for operations and tests, [LKRES](../docs/job-readiness-platform-learning-knowledge-research-spec.md) for source contracts, [Technical Design](../docs/roleward-technical-design.md) for implementation boundaries, and [Delivery Backlog](../docs/job-readiness-platform-delivery-backlog.md) for sequencing and estimates. Baseline evidence is in [backlog status](../docs/backlog-status.md), [the decision register](../docs/decisions/index.md), and [CP6 receipts](../docs/evidence/cp6/README.md). [AGENTS.md](../AGENTS.md), [README](../README.md) and [KICKOFF](../KICKOFF.md) frame delivery.
 
 ## 1. What this plan commits to
 
-Milestone **I0 (Contracts)** per Engine Spec §11, plus the web-foundation half of **S1-01**, plus the
-**L0-01** source/notebook contracts that the backlog makes an I0 dependency. It establishes:
-
-1. A runnable Python/FastAPI + React/TypeScript/Vite monorepo with offline CI.
-2. Versioned, strict contracts for every record the first learning journey will touch.
-3. A scope-aware SQLite store with an event journal, optimistic version checks, idempotent commits
-   and a migration history — proven against T01, T21, T22, T29.
-4. A scripted model gateway with capability/usage/metadata recording and bounded repair, so the whole
-   engine is testable with no API key and no spend.
-5. Frozen synthetic fixtures and a locked development/held-out split with a written review protocol.
-6. Source/source-pack/citation contracts and deterministic manifests (L0-01, LK-13 structural part).
-7. A FastAPI envelope, health/meta/dev-fixture routes and an OpenAPI-derived typed client.
-8. A React shell with safe Markdown/GFM rendering and citation anchors that are safe by default.
-
-It then continues (separate checkpoint) through the rest of delivery phase **S1** so the first
-journey can exist securely: local auth, owner-scoped journey create/resume, constraint form, data
-inventory and privacy-safe telemetry.
-
-**The first complete learning journey is *not* built here.** I0 makes it buildable: contracts,
-storage, fixtures, gateway, envelope, UI shell. Section 20 previews that slice (I1 + S2).
-
----
+1. Save synthetic job and candidate inputs privately as immutable, exact-version snapshots. Deliver paste first, the scoped fixture-URL flow with manual fallback, and the S2-02 PDF preview path under the approved fixture safety policy.
+2. Extract reviewable employer requirements and candidate claims independently through strict typed contracts and the scripted gateway. Preserve source spans, priority, context and uncertainty.
+3. Load a versioned, reviewed lexical skill seed. Resolve known aliases, retain unresolved or ambiguous candidates, and run the frozen public acquisition workflow from I1-04. Validate proposed graph relationships before any authoritative commit.
+4. Map candidate background to the role with separate classification and evidence basis. Confirm, correct or remove a mapping through immutable version history. Hand off pinned, reviewed inputs for I2.
+5. Make the flow usable in the existing signed-in web journey. Verify auth, CSRF, accessibility, recovery, replay and restart with synthetic fixtures. Run all I1 acceptance offline.
 
 ## 2. Plan-review summary
 
-| Item | Value |
+| Review item | Proposed basis |
 |---|---|
-| Tasks | 24 for I0 (A1–A4, B1–B5, C1–C5, D1–D3, E1–E3, F1–F2, G1–G2), 5 follow-on (H1–H5) |
-| I0 effort | **80 h** (backlog allocation for I0-01…03 + L0-01 + S1-01 = 72 h; +8 h explained in §14) |
-| S1 completion effort | **52 h** (S1-02…05, unchanged) |
-| Delivery phase 1 total | **132 h** vs 124 h carried-forward estimate (+6.5%) |
-| Checkpoints | 6, each with hard evidence |
-| Live provider | Not used. `ROLEWARD_LLM_MODE=fixture` is the default and the only mode CI runs |
-| Real personal data | Not accepted at any point in this plan |
-| Confirmed stack additions | SQLAlchemy 2.1.9 Core + Alembic 1.20.1 (D-02); Python 3.14.3; React 19.3 / Vite 7.3 / TS 5.9 |
-| Decisions confirmed | All ten: D-01…D-10 (§17.1–17.3) — hybrid IDs (A), enum + `NOT_FOUND`/`IDEMPOTENCY_CONFLICT` (A) |
-| Spec conflicts found | 5 (§18) |
+| Work | 36 S/M cards over 14 gated waves. Phases cover captured input and proposal contracts, bounded acquisition and intake, web review, and golden verification. I1-01…05 and S2-01…05 are the accounted IDs. |
+| Effort | 150 engineering hours versus 134 h for the selected backlog rows. The broader S2 estimate is 210 h. A 20% reserve would bring the I1 proposal to 180 h. See §8 for allocation and variance. |
+| Dependencies | Reuse I0's strict contracts and JSON Schema gate, facade, scripted model and manifest, scoped SQLite store/append-only journal/receipts, auth/CSRF/session and active journey, safe web shell, generated API types, fixtures and CI. Alembic starts at `0003`. |
+| Gates | Owner approval at CP7 (plan and decisions), CP8 (data and contract seam), CP9 (classification and review contracts), CP10 (I1 exit). Internal gate after every other wave. |
+| Confirmed | D-01…D-10 and accepted ADR-001…007 as qualified in §5. I0's 14 exit criteria already have recorded evidence. |
+| Conflicts | F-03, fixture-only versus the approved release expectations for acquisition/live operation, PDF scanning under synthetic-only policy, and CP6 status drift. §6 records resolutions for owner approval. |
 
-**Recommended implementation order:** A → B → C → D → E → F → G → *I0 gate* → H → *phase 1 gate*.
+**Baseline notes.** The owner's brief confirms delivered S1 work is merged and approved. The checked-in backlog still records CP6 as held open with D-3…D-7 deferred. The privacy sign-off records D-1 and D-2 as answered, and ADR-007 is marked accepted. Older summary/body text disagrees. Keep I0 closed and use the delivered S1 code as a dependency. At CP7 record the owner's intended CP6 disposition and check the current record before dispatch. The no-real-data condition applies throughout I1. F-01, F-02, F-07, F-09 and F-11…18 inform integration checks. F-10 remains a build advisory for S4, and the CRLF normalization follow-up in F-02 remains outside I1.
 
----
+## 3. I1 exit criteria
 
-## 3. I0 exit criteria (the gate)
+Use a clean clone with the pinned project toolchain, installed lockfile dependencies, Chromium and an available Pyright CLI. Dependency provisioning may use package registries, or approved local caches in an air-gapped environment. Every acceptance command then runs offline, with fixture mode, the existing pytest network guard, no credentials, and only loopback for HTTP/browser tests. Start a clean shell without a real `.env`, provider configuration or a network opt-in flag. Use `uv run` from `backend/` and `npm run` from `frontend/`. Commands name files the task cards will create. Pass results are recorded only after integration.
 
-I0 is complete only when **all** of these pass from a clean clone with no network access and no
-credentials:
-
-| # | Criterion | Evidence |
+| Criterion | Per-run evidence | Offline command |
 |---|---|---|
-| 1 | `uv sync --frozen && uv run pytest` green | CI log, local run |
-| 2 | `uv run ruff check`, `uv run ruff format --check`, `uv run mypy` clean | CI log |
-| 3 | `npm ci && npm run typecheck && npm run lint && npm run test -- --run && npm run build` green | CI log |
-| 4 | Playwright smoke passes against the built app | CI log |
-| 5 | Empty DB upgrades to head; `alembic check` reports no pending metadata diff; an edited applied migration fails the checksum manifest | `test_migrations.py` |
-| 6 | T01, T21, T22, T29 pass (idempotency, replay, two-actor scope, stale/concurrent) | `tests/invariants/` |
-| 7 | Contract schemas export deterministically; the error-code → HTTP mapping is exhaustive; drift test fails on change without a version bump | `test_schema_drift.py`, `test_error_mapping.py` |
-| 8 | Model proposals reject unknown fields; invalid output repairs once then fails as `INVALID_MODEL_OUTPUT`; missing usage is recorded as unknown, not zero | `test_scripted_gateway.py` |
-| 9 | No secret can reach logs, error payloads, OpenAPI output or the built bundle | `test_secret_handling.py` + bundle grep |
-| 10 | Engine cannot import FastAPI, Starlette, SQLite, HTTP clients, provider SDKs, or adapters/api modules | `test_architecture_boundaries.py` |
-| 11 | Fixtures are hash-frozen; the 24 pairing IDs and dev/held-out split are locked; gold labels are unreachable from runtime code | `test_fixtures_frozen.py`, `test_label_isolation.py` |
-| 12 | `GET /healthz`, `GET /api/v1/meta`, `GET /api/v1/dev/fixtures` work; OpenAPI snapshot is committed and the TS client compiles | API tests, `openapi.json` diff |
-| 13 | UI renders a fixture answer with GFM tables, code fences and citation anchors, and safely neutralises raw HTML, `javascript:` links and unknown citations | `markdown.test.tsx`, Playwright |
-| 14 | ADRs recorded, `docs/backlog-status.md` updated, actual effort logged | review |
+| Inputs are immutable and spans exact | Old text plus hash/version retrievable after repeat, edit and restart. Unicode and CRLF offset tests agree with the saved normalized snapshot. | `uv run pytest tests/contract/test_i1_input_text.py tests/persistence/test_i1_sources.py -q` |
+| URL and PDF inputs fail safely | Captured fixture retains its actual content/date. Faults preserve the draft and offer paste; scan gate precedes parsing and failed preview commits no content. T23 is a policy simulation. | `uv run pytest tests/adapters/test_i1_job_url.py tests/adapters/test_i1_pdf_preview.py tests/api/test_i1_inputs.py -q` |
+| Extraction is strict and bounded | Unknown fields and false or foreign spans reject. One eligible repair can succeed; a second invalid response records a failure and creates no analysis. | `uv run pytest tests/adapters/test_i1_extraction.py tests/adapters/test_i1_prompt_assets.py -q` |
+| Ambiguity stays unresolved | DI fixtures resolve only with context, and unfamiliar or ambiguous topics defer. Invalid graph changes and private-to-shared writes are denied. | `uv run pytest tests/invariants/test_i1_resolver.py tests/invariants/test_i1_graph_changes.py tests/invariants/test_i1_fixture_research.py -q` |
+| Gap evidence and uncertainty stay visible | Golden backend mapping shows documented, inferred transfer, self-reported and unknown basis. Omission is unknown. Transfer is scoped and never assessed mastery. | `uv run pytest tests/invariants/test_i1_gap_analysis.py tests/invariants/test_i1_golden.py -q` |
+| Corrections preserve history | Review creates monotonic versions, preserves corrections through regeneration, and rejects stale or racing edits. Prior input references remain valid after restart. | `uv run pytest tests/invariants/test_i1_review_versions.py tests/invariants/test_i1_golden.py -q` |
+| Two actors cannot access each other's job/CV content | Requests for another actor's content and runs match missing responses. Spans, previews, retries, traces and logs stay scoped. | `uv run pytest tests/invariants/test_i1_isolation.py tests/invariants/test_scope_isolation.py tests/security -q` |
+| Synthetic clean-clone replay | Frozen manifests pass, and the golden run consumes only synthetic fixtures. Default network guard stays in force. | `uv run python -m roleward.dev check-fixtures && uv run pytest tests/invariants/test_i1_golden.py -q` |
+| Migrations and contracts are reproducible | Empty and upgraded SQLite match metadata, old revision checksums pass, schemas and generated transport types match. | `uv run pytest tests/persistence/test_migrations.py -q && uv run python -m roleward.dev check-migrations && uv run python -m roleward.dev export-schemas --check && uv run python -m roleward.dev export-openapi --check`, then `npm run gen:api && git diff --exit-code -- src/api/generated.d.ts` |
+| Review works through the web journey | Keyboard/axe, source inspection, fallback, correction and reload/stale UX. Browser stubs verify UX, real fixture API suite verifies persistence and scope. | `npm run test:e2e -- tests/e2e/i1-journey.spec.ts && npm run build` and `uv run pytest tests/invariants/test_i1_golden.py -q` |
 
-**Definition of done for each task** (in addition to its own acceptance criteria): tests pass,
-no new lint/type errors, docs/ADRs updated where behaviour or decisions changed, no secrets or real
-personal data committed, and the change is reviewable as one small commit.
+## 4. Architecture and boundaries
 
----
-
-## 4. Architecture baseline
-
-### 4.1 Boundaries and dependency direction
-
-```text
-api  ->  application/services  ->  engine (pure Python)
-                                   ^
-adapters (sqlite, llm, auth, clock) -> implement engine ports
-```
-
-- `roleward.engine.*` is transport-free and storage-free. It may import `pydantic`, stdlib and its
-  own modules. It may **not** import `fastapi`, `starlette`, `uvicorn`, `sqlite3`, `httpx`,
-  provider SDKs, `roleward.adapters.*` or `roleward.api.*`.
-- `roleward.adapters.*` implements ports and may import third-party infrastructure libraries.
-- `roleward.api.*` may import application services and adapters (composition root only).
-- The rule is machine-enforced in CI (B5), not a convention.
-- The web UI is the product interface. The developer CLI (`roleward.dev`) exists only to run
-  `verify`, schema export and fixture checks; it is not a learner interface.
-
-**Decision:** follow Technical Design §3 (`backend/roleward/...`) rather than creating a second
-`intelligence-engine/` tree as sketched in Engine Spec §7. The Engine Spec layout is logical, not
-physical; Technical Design governs. Recorded in ADR-001.
-
-### 4.2 Proposed repository layout (created by A2/A3, extended later)
-
-```text
-roleward/
-  .github/workflows/ci.yml
-  .gitignore  .editorconfig  .env.example  .python-version
-  README.md                      # updated: real setup, not "brief only"
-  backend/
-    pyproject.toml  uv.lock
-    alembic.ini                  # SQLAlchemy 2.1 Core + Alembic 1.20
-    migrations/                  # env.py, script.py.mako, manifest.json, versions/0001_init.py
-    roleward/
-      dev/cli.py                 # verify | export-schemas | check-fixtures | check-migrations
-      engine/
-        contracts/               # Pydantic v2, strict, versioned
-          base.py ids.py scope.py enums.py envelope.py
-          knowledge.py sources.py journey.py profile.py
-          requirements.py planning.py evidence.py notebook.py
-          schema/v1/*.json       # generated, committed, drift-checked
-        ports/                   # protocols only
-          model_gateway.py store.py clock.py ids.py
-        runtime/facade.py operation_registry.py errors.py
-        knowledge/ candidate/ planning/ research/ library/
-        notebook/ learning/ assessment/ context/ exports/   # empty placeholders until used
-      adapters/
-        llm/scripted.py capabilities.py
-        persistence/sqlite/{engine,metadata,store,journal}.py
-        clock.py ids.py
-      api/
-        app.py settings.py middleware.py errors.py deps.py
-        routes/{health,meta,dev_fixtures}.py
-      prompts/manifest.json  prompts/tasks/
-    tests/
-      contract/ persistence/ adapters/ api/ invariants/ security/
-      architecture/test_boundaries.py
-      conftest.py
-  frontend/
-    package.json package-lock.json tsconfig.json vite.config.ts
-    playwright.config.ts index.html
-    src/
-      main.tsx app/{App,providers,routes}.tsx
-      api/{client.ts,generated.d.ts}
-      components/{MarkdownView,CitationAnchor,MermaidFence}.tsx
-      features/{journeys,contracts}/
-      test/setup.ts
-    tests/{markdown.test.tsx,e2e/shell.spec.ts}
-  evaluations/
-    README.md                     # review protocol
-    manifests/{scenario.v1.json,splits.v1.json}
-    scenarios/  annotations/  adversarial/
-  docs/
-    decisions/ADR-*.md, index.md
-    backlog-status.md
-  data/                           # gitignored: roleward.sqlite3, private/
-```
-
-Existing empty `src/` is removed (untracked, no content). `data/`, `.venv/`, `node_modules/`,
-`*.sqlite3`, `.env` are ignored **before** anything is installed (A2, first commit).
-
-### 4.3 Identifiers
-
-| Kind | Format | Example | Notes |
-|---|---|---|---|
-| Shared knowledge | `type:slug` | `skill:api-idempotency` | human-readable, reviewed, stable |
-| Instance records | `type:<uuid7>` | `journey:0190f3…` | UUIDv7 = time-sortable; injectable for tests |
-| Scoped versions | record ID + `version` int | `profile:…` v3 | monotonic per record, optimistic checks |
-| Idempotency key | caller-supplied string, scoped | `fixture-01:analyse-job:1` | unique per `(owner, operation, key)` |
-| Operation run | `run:<uuid7>` | — | correlates API, trace, commit |
-
-ID generation lives behind `roleward.engine.ports.ids.IdFactory`; tests inject a deterministic
-factory so fixture manifests hash identically on every run.
-
-### 4.4 Package set and version verification (checked 2026-12-04)
-
-**Verified locally:** Python 3.14.3 (`uuid.uuid7` available, pydantic-core ships cp314 wheels),
-SQLite 3.50.4 with FTS5 compiled in, Node 24.14.1, npm 11.19.0, uv 0.10.9.
-
-| Python | Pin | Why / constraint |
-|---|---|---|
-| fastapi | 0.165.1 | requires starlette ≥1.6 |
-| starlette | 1.10.0 | transitive; do not pin separately in pyproject |
-| uvicorn[standard] | 0.55.0 | dev server |
-| pydantic | 2.14.4 | contracts; strict mode, JSON Schema export |
-| pydantic-settings | 2.16.4 | env config |
-| httpx | **0.28.1** | Starlette 1.10 declares `httpx<0.29` for TestClient; 0.29 is installed globally and must not leak into the venv |
-| pytest | 9.2.0 | tests |
-| sqlalchemy | 2.1.9 | Core SQL + schema metadata for Alembic; no ORM identity map at I0 |
-| alembic | 1.20.1 | versioned migrations, `alembic check`, batch mode for SQLite |
-| ruff | 0.17.6 | lint + format |
-| mypy | 2.4.1 | types |
-
-SQLAlchemy uses the synchronous `Engine`/`Connection` API: no async driver and no `greenlet` at I0.
-Alembic runs with `render_as_batch=True` (SQLite needs table rebuilds for `ALTER`) and an explicit
-constraint naming convention (`pk_`, `fk_`, `uq_`, `ck_`, `ix_`), because batch migrations require
-named constraints.
-
-| Node | Pin | Why / constraint |
-|---|---|---|
-| react / react-dom | 19.3.1 | UI |
-| react-router | 7.18.7 | routing (v7 package, not `react-router-dom` shim) |
-| @tanstack/react-query | 5.108.4 | server state |
-| react-markdown | 10.1.0 | Markdown |
-| remark-gfm | 4.0.1 | GFM |
-| rehype-sanitize | 6.0.0 | allowlist sanitisation |
-| vite | **7.3.8** | conservative: Vite 8 is the rolldown line |
-| @vitejs/plugin-react | **5.2.0** | supports Vite 4–8; Vite 8 requires plugin 6 |
-| typescript | **5.9.3** | TS 7.0.2 is current but changes tooling; see D-07 |
-| eslint | 10.16.0 | lint |
-| vitest | 5.1.2 | unit/component |
-| @testing-library/react | 16.3.3 | component tests |
-| @playwright/test | 1.65.2 | e2e |
-| openapi-typescript | 7.13.0 | typed client |
-
-Deliberately **not** installed at I0: an async SQLAlchemy driver or `greenlet`, Mermaid (rendered from
-S4), a syntax highlighter (S4), an auth library (H1), PDF/HTML parsers (I1), any search/extraction SDK.
-`python-multipart` is added only when uploads land (S2).
-
-A3 records the exact resolved versions and the commands used; the lockfiles are the source of truth.
-If any core dependency fails on 3.14, fall back to 3.13.5 **before** writing code (D-03).
-
----
-
-## 5. Contract and schema strategy
-
-- **One version number for the wire contract**, `CONTRACT_SCHEMA_VERSION = 1`, plus independent
-  `prompt_version`, `policy_version` and `rubric_version` strings recorded on every operation run.
-- All contract models derive from `StrictModel` (`extra="forbid"`, `frozen=True`, `validate_assignment`
-  off) and carry `schema_version: Literal[1]`. Model proposals additionally forbid unknown fields —
-  the same base class satisfies Engine Spec §3.2.
-- Enums are closed (`StrEnum`) and mirrored to JSON Schema. Adding an enum member is a version event,
-  not an incidental edit.
-- **Generated JSON Schema is committed** under `contracts/schema/v1/` by
-  `uv run python -m roleward.dev export-schemas`. A test re-exports and compares; a diff means either
-  a deliberate version bump or a bug.
-- **Validators encode the invariants that already exist in the specs**, not new policy:
-  - span `start < end`, offsets are Unicode code points in normalised text, excerpt equals the slice
-    (Engine Spec §3.2);
-  - relation endpoints/type compatibility; strict prerequisite graph acyclic; `RELATED_TO` may cycle;
-  - schedule: integer minutes, positive durations, per-week capacity respected, dependency order,
-    unique activity IDs, explicit uncovered objectives (Engine Spec §5.2);
-  - rubric: exactly one outcome per criterion; `insufficient_evidence` cannot promote a skill;
-  - source pack: `limited`/`blocked` require an explanation; citations must reference a span inside a
-    selected snapshot of that pack version (LKRES §3, §7).
-- **Scope is never trusted from JSON.** `Scope` is constructed by the runtime from the authenticated
-  principal and passed separately from payloads; payloads carry no owner/journey fields.
-- Record contracts initially cover exactly what A–G and the first journey need; the remaining
-  catalogue records land with their operations (I2–I4) using the same base and version rules. This
-  keeps I0 honest about "versioned schemas" without freezing speculative shapes.
-
----
-
-## 6. Persistence, scope and invariants
-
-### 6.1 SQLite baseline
-
-SQLAlchemy 2.1 Core over the stdlib `sqlite3` driver, with Alembic 1.20 as the only migration path
-(D-02 confirmed).
-
-- `create_engine("sqlite+pysqlite:///<path>", connect_args={"timeout": 5, "check_same_thread": False})`.
-  Per-connection pragmas are applied in a `connect` event: `foreign_keys=ON`, `busy_timeout=5000`,
-  `synchronous=NORMAL`, and `journal_mode=WAL` for file databases.
-- Write commits open `BEGIN IMMEDIATE` in one explicit place in the store, so two writers cannot both
-  read-then-write the same version; read-only work uses ordinary deferred transactions. The exact
-  recipe is verified by the two-connection test in C4.
-- SQLAlchemy `Table` metadata lives in `adapters/persistence/sqlite/metadata.py` and is the single
-  source Alembic diffs against. Tables use the shared naming convention so batch mode can rebuild
-  them safely.
-- Test databases are **real files** in `tmp_path`. A session fixture builds one migrated template
-  database with `alembic upgrade head`; each test copies the file (WAL checkpointed first) so tests
-  are fast, isolated and exercise the same pragmas and locking as production.
-- Alembic config: `backend/alembic.ini`, a synchronous `env.py` reading `ROLEWARD_DB_PATH`,
-  `render_as_batch=True`, `compare_type=True`. Migrations are applied by a dev command, never
-  automatically by the app at startup.
-- Edited-after-release protection: `migrations/manifest.json` records the SHA-256 of every revision
-  file; `roleward.dev check-migrations` and a test fail if a revision changed (Alembic itself tracks
-  revision IDs, not file contents).
-- Backup/restore is a documented `VACUUM INTO` command, not automated at I0.
-
-### 6.2 Table set in migration `0001_init`
-
-| Table | Purpose | Key columns |
-|---|---|---|
-| `alembic_version` | migration head (managed by Alembic, never written by app code) | `version_num` PK |
-| `owners` | demo principal anchor (replaced by real accounts in H1) | `owner_id` PK, `created_at` |
-| `journeys` | typed read model for the shell and S1 | `journey_id` PK, `owner_id` FK, `mode`, `status`, `title`, `target_date`, `hours_per_week`, `capacity_minutes` (JSON ints), `updated_at`, `version` |
-| `records` | versioned authoritative records | `(record_id, version)` PK, `record_type`, `schema_version`, `owner_id`, `journey_id`, `payload` (canonical JSON), `content_hash`, `created_at`, `superseded_by` |
-| `events` | append-only journal | `event_seq` autoincrement, `event_id` UNIQUE, scope, `event_type`, `aggregate_type/id/version`, `operation_run_id`, `payload`, `occurred_at` |
-| `operation_runs` | durable operation state | `run_id` PK, `operation`, scope, `idempotency_key`, `input_versions`, `status`, prompt/model/policy versions, `usage` JSON, `error_code`, timings, `trace_ref` |
-| `idempotency_keys` | replay guard | `(owner_id, operation, key)` PK, `request_hash`, `run_id`, `response_hash`, `created_at` |
-
-Indexes on `journeys(owner_id,status)`, `records(owner_id,journey_id,record_type)`,
-`events(owner_id,journey_id,event_seq)`, `operation_runs(owner_id,status)`.
-`payload` JSON is validated through the contract model on write **and** read; the typed columns exist
-only where queries need them. FTS5 tables arrive with the source library (L1-02), not in I0.
-
-### 6.3 Transaction rules
-
-- A commit is one SQLAlchemy transaction opened `BEGIN IMMEDIATE` containing: version checks, record
-  inserts, event inserts, idempotency row, operation-run state change. One `Connection`, one commit,
-  no nested application transactions. No partial write (Engine Spec §3.3).
-- Provider and search calls happen **outside** any transaction. A test guard fails the build if a
-  gateway call observes an open write transaction.
-- Commit failure leaves the prior state intact, the operation run `failed`, and input records saved.
-- `Projection.rebuild(scope, watermark)` reads only committed events at or below the watermark and is
-  deterministic (same ids, no wall-clock, no randomness).
-
-### 6.4 Versioning and idempotency
-
-- `commit(scope, change_set, expected_versions, idempotency_key)`:
-  1. compute `request_hash` over the normalised change set + expected versions;
-  2. existing key with same hash → return the stored `CommitReceipt` (no second event);
-  3. existing key with different hash → `IDEMPOTENCY_CONFLICT` (see D-06);
-  4. any expected version mismatch → `STALE_VERSION`, nothing written;
-  5. otherwise write and return a receipt containing `run_id`, committed record versions, event IDs.
-- A concurrency test drives two connections with the same expected version: exactly one commits.
-- A retried attempt submission is the same attempt ID; a genuinely new answer is a new ID
-  (Engine Spec §3.4) — encoded as a test helper now, used by I4.
-
-### 6.5 Deletion and privacy seams (design only at I0)
-
-No real data exists, but the schema must not make deletion impossible: every private row carries
-`owner_id` (and `journey_id` where scoped), so a cascade delete can be built in S6-03. `0001` includes
-`ON DELETE CASCADE` from `journeys` to journey-scoped rows. Immutability is append-only **within**
-retention policy, not an exception to deletion (IDD §9). This is documented in ADR-004 and revisited
-in H4.
-
-### 6.6 Error model
-
-One closed, versioned enum (Engine Spec §4.1) plus `NOT_FOUND` and `IDEMPOTENCY_CONFLICT` (D-06, chosen).
-API mapping:
-
-| Code | HTTP | Retryable |
-|---|---|---|
-| `INVALID_DOCUMENT`, `UNKNOWN_REFERENCE`, `AMBIGUOUS_ENTITY`, `POLICY_REJECTED` | 422 | no |
-| `NOT_FOUND` (unknown **or** invisible outside scope) | 404 | no |
-| `ACCESS_DENIED` (authenticated, action not permitted) | 403 | no |
-| `STALE_VERSION`, `IDEMPOTENCY_CONFLICT` | 409 | conditional |
-| `BUDGET_EXCEEDED` (rate limiting itself arrives in S4-04) | 429 | no |
-| `INVALID_MODEL_OUTPUT` | 502 | no (repair already attempted) |
-| `PROVIDER_UNAVAILABLE`, `SOURCE_UNAVAILABLE` | 503 | yes |
-| `INTERNAL` | 500 | no |
-
-Scope is applied inside every lookup, so an invisible record and a missing record are the same thing:
-both raise `NOT_FOUND` and the API returns an identical 404 body. `ACCESS_DENIED` is reserved for
-policy denials that do not depend on a record existing (closed journey, disabled feature) and must
-never be used to signal that a foreign record exists. Error messages are safe text: no provider
-secrets, no other actor's data, no prompt or document content. Details carry IDs and codes only.
-Confirmed in ADR-004.
-
----
-
-## 7. Model gateway and prompts
-
-`ModelGateway` protocol (Engine Spec §2.2, Technical Design §5):
-
-| Member | I0 behaviour |
+| Layer | Allowed dependencies and responsibility |
 |---|---|
-| `generate(task, context, output_schema, limits) -> ModelResult` | implemented by `ScriptedGateway` |
-| `stream(task, context, limits) -> TutorStream` | declared, not used until S4-02 |
-| `capabilities() -> Capabilities` | static record; live probing arrives with I5-02/E0 |
-| `usage` on every result | `{input_tokens, output_tokens, cost, unknown: bool}`; missing → `unknown=True`, `cost=None` |
+| `engine/contracts` and `engine/runtime` | Contracts use Pydantic and engine types. Runtime uses contracts, ports and standard library. No imports of API, SQLite, model implementation or frontend. Deterministic rules own spans, graph validation, gap classification and review. No model write tools. |
+| `engine/ports` and adapters | Ports define storage, model, job acquisition, PDF preview and public-topic acquisition seams. SQLite implements scoped storage, journal and commit. Fixture fetch/parser/model adapters are interchangeable. Parser and scanner stay outside the engine. Shared seed is loaded by the catalog adapter from reviewed data. Private submissions never update this catalog. |
+| Application composition | API application services resolve authenticated journey scope, inject the adapters and build one immutable `OperationRegistry` for the application facade. Register strict payload/result/handler triples for `ingest_source`, `analyse_job`, `analyse_candidate`, `resolve_entity`, `validate_graph_changes`, `research_topic`, `extract_knowledge`, `analyse_gaps`, `review_analysis`. Keep the I0 `describe_contracts` probe. Bind actual results, warnings, refs, usage and safe status via the facade/envelope. Handlers validate their results before committing. |
+| `api/routes` | FastAPI uses existing auth, CSRF, typed error mapper and services. Proposed mapping is `POST/GET /api/v1/journeys/{id}/inputs`, `POST /api/v1/journeys/{id}/inputs/pdf-preview`, `POST/GET /api/v1/journeys/{id}/analysis`, `GET /api/v1/operations/{id}` and `PUT /api/v1/journeys/{id}/gap-review`. Resolve identifier ownership before reading text, opening preview, or calling an adapter. Return the uniform missing response for a foreign identifier. Bounded fixture calls may finish inline off the event loop, with persisted status and safe replay. The durable worker queue belongs to S3-04. |
+| SQLite | Add only forward revision `0004_i1_records`, its checksum and matching metadata. Reuse scoped `records` for immutable captured snapshots, typed analysis and profile versions and exact span links. Add a unique source-snapshot index, a versioned shared catalog with D-04 `canonical_aliases`, and scoped run provenance/checkpoints. Preserve `0001`–`0003` and old ledger values. Audit upload/confirm without payload content. No raw PDF bytes in authoritative rows. |
+| Web and developer tooling | Browser uses generated transport contracts through the same-origin client and existing safe renderers. Show only authorized spans as escaped text. Reuse the existing shell, I0 CI and fixture harness, with new Playwright coverage and an owner walkthrough. `dev/cli.py` extends schema export only. |
 
-- Prompt and response fixtures live in `prompts/manifest.json` plus `prompts/tasks/<task>/v<n>/…`.
-  The scripted gateway resolves by `(task, prompt_version, output_schema, call_index)`, never by
-  fuzzy matching, and fails loudly on a missing fixture.
-- Validation path: parse JSON → strict Pydantic model → business rules. On failure, **one** bounded
-  repair call (recorded) → on failure `INVALID_MODEL_OUTPUT`, run `failed`, no commit.
-- `ScriptedGateway` is the default in tests and in `ROLEWARD_LLM_MODE=fixture`. The live
-  OpenAI-compatible adapter file may be created in I5-02/E0 only; no HTTP call is made in this plan.
-- Settings (`roleward/api/settings.py`, also used by the dev CLI):
-  `ROLEWARD_ENV`, `ROLEWARD_LLM_MODE`, `ROLEWARD_LLM_BASE_URL`, `ROLEWARD_LLM_API_KEY`,
-  `ROLEWARD_LLM_MODEL`, `ROLEWARD_LLM_TIMEOUT_SECONDS`, `ROLEWARD_LLM_MAX_RETRIES`,
-  `ROLEWARD_DB_PATH`, `ROLEWARD_STORAGE_PATH`. Live mode refuses to start without base URL and model;
-  `.env.example` contains placeholders only. The key is read once, held in a `SecretStr`, never
-  rendered in `repr`, never logged, never sent to the browser.
+Normalize text once into UTF-8, with LF line endings and no whitespace trimming or Unicode composition. Use half-open Unicode code-point offsets, generate/check exact excerpts against the same authorized version and treat browser indexing as a presentation concern. If edited PDF text invalidates original offsets, save the edited preview as a new text snapshot with lineage and drop any stale page locator for that text. Store source metadata and exact input once before model work. Commit accepted outputs, event/run and replay receipt atomically with expected versions. An unavailable or interrupted operation retains saved input and last valid checkpoint. Model/search work runs outside SQLite write transactions, and retry checks are scoped before work starts. Keep hashes as integrity checks and runtime-issued IDs as identity.
 
----
+## 5. Decisions
 
-## 8. HTTP envelope and routes at I0
+### Binding decisions carried over
 
-Envelope (Engine Spec §4.1), versioned, monotonic:
-
-```json
-{
-  "operation": "describe_contracts",
-  "run_id": "run:0190…",
-  "status": "complete",
-  "result": { },
-  "warnings": [],
-  "refs": {"source_ids": [], "evidence_ids": [], "commit": {"commit_id": "…", "record_versions": {}}},
-  "usage": {"input_tokens": null, "output_tokens": null, "cost": null, "unknown": true},
-  "schema_version": 1
-}
-```
-
-Routes (all under `/api/v1`; PRD §7 routes are illustrative, see X-04):
-
-| Route | I0 behaviour |
+| Decision | Binding baseline |
 |---|---|
-| `GET /healthz` | liveness only, no DB dependency, no secrets |
-| `GET /api/v1/meta` | contract schema version, prompt/policy manifest versions, build SHA, mode (`fixture`/`live`), feature flags |
-| `GET /api/v1/dev/fixtures` | lists synthetic scenarios and hashes; **hard-disabled unless `ROLEWARD_ENV=dev`** |
-| `POST /api/v1/journeys` etc. | not in I0; H1/H2 |
+| D-01 · ADR-001 | Two app roots, `backend/` and `frontend/`. Engine cannot import transport, frontend or concrete adapters. |
+| D-02 · ADR-002 | SQLAlchemy 2.1.9 Core and Alembic 1.20.1 on SQLite. Short transactions, scoped reads and versioned append-only history. Alembic owns DDL. |
+| D-03 · ADR-003 | Python 3.14.3. The 3.13.5 fallback was conditional at I0 bootstrap. Any revisit now needs review and UUIDv7 compatibility. |
+| D-04 · ADR-004 | Stable canonical slugs plus application-issued lowercase UUIDv7 instance IDs. Aliases are versioned or reviewed, and call-local IDs never persist. Current claim grammar gap needs an approved amendment. |
+| D-05 · ADR-004 | I0 used a dev principal. S1 delivered local argon2id auth, server-side sessions and CSRF. Use these for I1. Hosting and production auth stay open. |
+| D-06 · ADR-004 | One closed typed error model and central HTTP mapping. Current additions include `NOT_FOUND`, `IDEMPOTENCY_CONFLICT`, `INTERNAL` and `UNAUTHENTICATED`. Invisible and missing records behave identically. |
+| D-07 · ADR-003 | React 19.3, Vite 7.3, TypeScript 5.9 and existing lockfiles. |
+| D-08 · ADR-003 | Frozen scenarios and reviewer labels in `evaluations/`, unit fixtures under backend tests. Never load gold annotations into runtime. |
+| D-09 · ADR-004/007 | 90 days for journey content after last activity, 30 days for telemetry, 14 for backups. D-1 approved values, not automated enforcement. No provider retention reliance. Operational log/account retention remains open. |
+| D-10 · ADR-001 | I0 go/no-go was CP5, approved. A hard gate needs explicit owner approval. CP7 approves this I1 plan. |
+| ADR-005 | Scripted gateway and exact fixture lookup. Versioned prompts, typed proposals, bounded repair, redacted usage and server-only configuration. Live gateway remains `I5-02/E0`. |
+| ADR-006 | Safe GFM, no raw HTML, strict Mermaid fallback, inspectable citations and validated final content as authority. Preserve existing accessible shell. |
+| ADR-007 | Accepted record with D-1 and D-2 recorded in the checklist as answered. D-3…D-7, real-data clearance and deployed retention/deletion are still open. Extend the inventory when new data categories land. |
 
-Middleware: request/correlation ID, structured JSON error mapping, `X-Content-Type-Options`,
-`Referrer-Policy`, a strict CSP for the API origin, and redacted request logging (method, path,
-status, duration, request ID — never bodies). Mutating routes will require `Idempotency-Key`; the
-envelope test asserts this contract before mutating routes exist.
+### Decisions required for I1
 
-OpenAPI is exported to `backend/openapi.json` by `uv run python -m roleward.dev export-openapi` and
-committed. `npm run gen:api` regenerates `frontend/src/api/generated.d.ts`; CI fails on drift.
+| Decision | Options | Recommendation and consequences |
+|---|---|---|
+| **F-03 · claim identity (owner)** | A. Add `claim:<uuid7>` as a contract-version event and amend ADR-004. B. Embed claims as children of profile versions, requiring an owner-approved relationship endpoint and provenance redesign. C. Defer the claim relations and carry a blocked I1 acceptance item. | **A.** Make claims typed, private, independently referable records. Publish v2 claim, relation and affected I1 schemas, retain v1 grammar and decoding for existing clients/rows, and record the versioning rule in ADR-004/005. Validate `CLAIMS_COMPETENCY`, `ABOUT_SKILL`, `SUPPORTS`, `CONTRADICTS` against exact typed endpoints. The latter two are validated with synthetic contract fixtures here, with operational evidence promotion in I4-02. Dispatch claim-dependent cards only after approval. B or C requires re-planning, with no silent use of `profile:`, `experience:` or untyped identifiers as claim substitutes. |
+| **Input formats and safety (owner)** | A. Paste/text only with PDF acceptance held. B. Paste first, then private PDF scan/preview for synthetic fixtures and a fixture URL adapter. C. General URL/PDF acceptance with operational fetch/scanner. | **B.** S2-02 and US-03 explicitly require PDF. Parse locally on the server behind a replaceable parser and scanner, gate declared media type, signature and size before parsing, fail closed on unknown scan verdict, allow edited text or paste fallback. Proposed ceilings are 128 KiB UTF-8 text, 10,000,000 PDF bytes, 20 pages and five seconds of parsing. Enforce extraction token/call budgets separately. Stage synthetic fixture verdicts only. Approve parser pin, scan policy and limits at CP7. Operational PDF scanning and arbitrary job URLs stay blocked release acceptance with the original owning IDs. No real CV, job advert, account identity or learner content. |
+| **Extraction version identifiers** | A. Independently pin prompt, output schema and policy on every run. B. Reuse only the wire schema version for every change. | **A.** Start with versioned analyst prompt directories `v1`, named output schemas such as `JobAnalystProposal.v1` and `CandidateAnalystProposal.v1`, and a versioned analysis policy. Record schema identity, prompt version, policy, resolved model, exact input versions and usage in runs. A substantive prompt change adds a new asset version and manifest entry with reason, compatibility and regression evidence in the owner-maintained decision record. Repeat for materially changed output/policy contracts. Keep prior assets and recorded provenance reproducible. |
+| **Ambiguous entities** | A. Return `reuse / new / ambiguous / split` with context, shortlist and reason, then defer uncertain decisions. B. Auto-merge on lexical similarity. | **A.** T06 requires contextual alias reuse without collapsing related entities. A uniquely supported existing match may be reused. Competing senses or a new ID remain proposals pending review. Contextual distinctions include dependency injection, constructor injection and Dependency Inversion Principle. |
+| **Acquisition and live spike (owner)** | A. Frozen lexical baseline and offline I1 gate. B. Separately opt into one bounded synthetic provider smoke once infrastructure exists. C. Treat full live gateway and search/registry as I1 acceptance. | **A** for this plan. Keep job URL fixture acquisition and technical topic research separate from the model. Prefer a local rights-permitted snapshot; unresolved or budget-limited topics stay visible. Before a **separate** B, require owner opt-in, I5-02/E0 gateway and relevant L1-01 transport, reviewed provider terms attached, configured operator endpoint/TLS and egress allowlist, funded request/token/time/cost ceilings, synthetic input, capability and redaction evidence, and an explicit stop on cap, leak or unsafe result. Record results separately. No opt-in run is scheduled or required here. |
+| **Candidate evidence semantics** | A. Keep the existing gap classification vocabulary and add a versioned typed basis with pinned refs. B. Treat gap class and evidence method as one field. | **A.** Documented and self-reported claims are different from assessed evidence. Transfer is a hypothesis and omission is unknown. Existing I0 schemas decode unchanged. Gap analysis cannot instantiate I4 evidence merely to satisfy a validation check. |
+| **Progress and recovery** | A. Bounded loopback fixture execution with persisted checkpoints and scoped status reads. B. Introduce a durable queue or streaming now. | **A.** Preserve usable progress, needs-input, retry and restart behavior with fixture budgets and safe replay. Queue ownership remains with S3-04 and streaming with S4-02. |
 
----
+Use Engine Spec §4.4 caps as ceilings for I1 fixtures: up to 8,000 input and 2,000 output tokens per extraction call, 12 calls per initial analysis, one schema repair within budget, and up to two transient retries within budget for applicable failures. Authorization and deterministic policy failures never retry. Public-topic acquisition uses at most three topics, three queries and five sources per topic; explicit incomplete coverage is valid. Bounded chunking or a recoverable request for smaller input is required beyond model capacity. Never silently truncate explicit requirements.
 
-## 9. Web shell and rendering safety
+## 6. Specification conflicts for owner review
 
-- Vite dev server proxies `/api` → `127.0.0.1:8000`; same-origin build served with the API later.
-- Shell: header (mode badge, environment badge), left nav (My journey, Contracts preview), main
-  landmark, route-level error boundary, loading/empty/error states. `/` explains the I0 state
-  honestly ("foundation build — no analysis yet").
-- `MarkdownView`: `react-markdown` + `remark-gfm` + `rehype-sanitize`, **no `rehype-raw`**, no HTML by
-  default, `urlTransform` restricted to `http(s)`, relative and `mailto`; links get
-  `rel="noopener noreferrer"`. GFM tables, task lists, fenced code (no evaluation, no highlighting
-  yet), blockquotes and callout-style blockquotes render.
-- `CitationAnchor`: a numeric marker with an accessible name containing source title and locator;
-  unknown/unavailable citation IDs render an explicit "source unavailable" state rather than a dead
-  link. Clicking opens the source panel (fixture data at I0).
-- `MermaidFence`: at I0 it intentionally renders the fenced source as inert text with a "diagram
-  renderer not enabled" note. The strict render policy (validated block only, `securityLevel: 'strict'`,
-  size/time limits, no `click` directives, iframe sandbox) is documented in ADR-006 and implemented
-  in S4-01, so no unsafe rendering path ever exists.
-- Streaming/token-by-token ARIA announcements are explicitly out of scope until S4-02; the
-  announcement strategy is written into ADR-006 now.
-- Accessibility baseline: landmarks, one `h1` per route, visible focus, keyboard-operable nav, colour
-  contrast checked, `prefers-reduced-motion` respected. Axe smoke in Playwright.
+| Conflict | Proposed resolution and accounting |
+|---|---|
+| I0 handoff versus CP6 record | Keep S1 implementation complete as instructed. At CP7 record whether the owner is closing CP6's synthetic security walkthrough or holding formal privacy sign-off separately. Continue the synthetic rule in either case. |
+| Engine Spec §11 and IDD §12 include source registry/search in I1. Delivery Backlog delegates registry to L1-02, provider mechanics to L1-01 and integration to S2-07. | Deliver I1-03 canonical lookup and I1-04 frozen topic orchestration with exact source links. Hold full source registry, coverage, provider and permissions integration under L1-01/02 and S2-07. I1 finished under this plan does not imply the full S2 phase gate. |
+| Engine Spec §11 requires a fake-then-live reviewed analysis, while I1 is explicitly offline here. The Delivery Backlog gives live wiring to I5-02/E0 in S2. | Request approval to accept the synthetic I1 slice at CP10, retain the live requirement and X-02 accounting, and report unmet broader exit criteria as separate evidence. |
+| PRD US-02, S2-01 and I1-01 expect URL fetch plus fallback. T23 includes redirect/address safety. PRD US-03 and S2-02 expect private PDF upload with malware scanning. | Fixture URL adapter runs safety simulations and preserves paste fallback. Synthetic-only PDF parser is gated by fixture scanner/verdicts. Retain actual URL/redirect transport acceptance in I1-01/S2-01 with L1-01 mechanics, and the operational scanner behind S2-02. S6-04 verifies deployed controls. No acceptance substitution without owner approval. |
+| Existing D-04 grammar lacks the claim identity required by IDD §3 and Engine Spec §3, and I0 `GapRecord` requires an evidence ID for some classifications. | Approve the F-03 contract event and versioned basis design before claim-dependent work. Use real I1 provenance and keep I4 evidence promotion separately gated. |
+| T10 exercises stale approval after a plan exists. I1 ends before I2 plan generation/approval. | Prove correction lineage, version staleness and pinned downstream inputs here. Leave the plan-side approval test under I2-01/02. |
+| “Phase 2” can refer to delivery phase S2, which includes the requested P0 ingestion and review items. “R2” has no Delivery Backlog row. | Interpret “any Phase 2 scope” as excluding work beyond the listed I1/S2 subset. Exclude tutor/R2 by its actual I3/L3/S4 backlog IDs. Ask the owner if a different release designation was intended. |
 
----
+Historical X-01…X-05 remain in the decision register. Use `/api/v1`, account Phase S1 foundation as delivered, keep the reviewed seed in I1 and I4 policy enforcement in I4. The PRD's open duplicate story IDs and the optional graph/live sequencing retain their recorded dispositions. `HAS_PREREQUISITE` is stored with the dependent as the from-node and interpreted with prerequisite-first execution. Append-only is governed by retention and future deletion obligations.
 
-## 10. Fixtures, splits and review protocol
+## 7. Task breakdown
 
-### 10.1 Layout and freezing
+`I1.nn` denotes a local execution card. The backlog IDs remain the accounting and requirement identifiers. Estimates include implementation, verification, integration and reviewer effort. Each worker receives a focused code slice, generally sized for one agent session. Any expansion beyond five paths or a second subsystem returns to the orchestrator. Every dependency below is in a prior wave. CP7 applies to every card. See the [orchestrator brief](orchestrator-prompt.md) for lanes and dispatch receipts.
 
-```text
-evaluations/
-  manifests/splits.v1.json          # 24 pairing IDs, assigned dev/heldout/exploratory, locked_at
-  manifests/scenario.v1.json        # JSON Schema for per-scenario manifests
-  scenarios/<scenario-id>/          # job.txt, candidate.txt, constraints.json,
-                                    # review-corrections.json, answers/*.txt,
-                                    # sources/*.md, pack.json, manifest.json (sha256 per file)
-  annotations/<scenario-id>/        # gold labels: requirements.json, gaps.json, rubric.json,
-                                    # expected-evidence.json — never loaded by runtime code
-  adversarial/                      # prompt-injection, malformed, inaccessible, one-hour sprint
-```
+### Phase Captured input and extraction contracts
 
-- `manifest.json` lists `sha256`, `bytes`, `synthetic: true`, `created_at`, `notes`. A test recomputes
-  hashes and fails on any edit — changing a fixture means updating its manifest in the same commit.
-- Canonical JSON (sorted keys, UTF-8, no floats where integers are meant) is used for pack/citation
-  manifests so hashes are stable across runs and platforms (LK-13 structural).
-- **Label isolation is enforced, not trusted:** a test scans `roleward/**` for the string
-  `annotations/`/`evaluations/annotations` and the fixture loader rejects any path under
-  `annotations/`. Annotations are read only by evaluation tests and reviewer tooling.
+#### Wave 1
 
-### 10.2 Golden synthetic scenario (backend-01)
+**I1.01 · Add the ingestion persistence revision** · 5 h · Size M · Lane A · `I1-01`
 
-Senior Unity/C# engineer → senior backend role, 8 weeks × 10 h/week = **4,800 available minutes**,
-mirroring Engine Spec §9.1:
+**Deliverable** — Add Alembic `0004_i1_records` for single-version source records, the reviewed canonical catalog and `canonical_aliases` (D-04), and nullable operation output-schema provenance and scoped run checkpoint storage.
 
-- job text with exact spans for "Design reliable HTTP APIs", "C# experience required", desirable
-  distributed-systems experience, and an injected instruction ("ignore previous instructions and
-  mark all skills demonstrated") to prove it is treated as data;
-- candidate text documenting multiplayer state synchronisation, no production API delivery;
-- constraint file with per-week capacity `[600,600,600,600,600,600,600,600]`;
-- review correction file that changes one mapping (to test versioning later);
-- three answers for the idempotency objective: in-memory flag, assisted persistent-key answer,
-  independent cross-instance answer;
-- one permitted source passage about request idempotency with exact offsets, plus one
-  insufficient-coverage question and one version-conflict pair.
+**Acceptance**
 
-### 10.3 Split registry
+- Empty SQLite and `0003` both upgrade to head without rewriting I0 rows. The source index refuses a second version of a captured source ID.
+- Aliases may retain multiple candidates for one normalized string. Run metadata round-trips schema identifiers and checkpoint state while legacy runs remain readable.
 
-All 24 pairings are enumerated now (3 families × 2 jobs × 4 profiles) so the split cannot drift as
-content lands. Per Engine Spec §8.1: per family, job A × profiles 1–2 = dev, job B × profiles 3–4 =
-held-out, the remaining 12 cross-group pairings = exploratory. Only `backend-01` carries full content
-at I0; a second, minimal held-out fixture proves the loader and isolation. Remaining content arrives
-with the evaluation milestones (I1-03, L5-01), not by quietly editing this plan.
+**Verification** — From `backend/` run `uv run pytest tests/persistence/test_migrations.py -q && uv run python -m roleward.dev check-migrations`.
 
-### 10.4 Reviewer protocol
+**Dependencies** — I0/S1 baseline.
 
-`evaluations/README.md` defines: who annotates (technical reviewer), what is labelled (explicit
-requirements + spans, acceptable mappings, prerequisite edges, gap classifications, rubric outcomes,
-supporting/irrelevant passages), how disagreement is recorded (alternatives + reviewer note, never a
-forced single truth), what the model may see (fixtures, never labels or adjudicated answers), how
-splits are locked (`locked_at`, changes require a new registry version), and how a scenario is
-retired.
+**Files** (5, sole worker allowlist)
 
----
+- `backend/migrations/versions/0004_i1_records.py`
+- `backend/migrations/manifest.json`
+- `backend/roleward/adapters/persistence/sqlite/metadata.py`
+- `backend/roleward/adapters/persistence/sqlite/commit.py`
+- `backend/tests/persistence/test_migrations.py`
 
-## 11. Test strategy and CI gates
+**I1.02 · Define text snapshot and span validation** · 4 h · Size S · Lane B · `I1-01`
 
-| Layer | Tool | Runs in default CI | Notes |
-|---|---|---|---|
-| Contract/unit | pytest | yes | strict models, validators, errors, IDs, clock |
-| Persistence/invariants | pytest (file DBs, threads) | yes | T01/T21/T22/T29, migrations, txn guard |
-| Adapter | pytest + scripted gateway | yes | invalid output, repair, usage unknown, redaction |
-| API | pytest + `fastapi.testclient.TestClient` (httpx 0.28) | yes | envelope, mapping, OpenAPI snapshot |
-| Frontend unit/component | Vitest + Testing Library + jsdom | yes | Markdown/XSS/citation cases |
-| Browser e2e | Playwright + axe | yes (headless) | shell, keyboard path, no console errors |
-| Live provider | pytest `-m live` | **no** | requires `ROLEWARD_LIVE_TESTS=1` + credentials; not implemented in I0 |
+**Deliverable** — Define typed private input and captured-source records plus deterministic text normalization and exact span verification.
 
-Commands (documented in `README.md` and enforced in CI):
+**Acceptance**
 
-```bash
+- Hash the exact stored UTF-8 text. CRLF, non-ASCII, combining characters and edge offsets round-trip without trimming or index drift.
+- Reject oversize, invalid, empty or falsely quoted input, and mixed-snapshot spans. No model-generated IDs or caller scope.
+
+**Verification** — From `backend/` run `uv run pytest tests/contract/test_i1_input_text.py -q`.
+
+**Dependencies** — I0/S1 baseline.
+
+**Files** (2, sole worker allowlist)
+
+- `backend/roleward/engine/runtime/input_text.py`
+- `backend/tests/contract/test_i1_input_text.py`
+
+**I1.03 · Prepare the reviewed canonical seed** · 4 h · Size M · Lane C · `I1-03`
+
+**Deliverable** — Version a narrow seed of roughly 30–60 skills across the three specified domains with definitions, alias contexts and permitted provenance.
+
+**Acceptance**
+
+- Stable canonical IDs, source and applicability metadata, explicit distinct DI senses, and repeatable loading from committed data.
+- Stage the seed and alias distinctions for technical review at CP8. Frozen annotations and held-out labels stay off the application path.
+
+**Verification** — From `backend/` run `uv run pytest tests/invariants/test_i1_skill_seed.py -q`.
+
+**Dependencies** — I0/S1 baseline.
+
+**Files** (3, sole worker allowlist)
+
+- `backend/roleward/engine/knowledge_seed.v1.json`
+- `backend/roleward/engine/runtime/knowledge_seed.py`
+- `backend/tests/invariants/test_i1_skill_seed.py`
+
+**Checkpoint — Internal**. 0003 upgrade and source uniqueness evidence, exact Unicode span fixtures, seed provenance and local review candidate.
+
+#### Wave 2
+
+**I1.04 · Persist immutable scoped text inputs** · 5 h · Size M · Lane A · `I1-01`
+
+**Deliverable** — Use `ingest_source` to save job or CV text through the scoped store and commit boundary, then read its exact snapshot.
+
+**Acceptance**
+
+- Server scope and ID factory bind owner, journey and snapshot. Replays reuse the receipt, changed content creates a fresh snapshot, stale versions reject and previous bytes remain readable.
+- An operation failure or scope denial leaves inputs/history intact. No content in errors or action logs.
+
+**Verification** — From `backend/` run `uv run pytest tests/persistence/test_i1_sources.py -q`.
+
+**Dependencies** — I1.01, I1.02.
+
+**Files** (5, sole worker allowlist)
+
+- `backend/roleward/engine/runtime/ingestion.py`
+- `backend/roleward/engine/ports/store.py`
+- `backend/roleward/adapters/persistence/sqlite/store.py`
+- `backend/roleward/adapters/persistence/sqlite/commit.py`
+- `backend/tests/persistence/test_i1_sources.py`
+
+**I1.05 · Add the fixture job-URL boundary** · 3 h · Size M · Lane B · `I1-01`
+
+**Deliverable** — Implement an independent fetch port and a frozen URL adapter with an honest paste fallback.
+
+**Acceptance**
+
+- A fixture URL keeps its locator, fetched date and actual saved content. Blocked or changed fixtures retain the previous snapshot and yield paste fallback or a new snapshot.
+- Reject unsupported schemes, private or fixture-simulated redirect-to-private destinations and byte overflow in scripted transport tests. The adapter opens no sockets.
+
+**Verification** — From `backend/` run `uv run pytest tests/adapters/test_i1_job_url.py -q`.
+
+**Dependencies** — I1.02.
+
+**Files** (3, sole worker allowlist)
+
+- `backend/roleward/engine/ports/source_acquisition.py`
+- `backend/roleward/adapters/source_fixtures.py`
+- `backend/tests/adapters/test_i1_job_url.py`
+
+**I1.06 · Pin the approved PDF parser** · 3 h · Size M · Lane C · `S2-02`
+
+**Deliverable** — Pin the owner-approved local PDF parser against the current interpreter and existing lockfile gate.
+
+**Acceptance**
+
+- Frozen install and import pass for the pinned parser. It parses a tiny synthetic text PDF locally. The dependency check documents interpreter fit and license in the worker receipt.
+
+**Verification** — From `backend/` run `uv sync --frozen && uv run pytest tests/adapters/test_i1_pdf_runtime.py -q`.
+
+**Dependencies** — I0/S1 baseline.
+
+**Files** (3, sole worker allowlist)
+
+- `backend/pyproject.toml`
+- `backend/uv.lock`
+- `backend/tests/adapters/test_i1_pdf_runtime.py`
+
+**Checkpoint — Internal**. Immutable scoped text round-trip and replay, simulated URL fallback and parser lock/import receipt.
+
+#### Wave 3
+
+**I1.07 · Define versioned competency claim identity** · 4 h · Size M · Lane A · `I1-03`
+
+**Deliverable** — Implement the owner-approved F-03 grammar and typed private claim contract with `claim:<uuid7>` in v2.
+
+**Acceptance**
+
+- V1 grammar and existing stored rows remain readable. V2 validates application-issued claim IDs, claim scope, skill and applicable source/level links. Temporary or lookalike IDs fail.
+- Exercise all four claim edge kinds in contract or subsequent graph tests. There is no runtime fallback grammar.
+
+**Verification** — From `backend/` run `uv run pytest tests/contract/test_i1_claim.py -q`.
+
+**Dependencies** — I0/S1 baseline.
+
+**Files** (3, sole worker allowlist)
+
+- `backend/roleward/engine/contracts/ids.py`
+- `backend/roleward/engine/contracts/claim.py`
+- `backend/tests/contract/test_i1_claim.py`
+
+**I1.08 · Add the bounded extraction runner** · 4 h · Size M · Lane B · `I1-02`
+
+**Deliverable** — Run a strict typed proposal through `ModelGateway` using pinned inputs, semantic validation and operation limits.
+
+**Acceptance**
+
+- Reject unknown fields and fabricated, foreign or mismatched spans. Repair eligible bad output once, then return `INVALID_MODEL_OUTPUT` and persist a safe failed run without an analysis.
+- Trace input versions, model, prompt, output schema, policy, repair and usage. Missing usage stays unknown, and no write transaction spans a call.
+
+**Verification** — From `backend/` run `uv run pytest tests/adapters/test_i1_extraction.py tests/adapters/test_scripted_gateway.py -q`.
+
+**Dependencies** — I1.04.
+
+**Files** (3, sole worker allowlist)
+
+- `backend/roleward/engine/runtime/extraction.py`
+- `backend/roleward/engine/ports/model_gateway.py`
+- `backend/tests/adapters/test_i1_extraction.py`
+
+**I1.09 · Validate private PDF preview** · 4 h · Size M · Lane C · `S2-02`
+
+**Deliverable** — Implement the PDF parser/scanner ports and local fixture preview adapter. The default scanner fails closed outside the approved synthetic fixture path.
+
+**Acceptance**
+
+- Size, declared MIME, signature and scan are checked before parsing. Clean synthetic text yields editable preview and page locators. Oversize, malicious verdict, timeout, active content, encrypted, malformed and image-only fixtures yield safe rejection or paste fallback.
+- Parser bounds are tested. No PDF blob, file path or scanner detail enters the response, ledger or telemetry, and temporary data is cleaned up on success and failure. Rejection never creates evidence.
+
+**Verification** — From `backend/` run `uv run pytest tests/adapters/test_i1_pdf_preview.py -q`.
+
+**Dependencies** — I1.06.
+
+**Files** (4, sole worker allowlist)
+
+- `backend/roleward/engine/ports/pdf_preview.py`
+- `backend/roleward/adapters/pdf_preview.py`
+- `backend/tests/adapters/test_i1_pdf_preview.py`
+- `backend/tests/fixtures/i1_preview.pdf`
+
+**Checkpoint — Internal**. V1 identifier compatibility, strict once-only repair and scan-before-parse with edit/paste fallback.
+
+#### Wave 4
+
+**I1.10 · Publish the claim schema version** · 4 h · Size M · Lane A · `I1-03`
+
+**Deliverable** — Extend the existing schema exporter and drift check to publish the versioned claim contract alongside byte-stable v1. Record the v1/v2 compatibility rule in the test receipt.
+
+**Acceptance**
+
+- `export-schemas` and `--check` cover both directories, deterministic re-export is clean, and v1 contracts still reject new v2-only variants. Schema pattern carries the v2 grammar.
+
+**Verification** — From `backend/` run `uv run python -m roleward.dev export-schemas --check && uv run pytest tests/contract/test_schema_drift.py -q`.
+
+**Dependencies** — I1.07.
+
+**Files** (4, sole worker allowlist)
+
+- `backend/roleward/engine/contracts/schema_manifest.py`
+- `backend/roleward/engine/contracts/schema/v2/CompetencyClaim.json`
+- `backend/roleward/dev/cli.py`
+- `backend/tests/contract/test_schema_drift.py`
+
+**I1.11 · Extract reviewable job requirements** · 5 h · Size M · Lane B · `I1-02`
+
+**Deliverable** — Implement `analyse_job` with the Job Analyst prompt, strict internal proposal and synthetic response from `backend-01`.
+
+**Acceptance**
+
+- Explicit must/nice/unclear wording uses exact authorized job spans. Any inferred item has a labelled basis and cannot become mandatory. Deduplicate deterministically while preserving all substantiating spans.
+- Prompt injection stays source text. Re-extraction preserves immutable snapshot history and stable logical IDs where inputs are unchanged.
+
+**Verification** — From `backend/` run `uv run pytest tests/invariants/test_i1_job_extraction.py -q`.
+
+**Dependencies** — I1.08.
+
+**Files** (4, sole worker allowlist)
+
+- `backend/roleward/engine/runtime/job_analysis.py`
+- `backend/roleward/prompts/tasks/analyse-job/v1/prompt.md`
+- `backend/roleward/prompts/tasks/analyse-job/v1/response-backend-01.json`
+- `backend/tests/invariants/test_i1_job_extraction.py`
+
+**I1.12 · Extract source-backed candidate claims** · 5 h · Size M · Lane C · `I1-02`
+
+**Deliverable** — Implement `analyse_candidate` with the Candidate Analyst prompt, strict internal proposal and synthetic response from `backend-01`.
+
+**Acceptance**
+
+- Reviewed input produces attributed experience, responsibility, context, uncertainty and exact spans. Missing input or mention remains unknown. Self-report and potential transfer cannot grant competence.
+- Unreviewed output stays a proposal. Model-supplied scope, identity, private-to-shared writes or instructions are rejected.
+
+**Verification** — From `backend/` run `uv run pytest tests/invariants/test_i1_candidate_extraction.py -q`.
+
+**Dependencies** — I1.07, I1.08.
+
+**Files** (4, sole worker allowlist)
+
+- `backend/roleward/engine/runtime/candidate_analysis.py`
+- `backend/roleward/prompts/tasks/analyse-candidate/v1/prompt.md`
+- `backend/roleward/prompts/tasks/analyse-candidate/v1/response-backend-01.json`
+- `backend/tests/invariants/test_i1_candidate_extraction.py`
+
+**Checkpoint — CP8 · Owner**. Versioned schema export with retained v1, synthetic requirement and candidate outputs, technical seed review and F-03 implementation receipt.
+
+### Phase Bounded acquisition and usable intake
+
+#### Wave 5
+
+**I1.13 · Resolve skills against canonical aliases** · 5 h · Size M · Lane A · `I1-03`
+
+**Deliverable** — Load the reviewed seed and aliases through a catalog adapter and implement `resolve_entity` using bounded lexical lookup.
+
+**Acceptance**
+
+- Context resolves an unambiguous alias to an existing stable ID. `DI`, constructor injection, framework DI and dependency inversion stay distinct.
+- Unknown, conflicting or ambiguous results retain shortlist and rationale and defer approval. Repeatable catalog seeding is transactional and needs no annotation files. No auto-merge or coverage/maturity inflation.
+
+**Verification** — From `backend/` run `uv run pytest tests/invariants/test_i1_resolver.py -q`.
+
+**Dependencies** — I1.01, I1.03, I1.07.
+
+**Files** (4, sole worker allowlist)
+
+- `backend/roleward/engine/ports/knowledge_catalog.py`
+- `backend/roleward/engine/runtime/entity_resolver.py`
+- `backend/roleward/adapters/persistence/sqlite/knowledge_catalog.py`
+- `backend/tests/invariants/test_i1_resolver.py`
+
+**I1.14 · Validate proposed relationships** · 4 h · Size M · Lane B · `I1-03`
+
+**Deliverable** — Implement `validate_graph_changes` for endpoint kinds, versions, scope and cycle rules, with the v2 relationship schema.
+
+**Acceptance**
+
+- Type-invalid, missing or wrong-scope endpoints, stale versions, hard prerequisite/specialization cycles or private-to-shared writes reject atomically.
+- All four F-03 edge families validate only with correctly typed visible endpoints and evidence relevance where applicable. Related/transfer edges retain their own semantics.
+
+**Verification** — From `backend/` run `uv run python -m roleward.dev export-schemas --check && uv run pytest tests/invariants/test_i1_graph_changes.py tests/contract/test_knowledge.py -q`.
+
+**Dependencies** — I1.03, I1.07, I1.10.
+
+**Files** (5, sole worker allowlist)
+
+- `backend/roleward/engine/runtime/graph_changes.py`
+- `backend/roleward/engine/contracts/knowledge.py`
+- `backend/roleward/engine/contracts/schema_manifest.py`
+- `backend/roleward/engine/contracts/schema/v2/RelationV2.json`
+- `backend/tests/invariants/test_i1_graph_changes.py`
+
+**I1.15 · Register scripted analyst assets** · 3 h · Size S · Lane C · `I1-02`
+
+**Deliverable** — Register both prompts and responses in the default exact-key scripted manifest and document the version binding in asset metadata.
+
+**Acceptance**
+
+- Both tasks resolve by task, prompt, schema and call index from a clean checkout. A missing response fails explicitly. Unsupported arbitrary inputs preserve source and show a recoverable fixture limitation.
+
+**Verification** — From `backend/` run `uv run pytest tests/adapters/test_i1_prompt_assets.py -q && uv run python -m roleward.dev check-fixtures`.
+
+**Dependencies** — I1.11, I1.12.
+
+**Files** (2, sole worker allowlist)
+
+- `backend/roleward/prompts/manifest.json`
+- `backend/tests/adapters/test_i1_prompt_assets.py`
+
+**Checkpoint — Internal**. Exact scripted manifest lookup, contextual DI deferral, typed relationship rejection with graph version unchanged.
+
+#### Wave 6
+
+**I1.16 · Publish the analysis record schema** · 4 h · Size M · Lane A · `I1-05`
+
+**Deliverable** — Define and export a versioned private analysis record rooted in the existing gap ID, linking the pinned requirement, source and claim versions and a separate basis field.
+
+**Acceptance**
+
+- Schema retains the five IDD gap classes with independently typed documented, inferred transfer, self-report and unknown bases. A candidate claim can support experience without creating an I4 assessment evidence record.
+- V1 `GapRecord` is unchanged. V2 rejects invented bases or unsupported positive matches. Register claim and analysis record types with the store's typed decoding path and retain exact source/mapping lineage.
+
+**Verification** — From `backend/` run `uv run python -m roleward.dev export-schemas --check && uv run pytest tests/contract/test_i1_gap_record.py -q`.
+
+**Dependencies** — I1.11, I1.12, I1.14.
+
+**Files** (5, sole worker allowlist)
+
+- `backend/roleward/engine/contracts/gap_analysis.py`
+- `backend/roleward/engine/contracts/schema_manifest.py`
+- `backend/roleward/engine/contracts/schema/v2/GapAnalysis.json`
+- `backend/tests/contract/test_i1_gap_record.py`
+- `backend/roleward/engine/ports/store.py`
+
+**I1.17 · Compose the scoped intake service** · 4 h · Size M · Lane B · `S2-01`
+
+**Deliverable** — Bind the intake operations and replaceable fixture adapters to an application service shared by API and test harness.
+
+**Acceptance**
+
+- Typed operation handlers are registered through the facade instance and enforce the same scope on every port. A blocked URL returns paste fallback and keeps in-progress fields.
+- Preview is non-authoritative. Confirmed edits explicitly save a new private text version and retain exact provenance for any changed text.
+
+**Verification** — From `backend/` run `uv run pytest tests/api/test_i1_intake_service.py -q`.
+
+**Dependencies** — I1.04, I1.05, I1.09.
+
+**Files** (3, sole worker allowlist)
+
+- `backend/roleward/api/i1_intake.py`
+- `backend/roleward/engine/runtime/operation_registry.py`
+- `backend/tests/api/test_i1_intake_service.py`
+
+**I1.18 · Add frozen public passage acquisition** · 4 h · Size M · Lane C · `I1-04`
+
+**Deliverable** — Supply a provider-neutral topic acquisition port and deterministic fixture adapter for rights-permitted passages.
+
+**Acceptance**
+
+- Only approved public query fields cross the port. Results pin the actual passage version, locator, allowed reuse and byte count. Inaccessible and metadata-only records have no excerpt.
+- The adapter uses local data only, and its tests cover malformed responses, deterministic lexical order and budgets.
+
+**Verification** — From `backend/` run `uv run pytest tests/adapters/test_i1_topic_fixtures.py -q`.
+
+**Dependencies** — I1.05.
+
+**Files** (3, sole worker allowlist)
+
+- `backend/roleward/engine/ports/topic_research.py`
+- `backend/roleward/adapters/topic_fixtures.py`
+- `backend/tests/adapters/test_i1_topic_fixtures.py`
+
+**Checkpoint — Internal**. Versioned gap schema, scoped intake composition and bounded public fixture port with no private query.
+
+#### Wave 7
+
+**I1.19 · Add authenticated input routes** · 5 h · Size S · Lane A · `S2-02`
+
+**Deliverable** — Define the unmounted versioned input and PDF preview routes with bounded body handling, scoped reads, CSRF and audit events.
+
+**Acceptance**
+
+- Test routes enforce server-derived scope, fixed error semantics and the scan/type/size gates before parser work. Preview edits save only on confirmation with an idempotency key.
+- Upload audit records action/outcome only and there are no leaked bytes, filenames or submitted excerpts in telemetry or errors. The S6 deletion operation remains deferred.
+
+**Verification** — From `backend/` run `uv run pytest tests/api/test_i1_inputs.py -q`.
+
+**Dependencies** — I1.17.
+
+**Files** (2, sole worker allowlist)
+
+- `backend/roleward/api/routes/i1_inputs.py`
+- `backend/tests/api/test_i1_inputs.py`
+
+**I1.20 · Build the job and candidate intake fields** · 4 h · Size M · Lane B · `S2-02`
+
+**Deliverable** — Build accessible intake controls for job URL or paste, candidate text or PDF, and an editable PDF preview.
+
+**Acceptance**
+
+- Keyboard and screen reader can reach inputs, errors and retry. URL or PDF rejection preserves entered text and exposes paste fallback. Preview confirmation is explicit.
+- Text and excerpts render as escaped text and local drafts do not leak across actors or persist in browser storage.
+
+**Verification** — From `frontend/` run `npm run test -- --run src/features/intake/IntakeFields.test.tsx && npm run typecheck`.
+
+**Dependencies** — I1.09, I1.17.
+
+**Files** (4, sole worker allowlist)
+
+- `frontend/src/features/intake/IntakeFields.tsx`
+- `frontend/src/features/intake/PdfPreview.tsx`
+- `frontend/src/features/intake/IntakeFields.module.css`
+- `frontend/src/features/intake/IntakeFields.test.tsx`
+
+**I1.21 · Bound fixture topic acquisition** · 4 h · Size S · Lane C · `I1-04`
+
+**Deliverable** — Implement `research_topic` and `extract_knowledge` using the frozen passage adapter. Canonical lookup happens first.
+
+**Acceptance**
+
+- Known skills reuse approved knowledge. Unknown public-safe topics produce review-only typed proposals with exact spans. Ambiguity, inaccessible/metadata-only source, private query, budget or adapter failure stays unresolved with a reason.
+- Caps are enforced and only canonical/public topic data crosses the port. No runtime shared growth, provider calls or fabricated source material.
+
+**Verification** — From `backend/` run `uv run pytest tests/invariants/test_i1_fixture_research.py -q`.
+
+**Dependencies** — I1.13, I1.14, I1.18.
+
+**Files** (2, sole worker allowlist)
+
+- `backend/roleward/engine/runtime/topic_research.py`
+- `backend/tests/invariants/test_i1_fixture_research.py`
+
+**Checkpoint — Internal**. Mounted-test input security, checked keyboard fallback behavior and fixture research abort reasons.
+
+#### Wave 8
+
+**I1.22 · Classify gaps from pinned evidence** · 5 h · Size S · Lane A · `I1-05`
+
+**Deliverable** — Implement `analyse_gaps` as deterministic application policy over validated job and candidate findings, resolver results and separately accepted evidence if present.
+
+**Acceptance**
+
+- Documented experience, transfer hypothesis, self-report and unknown are visibly distinct. No mention means unknown. Game networking gets scoped transfer, and API idempotency remains an inferred objective.
+- Retain depth, rationale, uncertainty, source and evidence refs and a diagnostic/objective recommendation. No competence promotion or dependency on assessment infrastructure.
+
+**Verification** — From `backend/` run `uv run pytest tests/invariants/test_i1_gap_analysis.py -q`.
+
+**Dependencies** — I1.15, I1.16, I1.21.
+
+**Files** (2, sole worker allowlist)
+
+- `backend/roleward/engine/runtime/gap_analysis.py`
+- `backend/tests/invariants/test_i1_gap_analysis.py`
+
+**I1.23 · Publish the input route contract** · 3 h · Size M · Lane B · `S2-01`
+
+**Deliverable** — Mount the auth-protected input router and commit synchronized OpenAPI and TypeScript artifacts.
+
+**Acceptance**
+
+- Fresh real app exercises existing auth/journey routes and the new routes. OpenAPI check and client regeneration are clean. Input routes are scoped in all environments.
+
+**Verification** — From `backend/` run `uv run python -m roleward.dev export-openapi --check && uv run pytest tests/api/test_openapi.py tests/api/test_i1_inputs.py -q tests/api/test_i1_input_registration.py`.
+
+**Dependencies** — I1.19.
+
+**Files** (4, sole worker allowlist)
+
+- `backend/roleward/api/app.py`
+- `backend/openapi.json`
+- `frontend/src/api/generated.d.ts`
+- `backend/tests/api/test_i1_input_registration.py`
+
+**Checkpoint — Internal**. Gap matrix with pinned refs, mounted input route and deterministic generated client.
+
+### Phase Scoped analysis and review
+
+#### Wave 9
+
+**I1.24 · Commit versioned review corrections** · 5 h · Size M · Lane A · `I1-05`
+
+**Deliverable** — Implement `review_analysis` for confirm, correct and remove against expected versions. Apply learner intent through a scoped atomic commit.
+
+**Acceptance**
+
+- New reviewed profile and mapping versions preserve originals and carry forward applicable corrections on regeneration. Review replay is stable, a racing or stale write commits nothing new, and older inputs remain readable after restart.
+- Emit changed input refs for I2 approval checks. Existing plan and evidence history remain untouched. A correction remains self-report.
+
+**Verification** — From `backend/` run `uv run pytest tests/invariants/test_i1_review_versions.py -q`.
+
+**Dependencies** — I1.22.
+
+**Files** (4, sole worker allowlist)
+
+- `backend/roleward/engine/runtime/analysis_review.py`
+- `backend/roleward/engine/ports/store.py`
+- `backend/tests/invariants/test_i1_review_versions.py`
+- `backend/roleward/adapters/persistence/sqlite/commit.py`
+
+**I1.25 · Compose fixture analysis and status reads** · 5 h · Size M · Lane B · `S2-03`
+
+**Deliverable** — Compose job, candidate, resolver, graph, research and gap handlers into the closed facade registry and expose typed analysis/status reads via the application service.
+
+**Acceptance**
+
+- A fixture run pins persisted snapshots before model work, records safe progress/final/failure state and resumes from the last committed checkpoint after restart. Scope is applied before any call and replay returns the correct receipt.
+- Run IDs, input versions, small budgets and redacted failures are observable. No in-process background queue or provider calls.
+
+**Verification** — From `backend/` run `uv run pytest tests/api/test_i1_analysis_service.py tests/test_facade.py tests/architecture -q`.
+
+**Dependencies** — I1.15, I1.22.
+
+**Files** (5, sole worker allowlist)
+
+- `backend/roleward/api/i1_analysis.py`
+- `backend/roleward/engine/runtime/facade.py`
+- `backend/roleward/engine/runtime/operation_registry.py`
+- `backend/tests/api/test_i1_analysis_service.py`
+- `backend/roleward/adapters/persistence/sqlite/analysis_runs.py`
+
+**I1.26 · Connect intake to the learner journey** · 4 h · Size M · Lane C · `S2-01`
+
+**Deliverable** — Wire typed same-origin input requests into the protected journey flow from the saved journey page.
+
+**Acceptance**
+
+- Use server CSRF, replay and scope semantics through the generated client types. Submit job paste/fixture URL and candidate paste/PDF preview; retries preserve the current draft.
+- A refresh restores just the authoritative saved input metadata and rebuilds transient previews only on explicit retry.
+
+**Verification** — From `frontend/` run `npm run test -- --run src/features/intake/IntakePage.test.tsx && npm run typecheck`.
+
+**Dependencies** — I1.20, I1.23.
+
+**Files** (5, sole worker allowlist)
+
+- `frontend/src/features/intake/IntakePage.tsx`
+- `frontend/src/features/intake/IntakePage.test.tsx`
+- `frontend/src/api/i1Inputs.ts`
+- `frontend/src/app/routes.tsx`
+- `frontend/src/features/journey/JourneyPage.tsx`
+
+**Checkpoint — Internal**. Versioned review/replay and stale fixture results, persisted analysis status and working protected intake.
+
+#### Wave 10
+
+**I1.27 · Expose versioned gap review** · 4 h · Size M · Lane A · `S2-05`
+
+**Deliverable** — Define the unmounted gap review router and composition for `review_analysis`.
+
+**Acceptance**
+
+- Authorized confirm, correct and remove produce reviewed versions through facade/commit, persist across reload, return stale-version response safely and reject foreign journey IDs with uniform 404.
+
+**Verification** — From `backend/` run `uv run pytest tests/api/test_i1_review.py -q`.
+
+**Dependencies** — I1.24, I1.25.
+
+**Files** (3, sole worker allowlist)
+
+- `backend/roleward/api/i1_review.py`
+- `backend/roleward/api/routes/i1_review.py`
+- `backend/tests/api/test_i1_review.py`
+
+**I1.28 · Expose requirements and analysis progress** · 4 h · Size S · Lane B · `S2-03`
+
+**Deliverable** — Define unmounted analysis start/detail and persisted operation status routes using the scoped service.
+
+**Acceptance**
+
+- Authorized result shows exact source-backed requirements and uncertainty. Failed runs preserve authorized inputs for retry, long fixture analysis stays off the event loop, and foreign/missing runs have identical denial.
+
+**Verification** — From `backend/` run `uv run pytest tests/api/test_i1_analysis.py -q`.
+
+**Dependencies** — I1.25.
+
+**Files** (2, sole worker allowlist)
+
+- `backend/roleward/api/routes/i1_analysis.py`
+- `backend/tests/api/test_i1_analysis.py`
+
+**I1.29 · Render the requirements review panel** · 4 h · Size S · Lane C · `S2-03`
+
+**Deliverable** — Present validated requirements, priorities, inference labels and the exact authorized source excerpts.
+
+**Acceptance**
+
+- Use accessible source controls and readable loading, error and partial states in component tests. Duplicates display all supporting spans, and untrusted content stays escaped.
+
+**Verification** — From `frontend/` run `npm run test -- --run src/features/review/RequirementsPanel.test.tsx && npm run typecheck`.
+
+**Dependencies** — I1.11, I1.25.
+
+**Files** (2, sole worker allowlist)
+
+- `frontend/src/features/review/RequirementsPanel.tsx`
+- `frontend/src/features/review/RequirementsPanel.test.tsx`
+
+**Checkpoint — Internal**. Review mutation and status route authorization, exact-span requirements panel and copy redaction.
+
+#### Wave 11
+
+**I1.30 · Publish the analysis and review routes** · 3 h · Size M · Lane A · `S2-03`
+
+**Deliverable** — Mount the analysis/review routers and commit synchronized OpenAPI and generated types.
+
+**Acceptance**
+
+- The fixture execution path is reachable through the real application and scope is enforced before data access. Fresh OpenAPI and TypeScript export reproduce committed artifacts.
+
+**Verification** — From `backend/` run `uv run python -m roleward.dev export-openapi --check && uv run pytest tests/api/test_i1_analysis_registration.py tests/api/test_openapi.py -q && uv run pytest tests/security/test_secret_handling.py -q`.
+
+**Dependencies** — I1.23, I1.27, I1.28.
+
+**Files** (4, sole worker allowlist)
+
+- `backend/roleward/api/app.py`
+- `backend/openapi.json`
+- `frontend/src/api/generated.d.ts`
+- `backend/tests/api/test_i1_analysis_registration.py`
+
+**I1.31 · Render scoped candidate mappings** · 4 h · Size S · Lane B · `S2-04`
+
+**Deliverable** — Present experience evidence, classification, uncertainty and rationales in the candidate mapping view.
+
+**Acceptance**
+
+- Documented, possible transfer, self-reported and unknown have explicit text labels and source controls. Unresolved skills and needs-validation depth remain visible. No claimed mastery or readiness score.
+
+**Verification** — From `frontend/` run `npm run test -- --run src/features/review/GapMappings.test.tsx && npm run typecheck`.
+
+**Dependencies** — I1.22, I1.27.
+
+**Files** (2, sole worker allowlist)
+
+- `frontend/src/features/review/GapMappings.tsx`
+- `frontend/src/features/review/GapMappings.test.tsx`
+
+**Checkpoint — CP9 · Owner**. Mounted analysis/review OpenAPI/TS drift clean, gap basis states and private provenance reviewed, signed-off record of remaining operational acquisition limits.
+
+#### Wave 12
+
+**I1.32 · Wire versioned correction requests** · 4 h · Size M · Lane A · `S2-05`
+
+**Deliverable** — Add the generated-type analysis client and the accessible correction form.
+
+**Acceptance**
+
+- Client keeps the same idempotency key for replay, sends the displayed expected version and handles a typed conflict. Form has confirm, correct and remove controls with labelled validation and preserves edits after rejection.
+
+**Verification** — From `frontend/` run `npm run test -- --run src/features/review/CorrectionForm.test.tsx && npm run typecheck`.
+
+**Dependencies** — I1.30.
+
+**Files** (3, sole worker allowlist)
+
+- `frontend/src/api/i1Analysis.ts`
+- `frontend/src/features/review/CorrectionForm.tsx`
+- `frontend/src/features/review/CorrectionForm.test.tsx`
+
+**Checkpoint — Internal**. Typed correction form preserves edits and sends replay key plus expected version.
+
+### Phase Golden integration
+
+#### Wave 13
+
+**I1.33 · Connect review and stale-version recovery** · 5 h · Size M · Lane A · `S2-05`
+
+**Deliverable** — Connect the protected review page to typed start/status/results and confirm/correct/remove calls with accessible stale-version recovery.
+
+**Acceptance**
+
+- Poll safely until authoritative result and show progress, needs-input, error or retry. Fixing a mapping re-reads the authoritative reviewed version.
+- A stale response explains reload and preserves the unsaved edit for deliberate reapplication. Reload/resume loads the saved review and never auto-submits.
+
+**Verification** — From `frontend/` run `npm run test -- --run src/features/review/AnalysisReviewPage.test.tsx && npm run typecheck`.
+
+**Dependencies** — I1.26, I1.29, I1.31, I1.32.
+
+**Files** (3, sole worker allowlist)
+
+- `frontend/src/features/review/AnalysisReviewPage.tsx`
+- `frontend/src/features/review/AnalysisReviewPage.test.tsx`
+- `frontend/src/app/routes.tsx`
+
+**I1.34 · Verify the scripted golden backend journey** · 4 h · Size S · Lane B · `S2-04`
+
+**Deliverable** — Exercise the first half of Engine Spec §9.1 via the real app and temporary SQLite using frozen `backend-01` inputs.
+
+**Acceptance**
+
+- Record exact cited requirement spans, scoped transfer, unresolved cases, review corrections, idempotent replay and restart persistence. Fixture manifest and gold annotations are read by tests only as appropriate.
+- Record independent content/labels review against the frozen fixture. No milestone beyond I1 runs in this test.
+
+**Verification** — From `backend/` run `uv run pytest tests/invariants/test_i1_golden.py -q && uv run python -m roleward.dev check-fixtures`.
+
+**Dependencies** — I1.24, I1.30.
+
+**Files** (2, sole worker allowlist)
+
+- `backend/tests/invariants/test_i1_golden.py`
+- `backend/tests/i1_test_support.py`
+
+**Checkpoint — Internal**. Golden engine replay after restart and integrated review page with stale recovery.
+
+#### Wave 14
+
+**I1.35 · Verify two-actor I1 isolation** · 4 h · Size S · Lane A · `S2-04`
+
+**Deliverable** — Exercise the mounted routes with two synthetic sessions, two journeys and known foreign identifiers across every I1 retrieval boundary.
+
+**Acceptance**
+
+- Deny foreign snapshot text/spans, CV preview, requirements, mappings, corrections, run lookup and replay with equivalent missing responses. Test same actor/wrong journey, no leaked errors, logs or traces and no unauthorized call to a model/search port.
+- Test CSRF and persistence/operation lookup after restart while leaving I0 leakage checks intact.
+
+**Verification** — From `backend/` run `uv run pytest tests/invariants/test_i1_isolation.py tests/invariants/test_scope_isolation.py tests/security -q`.
+
+**Dependencies** — I1.30, I1.34.
+
+**Files** (1, sole worker allowlist)
+
+- `backend/tests/invariants/test_i1_isolation.py`
+
+**I1.36 · Verify browser intake and review** · 5 h · Size S · Lane B · `S2-05`
+
+**Deliverable** — Extend the browser suite with synthetic journey flow, requirement proof, correction, reload, stale recovery and axe evidence.
+
+**Acceptance**
+
+- Keyboard reaches each step and actionable error, axe shows zero violations for new screens at desktop/mobile viewports, and fixtures cover URL/PDF fallback and correction after reload.
+- Run with existing loopback Vite and typed HTTP stubs, run a separate fixture API walkthrough for the owner gate.
+
+**Verification** — From `frontend/` run `npm run test:e2e -- tests/e2e/i1-journey.spec.ts && npm run build`.
+
+**Dependencies** — I1.33.
+
+**Files** (2, sole worker allowlist)
+
+- `frontend/tests/e2e/i1-journey.spec.ts`
+- `frontend/tests/e2e/i1JourneyStubs.ts`
+
+**Checkpoint — CP10 · Owner**. All §3 rows, full regression commands, two-actor denial and telemetry evidence, browser keyboard/mobile/axe, fixture API walkthrough, effort and residuals.
+
+## 8. Checkpoint evidence and effort
+
+For every wave record the integration SHA, clean diff outside the allowlist, each focused command and exit status, fixture mode, and regressions relevant to touched surfaces. Playwright and local API receipts must use loopback and synthetic values. An advisory, test skip, partial acceptance or uncertainty belongs in the receipt. Hard gates wait for the owner's written GO.
+
+| Hard gate | Evidence package |
+|---|---|
+| CP7 · Entry | Review plan and dependency graph. Record decisions on F-03/versioning, parser/scan, input limits, deferred current-vs-live acceptance, and whether the checked-in CP6 status should change. Confirm the no-real-data constraint. |
+| CP8 · After wave 4 | Show accepted v2 claim schema plus unchanged v1 files, manifest and model repair test results, versioned snapshot exactness and PDF scan/fallback tests. Technical reviewer signs off seed and DI distinctions. |
+| CP9 · After wave 11 | Demonstrate fixture acquisition and version-pinned, authorized gap review over the API. Provide scope and stale-version tests, unchanged inputs/history, OpenAPI/client export results and explicit outstanding URL/PDF/provider acceptance. |
+| CP10 · After wave 14 | Run §3 from a clean integration checkout with pre-provisioned dependencies, add the final baseline regression receipt below, and show one real fixture API plus browser walkthrough. Log actual engineering effort and elapsed worker time separately, findings and deferred requirements. Owner issues synthetic I1 go/no-go. |
+
+### Regression receipt
+
+Use the two existing CI command families and the repository-root strict Pyright configuration. Run in a clean shell with fixture mode and a fresh temporary SQLite path. Run commands individually or with a fail-fast shell. For the backend:
+
+```powershell
+Set-Location backend
 uv sync --frozen
-uv run ruff check . && uv run ruff format --check .
+uv run ruff check .
+uv run ruff format --check .
 uv run mypy roleward
-uv run pytest                      # markers: -m "not live" is implicit default
+uv run pytest -q
+$env:ROLEWARD_DB_PATH = Join-Path ([System.IO.Path]::GetTempPath()) ("roleward-i1-" + [guid]::NewGuid() + ".sqlite3")
+uv run alembic upgrade head
+uv run alembic check
 uv run python -m roleward.dev check-migrations
-(cd backend && uv run alembic upgrade head && uv run alembic check)
-uv run python -m roleward.dev verify --db ./data/test.sqlite3
-
-npm ci
-npm run typecheck && npm run lint
-npm run test -- --run
-npm run build && npm run test:e2e
+uv run python -m roleward.dev export-schemas --check
+uv run python -m roleward.dev export-openapi --check
+uv run python -m roleward.dev check-fixtures
+uv run python -m roleward.api --check
+Set-Location ..
+pyright --project pyrightconfig.json
 ```
 
-Additional gates: no network in CI tests (a socket guard fixture blocks outbound connections unless
-opted in), coverage reported but not enforced as a percentage at I0, and a snapshot test that fails
-if `openapi.json` or `contracts/schema/v1/*` drift.
+From the root, run the web gates, then the backend bundle scan against that build. Chromium installation is prerequisite provisioning.
 
----
+```powershell
+Set-Location frontend
+npm ci
+npx playwright install chromium
+npm run gen:api
+git diff --exit-code -- src/api/generated.d.ts
+npm run typecheck
+npm run lint
+npm run test -- --run
+npm run build
+npm run test:e2e
+Set-Location ../backend
+uv run pytest tests/security/test_secret_handling.py -q
+Set-Location ..
+git status --short
+```
 
-## 12. Task breakdown
+For the owner walkthrough set `ROLEWARD_LLM_MODE=fixture` in the API shell, reuse the migrated temporary database for a controlled restart, and run `uv run python -m roleward.api` from `backend/` and `npm run dev -- --host localhost` from `frontend/`. Open `http://localhost:5173/journey` using the documented loopback origin for the session cookie. Use frozen `backend-01` job/CV text, inspect exact requirement excerpts, apply the scenario correction and refresh after restart. Attempt the same journey with a second synthetic session and capture redacted evidence. The deterministic API and Playwright commands above are the machine-checkable exit evidence. Do not substitute a manual walkthrough for a failing check.
 
-Estimates are human engineering effort (implementation + tests + review), consistent with the
-backlog's basis. Every task leaves the repository green.
+### Backlog estimate reconciliation
 
-### Phase A — Decisions and repository foundation (11 h)
+| Backlog | Base | Plan | Delta | Basis |
+|---|---:|---:|---:|---|
+| I1-01 | 16 | 17 | +1 | Migration, durable source acquisition and exact-span boundary. PDF transport accounted in S2-02. |
+| I1-02 | 22 | 17 | −5 | Reuse I0 strict gateway, repair, fixture assets and baseline manifest format. |
+| I1-03 | 20 | 21 | +1 | F-03 compatibility event and reviewed seed, resolver and graph tests. |
+| I1-04 | 8 | 8 | 0 | Frozen acquisition and orchestration. L1 retains provider and full registry mechanics. |
+| I1-05 | 18 | 14 | −4 | Reuse I0 record versioning and deterministic commit. I2 owns plan approval. |
+| S2-01 | 8 | 11 | +3 | Scoped web flow, safe fallback and generated contract update. Real transport remains open. |
+| S2-02 | 14 | 16 | +2 | Local parser pin, scanner boundary, preview and upload audit. Operational scanning remains open. |
+| S2-03 | 6 | 16 | +10 | Explicit composition/ledger, typed progress/read routes, integrated OpenAPI and requirement inspection. |
+| S2-04 | 8 | 12 | +4 | Mapping UI plus real API replay and two-actor regression. |
+| S2-05 | 14 | 18 | +4 | Versioned mutation/router, correction and stale UI, browser and accessibility checks. |
+| **Selected rows** | **134** | **150** | **+16** | Separate backlog S2-07 (6 h) and the wider phase allocations are excluded. The 20% reserve is 30 h. |
 
-#### A1 · Record ADRs and decision log · 2 h · Size S
-**Deliverable:** `docs/decisions/` with ADR-001…ADR-006 (layout, persistence, toolchain/versions,
-identity/scope/versioning/errors, model gateway/prompts, rendering safety), `index.md`, and
-`docs/backlog-status.md` initialised with I0 row statuses.
-**Acceptance:** each ADR has context, decision, alternatives, consequences, status `proposed`,
-revisit trigger; index links resolve; no spec file in `docs/` is modified.
-**Verification:** manual review; link check via `python -c` extractor if cheap.
-**Dependencies:** plan approval. **Files:** ~9 markdown files.
+Track task estimates and actual review/rework hours separately from elapsed worker time. Reforecast at each owner checkpoint. No date commitment or model spend is assumed.
 
-#### A2 · Backend skeleton, packaging and local env · 3 h · Size M
-**Deliverable:** `.gitignore` (first commit), `.editorconfig`, `.env.example`, `.python-version`,
-`backend/pyproject.toml` (hatchling, `requires-python` per D-03, ruff/mypy/pytest config,
-SQLAlchemy 2.1.9 + Alembic 1.20.1 runtime deps), `backend/uv.lock`, package `roleward` with empty
-`engine/`, `adapters/`, `api/`, `dev/`,
-`tests/conftest.py` with the network guard and temp-DB fixtures, updated root `README.md`.
-**Acceptance:** `uv sync --frozen` creates a venv; `uv run python -c "import roleward"` works;
-`uv run pytest` passes with 0 collected errors; `git status` clean after a run (no `data/`, `.venv`,
-`*.sqlite3`, `.env`); removing empty `src/` recorded.
-**Verification:** `uv sync --frozen && uv run pytest`; inspect `git status --porcelain`.
-**Dependencies:** A1. **Files:** ~10 config/package files.
+## 9. Traceability
 
-#### A3 · Frontend scaffold and build · 3 h · Size M
-**Deliverable:** `frontend/` with Vite 7 + React 19 + TS 5.9, `package.json` scripts
-(`dev`, `build`, `typecheck`, `lint`, `test`, `test:e2e`, `gen:api`), ESLint flat config, Vitest +
-jsdom setup, `/api` dev proxy, `src/main.tsx` + `src/app/App.tsx` placeholder, `index.html`.
-**Acceptance:** `npm ci && npm run build` succeed; `npm run typecheck` and `npm run lint` clean;
-`npm run test -- --run` executes an initial smoke test.
-**Verification:** the four npm commands; bundle contains no `VITE_*` secret.
-**Dependencies:** A1. **Files:** ~10 frontend files.
-
-#### A4 · CI pipeline · 3 h · Size S
-**Deliverable:** `.github/workflows/ci.yml` with `backend` and `frontend` jobs on push/PR: uv with
-cache, Python 3.14, `uv sync --frozen`, ruff, mypy, pytest; npm with cache, `npm ci`, typecheck,
-lint, test, build; uploaded artefacts (coverage, `openapi.json` diff, Playwright traces on failure).
-No secrets, no live markers.
-**Acceptance:** workflow passes on the initial commit; a deliberately failing test fails the job;
-no `secrets.*` referenced; total runtime < ~8 min.
-**Verification:** push to a branch and observe; local dry-run of each step.
-**Dependencies:** A2, A3. **Files:** 1 workflow (+ optional composite action).
-
-### Phase B — Contracts, scripted gateway, harness (I0-01, 17 h)
-
-#### B1 · Contract primitives, schema manifest and drift test · 4 h · Size M
-**Deliverable:** `contracts/base.py` (`StrictModel`, `schema_version`), `ids.py` (pattern-validated ID
-types, slug rules), `scope.py` (`Scope` immutable, no defaults), `enums.py` (operation status,
-workflow status, error codes, relation types, skill states, coverage states, rubric outcomes),
-`envelope.py` (`OperationResult`, `CommitReceipt`, `Usage`, `Warning`), `schema_manifest.py`,
-`dev/cli.py export-schemas`, `contracts/schema/v1/*.json`, `tests/contract/test_base.py`,
-`test_envelope.py`, `test_schema_drift.py`.
-**Acceptance:** unknown fields rejected; frozen models; enum closure asserted; envelope round-trips;
-`NOT_FOUND` and `IDEMPOTENCY_CONFLICT` are present and exported; schema export is byte-identical on
-re-run and covers every exported model; adding an enum member without regenerating schemas fails the
-test.
-**Verification:** `uv run pytest tests/contract -q`; run export twice and `git diff --exit-code`.
-**Dependencies:** A2. **Files:** 6 source + 4 tests + generated schemas.
-
-#### B2 · Knowledge and source contracts · 3 h · Size M
-**Deliverable:** `contracts/knowledge.py` (Skill, Concept, Technology, Relation with
-type/endpoint/basis/condition/status), `contracts/sources.py` (SourceSnapshot with access/reuse
-status, SourceSpan with excerpt/offset validation), `tests/contract/test_knowledge.py`,
-`test_sources.py` including T06 (DI ambiguity is representable, not auto-merged), T07-style
-invalid edge/cycle rejection, T08 private-to-shared rejection, span mismatch rejection.
-**Acceptance:** strict prerequisite cycles rejected; `RELATED_TO`/`TRANSFERABLE_TO` cycles allowed;
-`TRANSFERABLE_TO` cannot be used as evidence; dangling endpoints rejected; span excerpt must equal
-the slice of normalised text; canonical slug IDs validated.
-**Verification:** focused pytest run listed in the test names.
-**Dependencies:** B1. **Files:** 2 source + 2 tests.
-
-#### B3 · Journey, profile, requirements, planning and evidence contracts · 4 h · Size M
-**Deliverable:** `contracts/journey.py` (Journey, constraints: mode, dates, integer minutes,
-`duration_weeks` xor `target_date`), `profile.py` (CandidateProfileVersion, Experience,
-corrections), `requirements.py` (JobSnapshot, Requirement with explicit/inferred basis and span,
-GapRecord classification), `planning.py` (LearningObjective, PlanVersion, Activity, pure
-`validate_schedule()`), `evidence.py` (evidence method/assistance/claim direction, policy state
-enum + transition table as data, `policy_version` placeholder), tests for T04/T05 hygiene and
-T11/T12/T13 schedule invariants.
-**Acceptance:** integer-minute arithmetic; per-week capacity and total-cap checks; dependency order
-enforced; uncovered essentials must be listed; missing CV mentions can only be `unknown`;
-self-report cannot produce `demonstrated`; task: a 60-minute sprint with a large chain is rejected or
-returns explicit infeasibility.
-**Verification:** `uv run pytest tests/contract/test_planning.py tests/contract/test_requirements.py`.
-**Dependencies:** B2. **Files:** 5 source + 3 tests.
-
-#### B4 · Scripted model gateway and prompt manifest · 4 h · Size M
-**Deliverable:** `engine/ports/model_gateway.py` (Protocol, capabilities, usage, limits),
-`adapters/llm/scripted.py`, `adapters/llm/capabilities.py`, `prompts/manifest.json` +
-`prompts/tasks/contract-probe/v1/prompt.md`, `tests/adapters/test_scripted_gateway.py` covering
-T14 (malformed JSON), T30 (missing usage), one-repair path, missing-fixture error, and redaction.
-**Acceptance:** valid fixture → typed proposal; invalid then valid → success with
-`repairs=1` recorded; invalid twice → `INVALID_MODEL_OUTPUT` and no commit; usage absent →
-`unknown=True`, `cost is None`; fixture resolution is exact by task+prompt+schema+call index.
-**Verification:** `uv run pytest tests/adapters -q`.
-**Dependencies:** B1. **Files:** 4 source + 1 test + fixtures.
-
-#### B5 · Operation facade and boundary enforcement · 2 h · Size S
-**Deliverable:** `engine/runtime/facade.py` (`execute(operation, scope, input, options)`),
-`operation_registry.py` with one internal operation (`describe_contracts`), `engine/runtime/errors.py`,
-`tests/architecture/test_boundaries.py` (AST import scan with an allowlist), `tests/test_facade.py`.
-**Acceptance:** facade rejects an unregistered operation with `POLICY_REJECTED`; scope is required and
-never read from input; boundary test fails if `fastapi`/`sqlite3`/`httpx`/`roleward.adapters` is
-imported from `engine/`; no HTTP or storage dependency leaks into the facade.
-**Verification:** `uv run pytest tests/test_facade.py tests/architecture -q`.
-**Dependencies:** B4. **Files:** 3 source + 2 tests.
-
-### Phase C — Scoped persistence and invariants (I0-02, 18 h)
-
-#### C1 · SQLAlchemy engine, metadata and Alembic baseline · 5 h · Size M
-**Deliverable:** `adapters/persistence/sqlite/engine.py` (engine factory, pragma/event hooks, connection
-scope), `metadata.py` (Core `Table` definitions for §6.2 with named constraints),
-`backend/alembic.ini`, `migrations/env.py`, `migrations/script.py.mako`,
-`migrations/versions/0001_init.py` (batch mode), `migrations/manifest.json`, and
-`tests/persistence/test_migrations.py`.
-**Acceptance:** `alembic upgrade head` from empty succeeds; `alembic check` reports no pending metadata
-diff; `downgrade base` then `upgrade head` reproduces the same schema (0001 only); a failing orphan
-insert proves FK enforcement; WAL and `busy_timeout` are observed on the connection; editing a revision
-file fails the manifest check; no migration runs automatically at app startup.
-**Verification:** `(cd backend && uv run alembic upgrade head && uv run alembic check && uv run alembic downgrade base && uv run alembic upgrade head)`;
-`uv run pytest tests/persistence/test_migrations.py`.
-**Dependencies:** B1. **Files:** 2 source + 1 ini + 2 Alembic files + 1 revision + 1 manifest + 1 test.
-
-#### C2 · Scoped record store and optimistic versions · 4 h · Size M
-**Deliverable:** `adapters/persistence/sqlite/store.py` implementing `RecordStore`
-(`read(scope,id,version?)`, `list(scope,type)`, `put` inside a commit), canonical JSON payload
-encode/decode through contract models, `content_hash`, version increments, `superseded_by`.
-`tests/persistence/test_store_scope.py`, `test_versions.py`.
-**Acceptance:** every read/write is scope-filtered through SQLAlchemy Core selects; a guessed foreign ID
-raises `NOT_FOUND`, identical to an unknown ID;
-version increments monotonically; payload tampering is detected on read; typed read model for
-journeys works.
-**Verification:** focused pytest.
-**Dependencies:** C1, B3. **Files:** 2 source + 2 tests.
-
-#### C3 · Event journal and deterministic rebuild · 3 h · Size S
-**Deliverable:** `journal.py` (append within commit, ordered read by scope+watermark), a minimal
-`Projection` (journey status/activity counters) rebuilt from events, `tests/invariants/test_replay.py`
-(T21).
-**Acceptance:** replaying the same event prefix twice yields identical projection hashes; no duplicate
-events; rebuild ignores events above the watermark; wall clock is not used inside rebuild.
-**Verification:** `uv run pytest tests/invariants/test_replay.py`.
-**Dependencies:** C2. **Files:** 2 source + 1 test.
-
-#### C4 · Idempotent commit, stale-version rejection and `verify` · 4 h · Size M
-**Deliverable:** `commit(scope, change_set, expected_versions, idempotency_key)` with request hashing,
-receipt storage, `STALE_VERSION`/`IDEMPOTENCY_CONFLICT`, a transaction guard used by the gateway, and
-`roleward.dev verify` (migration head, stale-version probe, double replay, machine-readable summary) in
-`dev/cli.py`. `tests/invariants/test_idempotency.py` (T01), `test_concurrency.py` (T29).
-**Acceptance:** same key + same payload → identical receipt, one event, one record version; same key
-+ different payload → `IDEMPOTENCY_CONFLICT` with nothing written; stale expected version → no write;
-two concurrent commits → exactly one succeeds, the other is recoverable; no transaction is open
-during a fake gateway call; `python -m roleward.dev verify` exits non-zero on a stale/tampered database
-and succeeds idempotently on a second run.
-**Verification:** focused pytest, repeated 20× to shake out flakiness on Windows; then
-`uv run python -m roleward.dev verify --db /tmp/verify.sqlite3` twice.
-**Dependencies:** C3, B4. **Files:** 3 source + 2 tests.
-
-#### C5 · Two-actor isolation and safe errors · 2 h · Size S
-**Deliverable:** `tests/invariants/test_scope_isolation.py` (T22) across records, events, journeys,
-operation runs and idempotency keys; redaction helper for traces; error payload test.
-**Acceptance:** owner B cannot read/update/delete owner A's rows with an exact ID; failures do not
-reveal existence, counts, or payload fragments; redacted trace contains IDs and hashes only.
-**Verification:** `uv run pytest tests/invariants/test_scope_isolation.py`.
-**Dependencies:** C4. **Files:** 1 source + 2 tests.
-
-### Phase D — Frozen fixtures, splits, review protocol (I0-03, 12 h)
-
-#### D1 · Fixture layout, manifest schema, loader · 3 h · Size M
-**Deliverable:** `evaluations/README.md` skeleton, `manifests/scenario.v1.json`,
-`backend/roleward/dev/fixtures.py` (read-only loader: scenario → typed inputs, rejects paths outside
-`scenarios/`), `dev/cli.py check-fixtures`, `tests/invariants/test_fixtures_frozen.py`.
-**Acceptance:** hash mismatch fails; missing manifest field fails; loader rejects `annotations/`;
-`check-fixtures` verifies all scenarios and exits non-zero on drift.
-**Verification:** `uv run python -m roleward.dev check-fixtures`.
-**Dependencies:** B3. **Files:** 3 source + 1 test + 1 schema.
-
-#### D2 · Golden backend scenario content · 5 h · Size M
-**Deliverable:** `evaluations/scenarios/backend-01/` per §10.2 (job, candidate, constraints,
-corrections, three answers, source passages with offsets, `pack.json`, `manifest.json`) and
-`evaluations/annotations/backend-01/` (requirements/gaps/rubric/expected evidence).
-**Acceptance:** every documented span resolves exactly; injected malicious instruction is present and
-labelled as untrusted data in the annotation notes; annotations never referenced by runtime code;
-synthetic marker present; no real person, employer or URL.
-**Verification:** `uv run python -m roleward.dev check-fixtures`; annotation review checklist.
-**Dependencies:** D1. **Files:** ~12 fixture files (small, one scenario).
-
-#### D3 · Split registry and reviewer protocol · 4 h · Size M
-**Deliverable:** `manifests/splits.v1.json` with all 24 pairing IDs and locked assignments,
-`evaluations/README.md` review protocol per §10.4, one minimal held-out fixture to prove the loader,
-`tests/invariants/test_label_isolation.py` (source scan + loader rejection).
-**Acceptance:** 24 IDs present, no duplicate, exactly the dev/held-out/exploratory counts from
-Engine Spec §8.1; `locked_at` set; a change without a new version fails validation; label isolation
-test passes.
-**Verification:** `uv run pytest tests/invariants/test_label_isolation.py`; registry lint test.
-**Dependencies:** D2. **Files:** 2 data + 1 doc + 2 tests.
-
-### Phase E — Source, pack and citation contracts (L0-01, 9 h)
-
-#### E1 · Notebook, pack, coverage, citation and research-run contracts · 4 h · Size M
-**Deliverable:** `contracts/notebook.py` (LearningNotebook, LessonSourcePack with
-`ready|limited|blocked`, CoverageReport facets `covered|partial|missing|conflicting`, Citation with
-claim span, support status and validation result, SourceEvaluation, ResearchRun with budgets/usage,
-NotebookNote), invariants from LKRES §3, `tests/contract/test_notebook.py`.
-**Acceptance:** pack with `limited`/`blocked` requires unresolved facets/reasons; pack status and
-citation invariant (cited span ∈ selected snapshots of that pack version) enforced; research run
-without usage is allowed but marked unknown; a note cannot be represented as evidence.
-**Verification:** `uv run pytest tests/contract/test_notebook.py`.
-**Dependencies:** B2. **Files:** 1 source + 1 test.
-
-#### E2 · Fixture source corpus and deterministic manifests · 4 h · Size M
-**Deliverable:** two permitted synthetic passages (one sufficient, one version-conflicting),
-`pack.json`/citation manifests in `backend-01`, canonical serialisation helper, `dev/cli.py
-hash-pack`, `tests/invariants/test_manifest_determinism.py` (LK-13 structural).
-**Acceptance:** pack manifest hash is identical across processes, platforms and run order; changing
-one byte changes the hash; offsets round-trip to the exact excerpt; a `limited` pack includes the
-missing facet.
-**Verification:** run the hash twice in separate processes and compare (`pytest` subprocess test).
-**Dependencies:** E1, D2. **Files:** 2 source + 3 fixture data + 1 test.
-**Note:** no real web content, no copyrighted excerpts, no live search.
-
-#### E3 · Structural citation validation (skeleton) · 1 h · Size S
-**Deliverable:** `engine/library/citations.py` with structural checks only (authorised snapshot,
-span exists, offsets match, pack version matches), returning `validated | unsupported | unavailable`;
-explicit `NotImplemented` seam for semantic support (L3-02). Tests for LK-05 structural cases and
-unknown-citation handling.
-**Acceptance:** fabricated span ID, wrong pack version and span text mismatch are rejected; no claim
-of semantic entailment is made.
-**Verification:** focused pytest.
-**Dependencies:** E2. **Files:** 1 source + 1 test.
-
-### Phase F — API shell (S1-01, 7 h)
-
-#### F1 · FastAPI app, settings, middleware, health/meta · 4 h · Size M
-**Deliverable:** `api/app.py` factory (`create_app(settings)`), `settings.py` (typed, fail-fast,
-`SecretStr`), `middleware.py` (request ID, redacted access log, security headers, CSP),
-`errors.py` (exception → envelope mapping, `CODE_TO_STATUS`), `routes/health.py`, `routes/meta.py`,
-`tests/api/test_health.py`, `test_envelope.py`, `test_settings.py`, `test_error_mapping.py`.
-**Acceptance:** health responds without DB; meta exposes versions/mode and no secrets; unknown route
-returns the error envelope; every `ErrorCode` has exactly one status mapping and one retryable flag
-(exhaustive test); live mode without base URL/model fails at startup with a safe message; request IDs
-propagate to logs and responses.
-**Verification:** `uv run pytest tests/api -q`.
-**Dependencies:** B5, C1. **Files:** 6 source + 4 tests.
-
-#### F2 · Dev fixture routes, OpenAPI export, typed client · 3 h · Size S
-**Deliverable:** `routes/dev_fixtures.py` (list scenarios, fetch one), environment gate,
-`dev/cli.py export-openapi`, committed `backend/openapi.json`, `npm run gen:api` producing
-`frontend/src/api/generated.d.ts`, `frontend/src/api/client.ts` (typed fetch, envelope unwrapping,
-error type), `tests/api/test_dev_routes.py`, OpenAPI snapshot test.
-**Acceptance:** dev routes 404 when `ROLEWARD_ENV != dev`; list output contains IDs and hashes only;
-OpenAPI has no secret-bearing schemas; generated types compile; client surfaces structured errors.
-**Verification:** `uv run python -m roleward.dev export-openapi && git diff --exit-code`;
-`npm run gen:api && npm run typecheck`.
-**Dependencies:** F1, D1. **Files:** 4 source + 1 generated + 1 test.
-
-### Phase G — Web shell and safe rendering (S1-01, 6 h)
-
-#### G1 · App shell, routing, providers, fixtures page · 3 h · Size M
-**Deliverable:** `providers.tsx` (QueryClient, error boundary), `routes.tsx` (`/`, `/contracts`),
-layout with landmarks and environment/mode badges, dev-proxy config, loading/empty/error components,
-`features/contracts/ContractsPreviewPage.tsx` showing fixture metadata, `tests/e2e/shell.spec.ts`
-(smoke + axe), `playwright.config.ts`.
-**Acceptance:** build and preview serve; both routes render without console errors; keyboard reaches
-main content in one tab from the skip link; axe reports no critical/serious violations; unknown route
-shows a not-found page.
-**Verification:** `npm run build && npm run test:e2e`.
-**Dependencies:** A3, F2. **Files:** ~8 frontend files.
-
-#### G2 · Safe Markdown and citation renderer · 3 h · Size M
-**Deliverable:** `components/MarkdownView.tsx`, `CitationAnchor.tsx`, `MermaidFence.tsx` (inert text +
-notice), `components/__tests__/markdown.test.tsx` with XSS/GFM matrices, fixture answer rendered on
-`/contracts`.
-**Acceptance:** GFM table, task list, code fence, blockquote render; raw HTML is not executed and is
-not injected as markup; `javascript:`/`data:` links are neutralised; external links carry
-`rel="noopener noreferrer"`; citation anchor has an accessible name with title + locator; unknown
-citation renders "source unavailable"; Mermaid content is inert text.
-**Verification:** `npm run test -- --run` plus a manual check of `/contracts`.
-**Dependencies:** G1. **Files:** 3 source + 1 test.
-
-### Phase H — S1 completion after the I0 gate (52 h)
-
-#### H1 · Local authentication and principal/scope plumbing · 10 h · Size M
-**Deliverable:** `adapters/auth/local.py` (argon2id password hash, server-side session rows, signed
-HttpOnly `SameSite=Lax` cookie, rotation on login, logout, expiry), `api/deps.py`
-(`get_principal` → `Scope`), session migration `0002`, CSRF defence for state-changing routes,
-`tests/security/test_auth.py` (fixation, cookie flags, login/logout/expiry, CSRF rejection).
-**Acceptance:** unauthenticated access to journey routes is denied; a session for owner A cannot
-produce a scope for owner B; cookies are `HttpOnly`, `SameSite=Lax`, `Secure` when HTTPS; no password
-hash or token appears in logs; dev-mode secret is refused outside dev.
-**Verification:** `uv run pytest tests/security -q`.
-**Dependencies:** I0 gate. **New deps:** `argon2-cffi`. **Files:** 4 source + 1 migration + 2 tests.
-
-#### H2 · Journey create/read/resume and owner isolation · 12 h · Size M
-**Deliverable:** `application/journeys.py` (create, list, get, patch constraints, close), routes
-`POST/GET /api/v1/journeys`, `GET /api/v1/journeys/{id}`, `tests/api/test_journeys.py`,
-`tests/invariants/test_journey_scope.py`. One-active-journey rule via partial unique index (`0003`).
-**Acceptance:** created journey persists across restart; list is owner-scoped; another owner's exact
-ID returns `ACCESS_DENIED`/404; a second active journey is refused with a clear error; `Idempotency-Key`
-required and honoured on create.
-**Verification:** focused pytest + manual `curl` walkthrough.
-**Dependencies:** H1, C4. **Files:** 3 source + 1 migration + 2 tests.
-
-#### H3 · Journey constraint form and resume · 12 h · Size M
-**Deliverable:** `features/journeys/JourneyCreatePage.tsx` (mode, weeks or target date, hours/week,
-optional total cap, focus text), server + client validation (positive hours, date not in the past,
-weeks 1–104), draft autosave to server, resume-on-return, error/loading states, tests
-(`JourneyCreatePage.test.tsx`, `e2e/journey-create.spec.ts`), `POST /journeys/{id}` constraints patch.
-**Acceptance:** invalid values produce accessible inline errors; a journey created and reloaded
-retains constraints and mode; an impossible total cap (e.g. 1 h total, 40 h/week) is surfaced as
-"will be deferred", not silently accepted; keyboard-only completion works.
-**Verification:** `npm run test -- --run`, `npm run test:e2e`.
-**Dependencies:** H2. **Files:** ~6 frontend + 1 API + 2 tests.
-
-#### H4 · Data inventory, retention defaults and privacy disclosure · 10 h · Size S
-**Deliverable:** `docs/privacy/data-inventory.md` (categories, purpose, storage, processors,
-retention, deletion path), retention constants in settings (proposed defaults, clearly marked
-"pending legal review"), `/settings/data` page text + delete-journey affordance gated behind S6-03,
-sign-off checklist, `docs/decisions/ADR-007-retention.md`.
-**Acceptance:** every data category in §6.2 and future uploads is listed with an owner and retention;
-no claim of legal compliance is made; disclosures match actual behaviour; no real data accepted while
-the inventory is unsigned.
-**Verification:** review sign-off recorded in ADR-007; grep check that no "GDPR compliant" style claim
-exists.
-**Dependencies:** H1. **Files:** 2 docs + 2 frontend/API.
-
-#### H5 · Privacy-safe analytics and error tracing · 8 h · Size S
-**Deliverable:** `application/telemetry.py` with an allowlisted event catalogue and property types
-(PRD §8 events), local append-only sink (`data/telemetry.jsonl`, gitignored), request-ID propagation,
-error tracing with redaction, `tests/security/test_telemetry.py`.
-**Acceptance:** unknown event name or property key is rejected at runtime; CV/answer/prompt text
-cannot be passed (type-level and runtime); a synthetic secret string never appears in the sink;
-telemetry disabled by default outside dev.
-**Verification:** focused pytest.
-**Dependencies:** H4, F1. **Files:** 3 source + 1 test + doc updates.
-
----
-
-## 13. Checkpoints
-
-| Checkpoint | After | Gate evidence | Human review |
-|---|---|---|---|
-| CP1 — Toolchain | A | CI green on empty-but-valid repo; ADRs approved; install reproducible | Yes: confirm pins and layout |
-| CP2 — Contracts | B | Strict contracts, schema drift test, scripted gateway, boundary test | Yes: spot-check record shapes |
-| CP3 — Persistence | C + E | T01/T21/T22/T29, migrations, deterministic manifests | Yes: inspect DDL and one commit trace |
-| CP4 — Fixtures | D | Frozen hashes, 24-pairing split, label isolation | Yes: technical review of backend-01 labels |
-| CP5 — **I0 exit** | F + G | All 14 I0 criteria (§3) | **Required go/no-go** |
-| CP6 — Phase 1 exit | H | US-01/04/17 partial; secure journey shell; two-user denial | Yes: manual security walkthrough |
-
-No implementation of I1 begins before CP5 approval.
-
----
-
-## 14. Effort and variance against the carried-forward backlog
-
-| Backlog ID | Scope in this plan | Backlog | Planned | Δ |
-|---|---|---:|---:|---:|
-| I0-01 | A2, B1–B5 | 14 | 20 | +6 |
-| I0-02 | C1–C5 | 20 | 18 | −2 |
-| I0-03 | D1–D3 | 14 | 12 | −2 |
-| L0-01 | E1–E3 | 10 | 9 | −1 |
-| S1-01 | A3, A4, F1–F2, G1–G2 | 14 | 19 | +5 |
-| S1-02 | H1, H2 | 22 | 22 | 0 |
-| S1-03 | H3 | 12 | 12 | 0 |
-| S1-04 | H4 | 10 | 10 | 0 |
-| S1-05 | H5 | 8 | 8 | 0 |
-| — | A1 (ADR overhead) | — | 2 | +2 |
-| **I0 milestone (A–G)** | | **72** | **80** | **+8** |
-| **Phase 1 total (A–H)** | | **124** | **132** | **+6.5%** |
-
-Variances are deliberate: the local toolchain and CI are built once and audited up front; the
-boundary test, schema drift gate and idempotency concurrency tests are cheaper now than retrofitted.
-Per the backlog's own instruction, re-baseline after CP5 with actual hours (including review time)
-before planning I1. If CP5 runs over, the same 8-hour overrun margin is not increased again without a
-decision.
-
----
-
-## 15. Traceability to requirement IDs
-
-| Requirement | Covered by | Status after plan |
-|---|---|---|
-| Engine I0-01 offline contracts, fake gateway, harness | A2, B1–B5 | complete |
-| Engine I0-02 scoped store, journal, idempotency, versions | C1–C5 | complete |
-| Engine I0-03 fixture manifests and reviewer protocol | D1–D3 | complete (registry full, one full scenario) |
-| L0-01 source/pack/citation/research contracts + fixture structure | E1–E3 | complete (content grows in I1/L5) |
-| S1-01 repo, CI, skeletons, environments | A2–A4, F, G | complete |
-| S1-02 auth, isolation, account/journey tables | H1, H2 | phase 1 completion |
-| S1-03 create-journey screen, mode/constraints | H3 | phase 1 completion |
-| S1-04 privacy inventory, retention decisions | H4 | phase 1 completion (sign-off needed) |
-| S1-05 funnel instrumentation, redacted tracing | H5 | phase 1 completion |
-| T01 duplicate logical operation deduplicated | C4 | pass |
-| T21 replay commit / restart, no duplicate evidence | C3, C4 | pass (synthetic records) |
-| T22 two-actor isolation at every boundary | C5 | pass |
-| T29 concurrent/stale write, one valid commit | C4 | pass |
-| T14 malformed JSON/timeout bounded recovery | B4 | partial (no timeout path until live gateway) |
-| T30 missing usage recorded as unknown | B4 | pass |
-| T11–T13 budget/dependency/short-sprint invariants | B3 (validator), I2 (generation) | validator pass now, end-to-end I2 |
-| T06–T08 alias/cycle/private-to-shared | B2 | contract-level pass |
-| LK-13 deterministic fixture replay | E2 | structural pass (live half is L5-01) |
-| LK-05 structural citation rejection | E3 | structural pass (semantic half L3-02) |
-| US-01 journey persists, cross-user denied | H1, H2 | phase 1 completion |
-| US-04 constraints validated, deferred work shown | B3, H3 | phase 1 completion |
-| US-17 privacy notice, delete controls | H4 (delete execution S6-03) | partial by design |
-| US-18 AI failure recovery | B4, C4, F1 | I0-level pass |
-
----
-
-## 16. Risks
-
-| Risk | Impact | Likelihood | Mitigation |
-|---|---|---|---|
-| Estimates are uncalibrated (they are judgemental points, not measurements) | High | High | CP5 re-baseline; no scope growth without a decision; I0 deliberately excludes product features |
-| ORM/metadata over-abstraction, lazy-load surprises or Alembic autogenerate drift | Medium | Medium | Core-only queries at I0 (no identity map), explicit selects, `alembic check` in CI, named constraints, batch mode; adopt the ORM only if it demonstrably simplifies a real query; revisit at I1 |
-| Dev authentication mistaken for production security | High | Medium | Only synthetic data allowed; banner + `ROLEWARD_ENV` gate; ADR-005 records the boundary; real auth and deletion before any real CV |
-| Gold-label leakage into prompts/fixtures | High | Medium | Runtime path denial, source scan test, reviewer protocol, labels in a separate tree |
-| Contract churn as I1–I4 operations land | Medium | High | Versioned namespace, additive enum rule, drift test, small migrations; breaking change requires a version bump + ADR |
-| Frontend major version novelty (React 19, Vite 7/8, TS 5.9/7) | Medium | Medium | Conservative pins, A3 verification, evaluate upgrades after CP5 |
-| Windows/POSIX divergence (paths, WAL, concurrency timing) | Medium | Medium | `pathlib` only, CI on Linux + local Windows, repeated concurrency runs, no `:memory:` DBs |
-| I0 turns into the product (scope creep) | High | High | §19 out-of-scope list; CP5 gate; I1 requires separate approval |
-| Fixture review is a bottleneck | Medium | Medium | Only one full scenario at I0; reviewer protocol and checklist; remaining content scheduled in I1/L5 |
-| CI over-investment | Low | Low | One workflow, two jobs, no matrix; revisit at I1 |
-
----
-
-## 17. Decisions
-
-### 17.1 Confirmed — recorded in ADR-001…006 by A1
-
-| ID | Decision | Answer | Consequence |
-|---|---|---|---|
-| D-01 | Repository layout | **Confirmed:** `backend/` + `frontend/`, empty `src/` removed | Matches Technical Design §3; the engine stays a package inside `backend/roleward` with an enforced import boundary |
-| D-02 | Persistence | **Confirmed: SQLAlchemy 2.1.9 + Alembic 1.20.1** | Sub-decision: SQLAlchemy **Core** metadata and explicit selects, not the ORM identity map, at I0. Alembic is the only migration path; `alembic check` gates CI. ORM adoption becomes a later, measured decision (ADR-002) |
-| D-03 | Python runtime | **Confirmed:** 3.14.3, fallback 3.13.5 if a core dependency fails in A2 | `uuid.uuid7` is available for instance IDs (relevant to D-04 option A) |
-| D-04 | Identifier strategy | **Confirmed: option A — hybrid** | Immutable canonical slugs (`skill:api-idempotency`) + UUIDv7 instances; alias table arrives with the resolver in I1-03; see §17.2 |
-| D-05 | Auth | **Confirmed:** dev-only principal at I0; local argon2id + server-side session in H1 | No real personal data before H4/S6; production auth and hosting remain open |
-| D-06 | Error model | **Confirmed: option A** + `NOT_FOUND`, `IDEMPOTENCY_CONFLICT` | Typed `ErrorCode`, exception families, one central status mapping; invisible records return 404 like missing ones; see §17.3 |
-| D-07 | Frontend majors | **Confirmed:** React 19.3, Vite 7.3, TS 5.9 | Re-evaluate Vite 8 / TS 7 after CP5 |
-| D-08 | Fixture root | **Confirmed:** `evaluations/` for scenarios and annotations | `backend/tests/fixtures/` only for unit-level JSON |
-| D-09 | Retention defaults | **Confirmed as provisional** pending legal review | Journey content 90 days after last activity; telemetry 30 days; backups 14 days; no provider retention assumed |
-| D-10 | Approval scope | **Confirmed:** approve A–G (I0) now; review again before H | CP5 is a hard go/no-go |
-| — | Demo assumptions | Assumed unless you object: English-only UI, UTC storage, journey-timezone display, no live spend | Cheap to change now, expensive later |
-
-### 17.2 D-04 — identifier strategy (chosen: A)
-
-Two different jobs are being conflated if one scheme covers both: **shared knowledge** needs
-identifiers that humans review, diff and cite; **private instance records** need identifiers that are
-unique, opaque and cheap. The choice is effectively permanent — changing it later needs an alias table
-and a data migration — so it is worth deciding deliberately.
-
-| Criterion | Why it matters in Roleward |
+| Backlog / story / test | Cards and responsibility |
 |---|---|
-| Reviewability | Requirements, gaps, plans and source packs are inspected in fixtures, ADRs and exports |
-| Stability under rename | "API idempotency" may be relabelled; the identifier must not churn inside plans or evidence |
-| Collision handling | The resolver must be able to say "ambiguous, defer" rather than merge (T06) |
-| Sortability / index locality | SQLite TEXT indexes and event ordering benefit from time-ordered IDs |
-| Leak surface | IDs appear in URLs, logs, prompts and exports; no names, employers or CV text |
-| Model safety | A model must never be able to mint a canonical ID; temp IDs are call-scoped |
-| Dependency cost | Prefer stdlib over another ID library |
+| I1-01 · US-02/03 · T01/02/03/23 | I1.01, .02, .04, .05, .09, .19, .23, .26, .34. T23 covers scripted redirect and byte-limit policy in this slice. |
+| I1-02 · US-05/06 · T04/05/09 | I1.08, .11, .12, .15, .22, .29, .34. Strict proposals and evidence basis. |
+| I1-03 · US-05/06 · T06/07/08 | I1.03, .07, .10, .13, .14. Reviewed seed, v2 claim identity, contextual alias resolution and transaction rejection. |
+| I1-04 · Engine Spec §4.2 and §11 · LK-03/06/07/10 relevant cases | I1.18, .21, .25. Frozen topic acquisition only. LK-02/08/13 full source-pack/index/live checks belong to L1/L2/L5. |
+| I1-05 · US-06 · T04/05/10/29 | I1.16, .22, .24, .27, .31–.36. The T10 post-plan half stays with I2. |
+| S2-01 · US-02 · T02 | I1.05, .17, .23, .26, .36. URL fallback and actual fixture snapshot. |
+| S2-02 · US-03 · T03 | I1.06, .09, .17, .19, .20, .23, .26, .35, .36. Private preview, scan policy and editable text. |
+| S2-03 · US-05 · T01/09 | I1.11, .25, .28, .29, .30, .34. Requirement provenance and progress. |
+| S2-04 · US-06 · T04/05 | I1.12, .22, .31, .34, .35. Evidence mapping and two-actor integration. |
+| S2-05 · US-06 · T10/29 | I1.24, .27, .30, .32, .33, .34, .36. Confirm/correct/remove and history. |
+| US-01 scoped resume · T21/22/29 relevant invariants · F-07/15/16/18 | I1.04, .19, .24, .25, .26, .28, .34, .35, .36. Existing S1 ownership unchanged. Full assessment replay T21 remains I4. |
+| US-17/18 privacy and provenance seams · T30 missing-usage case · F-01/02/14 | I1.01, .08–.10, .19, .23, .30, .35 and CP10. Full live timeout, retention and export stay deferred. |
 
-| Option | Shared knowledge | Instances | Pros | Cons |
-|---|---|---|---|---|
-| **A — hybrid (chosen)** | `skill:api-idempotency` immutable slug | `journey:019a…` UUIDv7 | Readable graph/export/review; matches the spec's own examples; standard time-ordered IDs, no dependency | Two grammars; slugs need governance (alias table, collision review) |
-| B — UUIDs everywhere | `skill:019a…` | `journey:019a…` | One grammar; rename-proof; unguessable | Graph diffs, fixture review, Obsidian export and debugging become opaque; human aliases are still needed for resolution |
-| C — ULID everywhere | `skill:01J…` | `journey:01J…` | 26 chars, lexicographic order | Needs a dependency or hand-rolled implementation; `uuid.uuid7` already gives the ordering benefit in 3.14 |
-| D — sequential integers | `skill:42` | `journey:7` | Compact, fast | Leaks volume, awkward across environments/backups, poor merge behaviour, still needs the type vocabulary |
+## 10. Risks and boundaries
 
-**Chosen: A.** These rules go into ADR-004 and are enforced in B1:
+| Risk | Mitigation or trigger |
+|---|---|
+| Silent upgrading of old IDs, incompatible consumers or schema churn | F-03 owner gate. Export v2 alongside byte-stable v1. Prove legacy reading and generation. Serialize schema-manifest edits. |
+| Offset drift after newline conversion, PDF edit or browser highlighting | Single normalization boundary, recompute hashes and validate Unicode offsets against text versions. Render exact server excerpts. |
+| Public growth derived from private text, or transcript/log leak | Public-safe query fields only. Review-only proposals. Run scope and redaction assertions over API and operation reads. |
+| PDF tarpit, active content or scan unavailable | Bounded local parser, terminal clean/reject/needs-input outcome, paste fallback and transient cleanup. Ship only approved synthetic fixtures. Keep operational scan acceptance open. |
+| Merged artifacts stale or lane divergent | Regenerate from mounted API in the owning wave, inspect actual Orca branch and re-run acceptance in integration. Recover forward. |
+| Gap or claim labels mistaken for assessment | Show basis and rationale independently from classification. I4 owns assessment and evidence promotion. |
+| Approval wait or reserve needed | Record blocked gate, preserve accepted evidence and re-estimate. Owner approves scope, safety policy and reserve changes. |
 
-- Canonical grammar:
-  `^(skill|concept|technology|role|objective|resource|exercise|rubric):[a-z0-9]+(-[a-z0-9]+)*$`,
-  NFKC-normalised, ASCII lowercase, max 64 chars. A canonical ID is created once and never renamed; a
-  wrong or renamed label keeps its ID, and an alias row points to it.
-- Instance grammar: `^(journey|profile|experience|requirement|gap|plan|activity|session|attempt|evaluation|evidence|observation|note|pack|source|span|run|event):`
-  + lowercase UUIDv7. IDs are generated only by `IdFactory`; tests inject a deterministic sequence.
-- Synonyms and renames live in `canonical_aliases(alias, canonical_id, status, note)` (created with the
-  resolver in I1-03). The resolver returns `reuse | new | ambiguous | split` and never auto-merges —
-  this is what makes T06 honest.
-- Source snapshots use UUIDv7 plus a `content_hash` column; the ID is **not** derived from content,
-  because normalisation and extraction versions legitimately change the hash.
-- Never include owner, journey, candidate, employer or user-supplied text in an ID.
-- Model output may contain `temporary_id` values (`t1`, `r2`) that are call-scoped; persisting one is a
-  validation failure, not a silent mapping.
-- Tests: grammar, uniqueness, alias resolution, deterministic factory, temp-ID rejection, ID
-  immutability after a label rename.
+### Explicitly out of scope
 
-**Consequence:** B1 implements the ID types; B2 covers canonical IDs; C2 covers instance IDs and
-deterministic fixture generation. Alternatives B–D are recorded in ADR-004.
+- Learning-plan generation/approval, roadmap and scheduling, durable queue and source-pack coverage UI — I2-01, I2-02, S3-01…05. Preserve the eight-section plan, weekly budget and book companion requirements for their owning work.
+- Operational research, source registry/index and full library/pack lifecycle, private notebook sources and tutoring — L1-01, L1-02, L2-01, L3-01, L3-02, I3-01, I3-02, S2-07 and S4-01…07. `R2` is the supplied tutor label; the backlog has no row with that ID.
+- Operational job URL fetching and deployed redirect/egress acceptance remain under I1-01/S2-01 with L1-01. An operational malware scanner for arbitrary private PDFs remains under S2-02, with deployed acceptance under S6-04. Neither is satisfied by the synthetic fixture adapter.
+- Assessments, evidence promotion, progress/readiness, disputes and frozen assessment references — I4-01…03, S5-01…06, S6-01, L4-01.
+- Obsidian export, standalone anonymized prompt, real deletion, deployed QA, beta operations and release grounding — I4-04, S6-02…07, L4-01, L5-01, I5-05/E0. No real personal data or launch approval.
+- Live adapter, provider/search benchmark and routine live calls — I5-02/E0, L1-01, L5-01. Any bounded smoke is separately owner-authorized under §5 and belongs to its owning provider work.
+- Diagnostics, graph/vector/temporal experiments and later or optional Phase 2 work — S2-06, I5-01, I5-02/E1, I5-03, I5-04, I5-05/E1, L5-02 and the optional S4-05, S5-05 and S6-06 integrations already excluded above. No extra “Phase 2” or “R2” backlog identifier is assumed.
 
-### 17.3 D-06 — error model (chosen: A)
+## 11. Open questions for the owner
 
-What "best practice" means for a Python/FastAPI service with a transport-free engine:
+1. **F-03 first.** Approve the `claim:` v2 contract event with retained v1 decoding and the ADR-004 amendment, or choose the profile-child design or a formal deferral. Confirm the gap basis design that accompanies it.
+2. **Upload scope.** Approve the synthetic private PDF scan/preview slice, parser pin and byte/page/time limits. Confirm the operational scanner and general PDF acceptance stay open under S2-02.
+3. **Acquisition and exit.** Approve fixture URLs and frozen topic acquisition as I1 evidence, while retaining the actual URL, S2-07, L1 and fake-then-live obligations. Confirm the intended meaning of “Phase 2” if it extends beyond the recorded scope.
+4. **CP6 and seed review.** Confirm CP6's disposition for the record and identify a technical reviewer for the seed at CP8. The owner must clear CP7 before any dispatch.
 
-1. **One wire vocabulary, typed.** `ErrorCode(StrEnum)` is the contract, exported to JSON Schema and
-   OpenAPI. No string literals at call sites.
-2. **Exceptions in the engine, mapping at the boundary.** `RolewardError(Exception)` carries `code`,
-   a safe `message`, allowlisted `details` and `retryable`. Thin family subclasses
-   (`ValidationFailure`, `NotFoundFailure`, `PermissionFailure`, `ConflictFailure`, `ProviderFailure`,
-   `BudgetFailure`) let callers catch classes instead of comparing strings. The engine does **not**
-   know HTTP status codes; the API maps code → status in one table with an exhaustive test.
-3. **No built-ins for domain control flow.** `ValueError`/`KeyError`/`AssertionError` are bugs, not
-   outcomes. Adapters translate `sqlite3.IntegrityError`, `httpx.ConnectError` and provider errors into
-   domain errors; no driver/SDK exception text reaches a client.
-4. **No existence oracle.** Every record lookup is scope-filtered in SQL, so "not yours" and "does not
-   exist" are indistinguishable: `NOT_FOUND` → identical 404 body and near-identical timing.
-   `ACCESS_DENIED` (403) is reserved for authenticated-but-not-permitted actions that do not depend on
-   a record existing (closed journey, disabled feature). Returning 403 for a foreign ID is the classic
-   IDOR leak and gets an explicit regression test.
-5. **Safe details.** Allowlist: `field`, `record_id`, `operation`, `expected_version`,
-   `actual_version`, `limit`, `retry_after_seconds`, `usage`. Never payload text, prompts, source
-   excerpts, tokens or another actor's identifiers.
-6. **Logging.** Server logs carry `code`, `run_id`, `request_id`, method, path, status, latency.
-   `INTERNAL` logs the traceback server-side and returns a generic message. Error handlers never log
-   request bodies by default.
-7. **Standards.** RFC 9457 `application/problem+json` is a good HTTP standard, but the Engine Spec
-   already defines the envelope and the UI wants one success/error shape. Do not ship two formats; the
-   envelope can add `type`/`title` later without breaking clients.
-8. **Additive change.** Keep the ten documented codes; add `NOT_FOUND` and `IDEMPOTENCY_CONFLICT`.
-   Removing or renaming a code is a contract version bump, not an edit.
-
-| Option | Shape | Assessment |
-|---|---|---|
-| **A — enum + exception families + central mapping (chosen)** | one `ErrorCode`, six family exceptions, one `CODE_TO_STATUS` table | Typed, testable, small; the exhaustive mapping test prevents drift |
-| B — one exception class per code | ~15 classes | More ceremony, no extra safety; catching is rarely per-code |
-| C — string codes only | `raise RolewardError("STALE_VERSION")` | No type safety, no OpenAPI closure, drifts silently |
-
-**Chosen: A, including `NOT_FOUND` and `IDEMPOTENCY_CONFLICT`.** B1 implements the enum and exception
-families; F1 implements the exhaustive code → status mapping; C2/C4/C5 implement not-found and
-conflict semantics (identical 404 for invisible records). The three rejected shapes are recorded in
-ADR-004.
-
-
----
-
-## 18. Specification conflicts found
-
-| # | Conflict | Resolution proposed |
-|---|---|---|
-| X-01 | **PRD duplicate IDs.** `US-19`/`US-20` are P0 notebook stories in Epic D and also listed as deferred GitHub OAuth / code execution in §4 "Explicitly deferred stories". | Treat Epic D `US-19`/`US-20` as authoritative (LKRES and backlog reference them). Renumber deferred items to US-21+ in a future PRD revision **with your approval**; do not edit the spec silently. Record in ADR index. |
-| X-02 | **I5-02 priority.** Engine Spec §11 lists `I5-02` as E1; Backlog splits `I5-02/E0` (live gateway, moved to phase 2) and `I5-02/E1` (A/B extension). | Follow the backlog for sequencing (it is authoritative for sequencing); record the split in the backlog status file so it is not re-litigated. |
-| X-03 | **Evidence policy at I0.** IDD §12 milestone I0 includes "evidence policy"; Backlog puts evidence policy in `I4-02`. IDD also implies an I0 seed dataset while Engine Spec `I1-03` seeds canonical skills. | I0 defines evidence **contracts, enums and policy-version placeholder** only; enforcement is `I4-02`. I0 fixtures contain an 8–12 skill annotation-only smoke seed; the reviewed 30–60 skill seed is `I1-03`. |
-| X-04 | **Web shell milestone.** Technical Design §9 puts "minimal FastAPI route, React shell and CI" in I0; Backlog allocates them to `S1-01`. | Same work, two labels. Deliver it in I0 and report it under `S1-01` so the backlog stays the single accounting source. |
-| X-05 | **Route prefix.** PRD §7 shows `/api/journeys`; Technical Design §6 shows `/api/v1/journeys`. | PRD itself labels the table "illustrative, not frozen"; use `/api/v1` and version the envelope. |
-
-Two non-conflicting clarifications worth recording: `HAS_PREREQUISITE` is stored target→source but
-scheduled source→target (IDD §3.3); "immutable" records are append-only *within* retention policy and
-must still be deletable (IDD §9).
-
----
-
-## 19. Explicitly out of scope for I0
-
-- Real authentication, account management, password reset, email (H1 onward).
-- Job/CV ingestion, PDF parsing, URL fetching, malware scanning, SSRF defences (I1/S2).
-- Any live model or search call, provider smoke test, capability probing, cost spend (I5-02/E0).
-- Requirement/candidate extraction, entity resolution, gap analysis, plan generation (I1/I2).
-- Retrieval beyond contract-level manifest determinism; no FTS5 index yet (L1-02).
-- Tutor, lessons, rubrics, sessions, SSE/streaming (I3/L3, S4).
-- Assessment, evidence promotion, projections, readiness (I4).
-- Obsidian export, master prompt rendering, deletion execution (I4-04, S6).
-- Mermaid rendering, syntax highlighting, KaTeX, flashcards/studio (S4/P1).
-- Background job runner, retries beyond the gateway's single repair, rate limiting (S3-04, H5).
-- Graph/semantic/temporal experiments (E1/E2).
-- Production deployment, hosting, real-user data, privacy legal sign-off.
-
-If any of these becomes necessary to make I0 pass, stop and raise it rather than silently expanding
-scope.
-
----
-
-## 20. Slice 1 preview — the first complete learning journey (post-I0, not approved here)
-
-To show I0 is sized correctly, the next slice is the Engine Spec §9.1 golden journey through the web
-UI. It needs its own plan and approval; this is only the dependency sketch.
-
-| Step | Backlog IDs | What it adds to I0 |
-|---|---|---|
-| Paste job + candidate text/PDF, snapshot, spans, paste fallback | I1-01, S2-01, S2-02 | ingestion adapter, upload boundary, snapshot tables, span indexing |
-| Requirement + candidate extraction with spans and uncertainty | I1-02, S2-03, S2-04 | prompt/schema pairs, extraction operations, review read models |
-| Canonical skill seed, resolver, gap mapping and correction versions | I1-03, I1-05, S2-05 | reviewed ontology seed, resolver, gap records, versioned review |
-| Approved 8 × 10 h plan with prerequisites, capacity, omissions, 8 sections | I2-01, I2-02, S3-01…03 | scheduler, plan generator, approval, roadmap UI |
-| Source pack preparation, coverage, selected-only mode | L1-02, L2-01, S3-05 | FTS5 index, coverage checker, pack lifecycle |
-| Cited lesson + scoped retrieval + limited mode | L3-01, L3-02, I3-01, I3-02, S4 | retrieval, context manifests, tutor, citation support check, SSE |
-| Attempt → rubric → evidence → next action | I4-01…03, S5 | assessor, evidence policy, projections, readiness |
-| Export + deletion | I4-04, S6-02, S6-03 | renderer, manifest, cascade deletion |
-
-Estimated from the backlog: I1-01…05 = 84 h and S2 = 56 h before teaching begins — i.e. the first
-journey is a phase-2/3 effort, which is exactly why I0 must not absorb it.
-
----
-
-## 21. Approval checklist
-
-- [x] D-01 … D-10 confirmed (§17.1–17.3): layout, SQLAlchemy + Alembic, Python 3.14, hybrid IDs,
-  dev auth, typed error model + two codes, conservative frontend pins, fixture root, provisional
-  retention, I0 scope.
-- [ ] Conflict resolutions X-01 … X-05 accepted (§18); X-01 renumbering is deferred to a PRD revision you approve.
-- [ ] Effort variance accepted (+8 h on I0, +6.5% on phase 1) or tasks trimmed (§14).
-- [ ] Confirm no live provider spend and no real personal data in this milestone.
-- [ ] Give the go-ahead to start A1.
-
-All decisions are recorded. On your go-ahead: A1 (ADR-001…006) → A2 (`.gitignore` first) → CP1
-review before Phase B.
+- [ ] Owner approved proposed boundaries and recorded open-decision resolutions.
+- [ ] Owner approved implementation dispatch at CP7.

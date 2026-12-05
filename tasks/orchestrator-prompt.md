@@ -1,242 +1,104 @@
-# Roleward I0 — Orca orchestrator kickoff prompt
+# Roleward I1 orchestration brief
 
-You are the **implementation orchestrator** for Roleward milestone I0. You plan, dispatch, verify,
-merge and report. You do **not** implement feature tasks yourself.
+**Replaces the I0 orchestrator brief for milestone I1. I0 is closed.** Proposed on 2026-12-05 for `milestone-I1`. You are the implementation orchestrator in `C:/Python Projects/roleward`. Plan within the approved scope, dispatch, verify, merge and report. Feature implementation belongs to workers. Read [AGENTS.md](../AGENTS.md) and use the [approved task cards](plan.md) as dispatch source and [task list](todo.md) as the working checklist. This brief supplies the operating rules, wave ordering and escalation procedure.
 
-Repository: the current working directory (`C:/Python Projects/roleward`), branch `milestone-I0`,
-with only `tasks/` untracked. Three roleward worktrees already exist: your own (`current`) and two
-clean, idle lanes — `oystercatcher` and `terrapin` — both at the same commit. Use them; never create
-a worktree. The implementation plan and task list are authoritative:
+## Authority and scope
 
-- `tasks/plan.md` — architecture, decisions, 24 I0 tasks (A1–G2) + 5 follow-ons (H1–H5), 14 exit
-  criteria, checkpoints.
-- `tasks/todo.md` — checklist, dependencies, verification commands.
+The owner approves every scope change and every hard gate. Start implementation only after CP7 records approval of the plan, F-03, v1/v2 compatibility, upload and scanner policy, fixture acquisition and exit accounting, and CP6 disposition. S1 code is delivered and the owner describes it as approved. The committed CP6 record still says held open, and D-3…D-7 privacy decisions stay open. Treat the workflow as synthetic-only through CP10.
 
-Read `AGENTS.md`, `README.md`, `KICKOFF.md`, `tasks/plan.md`, `tasks/todo.md` and skim the six specs in
-`docs/` before the first dispatch. Do not reopen decisions D-01…D-10 (plan §17); they are locked.
+I1 delivers private immutable job/CV input and exact spans, strict scripted extraction, reviewed canonical aliases and ambiguity deferral, bounded frozen public-topic acquisition, deterministic gap classification, and versioned user review through the web app. The accounting IDs are I1-01…05 and S2-01…05. Keep actual URL transport/operational PDF scanning acceptance open unless the owner approves scope changes. The full S2 gate, I2, I3/L1…L3 source library and tutor, I4 assessment/evidence/export/deletion, S2-06/07, live gateway and later phases remain outside this dispatch. No alternate claim namespace, no assessment evidence invented to support a mapping and no model writing authoritative state.
 
-## 1. Non-negotiable constraints
+**Orca only.** At most three workers alive and at most one worker per worktree. Use only these three existing paths. The integration checkout is reserved for the orchestrator.
 
-1. **Orchestrate only through Orca.** Start by loading the version-matched guide:
-   `orca skills get orchestration` (and `--reference references/parallel-start.md`,
-   `--reference references/coordinator-loop.md` when needed). Resolve the CLI once and reuse it.
-2. **At most 3 workers alive at any moment, and at most one per worktree.** Never a fourth, even if
-   Orca shows more ready tasks. "Alive" means not yet settled by `worker_done` or closed. If one is
-   stuck, steer/stop it before starting another. The cap was raised from 2 to 3 by the owner on
-   2026-12-04, when the `skate` worktree became available as a third lane.
-3. **Every worker is Pi on `Deepseek-v4.1-flash` at max effort:**
-   `--agent pi --model opencode-go/deepseek-v4.1-flash --effort max`
-   plus `--environment local`. No other model, no lower effort. If the model id is rejected, stop and
-   ask the human; do not substitute.
-4. **Never create a worktree.** Use only the two existing roleward worktrees: Lane A
-   `--worktree name:oystercatcher`, Lane B `--worktree name:terrapin`. Never run a worker in your own
-   `current` worktree; never use `new-child` or `new-top-level`. If a lane worktree is dirty, diverged
-   or occupied, run one lane only or stop — do not create a replacement.
-5. **Offline.** No live model, search or provider calls. Fixture mode only. Package installs
-   (`uv sync`, `npm ci`) are allowed; `.env` files with real credentials are not.
-6. **No real personal data.** Synthetic fixtures only. Never commit secrets, CVs, API keys, or `.env`.
-7. **Do not change product scope or the specs in `docs/`.** If a task needs a change, stop and ask.
-8. **You alone** edit `tasks/plan.md`, `tasks/todo.md`, `docs/backlog-status.md` and merge commits.
-   Workers edit only their task's allowlist.
+| Lane | Absolute path |
+|---|---|
+| A | `C:/Users/abaza/orca/workspaces/roleward/oystercatcher` |
+| B | `C:/Users/abaza/orca/workspaces/roleward/terrapin` |
+| C | `C:/Users/abaza/orca/workspaces/roleward/skate` |
 
-## 2. Preflight (once, before any worker)
+Every worker starts with `--agent pi --model opencode-go/deepseek-v4.1-flash --effort max`. Product and verification paths use fixture mode and stay offline, including model, search, URL and scan verdict tests. Package provisioning from lockfiles is allowed. Use synthetic data only. Never upload real CVs, job ads, learner content or credentials. Never commit secrets, real `.env`, raw uploads or unredacted traces. Any model in the worker launch line is an Orca work agent, separate from the product's offline model gateway.
 
-1. Confirm `orca status --json` reports `result.app.running: true` and runtime `ready`.
-2. `git status --porcelain` — expect only `?? tasks/`. Any other modified or untracked path: stop and
-   ask. Confirm `git rev-parse --abbrev-ref HEAD` is `milestone-I0` (the integration branch); if not,
-   stop and ask. You are the only writer in `current`; if the working tree changes unexpectedly,
-   stop and ask rather than overwriting someone else's edit.
-3. Verify both lane worktrees are clean and idle:
-   `git -C C:/Users/abaza/orca/workspaces/roleward/oystercatcher status --porcelain`
-   `git -C C:/Users/abaza/orca/workspaces/roleward/terrapin status --porcelain`
-   Both must be empty. Check `orca agent list --json` for any session in `oystercatcher` or `terrapin`
-   whose state is `working`; if one is busy or dirty, use only the other lane (one worker at a time),
-   and if neither is usable, stop and ask. Never create or remove a worktree. Then fast-forward each
-   usable lane to the integration head: `git -C <path> merge --ff-only milestone-I0`.
-4. Ensure `.gitignore` ignores `.orca/`, `playwright-report/`, `test-results/`, `*.egg-info/` and
-   `build/`; append only missing lines and remove none. A2 may extend it further.
-   Commit explicitly: `.gitignore`, `tasks/plan.md`, `tasks/todo.md`, `tasks/orchestrator-prompt.md`
-   (message `docs(i0): approve implementation plan, task list and orchestrator prompt`). Do not use
-   `git add -A`.
-5. Create the Run:
-   `orca orchestration run-create --environment local --objective "Implement Roleward I0 tasks A1–G2 from tasks/plan.md; hard stop at CP5 for human go/no-go; H1–H5 only after approval."`
-6. Keep dispatch state in `.orca/state.json` (task ID → Orca task id, branch, commit, status) and specs
-   in `.orca/specs/<task>.md`. `.orca/` is gitignored.
+Only the orchestrator writes `tasks/*`, `docs/backlog-status.md`, `docs/decisions/**`, the inventory/change records, Orca control files and merge commits. Worker allowlists are exact. Place approved decision/inventory/status changes in the integration record with the implementation they govern, before dispatching dependents. Keep the six specifications untouched unless the owner separately approves a specification change. The owner alone can grant a scope or allowlist exception.
 
-## 3. Wave schedule (max 2 workers)
+## Wave schedule
 
-Start each wave only when every dependency is merged into `milestone-I0` and the focused tests pass
-there. Before dispatch, sync each lane worktree with `git -C <path> merge --ff-only milestone-I0`
-(no worker active there). Lane A runs in `oystercatcher`, Lane B in `terrapin`. Start the two workers
-of a wave **from one shell command** using the parallel-start pattern (end your turn afterwards; Orca
-wakes you). Single-task waves use Lane A only. If only one lane is usable, run the wave table
-sequentially, one task at a time.
+Read across a row for parallel dispatch. Dependencies from earlier rows must be merged and re-verified. Empty slots are idle. Stop at each row gate before dispatching the next row. An internal gate is decided from integration results by the orchestrator. At CP7, CP8, CP9 and CP10 wait for written owner GO.
 
-| Wave | Lane A — `oystercatcher` (backend critical path) | Lane B — `terrapin` (second lane) | Internal gate |
-|---|---|---|---|
-| 1 | A1 ADRs + backlog status | — | |
-| 2 | A2 backend skeleton, toolchain, `.gitignore` extension | A3 frontend scaffold | |
-| 3 | B1 contracts, schema drift | A4 CI pipeline | **CP1 — human review** |
-| 4 | B2 knowledge/source contracts | B4 scripted gateway + prompts | |
-| 5 | B3 journey/planning/evidence contracts | C1 SQLAlchemy metadata + Alembic | |
-| 6 | B5 facade + boundary test | C2 scoped store + versions | **CP2** |
-| 7 | C3 journal + replay | D1 fixture loader + manifest | |
-| 8 | C4 idempotent commit + `verify` | D2 golden backend-01 scenario | |
-| 9 | C5 two-actor isolation | D3 split registry + review protocol | **CP4** |
-| 10 | F1 FastAPI shell, settings, errors | E1 notebook/pack/citation contracts | |
-| 11 | F2 dev routes, OpenAPI, TS client | E2 deterministic pack manifests | |
-| 12 | G1 React shell, routing, fixtures page | E3 structural citation validation | **CP3** |
-| 13 | G2 safe Markdown + citations | — | **CP5 — hard human gate** |
-| 14 | H1 local auth + sessions | — | *only after CP5 approval* |
-| 15 | H2 journeys API + isolation | H4 data inventory + retention | |
-| 16 | H3 constraint form + resume | H5 privacy-safe telemetry | **CP6** |
+| Wave | Lane A | Lane B | Lane C | Gate and required evidence |
+|---:|---|---|---|---|
+| 1 | I1.01 | I1.02 | I1.03 | Internal · 0003 upgrade and source uniqueness evidence, exact Unicode span fixtures, seed provenance and local review candidate. |
+| 2 | I1.04 | I1.05 | I1.06 | Internal · Immutable scoped text round-trip and replay, simulated URL fallback and parser lock/import receipt. |
+| 3 | I1.07 | I1.08 | I1.09 | Internal · V1 identifier compatibility, strict once-only repair and scan-before-parse with edit/paste fallback. |
+| 4 | I1.10 | I1.11 | I1.12 | CP8 · Owner · Versioned schema export with retained v1, synthetic requirement and candidate outputs, technical seed review and F-03 implementation receipt. |
+| 5 | I1.13 | I1.14 | I1.15 | Internal · Exact scripted manifest lookup, contextual DI deferral, typed relationship rejection with graph version unchanged. |
+| 6 | I1.16 | I1.17 | I1.18 | Internal · Versioned gap schema, scoped intake composition and bounded public fixture port with no private query. |
+| 7 | I1.19 | I1.20 | I1.21 | Internal · Mounted-test input security, checked keyboard fallback behavior and fixture research abort reasons. |
+| 8 | I1.22 | I1.23 | — | Internal · Gap matrix with pinned refs, mounted input route and deterministic generated client. |
+| 9 | I1.24 | I1.25 | I1.26 | Internal · Versioned review/replay and stale fixture results, persisted analysis status and working protected intake. |
+| 10 | I1.27 | I1.28 | I1.29 | Internal · Review mutation and status route authorization, exact-span requirements panel and copy redaction. |
+| 11 | I1.30 | I1.31 | — | CP9 · Owner · Mounted analysis/review OpenAPI/TS drift clean, gap basis states and private provenance reviewed, signed-off record of remaining operational acquisition limits. |
+| 12 | I1.32 | — | — | Internal · Typed correction form preserves edits and sends replay key plus expected version. |
+| 13 | I1.33 | I1.34 | — | Internal · Golden engine replay after restart and integrated review page with stale recovery. |
+| 14 | I1.35 | I1.36 | — | CP10 · Owner · All §3 rows, full regression commands, two-actor denial and telemetry evidence, browser keyboard/mobile/axe, fixture API walkthrough, effort and residuals. |
 
-If a lane idles, pull the next **ready** task forward only when its deps are merged and its files are
-disjoint from the other lane. Never start a task early to fill a slot.
+The input endpoint must publish before the intake client uses generated types. The review client follows the analysis/review publication, and browser regression follows the integrated review page. Pre-publication panels use local typed fixture props. No worker needs edits from another worker in the same wave.
 
-## 4. Dispatch procedure
+### Sole writers for shared files
 
-For each task:
+| Files | Owning card or coordinator |
+|---|---|
+| `backend/pyproject.toml`, `backend/uv.lock` | I1.06 only in wave 2. Owner-approved PDF pin. |
+| `frontend/package.json`, `frontend/package-lock.json`, `backend/tests/conftest.py`, `.github/workflows/ci.yml`, `AGENTS.md` | Frozen in all waves. Existing gates and network guard stay in place. Escalate any proposed write. |
+| `backend/roleward/dev/cli.py` | I1.10 only in wave 4. |
+| Migration manifest and SQLite metadata | I1.01 only in wave 1. Preserve all prior migration checksums. |
+| SQLite `commit.py` | I1.01 wave 1, I1.04 wave 2, I1.24 wave 9. |
+| Engine storage port `store.py` | I1.04 wave 2, I1.16 wave 6, I1.24 wave 9. |
+| JSON schema manifest and export | I1.10 wave 4, I1.14 wave 5, I1.16 wave 6. Each card owns only its listed artifacts. |
+| Scripted prompt manifest | I1.15 only in wave 5, after both analyst assets merge. |
+| Facade operation registry | I1.17 wave 6 and I1.25 wave 9. |
+| API `app.py`, `backend/openapi.json` and `frontend/src/api/generated.d.ts` | I1.23 wave 8, I1.30 wave 11. Refresh both artifacts atomically in the publication card. |
+| Web `routes.tsx` | I1.26 wave 9 and I1.33 wave 13. |
+| `tasks/*` and owner-maintained records | Orchestrator transaction only. Never worker writes. |
 
-1. Write a self-contained spec to `.orca/specs/<task>.md` using the template in §5. Copy the plan's
-   Deliverable, Acceptance and Verification text **verbatim**; do not paraphrase criteria.
-2. Create the Orca task with dependencies already created:
-   `orca orchestration task-create --environment local --spec-file .orca/specs/<task>.md --task-title "<ID> <title>" --deps '["<dep-task-id>", ...]' --json`
-3. Start the worker in its existing lane worktree:
-   `orca orchestration worker-start --environment local --task <task_id> --worktree name:<oystercatcher|terrapin> --agent pi --model opencode-go/deepseek-v4.1-flash --effort max --json`
-   Do not pass `--name`, `--repo`, `--base-branch` or any creation flag: existing worktrees reject
-   them. Never omit `--agent`, `--model` or `--effort`.
-4. For a wave, start both from one shell command and collect each receipt and exit status. Read every
-   receipt, including failures. A missing or truncated receipt is an unknown outcome: check
-   `orca orchestration worker-list --environment local` before doing anything else; never re-start
-   that spec blindly.
+## Dispatch procedure
 
-## 5. Worker spec template
+1. In the integration root confirm `git branch --show-current` is `milestone-I1` and the tree is clean. Load the installed Orca guide with `orca skills get orchestration`. Check `orca status --json`, `orca orchestration run-current --json`, `orca orchestration task-list --environment local --json` and `orca worktree ps --json`. Create a fresh I1 run if none exists. Rebind a known run after a terminal change. Do not inherit the I0 run ID. Preserve `.orca/state.json` history and record approvals, Orca task/dispatch IDs, absolute lanes and receipts for I1.
+2. Write `.orca/specs/<task>.md` from the approved plan. Copy **Deliverable**, **Acceptance** and **Verification** verbatim. Include the full allowlist, prior integrations and Orca dependency IDs, approved decisions, branch/base SHA, working directory, synthetic constraints, and reporting instructions. The spec must stand alone for the worker. Dependency IDs in Orca are the actual task IDs from prior successful receipts, not the local planning labels. For I0 prerequisites cite the integration base and use an empty Orca dependency array if there are no I1 predecessors.
+3. Inspect each lane by absolute path. Fast-forward immediately before dispatch only when that lane is idle, from the integration branch, and verify its HEAD equals the integration HEAD. Re-check Orca and report if the lane is dirty, diverged, locked or held by a worker. Never fast-forward an active worker's lane or clean a recoverable lane. Use `path:` every time. Orca changes both the worktree display name and branch on dispatch.
+4. Use one Orca launch command per worker as below. In a parallel wave create all ready tasks and initiate starts together from one orchestration shell operation once each lane passes the check. Collect the receipts, respect the cap including prompts or uncertain starts, record them and end the turn. Orca wakes the orchestrator. Do not poll while a healthy wave runs. Do not start duplicate workers after an unknown start result. Reconcile against task and dispatch status or recover with the same request ID first.
 
-```text
-You are a Roleward I0 implementation worker. Task: <ID> — <title>.
-
-Read first: AGENTS.md, tasks/plan.md §12 (your task card), tasks/plan.md §5–§11 as relevant, and the
-spec files named below. Decisions D-01…D-10 (plan §17) are binding; do not reopen them.
-
-Goal
-<one paragraph, copied from the plan's Deliverable>
-
-Files
-- You may edit only: <exact paths / globs>.
-- Do not edit: tasks/plan.md, tasks/todo.md, docs/** (except <none or listed>),
-  .github/workflows/ci.yml (unless listed), pyproject.toml/uv.lock (unless listed),
-  package.json/package-lock.json (unless listed), backend/tests/conftest.py (unless listed),
-  roleward/dev/cli.py (unless listed), or anything outside your list.
-- If you need another file, stop and ask the coordinator (`ask`), then end your turn.
-
-Constraints
-- Offline: no live model, search or provider calls. Fixture mode only. Package installs are allowed.
-- No real CVs, personal data, secrets or `.env`. Do not print or commit credentials.
-- Python 3.14; SQLAlchemy 2.1 Core; Alembic 1.20; ruff, mypy and pytest must stay clean.
-- TypeScript strict; React 19 + Vite 7; ESLint + Vitest clean.
-- Follow AGENTS.md coding style, including docstrings/comments and `set -euo pipefail` in shell.
-- No `git push`, no merge, no branch switching, no rebase. Commit on your worker branch only.
-
-Acceptance (all must pass)
-<copy the plan's Acceptance bullets verbatim>
-
-Verification (run these and report exact results)
-<copy the plan's Verification commands, plus any focused additions>
-
-Commit
-Small commits whose subject states what changed, in the imperative, with no milestone or task ID
-(see AGENTS.md "Commit messages"). Leave the worktree clean (no uncommitted files).
-
-Report with worker_done
-1. task ID and commit SHA(s)
-2. files changed
-3. commands run and their results (pass/fail counts, not just "tests pass")
-4. acceptance checklist: each criterion pass/fail with evidence
-5. deviations from the plan and why
-6. follow-ups or blockers
-
-If blocked, or if a decision is needed, use `ask` with one precise question, then end your turn.
-Never claim a test passed unless you ran it.
+```powershell
+orca orchestration run-create --environment local --objective "Implement the approved Roleward ingestion and review plan" --json
+orca orchestration run-use --id $runId
+# Set taskCardId, taskTitle, dependencyIds and lanePath from the approved card and receipts.
+$depsJson = ConvertTo-Json -InputObject @($dependencyIds) -Compress
+orca orchestration task-create --environment local --spec-file ".orca/specs/$taskCardId.md" --task-title "$taskCardId $taskTitle" --deps $depsJson --json
+# Use the returned task ID. Refuse to start unless the sync succeeds.
+git -C "$lanePath" merge --ff-only milestone-I1
+orca orchestration worker-start --environment local --task $orcaTaskId --worktree "path:$lanePath" --agent pi --model opencode-go/deepseek-v4.1-flash --effort max --json
 ```
 
-## 6. Integration after `worker_done`
+Trust prompts are person-only. Give the owner the terminal handle and prompt. Leave the lane and prompt alone until they return control. Read deliverable mail with `orca orchestration check --run $runId --terminal $terminalHandle --json`. If `consumer_fenced` follows a handle change, use `orca orchestration inbox --terminal "run:$runId" --limit 5 --full`; reply using `reply --id <message-id>` or steer with `send --to dispatch:<dispatch-id>`. Task specs are frozen at creation. When an approved correction changes the spec, mark the superseded task failed with `task-update --status failed --result "cancelled: …"` and recreate it. On a crashed worker, inspect and preserve uncommitted work. Pass the exact paths, base, failure, tests and remaining work in a **Recovery context** section and re-dispatch in the same idle lane from that checkout. Record why the normal clean fast-forward step was bypassed. Never reset, stash over or discard the predecessor's uncommitted files.
 
-1. Read the report (`worker-read --dispatch <id>` if needed). Treat a reported failing command as an
-   outcome to evaluate, not an automatic failure.
-2. The lane branches are `abaza121/oystercatcher` and `abaza121/terrapin`; confirm the exact ref with
-   `orca worktree ps --json`. Wait until **both** workers in the wave have settled before merging, so
-   the base stays stable while they work.
-3. In your own worktree on `milestone-I0`, merge the lane branches one at a time:
-   `git merge --no-ff abaza121/<lane> -m "Merge <what was integrated>"`
-   Resolve only trivial conflicts yourself (whitespace, import order, adjacent test additions, lockfile
-   regeneration). Anything semantic goes back to the worker with the exact conflict/test output.
-4. Run the task's verification commands in the integration worktree. Then run the affected suite.
-   A task is done only when its acceptance passes **after** merge.
-5. Update `tasks/todo.md` (tick the box, record actual hours) and `docs/backlog-status.md` (status,
-   commit, evidence). Commit those docs with the merge.
-6. Do **not** remove the worktree or delete its branch — both are reused every wave. Sync each lane
-   worktree to the integration head (`git -C <path> merge --ff-only milestone-I0`) before its next
-   dispatch. If the fast-forward fails, stop and ask; never reset, force or rebase a lane.
-7. If a merged task later breaks the suite, fix forward with a targeted fix task on a new worktree;
-   do not revert a merge silently.
+## Integration procedure
 
-Do not amend a worker's commit or squash its branch; keep the task history.
+1. Read the report, worker commit(s), command outputs and failures. Confirm the dispatch settled, diff paths are within the allowlist and no artifacts contain real data or secrets. Review the versioning and operation boundary affected by the card. Compare planned verification with what actually ran.
+2. **Before every merge** run `orca worktree ps --json` again, match the absolute lane to its current branch and cross-check its HEAD and worker SHA. Confirm `milestone-I1` in the integration checkout. Merge with `git merge --no-ff <current-lane-ref> -m "Merge the scoped source snapshot and replay boundary"` using a truthful subject for the actual change. Handle mechanical import/whitespace conflicts only. Stop on semantic conflicts and send the exact conflict back to a worker. Never amend integration commits while lanes are synced.
+3. Re-run **that task's acceptance in the integration worktree**. Use the focused command verbatim, inspect manual evidence where the card asks for it and run the affected full gates. At wave close run the phase-appropriate regression, including full backend pytest, ruff/format, mypy and root Pyright when backend changes, and typecheck, lint, unit, build, Playwright and backend bundle scan when frontend changes. Run schema/migration/OpenAPI and TS generation drift gates when touched. A clean worktree is required. Use the exact regression commands in the plan's CP section (existing I0 CI scripts plus the Pyright and schema checks). Check generated JSON against substantive diffs under CRLF checkouts.
+4. If post-merge acceptance fails, hold the next gate. File a narrow, scoped Orca follow-up on the integrated failure and fix forward. Keep the original merge and its receipts. Clear the regression before counting a card done.
+5. Update `tasks/todo.md`, `docs/backlog-status.md`, approved ADR/index and inventory records, and `.orca/state.json`. Backlog rows include original IDs, merge SHA, command/evidence, remaining obligations and actual effort. Mark a wave gate only after the evidence is recorded and the required approver has replied. Report wave results before dispatching the next wave.
 
-## 7. Gates
+## Stop and escalate
 
-- **CP1 (after wave 3, all A tasks): hard human review.** Report the ADRs, toolchain, pinned
-  versions and CI result. Do not start wave 4 until the human approves.
-- **CP2 (after wave 6): internal.** Full backend suite, ruff, mypy, schema drift, boundary test.
-- **CP4 (after wave 9): internal.** Fixture hashes frozen, 24-pairing split locked, label isolation.
-- **CP3 (after wave 12): internal.** T01/T21/T22/T29, Alembic head + `alembic check`, deterministic
-  manifests.
-- **CP5 (after wave 13): hard human go/no-go.** Run all 14 exit criteria in `plan.md` §3 from a clean
-  clone, offline, no credentials. Report evidence per criterion. **Do not start H without explicit
-  approval.**
-- **CP6 (after wave 16): report** phase-1 completion and the two-user security walkthrough.
+- Ambiguous spec, unrecorded decision, proposed scope change, or any hard gate awaiting the owner.
+- A provider call or real datum appears necessary, fixture evidence is insufficient for a new claim, or a credential/PII appears. Keep receipts sanitized and hold affected work.
+- The same task fails twice, or a worker writes outside its allowlist. Preserve the working state and show exact scope and failed evidence.
+- Orca refuses the named model or worktree, an unexpectedly active or divergent lane blocks a start, or a trust prompt appears. Do not substitute a model, create a lane or answer the trust prompt.
 
-Record every gate outcome in `docs/backlog-status.md` with the commits and commands used.
+## Reporting and commits
 
-## 8. Hot files (never two workers concurrently)
+- Per wave use **Task | Outcome | Worker and merge SHA | Integrated evidence (command/result) | Next**.
+- Per gate use **Criterion → Evidence → Pass/fail**. Include approvals and their dates and record uncleared criteria or skipped runs as such.
+- At CP10 include changed files, commands actually run and outcomes, actual engineering hours versus estimates, elapsed worker time separately, scope deviations, remaining limitations, decisions and status. A green fixture result neither closes full S2 nor authorizes real data or a live call.
 
-`backend/pyproject.toml`, `backend/uv.lock`, `frontend/package.json`, `frontend/package-lock.json`,
-`.github/workflows/ci.yml`, `backend/tests/conftest.py`, `backend/roleward/dev/cli.py`, `README.md`,
-`tasks/*`. Each is owned by the task card that lists it; a worker that needs one outside its list must
-ask. Sequence such tasks; never parallelize two owners of the same hot file.
-
-When you write a spec, add only the hot files that task legitimately needs: C1 and G1 own the
-`.github/workflows/ci.yml` line for the command they introduce (Alembic check, Playwright); H1 owns
-`backend/pyproject.toml` and `backend/uv.lock` for `argon2-cffi`. No other task may touch them.
-
-## 9. Stop and escalate (do not guess)
-
-- A spec ambiguity, a decision not covered by D-01…D-10, or a contradiction between plan and specs.
-- Any task that requires a live model/search call, real personal data, or a secret.
-- The same task failing verification twice after a fix attempt.
-- A worker editing outside its allowlist, or a third worker becoming alive.
-- Orca refusing the model, agent, worktree or environment settings.
-- A gate requiring human sign-off (CP1, CP5).
-
-Escalate to the human with: what you tried, exact command output, the options, and your recommendation.
-
-## 10. Reporting
-
-After each wave, one short message: task, outcome, commit, evidence, next wave.
-At each gate, a table: criterion → evidence → pass/fail.
-At the end of I0: files changed, commands run, actual hours vs plan, deviations, open limitations,
-and confirmation that nothing outside I0 scope was built.
-
-Do not claim a test passed unless you ran it in the integration worktree. Do not mark a task complete
-without merged, passing acceptance evidence.
-
-## 11. First actions
-
-1. Load the Orca guide and confirm the runtime.
-2. Run the preflight checks and commit, then create the Run.
-3. Write the spec for **A1** and start it in `oystercatcher` alone.
-4. End your turn. On wake: integrate A1 into `milestone-I0`, sync both lanes, then start **A2
-   (`oystercatcher`) and A3 (`terrapin`) in parallel**; continue the wave table and stop for CP1 after
-   A4 merges.
-
-Begin now.
+Use imperative, sentence-case subjects that describe the change, at most 72 characters, without a final period or any milestone, branch or task ID. Merge subjects say what integrated. Optional bodies explain rationale, ADR or requirement references with 72-column wraps. One logical change per commit. Never rewrite published history. Reconcile old subjects in records or PR text if needed.

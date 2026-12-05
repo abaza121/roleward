@@ -1,277 +1,213 @@
-# I0 Task List — Foundation and Contracts
+# Roleward I1 task list
 
-Plan: [`tasks/plan.md`](plan.md) · Source: `KICKOFF.md`, `docs/` v0.3 · Status: **plan complete —
-all decisions D-01…D-10 confirmed** (hybrid IDs; typed error model with `NOT_FOUND` and
-`IDEMPOTENCY_CONFLICT`). No code is written and nothing is installed until you give the go-ahead to
-start A1.
+**Replaces the I0 task list for milestone I1. I0 is closed.** Proposed on 2026-12-05 for `milestone-I1`. [Plan and task allowlists](plan.md) · [Orca brief](orchestrator-prompt.md). Local card IDs `I1.nn` map to the original backlog in the plan. All cards require CP7 approval. Check a card only after integration verification.
 
-Scope: A–G = milestone **I0** (80 h). H = completion of delivery phase **S1** (52 h), executed only
-after the CP5 go/no-go. Verification commands apply from the repository root.
+- [ ] **CP7 · Owner** — Approve F-03 and versioning, upload scope and parser policy, fixture-only acquisition and CP6 disposition. Record approval before dispatch.
 
-> Tooling already in place (2026-12-04, before A1/A2): `pyrightconfig.json` (strict, `backend/` include,
-> `reference/` ignored), `.pi-lsp.json` (repo-scoped LSP auto-start; requires project trust),
-> `.gitignore` (minimal), and the local pi code-intelligence package (`postinstall` patch hook). A2 must
-> extend these rather than replace them, and keep `venvPath` in sync with the real environment
-> (`backend/.venv` under the planned layout). Still absent by choice: `tsconfig.json` (A3), ruff and
-> ESLint/Prettier (A2/A3), and the ast-grep `sgconfig.yml` rule library.
+## Captured input and extraction contracts
 
-## Phase A — Decisions and repository foundation
+### Wave 1
 
-- [x] **A1 · Record ADRs and decision log** · 2 h · actual 0.2 h · deps: go-ahead
-  ADR-001…006, index. No spec file modified; `docs/backlog-status.md` is written by the coordinator,
-  not the worker. Merged `d03d98e`.
-  verify: review; ADR fields present. Passed: link check empty, 6 ADRs with all sections, index
-  covers D-01…D-10, `docs/` diff outside `docs/decisions/` empty.
+- [ ] **I1.01 · Add the ingestion persistence revision** · 5 h · deps: I0/S1 baseline\
+  Add Alembic `0004_i1_records` for single-version source records, the reviewed canonical catalog and `canonical_aliases` (D-04), and nullable operation output-schema provenance and scoped run checkpoint storage.\
+  From `backend/` run `uv run pytest tests/persistence/test_migrations.py -q && uv run python -m roleward.dev check-migrations`.
 
-- [x] **A2 · Backend skeleton, packaging, local env** · 3 h · actual 0.2 h · deps: A1
-  `.gitignore`, `.editorconfig`, `.env.example`, `.python-version`, `backend/pyproject.toml`,
-  `uv.lock` (incl. SQLAlchemy 2.1.9 + Alembic 1.20.1), package skeleton, pytest fixtures with network
-  guard, README setup, remove empty `src/`. Empty `src/` did not exist, so nothing was removed.
-  Merged `a48a1cc` (worker `4f25be9`).
-  verify: `uv sync --frozen && uv run pytest`; `git status` clean. Passed in the integration worktree:
-  5 passed, ruff check/format clean (14 files), mypy strict clean (12 files).
+- [ ] **I1.02 · Define text snapshot and span validation** · 4 h · deps: I0/S1 baseline\
+  Define typed private input and captured-source records plus deterministic text normalization and exact span verification.\
+  From `backend/` run `uv run pytest tests/contract/test_i1_input_text.py -q`.
 
-- [x] **A3 · Frontend scaffold and build** · 3 h · actual 0.4 h · deps: A1
-  Vite 7 + React 19 + TS 5.9, ESLint, Vitest/jsdom, `/api` proxy, placeholder app, scripts.
-  Merged `974aa26` (worker `26c5e11`).
-  verify: `npm ci && npm run typecheck && npm run lint && npm run test -- --run && npm run build`.
-  Passed in the integration worktree: typecheck and lint clean, 1 test passed, build 223.39 kB JS.
-  The plan's literal bundle grep for `sk-` false-positives on React DOM's `mask-type`; the
-  credential-shaped pattern is clean (recorded in `docs/backlog-status.md`).
+- [ ] **I1.03 · Prepare the reviewed canonical seed** · 4 h · deps: I0/S1 baseline\
+  Version a narrow seed of roughly 30–60 skills across the three specified domains with definitions, alias contexts and permitted provenance.\
+  From `backend/` run `uv run pytest tests/invariants/test_i1_skill_seed.py -q`.
 
-- [x] **A4 · CI pipeline** · 3 h · actual 0.2 h · deps: A2, A3
-  One workflow, backend + frontend jobs, caches, artefacts, no secrets, no live markers.
-  Merged `d2834ea` (worker `373511f`). Alembic (C1), Playwright (G1) and `gen:api`/openapi (F2)
-  steps are deliberately absent until their owning task adds them.
-  verify: workflow green; induced failure fails the job; runtime < ~8 min. Locally: YAML parses,
-  `grep secrets\.` empty, every backend and frontend step green, induced failing test exits non-zero,
-  probe removed, tree clean. GitHub Actions run needs a human push — not claimed.
+- [ ] **Wave 1 checkpoint · Internal** — 0003 upgrade and source uniqueness evidence, exact Unicode span fixtures, seed provenance and local review candidate.
 
-### Checkpoint CP1 — Toolchain
-- [x] Passed 2026-12-04 (owner approved): CI green on `a6c6139`/`c3b1397`, pins reproducible,
-  six ADRs accepted.
+### Wave 2
 
-## Phase B — Contracts, scripted gateway, harness (I0-01)
+- [ ] **I1.04 · Persist immutable scoped text inputs** · 5 h · deps: I1.01, I1.02\
+  Use `ingest_source` to save job or CV text through the scoped store and commit boundary, then read its exact snapshot.\
+  From `backend/` run `uv run pytest tests/persistence/test_i1_sources.py -q`.
 
-- [x] **B1 · Contract primitives, schema manifest, drift test** · 4 h · actual 0.3 h · deps: A2
-  `StrictModel`, ID/scope/enums/envelope, schema export + committed JSON Schema, drift test.
-  Merged `59978dc` (worker `70f0be4`); `dev/__main__.py` approved mid-task so `python -m roleward.dev`
-  resolves.
-  verify: `uv run pytest tests/contract -q`; export twice, `git diff --exit-code`. Passed after merge:
-  72 contract tests, 77 total, second export writes nothing, `--check` clean, ruff/mypy clean.
+- [ ] **I1.05 · Add the fixture job-URL boundary** · 3 h · deps: I1.02\
+  Implement an independent fetch port and a frozen URL adapter with an honest paste fallback.\
+  From `backend/` run `uv run pytest tests/adapters/test_i1_job_url.py -q`.
 
-- [x] **B2 · Knowledge and source contracts** · 3 h · actual 0.4 h · deps: B1
-  Skill/Concept/Technology/Relation/SourceSnapshot/SourceSpan; cycle + endpoint + span invariants.
-  Merged `c74267d` (worker `473a74b`); 65 new contract tests, 7 new schemas. Relation endpoints use
-  `PersistedId`; four IDD §3.3 rows stay unrepresentable because D-04 has no `claim:` prefix.
-  verify: `uv run pytest tests/contract/test_knowledge.py tests/contract/test_sources.py`. Passed
-  after merge: 137 contract tests, full suite green, export idempotent, `--check` clean.
+- [ ] **I1.06 · Pin the approved PDF parser** · 3 h · deps: I0/S1 baseline\
+  Pin the owner-approved local PDF parser against the current interpreter and existing lockfile gate.\
+  From `backend/` run `uv sync --frozen && uv run pytest tests/adapters/test_i1_pdf_runtime.py -q`.
 
-- [x] **B3 · Journey, profile, requirements, planning, evidence contracts** · 4 h · actual 0.4 h · deps: B2
-  Constraints, requirement spans, gap classes, integer-minute schedule validator, evidence enums.
-  Merged `bb5c702` (worker `b41dd93`); 79 new contract tests, 18 schemas. T12 returns explicit
-  infeasibility (225 min in a 60-min week, over by 165) rather than rejecting.
-  verify: `uv run pytest tests/contract/test_planning.py tests/contract/test_requirements.py`. Passed
-  after merge: 216 contract, 258 total, export `--check` clean.
+- [ ] **Wave 2 checkpoint · Internal** — Immutable scoped text round-trip and replay, simulated URL fallback and parser lock/import receipt.
 
-- [x] **B4 · Scripted model gateway and prompt manifest** · 4 h · actual 0.2 h · deps: B1
-  Protocol, capabilities, scripted fixtures, one bounded repair, usage-unknown, redaction.
-  Merged `6cb1a7c` (worker `0a8fa38`); 24 adapter tests. `ModelGatewayError` lives in the port until
-  B5 adds `engine/runtime/errors.py`.
-  verify: `uv run pytest tests/adapters -q`. Passed after merge: 24 passed, 166 total, no transport
-  module imported, ruff/mypy clean.
+### Wave 3
 
-- [x] **B5 · Operation facade and boundary enforcement** · 2 h · actual 0.3 h · deps: B4
-  `execute(operation, scope, input, options)`, registry, errors, AST import scan. Consolidated the
-  interim error types into `engine/runtime/errors.py` with re-exports.
-  Merged `f6f2ac6` (worker `7aca99b`); 26 focused tests, 318 suite.
-  verify: `uv run pytest tests/test_facade.py tests/architecture -q`. Passed after merge: 327 total,
-  boundary scan green, ruff/mypy clean.
+- [ ] **I1.07 · Define versioned competency claim identity** · 4 h · deps: I0/S1 baseline\
+  Implement the owner-approved F-03 grammar and typed private claim contract with `claim:<uuid7>` in v2.\
+  From `backend/` run `uv run pytest tests/contract/test_i1_claim.py -q`.
 
-- [x] **M1 · Contract maintenance (not in the plan) · 0.2 h** · actual 0.2 h
-  Restored the D-04 ID grammar in the exported schemas (F-05) and cleared three standing pyright
-  findings (F-06). Merged `ac7e85d` (worker `1ab4db1`, `851d49f`); pyright now reports 0 errors.
-  verify: pointed the regression test at a reordered annotation and watched four rows fail.
+- [ ] **I1.08 · Add the bounded extraction runner** · 4 h · deps: I1.04\
+  Run a strict typed proposal through `ModelGateway` using pinned inputs, semantic validation and operation limits.\
+  From `backend/` run `uv run pytest tests/adapters/test_i1_extraction.py tests/adapters/test_scripted_gateway.py -q`.
 
-- [x] **M2 · Clear the strict-pyright findings in the API layer · 0.2 h** · actual 0.2 h
-  230 → 0 pyright errors without weakening `pyrightconfig.json`; 590-test suite unchanged.
-  Merged `c7e1585` (worker `46db8c0`).
+- [ ] **I1.09 · Validate private PDF preview** · 4 h · deps: I1.06\
+  Implement the PDF parser/scanner ports and local fixture preview adapter. The default scanner fails closed outside the approved synthetic fixture path.\
+  From `backend/` run `uv run pytest tests/adapters/test_i1_pdf_preview.py -q`.
 
-### Checkpoint CP2 — Contracts
-- [x] Passed 2026-12-04: 327 tests green, ruff + format clean (60 files), mypy strict clean (39 files),
-  schema drift `--check` clean, boundary scan green.
+- [ ] **Wave 3 checkpoint · Internal** — V1 identifier compatibility, strict once-only repair and scan-before-parse with edit/paste fallback.
 
-## Phase C — Scoped persistence and invariants (I0-02)
+### Wave 4
 
-- [x] **C1 · SQLAlchemy engine, metadata and Alembic baseline** · 5 h · actual 0.4 h · deps: B1
-  Engine factory + pragma hooks, Core metadata with named constraints, `alembic.ini`, `migrations/`
-  (env, script template, `0001_init` in batch mode), revision checksum manifest. Also added the
-  `check-migrations` command and the two Alembic steps to the backend CI job.
-  Merged `caa23a6` (worker `ce147a1`); 13 migration tests.
-  verify: `(cd backend && uv run alembic upgrade head && uv run alembic check && uv run alembic downgrade base && uv run alembic upgrade head)`;
-  `uv run pytest tests/persistence/test_migrations.py`. Passed after merge: 258 total tests, all four
-  Alembic commands exit 0, `check-migrations` clean, ruff/mypy clean.
+- [ ] **I1.10 · Publish the claim schema version** · 4 h · deps: I1.07\
+  Extend the existing schema exporter and drift check to publish the versioned claim contract alongside byte-stable v1. Record the v1/v2 compatibility rule in the test receipt.\
+  From `backend/` run `uv run python -m roleward.dev export-schemas --check && uv run pytest tests/contract/test_schema_drift.py -q`.
 
-- [x] **C2 · Scoped record store and optimistic versions** · 4 h · actual 0.4 h · deps: C1, B3
-  Scope-filtered read/list, canonical payload, content hash, monotonic versions.
-  verify: `uv run pytest tests/persistence/test_store_scope.py tests/persistence/test_versions.py`.
+- [ ] **I1.11 · Extract reviewable job requirements** · 5 h · deps: I1.08\
+  Implement `analyse_job` with the Job Analyst prompt, strict internal proposal and synthetic response from `backend-01`.\
+  From `backend/` run `uv run pytest tests/invariants/test_i1_job_extraction.py -q`.
 
-- [x] **C3 · Event journal and deterministic rebuild** · 3 h · actual 0.3 h · deps: C2
-  Ordered append, watermark rebuild, no clock/randomness. **T21.**
-  Merged `ea0d7df` (worker `89da9bd`); 9 replay tests, same-prefix hashes identical.
-  verify: `uv run pytest tests/invariants/test_replay.py`. Passed after merge: 327 total.
+- [ ] **I1.12 · Extract source-backed candidate claims** · 5 h · deps: I1.07, I1.08\
+  Implement `analyse_candidate` with the Candidate Analyst prompt, strict internal proposal and synthetic response from `backend-01`.\
+  From `backend/` run `uv run pytest tests/invariants/test_i1_candidate_extraction.py -q`.
 
-- [x] **C4 · Idempotent commit, stale-version rejection and `verify`** · 4 h · actual 0.5 h · deps: C3, B4
-  Request hashing, receipt replay, conflict + stale errors, transaction guard, `roleward.dev verify`.
-  **T01, T29.** Merged `6ac81c0` (worker `4a345e1`); concurrency module 20/20, 439-test suite.
-  verify: `uv run pytest tests/invariants/test_idempotency.py tests/invariants/test_concurrency.py -q` (repeat 20×),
-  then `uv run python -m roleward.dev verify --db /tmp/verify.sqlite3` twice. Passed after merge: verify
-  clean twice, `migrated` true then false, identical receipts.
+- [ ] **Wave 4 checkpoint · CP8 · Owner** — Versioned schema export with retained v1, synthetic requirement and candidate outputs, technical seed review and F-03 implementation receipt.
 
-- [x] **C5 · Two-actor isolation and safe errors** · 2 h · actual 0.6 h · deps: C4
-  Records, events, journeys, runs, idempotency keys; redacted traces. **T22.** Found and fixed F-07
-  (foreign `run_id` leaked `IntegrityError`). Merged `e8d876b`; 61 focused tests. Post-merge caught a
-  stale `INTERNAL` assertion, fixed forward and re-verified.
-  verify: `uv run pytest tests/invariants/test_scope_isolation.py`. Passed after the fix: 590-test suite.
+## Bounded acquisition and usable intake
 
-### Checkpoint CP3 — Persistence
-- [x] Passed 2026-12-04: T01/T21/T22/T29 (53 tests), migrations upgrade/check/downgrade/upgrade,
-  revision checksum manifest, deterministic pack manifests. Evidence in `docs/backlog-status.md`.
+### Wave 5
 
-## Phase D — Frozen fixtures, splits, review protocol (I0-03)
+- [ ] **I1.13 · Resolve skills against canonical aliases** · 5 h · deps: I1.01, I1.03, I1.07\
+  Load the reviewed seed and aliases through a catalog adapter and implement `resolve_entity` using bounded lexical lookup.\
+  From `backend/` run `uv run pytest tests/invariants/test_i1_resolver.py -q`.
 
-- [x] **D1 · Fixture layout, manifest schema, loader** · 3 h · actual 0.3 h · deps: B3
-  `evaluations/manifests/scenario.v1.json`, read-only loader, hash verification, `check-fixtures`.
-  Merged `ba21794` (worker `fcebc53`); 44 tests + 1 Windows-only skip. Unlisted files are hard drift.
-  verify: `uv run python -m roleward.dev check-fixtures`. Passed after merge: `{"scenarios": 0,
-  "problems": [], "status": "clean"}`, 403-test suite.
+- [ ] **I1.14 · Validate proposed relationships** · 4 h · deps: I1.03, I1.07, I1.10\
+  Implement `validate_graph_changes` for endpoint kinds, versions, scope and cycle rules, with the v2 relationship schema.\
+  From `backend/` run `uv run python -m roleward.dev export-schemas --check && uv run pytest tests/invariants/test_i1_graph_changes.py tests/contract/test_knowledge.py -q`.
 
-- [x] **D2 · Golden backend scenario content** · 5 h · actual 0.5 h · deps: D1
-  Job/candidate/constraints/corrections/three answers/passages/pack + annotations; no real data.
-  Merged `0054595` (workers `2cb6f04`, `e8ab6df`); `.gitattributes` added (`*.json text eol=lf`,
-  `evaluations/** -text`), which closes F-02. E2 adds the version-conflicting second passage.
-  verify: `check-fixtures`; annotation checklist review. Passed after merge: 1 scenario clean,
-  8 fixture tests, 411-test suite.
+- [ ] **I1.15 · Register scripted analyst assets** · 3 h · deps: I1.11, I1.12\
+  Register both prompts and responses in the default exact-key scripted manifest and document the version binding in asset metadata.\
+  From `backend/` run `uv run pytest tests/adapters/test_i1_prompt_assets.py -q && uv run python -m roleward.dev check-fixtures`.
 
-- [x] **D3 · Split registry and reviewer protocol** · 4 h · actual 0.5 h · deps: D2
-  24 pairing IDs locked, held-out stub, review protocol, label isolation test.
-  Merged `8613efe` (workers `6a68742`, `6dbb578`); 26 tests, 6/6/12 split, hash pinned twice.
-  verify: `uv run pytest tests/invariants/test_label_isolation.py`. Passed after merge; 2 scenarios
-  hash-clean, 529-test suite.
+- [ ] **Wave 5 checkpoint · Internal** — Exact scripted manifest lookup, contextual DI deferral, typed relationship rejection with graph version unchanged.
 
-### Checkpoint CP4 — Fixtures
-- [x] Passed 2026-12-04 (internal): hashes frozen, 24 pairings locked, label isolation proven. The
-  backend-01 label spot-check remains available to the owner at CP5.
+### Wave 6
 
-## Phase E — Source, pack and citation contracts (L0-01)
+- [ ] **I1.16 · Publish the analysis record schema** · 4 h · deps: I1.11, I1.12, I1.14\
+  Define and export a versioned private analysis record rooted in the existing gap ID, linking the pinned requirement, source and claim versions and a separate basis field.\
+  From `backend/` run `uv run python -m roleward.dev export-schemas --check && uv run pytest tests/contract/test_i1_gap_record.py -q`.
 
-- [x] **E1 · Notebook/pack/coverage/citation/research contracts** · 4 h · actual 0.4 h · deps: B2
-  Pack states, facet statuses, citation-in-pack invariant, research-run budgets/usage. Also closed
-  F-04 (`SourceSnapshot.locator`/`version`, `source_refs`). No prefix invented: notebook keyed by
-  journey+plan, evaluation by snapshot, citation by pack+snapshot+span+claim.
-  Merged `98c3784` (workers `a25face`, `d0130c2`); 32 new tests, 10 new schemas.
-  verify: `uv run pytest tests/contract/test_notebook.py`. Passed after merge: 403-test suite.
+- [ ] **I1.17 · Compose the scoped intake service** · 4 h · deps: I1.04, I1.05, I1.09\
+  Bind the intake operations and replaceable fixture adapters to an application service shared by API and test harness.\
+  From `backend/` run `uv run pytest tests/api/test_i1_intake_service.py -q`.
 
-- [x] **E2 · Fixture source corpus and deterministic manifests** · 4 h · actual 0.5 h · deps: E1, D2
-  Canonical JSON, pack/citation manifests, hash stability across processes. **LK-13 structural.**
-  Merged `4a5591e` (worker `8f4ea50`); typed `citations.json` needed a loader slot, not a test edit.
-  verify: `uv run pytest tests/invariants/test_manifest_determinism.py`. Passed after merge: 6 tests,
-  596-test suite, pyright 0.
+- [ ] **I1.18 · Add frozen public passage acquisition** · 4 h · deps: I1.05\
+  Supply a provider-neutral topic acquisition port and deterministic fixture adapter for rights-permitted passages.\
+  From `backend/` run `uv run pytest tests/adapters/test_i1_topic_fixtures.py -q`.
 
-- [x] **E3 · Structural citation validation skeleton** · 1 h · actual 0.2 h · deps: E2
-  Authorised span, offsets, pack version; semantic support seam left unimplemented. **LK-05 structural.**
-  Merged `52f7a7f` (worker `f5afa1a`); 17 tests, `validated/unsupported/unavailable`.
-  verify: `uv run pytest tests/contract/test_citations.py`. Passed after merge: 613-test suite.
+- [ ] **Wave 6 checkpoint · Internal** — Versioned gap schema, scoped intake composition and bounded public fixture port with no private query.
 
-## Phase F — API shell (S1-01)
+### Wave 7
 
-- [x] **F1 · FastAPI app, settings, middleware, health/meta** · 4 h · actual 0.5 h · deps: B5, C1
-  App factory, typed settings with `SecretStr`, request IDs, redacted logs, security headers, error
-  envelope mapping, `/healthz`, `/api/v1/meta`. Added `INTERNAL` to `ErrorCode` per plan §6.6.
-  Merged `889e0d8` (workers `54582c9`, `ffd26ae`); 64 API tests, 503-test suite.
-  verify: `uv run pytest tests/api -q`. Passed after merge; export `--check` and type gates clean.
+- [ ] **I1.19 · Add authenticated input routes** · 5 h · deps: I1.17\
+  Define the unmounted versioned input and PDF preview routes with bounded body handling, scoped reads, CSRF and audit events.\
+  From `backend/` run `uv run pytest tests/api/test_i1_inputs.py -q`.
 
-- [x] **F2 · Dev fixture routes, OpenAPI export, typed client** · 3 h · actual 0.5 h · deps: F1, D1
-  Env-gated dev routes, committed `openapi.json`, `npm run gen:api`, typed fetch client.
-  Merged `ca9994e` (worker `b0dd4fb`); 24 backend + 9 frontend tests. `dev/cli.py` import conflict
-  resolved by keeping both new subcommands. CI drift gate handed to G1.
-  verify: `uv run python -m roleward.dev export-openapi && git diff --exit-code`; `npm run gen:api && npm run typecheck`.
-  Passed after merge: 637-test suite, `gen:api` idempotent.
+- [ ] **I1.20 · Build the job and candidate intake fields** · 4 h · deps: I1.09, I1.17\
+  Build accessible intake controls for job URL or paste, candidate text or PDF, and an editable PDF preview.\
+  From `frontend/` run `npm run test -- --run src/features/intake/IntakeFields.test.tsx && npm run typecheck`.
 
-## Phase G — Web shell and safe rendering (S1-01)
+- [ ] **I1.21 · Bound fixture topic acquisition** · 4 h · deps: I1.13, I1.14, I1.18\
+  Implement `research_topic` and `extract_knowledge` using the frozen passage adapter. Canonical lookup happens first.\
+  From `backend/` run `uv run pytest tests/invariants/test_i1_fixture_research.py -q`.
 
-- [x] **G1 · App shell, routing, providers, fixtures page** · 3 h · actual 0.8 h · deps: A3, F2
-  Landmarks, route error boundary, skip link, mode/env badges, `/contracts` page, Playwright + axe.
-  Merged `f74fa96` (workers `93f7e0c`, `240f443`, `210e1a5`, `65e0f20`); 21 unit + 7 e2e tests, axe 0.
-  The first worker crashed mid-task; the lane was recovered from the spec, not reset.
-  verify: `npm run build && npm run test:e2e`. Passed after merge: 7 e2e passed including axe.
+- [ ] **Wave 7 checkpoint · Internal** — Mounted-test input security, checked keyboard fallback behavior and fixture research abort reasons.
 
-- [x] **G2 · Safe Markdown and citation renderer** · 3 h · actual 0.5 h · deps: G1
-  `react-markdown` + `remark-gfm` + `rehype-sanitize` (no raw HTML), URL allowlist, citation
-  anchors, inert Mermaid fence, XSS/GFM test matrix.
-  Merged `3eca797` (worker `8a250b9`); 34 new tests, e2e axe 0. Build carries a chunk-size advisory
-  (F-10), recorded not hidden.
-  verify: `npm run test -- --run`; manual `/contracts` check. Passed after merge: 55 unit, 7 e2e.
+### Wave 8
 
-### Checkpoint CP5 — **I0 EXIT GATE** (go/no-go)
-- [ ] All 14 I0 exit criteria in `plan.md` §3 pass from a clean clone, offline, with no credentials.
-- [ ] Human go/no-go recorded in `docs/backlog-status.md`.
+- [ ] **I1.22 · Classify gaps from pinned evidence** · 5 h · deps: I1.15, I1.16, I1.21\
+  Implement `analyse_gaps` as deterministic application policy over validated job and candidate findings, resolver results and separately accepted evidence if present.\
+  From `backend/` run `uv run pytest tests/invariants/test_i1_gap_analysis.py -q`.
 
-## Phase H — S1 completion (only after CP5)
+- [ ] **I1.23 · Publish the input route contract** · 3 h · deps: I1.19\
+  Mount the auth-protected input router and commit synchronized OpenAPI and TypeScript artifacts.\
+  From `backend/` run `uv run python -m roleward.dev export-openapi --check && uv run pytest tests/api/test_openapi.py tests/api/test_i1_inputs.py -q tests/api/test_i1_input_registration.py`.
 
-- [x] **H1 · Local auth and principal/scope plumbing** · 10 h · actual 0.4 h · deps: CP5
-  argon2id, server-side sessions, HttpOnly/SameSite/Secure cookie, CSRF, `0002` migration.
-  Merged `6558a77` (worker `2b5b646` + `2bfb049`): `accounts`/`sessions`, `argon2-cffi==25.1.0`,
-  opaque token stored as SHA-256, 12 h absolute sessions, `X-CSRF-Token`, `UNAUTHENTICATED` 401 and
-  a principal-to-`Scope` dependency; the meta probe keeps `DEV_SCOPE` and authenticates nobody.
-  verify: `uv run pytest tests/security -q`. Passed after merge: 46 focused tests, full suite
-  673 passed / 1 platform skip, ruff/format/mypy/pyright clean, migration `0002` round-trip,
-  schema/OpenAPI/fixture/hash-pack drift gates clean, 55 frontend unit, build and 7 Playwright.
-  Follow-ups: F-11 (no sign-in throttle), F-12 (`__Host-` prefix), F-13 (stale docstrings).
+- [ ] **Wave 8 checkpoint · Internal** — Gap matrix with pinned refs, mounted input route and deterministic generated client.
 
-- [x] **H2 · Journey create/read/resume and owner isolation** · 12 h · actual 0.5 h · deps: H1, C4
-  Routes, one-active-journey rule (`0003`), owner-scoped lists, required `Idempotency-Key`.
-  Merged `5d78666` (worker `ab7145e` + `ecc8d3d`): `POST/GET/PATCH /api/v1/journeys`, partial unique
-  index `uq_journeys_one_active` plus an in-transaction check, and the journey projection written in
-  the same commit as the record, run and receipt. Foreign and unknown ids are byte-identical 404s.
-  verify: `uv run pytest tests/api/test_journeys.py tests/invariants/test_journey_scope.py`. Passed
-  after merge: 58 focused, full suite 731 passed / 1 platform skip after M4, migration `0003`
-  round-trip and three-revision manifest clean, isolation/replay/concurrency proofs, 65 unit + 10 e2e.
+## Scoped analysis and review
 
-- [x] **H3 · Journey constraint form and resume** · 12 h · actual 0.4 h · deps: H2
-  Mode, weeks/date, hours/week, total cap, autosave draft, resume, accessible validation.
-  Merged `032e045` (worker `354e2ea`), with the minimum session UX required to use the form:
-  register/sign-in/sign-out/restore, in-memory session view, CSRF on writes, `/journey` guard.
-  verify: `npm run test -- --run && npm run test:e2e`. Passed after merge: 135 unit in 12 files,
-  16 Playwright with axe 0 at every impact on six routes, build 576.89 kB, backend 740 passed / 1 skip.
-  No live-backend browser run; CP6's manual walkthrough remains. F-18: six date-dependent journey
-  tests failed after the calendar advanced; fixed in `627b9da`, suite now 141 unit.
+### Wave 9
 
-- [x] **H4 · Data inventory, retention defaults, disclosure** · 10 h · actual 0.3 h · deps: H1
-  Inventory, provisional retention, ADR-007, `/settings/data` copy, sign-off checklist.
-  Merged `976342f` (worker `a02771f` + `6dee839`). ADR-007 is committed `proposed`; the owner sign-off
-  checklist is still open. The page is static and claims no compliance.
-  verify: review sign-off; no compliance claims in copy. Passed after merge: 63 unit, 10 Playwright
-  with axe 0 on `/`, `/contracts` and `/settings/data`, forbidden-phrase scan empty. M4 fixed one
-  configuration term the bundle gate caught after this merge (F-14).
+- [ ] **I1.24 · Commit versioned review corrections** · 5 h · deps: I1.22\
+  Implement `review_analysis` for confirm, correct and remove against expected versions. Apply learner intent through a scoped atomic commit.\
+  From `backend/` run `uv run pytest tests/invariants/test_i1_review_versions.py -q`.
 
-- [x] **H5 · Privacy-safe analytics and error tracing** · 8 h · actual 0.3 h · deps: H4, F1
-  Allowlisted events/properties, local sink, request IDs, redaction; no document/answer text.
-  Merged `5632412` (worker `3afc0f2` + `a589f0a`): closed vocabulary, per-event allowlist, local JSONL
-  sink (`ROLEWARD_TELEMETRY_MODE`, default off), typed error code tracing, five domain events.
-  verify: `uv run pytest tests/security/test_telemetry.py`. Passed after merge: 9 telemetry tests,
-  full suite 740 passed / 1 platform skip, secret scan clean, off mode writes no file or directory.
-  Follow-up F-16: a replayed journey action counts its domain event again.
+- [ ] **I1.25 · Compose fixture analysis and status reads** · 5 h · deps: I1.15, I1.22\
+  Compose job, candidate, resolver, graph, research and gap handlers into the closed facade registry and expose typed analysis/status reads via the application service.\
+  From `backend/` run `uv run pytest tests/api/test_i1_analysis_service.py tests/test_facade.py tests/architecture -q`.
 
-### Checkpoint CP6 — Phase 1 exit
-- [x] Secure empty journey survives login/logout/restart (scripted real-process walkthrough + live Chromium run).
-- [x] Two-user denial proven (B's list empty, B GET/PATCH A byte-identical 404 on both methods).
-- [ ] Privacy inventory signed — `docs/privacy/sign-off-checklist.md` is still open; ADR-007 is `proposed`.
-- [x] Telemetry allowlist proven (9 tests + 24 real records exact-key scan, no synthetic value).
-- [ ] Security walkthrough reviewed by the owner — evidence assembled at `f7fd92e`, screenshot `.orca/receipts/cp6-ui.png`.
+- [ ] **I1.26 · Connect intake to the learner journey** · 4 h · deps: I1.20, I1.23\
+  Wire typed same-origin input requests into the protected journey flow from the saved journey page.\
+  From `frontend/` run `npm run test -- --run src/features/intake/IntakePage.test.tsx && npm run typecheck`.
 
-## Deferred (not in this plan)
+- [ ] **Wave 9 checkpoint · Internal** — Versioned review/replay and stale fixture results, persisted analysis status and working protected intake.
 
-Live model/search calls, ingestion, extraction, planning, notebook retrieval, tutor, assessment,
-export, deletion execution, Mermaid rendering, background jobs, graph/semantic experiments.
-See `plan.md` §19–20.
+### Wave 10
+
+- [ ] **I1.27 · Expose versioned gap review** · 4 h · deps: I1.24, I1.25\
+  Define the unmounted gap review router and composition for `review_analysis`.\
+  From `backend/` run `uv run pytest tests/api/test_i1_review.py -q`.
+
+- [ ] **I1.28 · Expose requirements and analysis progress** · 4 h · deps: I1.25\
+  Define unmounted analysis start/detail and persisted operation status routes using the scoped service.\
+  From `backend/` run `uv run pytest tests/api/test_i1_analysis.py -q`.
+
+- [ ] **I1.29 · Render the requirements review panel** · 4 h · deps: I1.11, I1.25\
+  Present validated requirements, priorities, inference labels and the exact authorized source excerpts.\
+  From `frontend/` run `npm run test -- --run src/features/review/RequirementsPanel.test.tsx && npm run typecheck`.
+
+- [ ] **Wave 10 checkpoint · Internal** — Review mutation and status route authorization, exact-span requirements panel and copy redaction.
+
+### Wave 11
+
+- [ ] **I1.30 · Publish the analysis and review routes** · 3 h · deps: I1.23, I1.27, I1.28\
+  Mount the analysis/review routers and commit synchronized OpenAPI and generated types.\
+  From `backend/` run `uv run python -m roleward.dev export-openapi --check && uv run pytest tests/api/test_i1_analysis_registration.py tests/api/test_openapi.py -q && uv run pytest tests/security/test_secret_handling.py -q`.
+
+- [ ] **I1.31 · Render scoped candidate mappings** · 4 h · deps: I1.22, I1.27\
+  Present experience evidence, classification, uncertainty and rationales in the candidate mapping view.\
+  From `frontend/` run `npm run test -- --run src/features/review/GapMappings.test.tsx && npm run typecheck`.
+
+- [ ] **Wave 11 checkpoint · CP9 · Owner** — Mounted analysis/review OpenAPI/TS drift clean, gap basis states and private provenance reviewed, signed-off record of remaining operational acquisition limits.
+
+### Wave 12
+
+- [ ] **I1.32 · Wire versioned correction requests** · 4 h · deps: I1.30\
+  Add the generated-type analysis client and the accessible correction form.\
+  From `frontend/` run `npm run test -- --run src/features/review/CorrectionForm.test.tsx && npm run typecheck`.
+
+- [ ] **Wave 12 checkpoint · Internal** — Typed correction form preserves edits and sends replay key plus expected version.
+
+## Golden integration
+
+### Wave 13
+
+- [ ] **I1.33 · Connect review and stale-version recovery** · 5 h · deps: I1.26, I1.29, I1.31, I1.32\
+  Connect the protected review page to typed start/status/results and confirm/correct/remove calls with accessible stale-version recovery.\
+  From `frontend/` run `npm run test -- --run src/features/review/AnalysisReviewPage.test.tsx && npm run typecheck`.
+
+- [ ] **I1.34 · Verify the scripted golden backend journey** · 4 h · deps: I1.24, I1.30\
+  Exercise the first half of Engine Spec §9.1 via the real app and temporary SQLite using frozen `backend-01` inputs.\
+  From `backend/` run `uv run pytest tests/invariants/test_i1_golden.py -q && uv run python -m roleward.dev check-fixtures`.
+
+- [ ] **Wave 13 checkpoint · Internal** — Golden engine replay after restart and integrated review page with stale recovery.
+
+### Wave 14
+
+- [ ] **I1.35 · Verify two-actor I1 isolation** · 4 h · deps: I1.30, I1.34\
+  Exercise the mounted routes with two synthetic sessions, two journeys and known foreign identifiers across every I1 retrieval boundary.\
+  From `backend/` run `uv run pytest tests/invariants/test_i1_isolation.py tests/invariants/test_scope_isolation.py tests/security -q`.
+
+- [ ] **I1.36 · Verify browser intake and review** · 5 h · deps: I1.33\
+  Extend the browser suite with synthetic journey flow, requirement proof, correction, reload, stale recovery and axe evidence.\
+  From `frontend/` run `npm run test:e2e -- tests/e2e/i1-journey.spec.ts && npm run build`.
+
+- [ ] **Wave 14 checkpoint · CP10 · Owner** — All §3 rows, full regression commands, two-actor denial and telemetry evidence, browser keyboard/mobile/axe, fixture API walkthrough, effort and residuals.
