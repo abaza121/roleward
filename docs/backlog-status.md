@@ -104,6 +104,11 @@ Actuals are wall-clock from the approval/base commit to the worker commit, inclu
 human-equivalent effort. Two findings carry forward: `store.put` still needs the typed single-version guard in
 I1.04, and I1.13 must confirm the seed alias normalisation matches the `0004` comment.
 
+**Owner-approved exception, 2026-12-05.** I1.04 may edit one path beyond its five-file allowlist,
+`backend/tests/persistence/test_store_scope.py`, solely to swap the seeded unsupported record type from
+`source:` to `span:` and keep its two assertions equivalent. Registering `CapturedSource` makes `source`
+a supported type, so the old example no longer tested an unregistered one; the test's intent is unchanged.
+
 ## Evidence log
 
 | Date | Event | Commit | Command / artefact |
