@@ -314,7 +314,7 @@ and its evidence is recorded in the ledger.
   probes, rollback, and read-only drift reporting. Not wired to a route or the deletion service —
   both outside the card.
 
-- [ ] **I3.03 · Version the notebook selection** · lane B · est 0.7 · deps: I3.01
+- [x] **I3.03 · Version the notebook selection** · lane B · est 0.7 · deps: I3.01
   Implement `select_notebook_sources` and the one-notebook-per-journey rule: expected version, add and
   exclude in one commit, disjoint sets, a new notebook version, explicit refusal of a stale write, and
   no silent pack refresh. Excluded sources are removed from future retrieval but historical citations
@@ -323,6 +323,15 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/runtime/notebook.py`, `backend/roleward/adapters/persistence/notebook.py`,
   `backend/tests/invariants/test_i3_notebook_selection.py`.
   Backlog: L3-01 · LK-09/14.
+  **Done 2026-12-05:** `5508939` (merge `251219e`). 14 new tests. `expected_notebook_version` must equal
+  the stored row version (`None` only for a first revision); a mismatch or a second create refuses with
+  `STALE_VERSION` naming both versions and writes nothing, and the adapter repeats the check in its own
+  `WHERE`-guarded statement. Selection and exclusion land in one statement so no partial revision is
+  observable. Disjointness is proved at v1 and v2. **Recorded schema limit:** the `notebooks` table is
+  one row per journey plus an optimistic counter (plan §7.2), so a prior revision is named by
+  `previous_version` rather than stored as its own document; historical citations remain addressable
+  through the pack version they pinned, not through a notebook revision. No composition binding was
+  added; `prepare_source_pack` is likewise unbound at this milestone head.
 
 - [ ] **I3.04 · Retrieve passages and build the context manifest** · lane B · est 0.9 · deps: I3.02, I3.03
   Implement `retrieve_passages`: scope before search and again before context, selected pack first,
