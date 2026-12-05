@@ -1,0 +1,136 @@
+{
+  "$defs": {
+    "KnowledgeStatus": {
+      "description": "Review lifecycle of one shared entity or one relation edge.\n\nEvery member is named by a cited section; the graph lifecycle (IDD §3.5) is otherwise I1 work,\nwhich is why this vocabulary carries no quarantine or supersession member yet.\n\nAttributes:\n    PROPOSED: Recorded proposal, not yet reviewed (IDD §3.4 node and edge example, §3.5 step 3).\n    PENDING_REVIEW: Proposal routed for review before it may be used (Engine Spec §3.3\n        \"review-required\"; LKRES §3 review decision `pending_review`).\n    ACCEPTED: Reviewed and accepted into the graph (IDD §3.5 step 5; Engine Spec §3.3).\n    REJECTED: Reviewed and refused; retained only where a caller needs the decision (Engine Spec\n        §3.3).",
+      "enum": [
+        "proposed",
+        "pending_review",
+        "accepted",
+        "rejected"
+      ],
+      "title": "KnowledgeStatus",
+      "type": "string"
+    },
+    "RelationBasis": {
+      "description": "Whether a relation is stated by a source or inferred by the engine.\n\nAttributes:\n    EXPLICIT: A source states the relation; the edge traces back to a passage (Engine Spec\n        §3.2 `\"basis\": \"explicit\"`, §4.2).\n    INFERRED: The engine inferred the relation, for example a pedagogical prerequisite. It must\n        stay distinguishable from a sourced fact (IDD §3.4; Engine Spec §4.2).",
+      "enum": [
+        "explicit",
+        "inferred"
+      ],
+      "title": "RelationBasis",
+      "type": "string"
+    },
+    "RelationType": {
+      "description": "Closed ontology of graph relations (IDD section 3.3).\n\nDirection and semantics are part of the contract; the comment on each member repeats the\nallowed direction from the IDD table so a validator can reject a reversed or incompatible edge.",
+      "enum": [
+        "REQUIRES",
+        "MAPS_TO_SKILL",
+        "HAS_PREREQUISITE",
+        "IS_SPECIALISATION_OF",
+        "RELATED_TO",
+        "TRANSFERABLE_TO",
+        "USES_TECHNOLOGY",
+        "HAS_EXPERIENCE",
+        "CLAIMS_COMPETENCY",
+        "ABOUT_SKILL",
+        "SUPPORTS",
+        "CONTRADICTS",
+        "TARGETS",
+        "TEACHES",
+        "ASSESSES",
+        "EVALUATES",
+        "REVEALS",
+        "ADDRESSES"
+      ],
+      "title": "RelationType",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One typed, directed IDD §3.3 edge whose endpoint may be a version-2 competency claim.\n\nInherits the closed field set, immutability and condition rule of the v1 edge and changes\nexactly two things: it redeclares the contract version as 2, and it types both endpoints as\n`GraphEndpointId`, which is the only type in the package that admits a `claim:<uuid7>` value.\nEvery other row is representable here as well, so a change set is never split between two edge\nversions; a v1 edge and its v2 equivalent validate identically unless one end is a claim.\n\nDirection, endpoint kinds and the strict-subgraph rule are IDD §3.3's and are enforced by\n`validate_relation_graph`, not by the field types: `from_id` and `to_id` are both\n`GraphEndpointId`, so the model alone cannot say which end a claim belongs on.\n\nAttributes:\n    schema_version: Wire contract version; always 2 for this edge.\n    type: Closed relation vocabulary member (B1 `RelationType`); it fixes direction and meaning.\n    from_id: Identifier of the node the relation is stated about, in IDD §3.3 direction.\n    to_id: Identifier of the node the relation points at.\n    basis: Whether a source states the edge or the engine inferred it.\n    condition: Optional qualifier with the same v1 rule: required for `TRANSFERABLE_TO`, allowed\n        for `HAS_PREREQUISITE`, refused everywhere else (IDD §3.3).\n    status: Review lifecycle of this edge.\n    source_refs: Source snapshots that state the edge, each once (Engine Spec §3.1).",
+  "properties": {
+    "basis": {
+      "$ref": "#/$defs/RelationBasis"
+    },
+    "condition": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Condition"
+    },
+    "from_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^(?:skill|concept|technology|role|objective|resource|exercise|rubric):[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        {
+          "pattern": "^(?:journey|profile|experience|requirement|gap|plan|activity|session|attempt|evaluation|evidence|observation|note|pack|source|span|run|event):[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        {
+          "pattern": "^claim:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      ],
+      "title": "From Id"
+    },
+    "schema_version": {
+      "const": 2,
+      "default": 2,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "source_refs": {
+      "default": [],
+      "items": {
+        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Source Refs",
+      "type": "array"
+    },
+    "status": {
+      "$ref": "#/$defs/KnowledgeStatus"
+    },
+    "to_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^(?:skill|concept|technology|role|objective|resource|exercise|rubric):[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        {
+          "pattern": "^(?:journey|profile|experience|requirement|gap|plan|activity|session|attempt|evaluation|evidence|observation|note|pack|source|span|run|event):[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        {
+          "pattern": "^claim:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      ],
+      "title": "To Id"
+    },
+    "type": {
+      "$ref": "#/$defs/RelationType"
+    }
+  },
+  "required": [
+    "type",
+    "from_id",
+    "to_id",
+    "basis",
+    "status"
+  ],
+  "title": "RelationV2",
+  "type": "object"
+}
