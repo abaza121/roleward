@@ -144,6 +144,19 @@ the current profile id/version on the gap-review read, and the analysis start re
 persists the result, because nothing produced a gap run. Both regenerate OpenAPI/types. They add
 no policy and enable I1.33's full acceptance.
 
+**Owner-directed design change, 2026-12-05 (ADR-008).** The owner accepted
+[ADR-008](decisions/ADR-008-model-proposed-mapping-and-gap-classification.md): the model proposes the
+canonical skill mapping and the gap classification, and the application validates, persists and
+reviews. The deterministic policy becomes a validator and truthfulness gate rather than the
+classifier. Four cards carry the change and run in dependency order: **I1.37** seed addendum
+(`skill:csharp`, `skill:distributed-systems`), **I1.38** catalog-aware analyst prompts v2 with
+canonical slug proposals, **I1.39** persisted and mapped `Requirement`/`CompetencyClaim` records, and
+**I1.40** the gap analyst with validated composition. I1.33-PRE2 and I1.33 stay held until I1.40
+merges, and I1.34 is re-specced to run against the new pipeline; its first dispatch produced no
+commit and was cancelled. No frozen v1 schema changes; the seed's file version stays 1 because the
+owner directed the entries into the accepted document, and the change note records the addendum and
+its reviewer.
+
 **Owner-approved exceptions, 2026-12-05.** Each extends one task by one path, for one documented edit:
 
 - I1.04 may edit `backend/tests/persistence/test_store_scope.py` solely to swap the seeded unsupported
