@@ -518,6 +518,279 @@
         "title": "HealthResponse",
         "type": "object"
       },
+      "IngestedSourceResult": {
+        "additionalProperties": false,
+        "description": "One committed private text snapshot, exactly as it was stored.\n\nAttributes:\n    source_id: Application-issued `source:<uuid7>` identifier.\n    version: Immutable snapshot version; always `1` for a captured source.\n    kind: Documented source kind the snapshot records.\n    title: Display title the snapshot records.\n    locator: Private locator the text came from.\n    applicability: What the content applies to.\n    content_hash: SHA-256 of the exact stored UTF-8 bytes, so a changed text is a new hash.\n    byte_count: Size of the stored text as UTF-8 bytes.\n    created_at: Commit instant the stored row carries, timezone-aware.\n    replayed: True when the commit returned an earlier attempt's receipt.\n    lineage: Preview provenance on a confirmed preview, otherwise `None`.",
+        "properties": {
+          "applicability": {
+            "title": "Applicability",
+            "type": "string"
+          },
+          "byte_count": {
+            "title": "Byte Count",
+            "type": "integer"
+          },
+          "content_hash": {
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "lineage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewLineage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_id": {
+            "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "kind",
+          "title",
+          "locator",
+          "applicability",
+          "content_hash",
+          "byte_count",
+          "created_at",
+          "replayed"
+        ],
+        "title": "IngestedSourceResult",
+        "type": "object"
+      },
+      "InputEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of a stored or replayed input.\n\nAttributes:\n    operation: Registered operation that produced the snapshot, for example `ingest_source`.\n    run_id: Operation run identifier the facade minted for this attempt.\n    status: Always `complete`; a client reads the failure envelope instead on a failure.\n    result: The committed snapshot document, including its lineage on a confirmation.",
+        "properties": {
+          "operation": {
+            "minLength": 1,
+            "title": "Operation",
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/IngestedSourceResult"
+          },
+          "run_id": {
+            "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation",
+          "run_id",
+          "result"
+        ],
+        "title": "InputEnvelope",
+        "type": "object"
+      },
+      "InputListEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of the input list.\n\nAttributes:\n    status: Always `complete`.\n    result: The list payload.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/InputListResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "InputListEnvelope",
+        "type": "object"
+      },
+      "InputListResult": {
+        "additionalProperties": false,
+        "description": "Result payload of the input list.\n\nAttributes:\n    inputs: The journey's inputs, ordered by input identifier; empty when it holds none.",
+        "properties": {
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/InputSummaryResult"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "inputs"
+        ],
+        "title": "InputListResult",
+        "type": "object"
+      },
+      "InputReadEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of a single input read.\n\nAttributes:\n    status: Always `complete`.\n    result: The input document with its locator, stored lineage and exact text.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/StoredInputResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "InputReadEnvelope",
+        "type": "object"
+      },
+      "InputSummaryResult": {
+        "additionalProperties": false,
+        "description": "One input's metadata, as the list reports it.\n\nThe stored text is deliberately absent: a list is a summary, and the exact text is read from the\none input a learner opened.\n\nAttributes:\n    input_id: Application-issued `source:<uuid7>` identifier.\n    version: Immutable snapshot version; always `1` for a captured source.\n    kind: Documented source kind the snapshot records.\n    title: Display title the snapshot records.\n    publisher: Publisher or site name when recorded.\n    applicability: What the content applies to.\n    visibility: Scope of the record; `journey_private` for every private upload.\n    content_hash: SHA-256 of the exact stored text's UTF-8 bytes.\n    byte_count: Size of the stored text as UTF-8 bytes.\n    created_at: Commit instant the stored row carries, timezone-aware.",
+        "properties": {
+          "applicability": {
+            "minLength": 1,
+            "title": "Applicability",
+            "type": "string"
+          },
+          "byte_count": {
+            "minimum": 1.0,
+            "title": "Byte Count",
+            "type": "integer"
+          },
+          "content_hash": {
+            "minLength": 1,
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "input_id": {
+            "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Input Id",
+            "type": "string"
+          },
+          "kind": {
+            "minLength": 1,
+            "title": "Kind",
+            "type": "string"
+          },
+          "publisher": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publisher"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/SourceVisibility"
+          }
+        },
+        "required": [
+          "input_id",
+          "version",
+          "kind",
+          "title",
+          "publisher",
+          "applicability",
+          "visibility",
+          "content_hash",
+          "byte_count",
+          "created_at"
+        ],
+        "title": "InputSummaryResult",
+        "type": "object"
+      },
       "JourneyConstraints": {
         "additionalProperties": false,
         "description": "Frozen preparation constraints every plan version of one journey is validated against.\n\nAttributes:\n    mode: Preparation mode (PRD §1.3).\n    starts_on: First day of the first study week. A plain date, because a study week is a date\n        interval and no time of day is meaningful for capacity.\n    duration_weeks: Number of full study weeks, or `None` when the journey is deadline-bound.\n    target_date: Deadline in the learner's own calendar, or `None` when the journey is\n        duration-bound. Exactly one of this field and `duration_weeks` is set.\n    week_capacity_minutes: Explicit capacity for each study week, in order, first week first.\n        Engine Spec §5.2: \"`week_capacity_minutes` is explicit\"; the final entry carries the\n        partial final week of a deadline-bound journey.\n    total_cap_minutes: Optional hard ceiling on total scheduled minutes. It is a ceiling, not a\n        target to pad, and planning honours \"the lower of any hard total cap and weekly\n        capacity\" (IDD §7.2), so a cap above the weekly sum is accepted and simply not binding.",
@@ -1013,6 +1286,168 @@
         "title": "PolicySection",
         "type": "object"
       },
+      "PreviewEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of a PDF preview.\n\nAttributes:\n    operation: Registered operation that produced the preview, `preview_source_pdf`.\n    run_id: Operation run identifier the facade minted for this attempt.\n    status: Always `complete`.\n    result: The non-authoritative preview document; it carries no identifier by construction.",
+        "properties": {
+          "operation": {
+            "minLength": 1,
+            "title": "Operation",
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/SourcePreviewResult"
+          },
+          "run_id": {
+            "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation",
+          "run_id",
+          "result"
+        ],
+        "title": "PreviewEnvelope",
+        "type": "object"
+      },
+      "PreviewLineage": {
+        "additionalProperties": false,
+        "description": "How a saved text relates to the preview it was confirmed from.\n\nThe hash, edited flag and retained-locator answer are rendered from the lineage persisted beside\nthe saved snapshot; the page count, parser identity and locator offsets are the untrusted\ndisplay values the confirmation echoed.\n\nAttributes:\n    content_hash: SHA-256 of the preview text the confirmation asserted.\n    page_count: Pages the preview reported.\n    parser: Parser identity the preview reported.\n    edited: True when the saved text differs from the preview text.\n    pages: Page locators, retained only for an unedited text whose locators still reconstruct\n        it; empty once the text was edited, because the offsets no longer address it.",
+        "properties": {
+          "content_hash": {
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "edited": {
+            "title": "Edited",
+            "type": "boolean"
+          },
+          "page_count": {
+            "title": "Page Count",
+            "type": "integer"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewPage"
+            },
+            "title": "Pages",
+            "type": "array"
+          },
+          "parser": {
+            "title": "Parser",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "content_hash",
+          "page_count",
+          "parser",
+          "edited",
+          "pages"
+        ],
+        "title": "PreviewLineage",
+        "type": "object"
+      },
+      "PreviewPage": {
+        "additionalProperties": false,
+        "description": "One page's slice of a preview text, as the preview reported it and the confirmation echoes.\n\nThe offsets are the port's own convention: zero-based Unicode code-point indices with an\nexclusive end into the preview text. The model is shared by the preview result and the\nconfirmation payload because it is the same fact in both directions; it proves only the bounds,\nbecause whether a locator still addresses the saved text is decided against that text in\n`_retained_pages`.\n\nAttributes:\n    page_number: One-based page number in the document.\n    start: Code-point offset of the page's first character.\n    end: Exclusive code-point offset after its last character.",
+        "properties": {
+          "end": {
+            "minimum": 0,
+            "title": "End",
+            "type": "integer"
+          },
+          "page_number": {
+            "maximum": 20,
+            "minimum": 1,
+            "title": "Page Number",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "start": {
+            "minimum": 0,
+            "title": "Start",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "page_number",
+          "start",
+          "end"
+        ],
+        "title": "PreviewPage",
+        "type": "object"
+      },
+      "PreviewProvenance": {
+        "additionalProperties": false,
+        "description": "What a confirmation says about the preview its text came from.\n\nThe value is echoed by the client from a `SourcePreviewResult`, so every field is untrusted\nuntil it is compared with the text actually being saved. `content_hash` is that comparison: the\nservice hashes the confirmed text with the one input-text rule and treats a mismatch as \"the\nlearner edited the preview\". The remaining fields are display provenance — a page count and the\nidentity of the parser that produced the preview — and cannot widen what is saved.\n\nAttributes:\n    content_hash: SHA-256 of the preview text, in either case.\n    page_count: Pages the preview reported, including pages without text.\n    parser: Parser identity the preview reported, for example `pypdf 7.2.0`.\n    pages: Page locators the preview reported, in page order.",
+        "properties": {
+          "content_hash": {
+            "pattern": "^[0-9a-fA-F]{64}$",
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "page_count": {
+            "maximum": 20,
+            "minimum": 1,
+            "title": "Page Count",
+            "type": "integer"
+          },
+          "pages": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PreviewPage"
+            },
+            "title": "Pages",
+            "type": "array"
+          },
+          "parser": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._+()-]*$",
+            "title": "Parser",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "content_hash",
+          "page_count",
+          "parser"
+        ],
+        "title": "PreviewProvenance",
+        "type": "object"
+      },
       "PromptSection": {
         "additionalProperties": false,
         "description": "Prompt asset facts.\n\nAttributes:\n    prompt_manifest_version: Version of `prompts/manifest.json`, loaded and validated once at\n        application startup so a broken prompt set fails the process instead of a request.",
@@ -1121,6 +1556,222 @@
           "expires_at"
         ],
         "title": "SessionResult",
+        "type": "object"
+      },
+      "SourcePreviewResult": {
+        "additionalProperties": false,
+        "description": "Editable preview text with its locators, marked non-authoritative.\n\nNothing about this value is stored. It deliberately carries no snapshot identifier, so a caller\ncannot mistake a preview for saved evidence: the learner must confirm it, and only then does\n`ingest_source` mint a `source:<uuid7>` snapshot.\n\nAttributes:\n    text: Extracted text with line endings normalised once, in the ingest offset space.\n    pages: One locator per page that carried text, in page order.\n    page_count: Pages the parser reported, including pages without text.\n    parser: Parser identity, for example `pypdf 7.2.0`.\n    byte_count: Size of `text` as UTF-8 bytes.\n    content_hash: SHA-256 of `text`, the hash a confirmation compares against.\n    authoritative: Always `False`; a preview is not a snapshot.",
+        "properties": {
+          "authoritative": {
+            "const": false,
+            "default": false,
+            "title": "Authoritative",
+            "type": "boolean"
+          },
+          "byte_count": {
+            "title": "Byte Count",
+            "type": "integer"
+          },
+          "content_hash": {
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "page_count": {
+            "title": "Page Count",
+            "type": "integer"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewPage"
+            },
+            "title": "Pages",
+            "type": "array"
+          },
+          "parser": {
+            "title": "Parser",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "pages",
+          "page_count",
+          "parser",
+          "byte_count",
+          "content_hash"
+        ],
+        "title": "SourcePreviewResult",
+        "type": "object"
+      },
+      "SourceVisibility": {
+        "description": "Scope of one source record.\n\nAttributes:\n    SHARED: A public document record that may be shared with other learners (IDD §3.4\n        `\"visibility\": \"shared\"`; LKRES §3 \"public document records may be shared only where\n        permitted\"). It is still a source record, never a shared knowledge entity.\n    JOURNEY_PRIVATE: An uploaded or privately fetched source such as a CV or a job text (Engine\n        Spec §3.2 `\"scope\": \"journey_private\"`; LKRES §3 private locators).",
+        "enum": [
+          "shared",
+          "journey_private"
+        ],
+        "title": "SourceVisibility",
+        "type": "string"
+      },
+      "StoredInputResult": {
+        "additionalProperties": false,
+        "description": "One input with its locator, lineage and exact stored text, as the scoped read reports it.\n\nAttributes:\n    locator: The stored locator the text came from — a canonical fixture URL, `paste:<journey>`\n        or `upload:<journey>`. Derived server-side, never read from a submission.\n    lineage: The preview lineage stored beside the text, or `None` for a pasted text and for a\n        row written before lineage was persisted.\n    text: The exact stored text, re-verified against `content_hash` before it is returned.\n    authoritative: Always `True`; unlike a preview, this text is the committed snapshot.",
+        "properties": {
+          "applicability": {
+            "minLength": 1,
+            "title": "Applicability",
+            "type": "string"
+          },
+          "authoritative": {
+            "const": true,
+            "default": true,
+            "title": "Authoritative",
+            "type": "boolean"
+          },
+          "byte_count": {
+            "minimum": 1.0,
+            "title": "Byte Count",
+            "type": "integer"
+          },
+          "content_hash": {
+            "minLength": 1,
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "input_id": {
+            "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Input Id",
+            "type": "string"
+          },
+          "kind": {
+            "minLength": 1,
+            "title": "Kind",
+            "type": "string"
+          },
+          "lineage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StoredPreviewLineage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "locator": {
+            "minLength": 1,
+            "title": "Locator",
+            "type": "string"
+          },
+          "publisher": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publisher"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/SourceVisibility"
+          }
+        },
+        "required": [
+          "input_id",
+          "version",
+          "kind",
+          "title",
+          "publisher",
+          "applicability",
+          "visibility",
+          "content_hash",
+          "byte_count",
+          "created_at",
+          "locator",
+          "text"
+        ],
+        "title": "StoredInputResult",
+        "type": "object"
+      },
+      "StoredPreviewLineage": {
+        "additionalProperties": false,
+        "description": "How one stored text relates to the preview it was confirmed from, as the read reports it.\n\nEvery member is the value persisted beside the stored text, so a reload reports the same answer\na first save did without re-deriving it. The preview's page count, parser identity and locator\noffsets are not here on purpose: they were display values the confirmation echoed, they are not\nstored, and a read has no echo to repeat. The lineage proves text provenance — the saved text\nagainst the hash the learner confirmed — and not that the confirmed text came from the document\nthat was previewed.\n\nAttributes:\n    content_hash: SHA-256 of the preview text the confirmation asserted.\n    edited: True when the stored text differs from the preview text.\n    page_locators_retained: True only for an unedited text whose page locators still reconstruct\n        it; always `False` once the text was edited.\n    captured_at: Capture date the source reported, or `None`. A PDF preview reports none, so a\n        confirmation stores `None`; the snapshot's commit instant is never substituted for it.",
+        "properties": {
+          "captured_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Captured At"
+          },
+          "content_hash": {
+            "minLength": 1,
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "edited": {
+            "title": "Edited",
+            "type": "boolean"
+          },
+          "page_locators_retained": {
+            "title": "Page Locators Retained",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "content_hash",
+          "edited",
+          "page_locators_retained"
+        ],
+        "title": "StoredPreviewLineage",
         "type": "object"
       },
       "UpdateJourneyRequest": {
@@ -1761,6 +2412,471 @@
         "summary": "Replace one journey's title and constraints",
         "tags": [
           "journeys"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/inputs": {
+      "get": {
+        "description": "List the inputs the journey holds, ordered by input identifier, with metadata only. A foreign journey and an unknown one are answered identically, and a journey with no input returns an empty list rather than a failure.",
+        "operationId": "listJourneyInputs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InputListEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey or input with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body, path or header does not satisfy the input contract, or the document was refused by a validation gate; nothing was written."
+          }
+        },
+        "summary": "List one journey's inputs",
+        "tags": [
+          "inputs"
+        ]
+      },
+      "post": {
+        "description": "Store one private input for the journey: a pasted text, a fixture URL, or the text a learner confirmed from a PDF preview. A URL that cannot be resolved is refused with its typed code and safe text, and nothing is stored, so the client can submit the same fields as a paste. A repeated request with the same Idempotency-Key returns the snapshot the first attempt committed; the same key with a different body is a 409.",
+        "operationId": "createJourneyInput",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 8,
+              "pattern": "^[A-Za-z0-9._~-]+$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "One input submission: a pasted text, a URL, or the text confirmed from a preview.\n\nThe model is the transport's request document and nothing else; the route maps it onto the\nintake service's own submission models, which are the shapes the facade validates. It carries no\nowner, journey or source identifier field, and `StrictModel` refuses every unknown key, so a\nbody that tries to name one is a `422` naming the field and nothing is looked up.\n\nAttributes:\n    kind: Documented source kind the snapshot records, for example `job_text`.\n    title: Display title the snapshot records.\n    applicability: What the content applies to.\n    publisher: Publisher or site name when known.\n    text: The submitted text, or the confirmed preview text; required without `url`.\n    url: Fixture URL to resolve; required without `text`, and never combined with `preview`.\n    preview: Preview provenance that makes this request the explicit confirmation of a preview.",
+                "properties": {
+                  "applicability": {
+                    "minLength": 1,
+                    "title": "Applicability",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "minLength": 1,
+                    "title": "Kind",
+                    "type": "string"
+                  },
+                  "preview": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/PreviewProvenance"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "publisher": {
+                    "anyOf": [
+                      {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Publisher"
+                  },
+                  "schema_version": {
+                    "const": 1,
+                    "default": 1,
+                    "title": "Schema Version",
+                    "type": "integer"
+                  },
+                  "text": {
+                    "anyOf": [
+                      {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Text"
+                  },
+                  "title": {
+                    "minLength": 1,
+                    "title": "Title",
+                    "type": "string"
+                  },
+                  "url": {
+                    "anyOf": [
+                      {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Url"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "title",
+                  "applicability"
+                ],
+                "title": "InputSubmissionRequest",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InputEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey or input with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The idempotency key already committed a different request; nothing was written."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request body exceeded its byte cap and was refused without reading further; nothing was written."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request declared a media type this route does not accept, so its body was not read; nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body, path or header does not satisfy the input contract, or the document was refused by a validation gate; nothing was written."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The content could not be resolved or checked in time; the refusal is retryable and nothing was stored."
+          }
+        },
+        "summary": "Store one job or candidate input",
+        "tags": [
+          "inputs"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/inputs/pdf-preview": {
+      "post": {
+        "description": "Run the PDF gates and return editable text with page locators, marked non-authoritative. Nothing is stored and no identifier is minted: the text becomes a source only when the learner confirms it through `createJourneyInput`. A refused document is answered with its typed code and safe text, which is the client's signal to offer paste instead.",
+        "operationId": "previewJourneyInputPdf",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/pdf": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "description": "The PDF bytes, exactly as uploaded. Declare `application/pdf`; the port gates the declared type, signature, size and scan verdict before a parser reads the document.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey or input with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request body exceeded its byte cap and was refused without reading further; nothing was written."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request declared a media type this route does not accept, so its body was not read; nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body, path or header does not satisfy the input contract, or the document was refused by a validation gate; nothing was written."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The content could not be resolved or checked in time; the refusal is retryable and nothing was stored."
+          }
+        },
+        "summary": "Preview an uploaded PDF",
+        "tags": [
+          "inputs"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/inputs/{input_id}": {
+      "get": {
+        "description": "Read one input of the journey: its metadata, its locator, the exact stored text, re-verified against the hash the snapshot recorded, and the lineage stored beside a text confirmed from a preview — the preview hash, whether the text was edited, whether its page locators were retained and the capture date, which is null on this path. The lineage proves the saved text against the hash the learner confirmed, not that the text came from the document that was previewed. An input of another journey, of another account and an unknown identifier are answered identically.",
+        "operationId": "readJourneyInput",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "input_id",
+            "required": true,
+            "schema": {
+              "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Input Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InputReadEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey or input with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body, path or header does not satisfy the input contract, or the document was refused by a validation gate; nothing was written."
+          }
+        },
+        "summary": "Read one input with its exact text",
+        "tags": [
+          "inputs"
         ]
       }
     },

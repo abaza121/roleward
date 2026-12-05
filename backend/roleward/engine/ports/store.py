@@ -84,18 +84,20 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Annotated, ClassVar, Final, Protocol, cast
 
-from pydantic import StringConstraints
+from pydantic import Field, StringConstraints
 
-from roleward.engine.contracts.base import StrictModel
+from roleward.engine.contracts.base import CONTRACT_SCHEMA_VERSION, StrictModel
+from roleward.engine.contracts.claim import CompetencyClaim
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.evidence import Evidence
+from roleward.engine.contracts.gap_analysis import GAP_ANALYSIS_SCHEMA_VERSION, GapAnalysis
 from roleward.engine.contracts.ids import JourneyId, PersistedId, RunId
 from roleward.engine.contracts.journey import Journey, JourneyMode
 from roleward.engine.contracts.planning import Activity, LearningObjective, PlanVersion
 from roleward.engine.contracts.profile import CandidateProfileVersion, Experience
 from roleward.engine.contracts.requirements import GapRecord, Requirement
 from roleward.engine.contracts.scope import OwnerId, Scope
-from roleward.engine.contracts.sources import SourceSnapshot
+from roleward.engine.contracts.sources import CapturedPreviewLineage, SourceSnapshot
 from roleward.engine.runtime import errors as runtime_errors
 from roleward.engine.runtime.errors import (
     NOT_FOUND_MESSAGE as NOT_FOUND_MESSAGE,
@@ -304,7 +306,15 @@ class RecordType(StrEnum):
     Each member value is the D-04 identifier prefix of the record it stores, so
     `records.record_type` reads like the identifier it belongs to. `OBJECTIVE` is the one canonical
     (slug) prefix among them; `LearningObjective` identifiers persist across plan revisions and are
-    therefore versioned like any other record here.
+    therefore versioned like any other record here. `CLAIM` is the contract-version-2 prefix plan
+    §5 F-03 added, so a claim is a stored record with its own identity rather than a child of a
+    profile version.
+
+    One type can hold more than one contract version: `GAP` names the `gap:<uuid7>` identifier
+    space, and a stored `gap` row decodes as `GapRecord` when it declares version 1 and as
+    `GapAnalysis` when it declares version 2. A schema version is a version of the same record,
+    not a second identifier space, so the record type does not change when a gap gains its typed
+    basis.
 
     `JobSnapshot` is deliberately absent: D-04 gives the posting no prefix and B2 identifies it by
     its `source:<uuid7>` snapshot, whose identifier space belongs to the captured source record
@@ -318,7 +328,10 @@ class RecordType(StrEnum):
         PROFILE: A reviewed `CandidateProfileVersion` baseline.
         EXPERIENCE: One `Experience` claim with its source attribution.
         REQUIREMENT: One `Requirement` extracted from a job snapshot.
-        GAP: One `GapRecord` classification.
+        GAP: One gap record in the `gap:<uuid7>` identifier space: `GapRecord` at contract version
+            1, `GapAnalysis` at contract version 2.
+        CLAIM: One `CompetencyClaim`: a private, unassessed claim in the contract-version-2
+            `claim:<uuid7>` identifier space.
         OBJECTIVE: One `LearningObjective` with its canonical slug identifier.
         PLAN: One immutable `PlanVersion`.
         ACTIVITY: One scheduled `Activity`.
@@ -332,6 +345,7 @@ class RecordType(StrEnum):
     EXPERIENCE = "experience"
     REQUIREMENT = "requirement"
     GAP = "gap"
+    CLAIM = "claim"
     OBJECTIVE = "objective"
     PLAN = "plan"
     ACTIVITY = "activity"
@@ -381,6 +395,20 @@ def require_single_version(record_type: str, record_id: str, *, stored_version: 
         raise InvalidDocumentFailure(SINGLE_VERSION_MESSAGE, record_id=record_id, field="version")
 
 
+def _lineage_is_absent(lineage: CapturedPreviewLineage | None) -> bool:
+    """Tell Pydantic whether a captured lineage must be left out of the stored payload.
+
+    Args:
+        lineage: Lineage carried by a captured source, or `None` when none was recorded.
+
+    Returns:
+        True only when there is no lineage. An absent lineage is omitted from the canonical payload
+        so a source captured before lineage existed still decodes to the same bytes and content
+        hash; a present lineage is always serialised.
+    """
+    return lineage is None
+
+
 class CapturedSourceRecord(StrictModel):
     """The persisted document of one captured private source: snapshot metadata and exact text.
 
@@ -400,22 +428,107 @@ class CapturedSourceRecord(StrictModel):
         snapshot: The `SourceSnapshot` contract record: identifier, version, kind, locator, access
             and reuse state, text hash, retrieval time, applicability and visibility.
         text: The exact stored text: LF line endings, untrimmed and Unicode-composed as submitted.
+        lineage: How the text relates to the preview it was confirmed from, or `None` for a pasted
+            text and for every row written before the field existed. It is omitted from the
+            canonical payload while absent, so an older row keeps its stored content hash.
     """
 
     snapshot: SourceSnapshot
     text: Annotated[str, StringConstraints(min_length=1)]
+    lineage: CapturedPreviewLineage | None = Field(default=None, exclude_if=_lineage_is_absent)
 
 
 #: The explicit record-type-to-model mapping. A stored type that is not a key here is refused on
 #: read and a payload whose model is not a value here is refused on write: the store never guesses
 #: which contract a payload belongs to, because a guess would decode one record as another.
-RECORD_MODELS: Final[Mapping[RecordType, type[StrictModel]]] = MappingProxyType(
+
+
+class GapRecordModel:
+    """Registry entry for the `gap:` identifier space, which two contract versions share.
+
+    `GapRecord` and `GapAnalysis` are two schema versions of one record, so the stored record type
+    cannot select between them; the contract version the stored payload declares does. This entry
+    is the only place that choice is made, which is why the identifier space can gain a version
+    without a second record type, a second `record_id` or a database migration.
+
+    Keeping the entry shaped like a model class — one `model_validate` call — is deliberate: the
+    adapter's decode path calls every registry value the same way, so no registry entry needs a
+    special case and no caller can bypass the version check.
+    """
+
+    @classmethod
+    def model_validate(cls, payload: object) -> GapRecord | GapAnalysis:
+        """Decode one stored gap payload as the contract version it declares.
+
+        Args:
+            payload: Stored JSON payload of a `gap:` record, of unknown shape because the column
+                is unvalidated JSON until a model has accepted it.
+
+        Returns:
+            `GapRecord` for a version-1 payload and `GapAnalysis` for a version-2 one.
+
+        Raises:
+            InvalidDocumentFailure: If the payload is not an object, declares no positive integer
+                `schema_version`, or declares a version this store does not decode. The message
+                names the versions it supports and carries no payload text.
+            ValidationError: If the payload matches the version's model shape poorly; the adapter
+                reports it as the same typed document failure.
+        """
+        declared = _declared_schema_version(payload)
+        if declared == CONTRACT_SCHEMA_VERSION:
+            return GapRecord.model_validate(payload)
+        if declared == GAP_ANALYSIS_SCHEMA_VERSION:
+            return GapAnalysis.model_validate(payload)
+        raise InvalidDocumentFailure(
+            "the stored gap record declares a contract version this store does not decode; a gap "
+            f"decodes as version {CONTRACT_SCHEMA_VERSION} (GapRecord) or version "
+            f"{GAP_ANALYSIS_SCHEMA_VERSION} (GapAnalysis)",
+            field="schema_version",
+        )
+
+
+def _declared_schema_version(payload: object) -> int:
+    """Read the contract version a stored payload declares.
+
+    Args:
+        payload: Stored JSON payload; an object with a positive integer `schema_version`.
+
+    Returns:
+        The declared version as a plain integer.
+
+    Raises:
+        InvalidDocumentFailure: If the payload is not a JSON object or its `schema_version` is not
+            a positive integer. A version is never defaulted here: defaulting would decode an
+            unversioned row as the oldest contract instead of reporting the defect.
+    """
+    if not isinstance(payload, Mapping):
+        raise InvalidDocumentFailure(
+            "the stored payload is not a JSON object, so it declares no contract version",
+            field="payload",
+        )
+    declared = cast(Mapping[object, object], payload).get("schema_version")
+    # `bool` is an `int` subclass, and `true` is not a contract version; it is refused explicitly.
+    if not isinstance(declared, int) or isinstance(declared, bool) or declared < 1:
+        raise InvalidDocumentFailure(
+            "the stored payload declares no positive integer schema_version, so the store cannot "
+            "select the contract that decodes it",
+            field="schema_version",
+        )
+    return declared
+
+
+#: One registry entry: a contract model class, or the version dispatch for an identifier space two
+#: contract versions share. Both answer `model_validate(payload)`.
+type RecordModelEntry = type[StrictModel] | type[GapRecordModel]
+
+RECORD_MODELS: Final[Mapping[RecordType, RecordModelEntry]] = MappingProxyType(
     {
         RecordType.JOURNEY: Journey,
         RecordType.PROFILE: CandidateProfileVersion,
         RecordType.EXPERIENCE: Experience,
         RecordType.REQUIREMENT: Requirement,
-        RecordType.GAP: GapRecord,
+        RecordType.GAP: GapRecordModel,
+        RecordType.CLAIM: CompetencyClaim,
         RecordType.OBJECTIVE: LearningObjective,
         RecordType.PLAN: PlanVersion,
         RecordType.ACTIVITY: Activity,
@@ -424,10 +537,33 @@ RECORD_MODELS: Final[Mapping[RecordType, type[StrictModel]]] = MappingProxyType(
     }
 )
 
+
+def _record_types_by_model() -> dict[type[StrictModel], RecordType]:
+    """Invert the record registry, keeping two contract versions of one record type distinct.
+
+    Deriving the map from `RECORD_MODELS` means a registry entry cannot be added on one side only.
+    The two versions of the `gap:` identifier space are named explicitly: `GapRecordModel` is the
+    registry's dispatch entry, not a contract model, and both versions of that record store under
+    `GAP`.
+
+    Returns:
+        Contract model class to stored record type, covering every plain model in `RECORD_MODELS`
+        plus both versions of the shared `gap:` identifier space.
+    """
+    by_model: dict[type[StrictModel], RecordType] = {}
+    for record_type, entry in RECORD_MODELS.items():
+        # The gap entry is the version dispatch class; its two models are added below.
+        if issubclass(entry, StrictModel):
+            by_model[entry] = record_type
+    by_model[GapRecord] = RecordType.GAP
+    by_model[GapAnalysis] = RecordType.GAP
+    return by_model
+
+
 #: Reverse lookup so `put` derives the stored type from the payload's own model class instead of
 #: asking the caller to repeat it, which is the one way the two could disagree.
 _RECORD_TYPES_BY_MODEL: Final[Mapping[type[StrictModel], RecordType]] = MappingProxyType(
-    {model: record_type for record_type, model in RECORD_MODELS.items()}
+    _record_types_by_model()
 )
 
 
@@ -438,7 +574,9 @@ def record_type_of(payload: StrictModel) -> RecordType:
         payload: Validated contract model about to be stored.
 
     Returns:
-        The `RecordType` whose registered model is exactly this payload's class.
+        The `RecordType` whose registered model is exactly this payload's class. A version-2
+        `GapAnalysis` resolves to `GAP`, the same record type its version-1 `GapRecord` uses, so a
+        new schema version never opens a second identifier space.
 
     Raises:
         InvalidDocumentFailure: If the class is not registered, for example a contract model this

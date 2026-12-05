@@ -1,0 +1,287 @@
+/*
+ * Job and candidate intake controls.
+ *
+ * Every colour, space and radius comes from the shell's design tokens in `App.module.css`, except
+ * `--roleward-danger`, which is declared here because the token set has no danger colour yet. It is
+ * #a40e26, which keeps 7:1 contrast on white, and no state relies on it alone: a refusal is a
+ * bordered panel with a heading and a reason, and an invalid control carries a two-pixel border, an
+ * `aria-invalid` attribute and its own message.
+ *
+ * Visible focus is the shell's single rule (`.layout :focus-visible` in `Layout.module.css`), so it
+ * is not repeated here; this module only sits inside that layout. The preview reveal animates only
+ * when the reader has not asked for reduced motion, which is the same guard the shell uses.
+ */
+.section {
+  --roleward-danger: #a40e26;
+
+  max-width: 52rem;
+}
+
+.title {
+  margin-block: 0 0.5rem;
+}
+
+.lede {
+  max-width: 44rem;
+  line-height: 1.6;
+  color: var(--roleward-text-muted);
+}
+
+.form {
+  max-width: 44rem;
+  margin-block-start: var(--roleward-space-block);
+}
+
+.summary {
+  margin-block-end: var(--roleward-space-block);
+  padding: 1rem 1.25rem;
+  border: 2px solid var(--roleward-danger);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+}
+
+.summaryTitle {
+  margin-block: 0 0.5rem;
+  font-weight: 700;
+}
+
+.summaryList {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  line-height: 1.6;
+}
+
+.summaryLink {
+  color: var(--roleward-danger);
+  text-underline-offset: 0.15em;
+}
+
+.group {
+  margin: 0 0 var(--roleward-space-block);
+  padding: 0.75rem 1rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+}
+
+.legend {
+  padding-inline: 0.25rem;
+  font-weight: 700;
+}
+
+/* The mode choice is its own fieldset so the two alternatives are announced as one choice. */
+.modeGroup {
+  margin: 0 0 1rem;
+  padding: 0;
+  border: 0;
+}
+
+.modeLegend {
+  margin-block-end: 0.25rem;
+  padding: 0;
+  font-weight: 600;
+}
+
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-block-start: 0.25rem;
+}
+
+.choice {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.choice input {
+  margin: 0;
+}
+
+.field {
+  margin-block-end: 1rem;
+}
+
+.label {
+  display: block;
+  margin-block-end: 0.25rem;
+  font-weight: 600;
+}
+
+.input,
+.textarea {
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+}
+
+.textarea {
+  min-height: 8rem;
+  resize: vertical;
+}
+
+.file {
+  max-width: 100%;
+  font: inherit;
+}
+
+/* Two pixels as well as the danger colour: an invalid control is not distinguished by hue alone. */
+.input[aria-invalid="true"],
+.textarea[aria-invalid="true"],
+.file[aria-invalid="true"] {
+  border: 2px solid var(--roleward-danger);
+}
+
+.hint {
+  margin-block: 0.25rem 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--roleward-text-muted);
+}
+
+.error {
+  margin-block: 0.25rem 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  font-weight: 600;
+  color: var(--roleward-danger);
+}
+
+/* The live region is always in the document, so a state change is announced instead of inserted. */
+.status {
+  margin-block: 0.5rem 0;
+  font-weight: 600;
+}
+
+.resultRejected {
+  margin-block: 1rem 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-danger);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  line-height: 1.6;
+}
+
+.resultTitle {
+  margin-block: 0 0.25rem;
+  font-weight: 700;
+}
+
+.reason {
+  margin-block: 0 0.5rem;
+  font-weight: 600;
+}
+
+.resultText {
+  margin-block: 0 0.5rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-block-start: 0.75rem;
+}
+
+.button {
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--roleward-text);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background-color: var(--roleward-text);
+  color: var(--roleward-surface);
+}
+
+.button:disabled {
+  border-color: var(--roleward-border);
+  color: var(--roleward-text-muted);
+  cursor: not-allowed;
+}
+
+.secondaryButton {
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.secondaryButton:hover:not(:disabled) {
+  border-color: var(--roleward-text);
+}
+
+.preview {
+  margin-block: 1rem 0;
+  padding: 1rem 1.25rem 1.25rem;
+  border: 2px solid var(--roleward-focus);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+}
+
+.previewTitle {
+  margin-block: 0 0.5rem;
+}
+
+/* The edited notice is bold as well as muted-coloured, so the change is not a colour-only signal. */
+.previewEdited {
+  margin-block: 0.25rem 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.previewText {
+  width: 100%;
+  min-height: 12rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.formActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block-start: var(--roleward-space-block);
+}
+
+.formHint {
+  font-size: 0.875rem;
+  color: var(--roleward-text-muted);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .preview {
+    animation: reveal 140ms ease-out;
+  }
+
+  @keyframes reveal {
+    from {
+      opacity: 0;
+    }
+
+    to {
+      opacity: 1;
+    }
+  }
+}

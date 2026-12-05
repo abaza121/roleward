@@ -410,6 +410,7 @@ def test_a_missing_v2_entry_is_reported_by_the_drift_check(tmp_path: Path) -> No
     """An absent v2 directory fails `--check` instead of passing because v1 alone is clean."""
     assert schema_manifest.schema_drift(schema_manifest.SCHEMA_V2_SET, tmp_path) == (
         "missing v2/CompetencyClaim.json",
+        "missing v2/GapAnalysis.json",
         "missing v2/RelationV2.json",
     )
     assert schema_manifest.schema_sets_drift() == ()

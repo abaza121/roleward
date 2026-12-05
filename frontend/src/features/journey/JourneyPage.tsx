@@ -1,6 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { JSX } from "react";
+import { Link } from "react-router";
+import shellStyles from "../../app/App.module.css";
 import { ApiError, getJourney, listJourneys } from "../../api/client";
 import type { ApiErrorCode, JourneyDetail, JourneySummary } from "../../api/client";
 import { privateQueryKey } from "../../api/queryKeys";
@@ -27,6 +29,8 @@ function errorCode(error: unknown): ApiErrorCode | null {
  * Only once a journey has been read does the form resume it; a new account gets the empty form with
  * a Create action. Nothing is rendered from a guess: while a read is pending the page says so, and
  * a failed read offers a retry rather than an empty form that would quietly create a second journey.
+ * The one link beside the form opens the intake page, which saves the job advert and experience the
+ * journey is later built from; it sits outside the form so the autosave it wraps is untouched.
  * @returns The journey page.
  */
 export function JourneyPage(): JSX.Element {
@@ -225,6 +229,11 @@ export function JourneyPage(): JSX.Element {
       <p className={styles.lede}>
         Say how you are preparing, when you want to start and how much time each week you can give
         it. The account keeps one active journey, and every change is saved as you make it.
+      </p>
+      <p>
+        <Link className={shellStyles.textLink} to="/journey/inputs">
+          Add your job and experience
+        </Link>
       </p>
       {activeJourneyLoaded ? (
         <div className={styles.notice} role="status">

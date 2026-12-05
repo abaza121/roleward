@@ -172,6 +172,70 @@ export interface paths {
         patch: operations["updateJourney"];
         trace?: never;
     };
+    "/api/v1/journeys/{journey_id}/inputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List one journey's inputs
+         * @description List the inputs the journey holds, ordered by input identifier, with metadata only. A foreign journey and an unknown one are answered identically, and a journey with no input returns an empty list rather than a failure.
+         */
+        get: operations["listJourneyInputs"];
+        put?: never;
+        /**
+         * Store one job or candidate input
+         * @description Store one private input for the journey: a pasted text, a fixture URL, or the text a learner confirmed from a PDF preview. A URL that cannot be resolved is refused with its typed code and safe text, and nothing is stored, so the client can submit the same fields as a paste. A repeated request with the same Idempotency-Key returns the snapshot the first attempt committed; the same key with a different body is a 409.
+         */
+        post: operations["createJourneyInput"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/inputs/pdf-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview an uploaded PDF
+         * @description Run the PDF gates and return editable text with page locators, marked non-authoritative. Nothing is stored and no identifier is minted: the text becomes a source only when the learner confirms it through `createJourneyInput`. A refused document is answered with its typed code and safe text, which is the client's signal to offer paste instead.
+         */
+        post: operations["previewJourneyInputPdf"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/inputs/{input_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one input with its exact text
+         * @description Read one input of the journey: its metadata, its locator, the exact stored text, re-verified against the hash the snapshot recorded, and the lineage stored beside a text confirmed from a preview — the preview hash, whether the text was edited, whether its page locators were retained and the capture date, which is null on this path. The lineage proves the saved text against the hash the learner confirmed, not that the text came from the document that was previewed. An input of another journey, of another account and an unknown identifier are answered identically.
+         */
+        get: operations["readJourneyInput"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/meta": {
         parameters: {
             query?: never;
@@ -541,6 +605,196 @@ export interface components {
             status: "ok";
         };
         /**
+         * IngestedSourceResult
+         * @description One committed private text snapshot, exactly as it was stored.
+         *
+         *     Attributes:
+         *         source_id: Application-issued `source:<uuid7>` identifier.
+         *         version: Immutable snapshot version; always `1` for a captured source.
+         *         kind: Documented source kind the snapshot records.
+         *         title: Display title the snapshot records.
+         *         locator: Private locator the text came from.
+         *         applicability: What the content applies to.
+         *         content_hash: SHA-256 of the exact stored UTF-8 bytes, so a changed text is a new hash.
+         *         byte_count: Size of the stored text as UTF-8 bytes.
+         *         created_at: Commit instant the stored row carries, timezone-aware.
+         *         replayed: True when the commit returned an earlier attempt's receipt.
+         *         lineage: Preview provenance on a confirmed preview, otherwise `None`.
+         */
+        IngestedSourceResult: {
+            /** Applicability */
+            applicability: string;
+            /** Byte Count */
+            byte_count: number;
+            /** Content Hash */
+            content_hash: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Kind */
+            kind: string;
+            lineage?: components["schemas"]["PreviewLineage"] | null;
+            /** Locator */
+            locator: string;
+            /** Replayed */
+            replayed: boolean;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Source Id */
+            source_id: string;
+            /** Title */
+            title: string;
+            /** Version */
+            version: number;
+        };
+        /**
+         * InputEnvelope
+         * @description Success envelope of a stored or replayed input.
+         *
+         *     Attributes:
+         *         operation: Registered operation that produced the snapshot, for example `ingest_source`.
+         *         run_id: Operation run identifier the facade minted for this attempt.
+         *         status: Always `complete`; a client reads the failure envelope instead on a failure.
+         *         result: The committed snapshot document, including its lineage on a confirmation.
+         */
+        InputEnvelope: {
+            /** Operation */
+            operation: string;
+            result: components["schemas"]["IngestedSourceResult"];
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * InputListEnvelope
+         * @description Success envelope of the input list.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The list payload.
+         */
+        InputListEnvelope: {
+            result: components["schemas"]["InputListResult"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * InputListResult
+         * @description Result payload of the input list.
+         *
+         *     Attributes:
+         *         inputs: The journey's inputs, ordered by input identifier; empty when it holds none.
+         */
+        InputListResult: {
+            /** Inputs */
+            inputs: components["schemas"]["InputSummaryResult"][];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * InputReadEnvelope
+         * @description Success envelope of a single input read.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The input document with its locator, stored lineage and exact text.
+         */
+        InputReadEnvelope: {
+            result: components["schemas"]["StoredInputResult"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * InputSummaryResult
+         * @description One input's metadata, as the list reports it.
+         *
+         *     The stored text is deliberately absent: a list is a summary, and the exact text is read from the
+         *     one input a learner opened.
+         *
+         *     Attributes:
+         *         input_id: Application-issued `source:<uuid7>` identifier.
+         *         version: Immutable snapshot version; always `1` for a captured source.
+         *         kind: Documented source kind the snapshot records.
+         *         title: Display title the snapshot records.
+         *         publisher: Publisher or site name when recorded.
+         *         applicability: What the content applies to.
+         *         visibility: Scope of the record; `journey_private` for every private upload.
+         *         content_hash: SHA-256 of the exact stored text's UTF-8 bytes.
+         *         byte_count: Size of the stored text as UTF-8 bytes.
+         *         created_at: Commit instant the stored row carries, timezone-aware.
+         */
+        InputSummaryResult: {
+            /** Applicability */
+            applicability: string;
+            /** Byte Count */
+            byte_count: number;
+            /** Content Hash */
+            content_hash: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Input Id */
+            input_id: string;
+            /** Kind */
+            kind: string;
+            /** Publisher */
+            publisher: string | null;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Title */
+            title: string;
+            /** Version */
+            version: number;
+            visibility: components["schemas"]["SourceVisibility"];
+        };
+        /**
          * JourneyConstraints
          * @description Frozen preparation constraints every plan version of one journey is validated against.
          *
@@ -894,6 +1148,133 @@ export interface components {
             source_policy_version: string;
         };
         /**
+         * PreviewEnvelope
+         * @description Success envelope of a PDF preview.
+         *
+         *     Attributes:
+         *         operation: Registered operation that produced the preview, `preview_source_pdf`.
+         *         run_id: Operation run identifier the facade minted for this attempt.
+         *         status: Always `complete`.
+         *         result: The non-authoritative preview document; it carries no identifier by construction.
+         */
+        PreviewEnvelope: {
+            /** Operation */
+            operation: string;
+            result: components["schemas"]["SourcePreviewResult"];
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * PreviewLineage
+         * @description How a saved text relates to the preview it was confirmed from.
+         *
+         *     The hash, edited flag and retained-locator answer are rendered from the lineage persisted beside
+         *     the saved snapshot; the page count, parser identity and locator offsets are the untrusted
+         *     display values the confirmation echoed.
+         *
+         *     Attributes:
+         *         content_hash: SHA-256 of the preview text the confirmation asserted.
+         *         page_count: Pages the preview reported.
+         *         parser: Parser identity the preview reported.
+         *         edited: True when the saved text differs from the preview text.
+         *         pages: Page locators, retained only for an unedited text whose locators still reconstruct
+         *             it; empty once the text was edited, because the offsets no longer address it.
+         */
+        PreviewLineage: {
+            /** Content Hash */
+            content_hash: string;
+            /** Edited */
+            edited: boolean;
+            /** Page Count */
+            page_count: number;
+            /** Pages */
+            pages: components["schemas"]["PreviewPage"][];
+            /** Parser */
+            parser: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * PreviewPage
+         * @description One page's slice of a preview text, as the preview reported it and the confirmation echoes.
+         *
+         *     The offsets are the port's own convention: zero-based Unicode code-point indices with an
+         *     exclusive end into the preview text. The model is shared by the preview result and the
+         *     confirmation payload because it is the same fact in both directions; it proves only the bounds,
+         *     because whether a locator still addresses the saved text is decided against that text in
+         *     `_retained_pages`.
+         *
+         *     Attributes:
+         *         page_number: One-based page number in the document.
+         *         start: Code-point offset of the page's first character.
+         *         end: Exclusive code-point offset after its last character.
+         */
+        PreviewPage: {
+            /** End */
+            end: number;
+            /** Page Number */
+            page_number: number;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Start */
+            start: number;
+        };
+        /**
+         * PreviewProvenance
+         * @description What a confirmation says about the preview its text came from.
+         *
+         *     The value is echoed by the client from a `SourcePreviewResult`, so every field is untrusted
+         *     until it is compared with the text actually being saved. `content_hash` is that comparison: the
+         *     service hashes the confirmed text with the one input-text rule and treats a mismatch as "the
+         *     learner edited the preview". The remaining fields are display provenance — a page count and the
+         *     identity of the parser that produced the preview — and cannot widen what is saved.
+         *
+         *     Attributes:
+         *         content_hash: SHA-256 of the preview text, in either case.
+         *         page_count: Pages the preview reported, including pages without text.
+         *         parser: Parser identity the preview reported, for example `pypdf 7.2.0`.
+         *         pages: Page locators the preview reported, in page order.
+         */
+        PreviewProvenance: {
+            /** Content Hash */
+            content_hash: string;
+            /** Page Count */
+            page_count: number;
+            /**
+             * Pages
+             * @default []
+             */
+            pages: components["schemas"]["PreviewPage"][];
+            /** Parser */
+            parser: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
          * PromptSection
          * @description Prompt asset facts.
          *
@@ -975,6 +1356,150 @@ export interface components {
             expires_at: string;
             /** Owner Id */
             owner_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * SourcePreviewResult
+         * @description Editable preview text with its locators, marked non-authoritative.
+         *
+         *     Nothing about this value is stored. It deliberately carries no snapshot identifier, so a caller
+         *     cannot mistake a preview for saved evidence: the learner must confirm it, and only then does
+         *     `ingest_source` mint a `source:<uuid7>` snapshot.
+         *
+         *     Attributes:
+         *         text: Extracted text with line endings normalised once, in the ingest offset space.
+         *         pages: One locator per page that carried text, in page order.
+         *         page_count: Pages the parser reported, including pages without text.
+         *         parser: Parser identity, for example `pypdf 7.2.0`.
+         *         byte_count: Size of `text` as UTF-8 bytes.
+         *         content_hash: SHA-256 of `text`, the hash a confirmation compares against.
+         *         authoritative: Always `False`; a preview is not a snapshot.
+         */
+        SourcePreviewResult: {
+            /**
+             * Authoritative
+             * @default false
+             * @constant
+             */
+            authoritative: false;
+            /** Byte Count */
+            byte_count: number;
+            /** Content Hash */
+            content_hash: string;
+            /** Page Count */
+            page_count: number;
+            /** Pages */
+            pages: components["schemas"]["PreviewPage"][];
+            /** Parser */
+            parser: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Text */
+            text: string;
+        };
+        /**
+         * SourceVisibility
+         * @description Scope of one source record.
+         *
+         *     Attributes:
+         *         SHARED: A public document record that may be shared with other learners (IDD §3.4
+         *             `"visibility": "shared"`; LKRES §3 "public document records may be shared only where
+         *             permitted"). It is still a source record, never a shared knowledge entity.
+         *         JOURNEY_PRIVATE: An uploaded or privately fetched source such as a CV or a job text (Engine
+         *             Spec §3.2 `"scope": "journey_private"`; LKRES §3 private locators).
+         * @enum {string}
+         */
+        SourceVisibility: "shared" | "journey_private";
+        /**
+         * StoredInputResult
+         * @description One input with its locator, lineage and exact stored text, as the scoped read reports it.
+         *
+         *     Attributes:
+         *         locator: The stored locator the text came from — a canonical fixture URL, `paste:<journey>`
+         *             or `upload:<journey>`. Derived server-side, never read from a submission.
+         *         lineage: The preview lineage stored beside the text, or `None` for a pasted text and for a
+         *             row written before lineage was persisted.
+         *         text: The exact stored text, re-verified against `content_hash` before it is returned.
+         *         authoritative: Always `True`; unlike a preview, this text is the committed snapshot.
+         */
+        StoredInputResult: {
+            /** Applicability */
+            applicability: string;
+            /**
+             * Authoritative
+             * @default true
+             * @constant
+             */
+            authoritative: true;
+            /** Byte Count */
+            byte_count: number;
+            /** Content Hash */
+            content_hash: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Input Id */
+            input_id: string;
+            /** Kind */
+            kind: string;
+            lineage?: components["schemas"]["StoredPreviewLineage"] | null;
+            /** Locator */
+            locator: string;
+            /** Publisher */
+            publisher: string | null;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Text */
+            text: string;
+            /** Title */
+            title: string;
+            /** Version */
+            version: number;
+            visibility: components["schemas"]["SourceVisibility"];
+        };
+        /**
+         * StoredPreviewLineage
+         * @description How one stored text relates to the preview it was confirmed from, as the read reports it.
+         *
+         *     Every member is the value persisted beside the stored text, so a reload reports the same answer
+         *     a first save did without re-deriving it. The preview's page count, parser identity and locator
+         *     offsets are not here on purpose: they were display values the confirmation echoed, they are not
+         *     stored, and a read has no echo to repeat. The lineage proves text provenance — the saved text
+         *     against the hash the learner confirmed — and not that the confirmed text came from the document
+         *     that was previewed.
+         *
+         *     Attributes:
+         *         content_hash: SHA-256 of the preview text the confirmation asserted.
+         *         edited: True when the stored text differs from the preview text.
+         *         page_locators_retained: True only for an unedited text whose page locators still reconstruct
+         *             it; always `False` once the text was edited.
+         *         captured_at: Capture date the source reported, or `None`. A PDF preview reports none, so a
+         *             confirmation stores `None`; the snapshot's commit instant is never substituted for it.
+         */
+        StoredPreviewLineage: {
+            /** Captured At */
+            captured_at?: string | null;
+            /** Content Hash */
+            content_hash: string;
+            /** Edited */
+            edited: boolean;
+            /** Page Locators Retained */
+            page_locators_retained: boolean;
             /**
              * Schema Version
              * @default 1
@@ -1436,6 +1961,315 @@ export interface operations {
                 };
             };
             /** @description The body, path, header or derived constraints do not satisfy the journey contract, or the account already has an active journey; nothing was written. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    listJourneyInputs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InputListEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey or input with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the input contract, or the document was refused by a validation gate; nothing was written. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    createJourneyInput: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Applicability */
+                    applicability: string;
+                    /** Kind */
+                    kind: string;
+                    preview?: components["schemas"]["PreviewProvenance"] | null;
+                    /** Publisher */
+                    publisher?: string | null;
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                    /** Text */
+                    text?: string | null;
+                    /** Title */
+                    title: string;
+                    /** Url */
+                    url?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InputEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey or input with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The idempotency key already committed a different request; nothing was written. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the input contract, or the document was refused by a validation gate; nothing was written. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The content could not be resolved or checked in time; the refusal is retryable and nothing was stored. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    previewJourneyInputPdf: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The PDF bytes, exactly as uploaded. Declare `application/pdf`; the port gates the declared type, signature, size and scan verdict before a parser reads the document. */
+        requestBody: {
+            content: {
+                "application/pdf": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey or input with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the input contract, or the document was refused by a validation gate; nothing was written. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The content could not be resolved or checked in time; the refusal is retryable and nothing was stored. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readJourneyInput: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                input_id: string;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InputReadEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey or input with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the input contract, or the document was refused by a validation gate; nothing was written. */
             422: {
                 headers: {
                     [name: string]: unknown;
