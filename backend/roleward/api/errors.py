@@ -44,6 +44,18 @@ names the one scheme this API accepts. A 429 is the only status that carries `Re
 failure's allowlisted `retry_after_seconds` detail is echoed as the header, so a client or a proxy
 that never reads the body still learns how long to wait, and the body keeps the same value.
 
+**Two transport codes.** CP9 (owner decision 2026-12-05, recorded in `docs/decisions/index.md`)
+adds `PAYLOAD_TOO_LARGE` (413) and `UNSUPPORTED_MEDIA_TYPE` (415) so the input boundary's body gates
+have the same one-code-one-status rule as every other refusal. `INVALID_DOCUMENT` keeps its single
+422 row and its meaning: a document whose content is malformed or unsupported. These two codes
+describe the *request*, not the document — a body past its byte cap, or one declared as a media type
+the route does not read — and their safe message names the rule and the limit or expected type, so
+the allowlisted `details` stay `field` and `limit` exactly as D-06 lists them. Both are final rather
+than retryable: the same bytes cannot succeed unchanged. The input routes raise them through
+`ValidationFailure` and render them here, so a 413/415 is built by the same function as every other
+failure, with the same correlation header, security headers and typed-code telemetry, and no
+route-local envelope copy remains.
+
 **Safe text.** A `RolewardError` message is safe by construction (B5); a request-validation failure
 is reduced to an identifier-shaped `field` detail and never echoes the submitted value, which may
 be a secret or another actor's content. An unhandled exception is logged with its traceback
@@ -143,7 +155,8 @@ class ErrorMapping:
 #: `STALE_VERSION` and `IDEMPOTENCY_CONFLICT` are "conditional" in the plan, so the table records
 #: `False` (an unchanged retry does not help) while a raising site may set `retryable=True` to
 #: signal that a reload-and-retry may succeed. The two unavailable codes are transient and their
-#: row is the floor that always reports retryable.
+#: row is the floor that always reports retryable. The two CP9 transport codes are final for the
+#: same reason: an unchanged retry resends a body the route already refused.
 CODE_TO_STATUS: Final[Mapping[ErrorCode, ErrorMapping]] = MappingProxyType(
     {
         ErrorCode.INVALID_DOCUMENT: ErrorMapping(HTTPStatus.UNPROCESSABLE_CONTENT, False),
@@ -160,6 +173,8 @@ CODE_TO_STATUS: Final[Mapping[ErrorCode, ErrorMapping]] = MappingProxyType(
         ErrorCode.PROVIDER_UNAVAILABLE: ErrorMapping(HTTPStatus.SERVICE_UNAVAILABLE, True),
         ErrorCode.SOURCE_UNAVAILABLE: ErrorMapping(HTTPStatus.SERVICE_UNAVAILABLE, True),
         ErrorCode.INTERNAL: ErrorMapping(HTTPStatus.INTERNAL_SERVER_ERROR, False),
+        ErrorCode.PAYLOAD_TOO_LARGE: ErrorMapping(HTTPStatus.CONTENT_TOO_LARGE, False),
+        ErrorCode.UNSUPPORTED_MEDIA_TYPE: ErrorMapping(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, False),
     }
 )
 

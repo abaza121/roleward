@@ -524,9 +524,24 @@ export interface components {
          *     6.6 maps an unhandled failure to a 500, so the HTTP layer needs a code for it even though no
          *     engine operation may raise one. Every addition so far is additive; removing or renaming a member
          *     is a contract version event.
+         *
+         *     CP9 adds the two transport refusals the input boundary needed: `PAYLOAD_TOO_LARGE` for a body
+         *     over its byte cap and `UNSUPPORTED_MEDIA_TYPE` for a request that declared a type the route does
+         *     not read. Both are appended, so every earlier member keeps its value and position, and both are
+         *     raised through `ValidationFailure`, because a refused request is an input that does not satisfy
+         *     its contract rather than a missing record or a policy denial. The owner decision of 2026-12-05
+         *     records them as additive D-06 codes in `docs/decisions/index.md`; the ADR-004 D-06 table itself
+         *     predates them. They replace the route-local 413/415 rendering that lent `INVALID_DOCUMENT` a
+         *     status its one mapping row does not own.
+         *
+         *     The v1 JSON Schema grammar stays frozen at the fourteen members this class published before
+         *     CP9: `V1_ERROR_CODES` below is that grammar, and `schema/v1/ErrorCode.json` is rendered from it
+         *     rather than from this class. The live vocabulary, including the two new codes, is published
+         *     separately as `schema/v2/ErrorCodeV2.json`, so a consumer that names the v1 contract keeps
+         *     decoding exactly the vocabulary it decoded before.
          * @enum {string}
          */
-        ErrorCode: "SOURCE_UNAVAILABLE" | "INVALID_DOCUMENT" | "INVALID_MODEL_OUTPUT" | "UNKNOWN_REFERENCE" | "AMBIGUOUS_ENTITY" | "POLICY_REJECTED" | "STALE_VERSION" | "BUDGET_EXCEEDED" | "PROVIDER_UNAVAILABLE" | "ACCESS_DENIED" | "UNAUTHENTICATED" | "NOT_FOUND" | "IDEMPOTENCY_CONFLICT" | "INTERNAL";
+        ErrorCode: "SOURCE_UNAVAILABLE" | "INVALID_DOCUMENT" | "INVALID_MODEL_OUTPUT" | "UNKNOWN_REFERENCE" | "AMBIGUOUS_ENTITY" | "POLICY_REJECTED" | "STALE_VERSION" | "BUDGET_EXCEEDED" | "PROVIDER_UNAVAILABLE" | "ACCESS_DENIED" | "UNAUTHENTICATED" | "NOT_FOUND" | "IDEMPOTENCY_CONFLICT" | "INTERNAL" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE";
         ErrorDetailValue: string | number | {
             [key: string]: string | number | boolean | null;
         };
@@ -2102,7 +2117,7 @@ export interface operations {
                     "application/json": components["schemas"]["FailureEnvelope"];
                 };
             };
-            /** @description The request body exceeded its byte cap and was refused without reading further; nothing was written. */
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -2111,7 +2126,7 @@ export interface operations {
                     "application/json": components["schemas"]["FailureEnvelope"];
                 };
             };
-            /** @description The request declared a media type this route does not accept, so its body was not read; nothing was written. */
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
             415: {
                 headers: {
                     [name: string]: unknown;
@@ -2192,7 +2207,7 @@ export interface operations {
                     "application/json": components["schemas"]["FailureEnvelope"];
                 };
             };
-            /** @description The request body exceeded its byte cap and was refused without reading further; nothing was written. */
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -2201,7 +2216,7 @@ export interface operations {
                     "application/json": components["schemas"]["FailureEnvelope"];
                 };
             };
-            /** @description The request declared a media type this route does not accept, so its body was not read; nothing was written. */
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
             415: {
                 headers: {
                     [name: string]: unknown;

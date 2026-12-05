@@ -13,11 +13,13 @@ Each test proves one part of the card:
   the identical `NOT_FOUND` for a valid body, a malformed body and an oversize body alike, so scope
   is decided before a byte of the body is read;
 * the text body is capped at the 128 KiB private-text ceiling plus its documented envelope
-  allowance, and the PDF body at the approved 10,000,000 bytes, both refused with `413` before
-  parsing — including for a chunked body that declares no length, which is read chunk by chunk and
-  stops at the cap, so no parser is ever reached;
-* a wrong declared media type is refused with `415` before the body is read, and the preview port is
-  never reached for it;
+  allowance, and the PDF body at the approved 10,000,000 bytes, both refused with the typed
+  `PAYLOAD_TOO_LARGE` code and a `413` before parsing — including for a chunked body that declares
+  no length, which is read chunk by chunk and stops at the cap, so no parser is ever reached;
+* a wrong declared media type is refused with the typed `UNSUPPORTED_MEDIA_TYPE` code and a `415`
+  before the body is read, and the preview port is never reached for it; both transport refusals are
+  rendered by the central failure mapper, so the envelope is the one every other failure carries and
+  nothing a caller submitted travels in it;
 * a wrong signature and an unregistered digest are still refused by the port's own gates, a scan
   verdict that is not clean refuses before a parser is constructed, and a document of exactly the
   approved byte ceiling still reaches the port — so the route neither bypasses nor duplicates the
@@ -1045,7 +1047,7 @@ def test_a_text_body_over_the_cap_is_refused_and_writes_nothing(harness: _Harnes
     )
 
     assert response.status_code == 413
-    assert _failure_code(response) == "INVALID_DOCUMENT"
+    assert _failure_code(response) == "PAYLOAD_TOO_LARGE"
     assert _details(response) == {"field": "body", "limit": MAX_SUBMISSION_BODY_BYTES}
     assert harness.acquisition.calls == []
     assert _counts(harness.engine) == before
@@ -1074,7 +1076,18 @@ def test_a_chunked_text_body_over_the_cap_is_refused_without_a_declared_length(
     )
 
     assert response.status_code == 413
-    assert _details(response)["limit"] == MAX_SUBMISSION_BODY_BYTES
+    assert _failure_code(response) == "PAYLOAD_TOO_LARGE"
+    assert _details(response) == {"field": "body", "limit": MAX_SUBMISSION_BODY_BYTES}
+    assert response.request.headers.get("Content-Length") is None
+    # The refusal is the shared envelope: no submitted byte, chunk or count travels back to the
+    # caller, so a streamed oversize body is refused exactly like a declared one.
+    assert set(_result(response)) == {
+        "code",
+        "message",
+        "details",
+        "retryable",
+        "schema_version",
+    }
     assert _counts(harness.engine).records == 0
 
 
@@ -1111,10 +1124,11 @@ def test_a_wrong_media_type_is_refused_before_the_body_is_read(harness: _Harness
 
     assert (text_response.status_code, pdf_response.status_code) == (415, 415)
     assert absent_response.status_code == 415
-    assert _failure_code(text_response) == "INVALID_DOCUMENT"
+    assert _failure_code(text_response) == "UNSUPPORTED_MEDIA_TYPE"
     assert _text(_result(text_response)["message"]) == i1_inputs.SUBMISSION_MEDIA_TYPE_MESSAGE
     assert _details(text_response) == {"field": "content_type"}
-    assert _failure_code(pdf_response) == "INVALID_DOCUMENT"
+    assert _failure_code(pdf_response) == "UNSUPPORTED_MEDIA_TYPE"
+    assert _failure_code(absent_response) == "UNSUPPORTED_MEDIA_TYPE"
     assert _text(_result(pdf_response)["message"]) == WRONG_MEDIA_TYPE_MESSAGE
     assert _details(pdf_response) == {"field": "declared_media_type"}
     assert harness.preview.calls == []
@@ -1129,7 +1143,7 @@ def test_a_pdf_body_over_the_cap_is_refused_before_the_port(harness: _Harness) -
     response = _preview(harness, oversize)
 
     assert response.status_code == 413
-    assert _failure_code(response) == "INVALID_DOCUMENT"
+    assert _failure_code(response) == "PAYLOAD_TOO_LARGE"
     assert _text(_result(response)["message"]) == OVERSIZE_FILE_MESSAGE
     assert _details(response) == {"field": "content", "limit": MAX_PDF_BYTES}
     assert harness.preview.calls == []
@@ -1189,7 +1203,7 @@ def test_a_chunked_pdf_body_over_the_cap_is_refused_without_a_declared_length(
     response = asyncio.run(send())
 
     assert response.status_code == 413
-    assert _failure_code(response) == "INVALID_DOCUMENT"
+    assert _failure_code(response) == "PAYLOAD_TOO_LARGE"
     assert _text(_result(response)["message"]) == OVERSIZE_FILE_MESSAGE
     assert _details(response) == {"field": "content", "limit": MAX_PDF_BODY_BYTES}
     # The route streamed rather than refusing a declared length: at least one chunk was pulled, and
@@ -1564,9 +1578,23 @@ def test_the_audit_record_carries_action_outcome_and_identifiers_only(
         assert _save(harness).status_code == 201
         assert _preview(harness, UNREGISTERED_PDF).status_code == 503
         assert _save(harness, journey=STRANGER_JOURNEY).status_code == 404
+        # The two transport refusals are audited like every other refusal, with their own codes:
+        # the raise happens inside the audit context, so the central mapper's code is the record's.
+        oversize = harness.client.post(
+            _inputs_path(LEARNER_JOURNEY),
+            content=b" " * (MAX_SUBMISSION_BODY_BYTES + 1),
+            headers=_json_headers(harness.learner),
+        )
+        assert oversize.status_code == 413
+        wrong_type = harness.client.post(
+            _inputs_path(LEARNER_JOURNEY),
+            content=_json_body(_submission()),
+            headers={**_json_headers(harness.learner), "Content-Type": "text/plain"},
+        )
+        assert wrong_type.status_code == 415
 
     audit = [record for record in caplog.records if record.name == AUDIT_LOGGER_NAME]
-    assert [record.getMessage() for record in audit] == [i1_inputs.AUDIT_MESSAGE] * 4
+    assert [record.getMessage() for record in audit] == [i1_inputs.AUDIT_MESSAGE] * 6
 
     fields = [
         {name: value for name, value in vars(record).items() if name in AUDIT_FIELDS}
@@ -1577,18 +1605,24 @@ def test_the_audit_record_carries_action_outcome_and_identifiers_only(
         "save_input",
         "preview_pdf",
         "save_input",
+        "save_input",
+        "save_input",
     ]
     assert [entry["outcome"] for entry in fields] == [
         "succeeded",
         "replayed",
         "refused",
         "not_found",
+        "refused",
+        "refused",
     ]
     assert [entry["code"] for entry in fields] == [
         None,
         None,
         "SOURCE_UNAVAILABLE",
         "NOT_FOUND",
+        "PAYLOAD_TOO_LARGE",
+        "UNSUPPORTED_MEDIA_TYPE",
     ]
     assert fields[0]["journey_id"] == LEARNER_JOURNEY
     assert fields[0]["input_id"] == source_id
@@ -1596,6 +1630,10 @@ def test_the_audit_record_carries_action_outcome_and_identifiers_only(
     # A scope refusal records no journey: the identifier the caller guessed is not the caller's.
     assert fields[3]["journey_id"] is None
     assert fields[3]["input_id"] is None
+    # A transport refusal names only the code and the caller's own journey: no body, limit or
+    # declared type is logged, because the audit vocabulary is closed.
+    assert [entry["journey_id"] for entry in fields[4:]] == [LEARNER_JOURNEY, LEARNER_JOURNEY]
+    assert [entry["input_id"] for entry in fields[4:]] == [None, None]
 
     for record, entry in zip(audit, fields, strict=True):
         assert set(entry) == AUDIT_FIELDS
@@ -1630,6 +1668,14 @@ def test_no_refusal_body_echoes_the_submitted_content(harness: _Harness) -> None
 
     assert (conflict.status_code, oversize.status_code) == (409, 413)
     assert (wrong_type.status_code, blocked_url.status_code) == (415, 503)
+    assert (_failure_code(conflict), _failure_code(oversize)) == (
+        "IDEMPOTENCY_CONFLICT",
+        "PAYLOAD_TOO_LARGE",
+    )
+    assert (_failure_code(wrong_type), _failure_code(blocked_url)) == (
+        "UNSUPPORTED_MEDIA_TYPE",
+        "SOURCE_UNAVAILABLE",
+    )
     for response in (conflict, oversize, wrong_type, blocked_url):
         for secret in SECRETS:
             assert secret not in response.text
@@ -1673,6 +1719,21 @@ def test_the_input_routes_are_published_with_their_operations(harness: _Harness)
             response = _object(_object(operation["responses"])[status])
             schema = _object(_object(_object(response["content"])["application/json"])["schema"])
             assert schema["$ref"] == "#/components/schemas/FailureEnvelope"
+
+    # The two transport refusals are named by their own typed codes, not borrowed from the mapped
+    # 422, and the published vocabulary a client switches on lists both of them.
+    for operation in (created, previewed):
+        for status, code in (
+            ("413", "PAYLOAD_TOO_LARGE"),
+            ("415", "UNSUPPORTED_MEDIA_TYPE"),
+        ):
+            description = _object(_object(operation["responses"])[status])["description"]
+            assert isinstance(description, str) and code in description
+    components = _object(_object(document["components"])["schemas"])
+    vocabulary = _object(components["ErrorCode"])
+    assert {"PAYLOAD_TOO_LARGE", "UNSUPPORTED_MEDIA_TYPE"} <= set(
+        cast("list[object]", vocabulary["enum"])
+    )
 
 
 def test_the_published_save_operation_declares_the_503_a_refused_locator_answers(

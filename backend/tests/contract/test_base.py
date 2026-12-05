@@ -224,9 +224,11 @@ def test_error_codes_are_the_engine_spec_set_plus_the_two_d06_codes_and_internal
     """The closed vocabulary is the ten documented codes, the two D-06 codes and `INTERNAL`.
 
     H1 adds `UNAUTHENTICATED` to the same set: a refused session needs a typed code and D-06
-    reserves `ACCESS_DENIED` for an authenticated caller that may not perform an action. The
-    addition is additive, so the asserted set grows by exactly one member and no existing member
-    changes.
+    reserves `ACCESS_DENIED` for an authenticated caller that may not perform an action. CP9 adds
+    the two transport codes, `PAYLOAD_TOO_LARGE` and `UNSUPPORTED_MEDIA_TYPE`, so a body-gate
+    refusal no longer borrows `INVALID_DOCUMENT` for a status its one row does not map. Every
+    addition is additive, so the asserted set grows by exactly the added members and no existing
+    member changes.
     """
     assert {code.value for code in enums.ErrorCode} == {
         "SOURCE_UNAVAILABLE",
@@ -243,8 +245,35 @@ def test_error_codes_are_the_engine_spec_set_plus_the_two_d06_codes_and_internal
         "NOT_FOUND",
         "IDEMPOTENCY_CONFLICT",
         "INTERNAL",
+        "PAYLOAD_TOO_LARGE",
+        "UNSUPPORTED_MEDIA_TYPE",
     }
-    assert len(enums.ErrorCode) == 14
+    assert len(enums.ErrorCode) == 16
+
+
+def test_the_frozen_v1_error_vocabulary_is_the_published_fourteen() -> None:
+    """The v1 schema grammar stays the fourteen committed values, in their published order."""
+    assert enums.V1_ERROR_CODES == (
+        "SOURCE_UNAVAILABLE",
+        "INVALID_DOCUMENT",
+        "INVALID_MODEL_OUTPUT",
+        "UNKNOWN_REFERENCE",
+        "AMBIGUOUS_ENTITY",
+        "POLICY_REJECTED",
+        "STALE_VERSION",
+        "BUDGET_EXCEEDED",
+        "PROVIDER_UNAVAILABLE",
+        "ACCESS_DENIED",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "IDEMPOTENCY_CONFLICT",
+        "INTERNAL",
+    )
+    assert len(enums.V1_ERROR_CODES) == len(set(enums.V1_ERROR_CODES)) == 14
+    assert set(enums.V1_ERROR_CODES) == {code.value for code in enums.ErrorCode} - {
+        "PAYLOAD_TOO_LARGE",
+        "UNSUPPORTED_MEDIA_TYPE",
+    }
 
 
 def test_relation_vocabulary_matches_idd_section_3() -> None:

@@ -3,9 +3,9 @@
 Four paths under `/api/v1/journeys/{journey_id}`. The application factory mounts the router in
 every environment, the document is exported to `backend/openapi.json` and the TypeScript client is
 generated from that file. Nothing in this module reaches the application factory's composition, the
-router package's `__init__`, the intake service's own shapes, the telemetry vocabulary, the
-settings, the error-code table or the frontend; it reuses the shared failure envelope and the one
-error handler, and adds no vocabulary of its own.
+router package's `__init__`, the intake service's own shapes, the telemetry vocabulary or the
+settings; it reuses the shared failure envelope and the one error handler, and adds no vocabulary of
+its own beyond the two typed transport codes it raises.
 
 * **`POST /inputs`** stores one input: a pasted text, a fixture URL resolved through the intake
   service, or the text a learner confirmed from a PDF preview. It requires an `Idempotency-Key`, so
@@ -46,19 +46,20 @@ A text submission is capped at `MAX_SUBMISSION_BODY_BYTES` — the engine's 128 
 ceiling plus `SUBMISSION_ENVELOPE_BYTES` for the JSON envelope, its descriptive fields and ordinary
 escaping. The slack covers the envelope only: the engine's own rule still refuses a decoded text
 larger than 128 KiB, and the transport cap keeps a body from being read at all past the ceiling. A
-PDF body is capped at the approved 10,000,000 bytes. Both caps answer `413` and read no further.
+PDF body is capped at the approved 10,000,000 bytes. Both caps refuse an oversize body before it is
+read, without a byte reaching a parser.
 
-Three statuses, one envelope
-----------------------------
-A body-gate refusal answers `413` (over the cap) or `415` (wrong declared media type) with the
-shared failure envelope, the typed `INVALID_DOCUMENT` code and only the allowlisted `field`/`limit`
-details; everything the service, the store or a port refuses keeps the one D-06 mapping to `422`,
-`403`, `404`, `409` or `503`. The card asks for that `413`/`415`/`422` family, while
-`CODE_TO_STATUS` is outside this card's allowlist and holds exactly one status per code, so the
-route renders the two transport statuses itself and records `INVALID_DOCUMENT` on the request for
-the request's one telemetry event. Folding them into the mapping table would change the one
-`CODE_TO_STATUS` row per code that D-06 owns, so it stays an owner decision this module does not
-take; until then the deviation is stated here and pinned by the registration tests.
+Transport refusals are typed codes
+----------------------------------
+A body-gate refusal raises `PAYLOAD_TOO_LARGE` (413) or `UNSUPPORTED_MEDIA_TYPE` (415), which
+`CODE_TO_STATUS` maps exactly once in `roleward.api.errors`, and the shared `failure_response`
+renders it. The route therefore keeps no envelope of its own: the 413/415 body, status, correlation
+header and security headers are the same ones every other refusal carries, and the request's one
+telemetry event reports the typed code from the same central function. The two codes describe the
+request rather than the document — a body past its byte cap, or one declared as a media type this
+route does not read — while `INVALID_DOCUMENT` (422) keeps its meaning for content a gate or a
+parser judged malformed or unsupported. The audited path is unchanged: the raise happens inside
+`_audited`, so one redacted record still reports the action, the outcome and the typed code.
 
 Gates stay in the port
 ----------------------
@@ -102,14 +103,13 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import AwareDatetime, Field, ValidationError, model_validator
 from sqlalchemy import Engine
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse
 
 from roleward.adapters.pdf_preview import FixturePdfPreview
 from roleward.adapters.persistence.sqlite.commit import SqliteCommitter
 from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
 from roleward.adapters.source_fixtures import FixtureSourceAcquisition
 from roleward.api.auth import application_engine, principal_scope
-from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope, OperationFailure
+from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope
 from roleward.api.i1_intake import (
     IngestedSourceResult,
     IntakeService,
@@ -125,10 +125,9 @@ from roleward.api.i1_intake import (
     UrlSubmission,
     build_intake_service,
 )
-from roleward.api.middleware import REQUEST_ID_HEADER, apply_security_headers, ensure_request_id
+from roleward.api.middleware import ensure_request_id
 from roleward.api.routes.auth import CACHE_CONTROL_HEADER, NO_STORE
 from roleward.api.routes.journeys import IdempotencyKeyHeader
-from roleward.api.telemetry import record_error_code
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.contracts.ids import JourneyId, RunId, SourceId
@@ -210,18 +209,13 @@ UPLOAD_LOCATOR_PREFIX: Final[str] = "upload:"
 #: Status a save answers with, because it committed a snapshot or replayed one.
 CREATED_STATUS: Final[int] = status.HTTP_201_CREATED
 
-#: Status a body over its cap answers with.
-CONTENT_TOO_LARGE_STATUS: Final[int] = status.HTTP_413_CONTENT_TOO_LARGE
-
-#: Status a body declared as another media type answers with.
-UNSUPPORTED_MEDIA_TYPE_STATUS: Final[int] = status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
-
-#: Safe text a text submission carries when the request declared another media type.
+#: Safe message the text route carries when the request declared another media type. It names the
+#: expected type, which is the one fact a client needs and no non-allowlisted detail key carries.
 SUBMISSION_MEDIA_TYPE_MESSAGE: Final[str] = (
     "an input must be submitted as application/json; the request declared another media type"
 )
 
-#: Safe text a text submission carries when its body exceeds the cap; it names the ceiling only.
+#: Safe message the text route carries when the body is over its cap; it names the ceiling only.
 SUBMISSION_OVERSIZE_MESSAGE: Final[str] = (
     f"the submitted input is larger than the {MAX_SUBMISSION_BODY_BYTES}-byte body limit; shorten "
     "it and submit again"
@@ -250,14 +244,15 @@ CONFLICT_RESPONSE_DESCRIPTION: Final[str] = (
 
 #: Description of the 413 the two upload routes document.
 CONTENT_TOO_LARGE_RESPONSE_DESCRIPTION: Final[str] = (
-    "The request body exceeded its byte cap and was refused without reading further; nothing was "
-    "written."
+    "The request body exceeded its byte cap and was refused without reading further, so the "
+    "`PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written."
 )
 
 #: Description of the 415 the two upload routes document.
 UNSUPPORTED_MEDIA_TYPE_RESPONSE_DESCRIPTION: Final[str] = (
-    "The request declared a media type this route does not accept, so its body was not read; "
-    "nothing was written."
+    "The request declared a media type this route does not accept, so its body was not read; the "
+    "`UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was "
+    "written."
 )
 
 #: Description of the 422 every input route documents.
@@ -695,7 +690,7 @@ async def create_journey_input(
     idempotency_key: IdempotencyKeyHeader,
     store: Annotated[RecordStore, Depends(record_store)],
     service: Annotated[IntakeService, Depends(intake_service)],
-) -> InputEnvelope | JSONResponse:
+) -> InputEnvelope:
     """Store one input for the authenticated owner's journey.
 
     The journey's ownership is proved first, then the body is read here — one bounded chunk at a
@@ -712,15 +707,16 @@ async def create_journey_input(
         service: Intake service bound to the application's engine and ports.
 
     Returns:
-        The success envelope with the committed snapshot, or — for a body that declared another
-        media type or exceeded its cap — the failure envelope with `415` or `413`.
+        The success envelope with the committed snapshot.
 
     Raises:
         NotFoundFailure: `NOT_FOUND` (404) if the journey is not visible in the caller's scope. The
             guard runs before the media-type check and before a byte of the body is read, so a
             foreign journey is refused identically for every body.
-        ValidationFailure: `INVALID_DOCUMENT` (422) when the body is not a valid submission, the
-            text breaks the input-text rule, or a stored provenance hash no longer matches.
+        ValidationFailure: `UNSUPPORTED_MEDIA_TYPE` (415) when the body declares another media type,
+            `PAYLOAD_TOO_LARGE` (413) when it exceeds the transport cap — both before the body is
+            parsed — or `INVALID_DOCUMENT` (422) when the body is not a valid submission, the text
+            breaks the input-text rule, or a stored provenance hash no longer matches.
         ConflictFailure: `IDEMPOTENCY_CONFLICT` (409) when the key already committed a different
             request; nothing was written.
         SourceAcquisitionError: The URL flow's typed refusal, rendered with its mapped status —
@@ -735,22 +731,18 @@ async def create_journey_input(
         # submitted body can influence whether a journey appears to exist.
         _require_journey(store, scope)
         if _media_type(request) != JSON_MEDIA_TYPE:
-            return _gate_refusal(
-                request,
-                action=InputAuditAction.SAVE_INPUT,
-                journey_id=journey,
-                status_code=UNSUPPORTED_MEDIA_TYPE_STATUS,
-                message=SUBMISSION_MEDIA_TYPE_MESSAGE,
+            # Raised inside the audit context, so the one redacted record and the central failure
+            # renderer both see the typed refusal; the route builds no envelope of its own.
+            raise ValidationFailure(
+                ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+                SUBMISSION_MEDIA_TYPE_MESSAGE,
                 details={"field": "content_type"},
             )
         body = await _bounded_body(request, MAX_SUBMISSION_BODY_BYTES)
         if body is None:
-            return _gate_refusal(
-                request,
-                action=InputAuditAction.SAVE_INPUT,
-                journey_id=journey,
-                status_code=CONTENT_TOO_LARGE_STATUS,
-                message=SUBMISSION_OVERSIZE_MESSAGE,
+            raise ValidationFailure(
+                ErrorCode.PAYLOAD_TOO_LARGE,
+                SUBMISSION_OVERSIZE_MESSAGE,
                 details={"field": "body", "limit": MAX_SUBMISSION_BODY_BYTES},
             )
         submission = _submission(body)
@@ -890,7 +882,7 @@ async def preview_journey_input_pdf(
     scope: Annotated[Scope, Depends(journey_scope)],
     store: Annotated[RecordStore, Depends(record_store)],
     service: Annotated[IntakeService, Depends(intake_service)],
-) -> PreviewEnvelope | JSONResponse:
+) -> PreviewEnvelope:
     """Preview one private PDF for the authenticated owner's journey.
 
     Args:
@@ -901,10 +893,12 @@ async def preview_journey_input_pdf(
         service: Intake service whose preview port applies the document gates.
 
     Returns:
-        The success envelope with the non-authoritative preview, or the failure envelope with `415`
-        or `413` when the transport refused the body before the port saw it.
+        The success envelope with the non-authoritative preview.
 
     Raises:
+        ValidationFailure: `UNSUPPORTED_MEDIA_TYPE` (415) when the upload declares another media
+            type, `PAYLOAD_TOO_LARGE` (413) when it exceeds the PDF cap, or `INVALID_DOCUMENT`
+            (422) when the port's own content gates refuse the document.
         NotFoundFailure: `NOT_FOUND` (404) if the journey is not visible in the caller's scope. The
             guard runs before the media-type check, before a byte of the body is read and before the
             port is reached, so a foreign journey is refused identically for every upload.
@@ -920,22 +914,16 @@ async def preview_journey_input_pdf(
         # see.
         _require_journey(store, scope)
         if _media_type(request) != PDF_MEDIA_TYPE:
-            return _gate_refusal(
-                request,
-                action=InputAuditAction.PREVIEW_PDF,
-                journey_id=journey,
-                status_code=UNSUPPORTED_MEDIA_TYPE_STATUS,
-                message=WRONG_MEDIA_TYPE_MESSAGE,
+            raise ValidationFailure(
+                ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+                WRONG_MEDIA_TYPE_MESSAGE,
                 details={"field": "declared_media_type"},
             )
         content = await _bounded_body(request, MAX_PDF_BODY_BYTES)
         if content is None:
-            return _gate_refusal(
-                request,
-                action=InputAuditAction.PREVIEW_PDF,
-                journey_id=journey,
-                status_code=CONTENT_TOO_LARGE_STATUS,
-                message=OVERSIZE_FILE_MESSAGE,
+            raise ValidationFailure(
+                ErrorCode.PAYLOAD_TOO_LARGE,
+                OVERSIZE_FILE_MESSAGE,
                 details={"field": "content", "limit": MAX_PDF_BODY_BYTES},
             )
         # The declared type travels to the port unchanged: this route decided only that the body was
@@ -1341,53 +1329,6 @@ def _preview_refusal(fallback: PasteFallback) -> PdfPreviewError:
     if not isinstance(fallback.reason, PreviewRefusal):
         raise ValueError("a PDF preview was refused by the URL acquisition port")
     return PdfPreviewError(fallback.reason, fallback.message)
-
-
-def _gate_refusal(
-    request: Request,
-    *,
-    action: InputAuditAction,
-    journey_id: JourneyId,
-    status_code: int,
-    message: str,
-    details: ErrorDetails,
-) -> JSONResponse:
-    """Render one transport-gate refusal as the shared failure envelope and audit it.
-
-    Args:
-        request: Request being answered; its correlation identifier is echoed and no body is read.
-        action: Audit action the refusal belongs to.
-        journey_id: Journey the caller named; it is the caller's own scope in this branch.
-        status_code: `413` for an over-cap body, `415` for a declared media type this route refuses.
-        message: Safe fixed text naming the rule; it never quotes the body or a submitted value.
-        details: Allowlisted D-06 facts only — `field`, and `limit` when the refusal is about size.
-
-    Returns:
-        A JSON response carrying `FailureEnvelope` with `INVALID_DOCUMENT`, the typed code the
-        request's one telemetry event then reports, plus the correlation header, the security
-        headers and `Cache-Control: no-store`, which the middleware chain would otherwise apply.
-    """
-    _audit(
-        request,
-        action=action,
-        outcome=InputAuditOutcome.REFUSED,
-        code=ErrorCode.INVALID_DOCUMENT,
-        journey_id=journey_id,
-    )
-    record_error_code(request, ErrorCode.INVALID_DOCUMENT)
-    envelope = FailureEnvelope(
-        result=OperationFailure(
-            code=ErrorCode.INVALID_DOCUMENT,
-            message=message,
-            details=dict(details),
-            retryable=False,
-        )
-    )
-    response = JSONResponse(status_code=status_code, content=envelope.model_dump(mode="json"))
-    response.headers[REQUEST_ID_HEADER] = ensure_request_id(request.scope)
-    response.headers[CACHE_CONTROL_HEADER] = NO_STORE
-    apply_security_headers(response)
-    return response
 
 
 @contextmanager
