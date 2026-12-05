@@ -7,9 +7,16 @@ builds the envelope, so a handler cannot widen the surface, invent an input fiel
 unvalidated result.
 
 Registration is deliberately not open at import time. `INTERNAL_OPERATIONS` is the whole catalogue
-this milestone ships, an unregistered name is a policy rejection (never a `KeyError` and never a
-500), and a duplicate name is refused when the registry is built rather than silently shadowing an
-earlier operation.
+this module itself ships, an unregistered name is a policy rejection (never a `KeyError` and never
+a 500), and a duplicate name is refused when the registry is built rather than silently shadowing
+an earlier operation.
+
+An application composition adds the operations whose handlers need injected collaborators — a
+store, a fixture adapter — without editing this module and without a global registry: it builds one
+new registry from this catalogue plus its own triples through `OperationRegistry.with_operations`
+and gives that instance to its own `OperationFacade`. `INTERNAL_OPERATIONS` therefore stays exactly
+what an import of this module provides, which is what keeps the probe usable from a test with no
+database and no adapter.
 
 `describe_contracts` is the probe operation that proves the seam: it takes no input, reads the
 versioned contract manifest and returns the schema version with the exported contract names. It
@@ -150,6 +157,29 @@ class OperationRegistry:
         """
         return tuple(self._operations)
 
+    def with_operations(self, operations: Iterable[Operation]) -> OperationRegistry:
+        """Return a new registry holding this catalogue plus these operations, in order.
+
+        The method is how an application composition registers the operations whose handlers need
+        its injected ports (`I1.17`'s intake service is the first). The receiver is unchanged, so
+        `INTERNAL_OPERATIONS` remains the catalogue an import of this module provides and a second
+        composition cannot widen another caller's surface. Handlers are bound to the composing
+        instance, so no global registry and no module-level handler table is involved.
+
+        Args:
+            operations: Triples to append after the registered ones; the order is preserved for
+                `names`.
+
+        Returns:
+            A separate registry. Its names are this catalogue's names followed by the added ones.
+
+        Raises:
+            ValueError: If an added operation repeats a name already registered here. A duplicate
+                would silently shadow the earlier operation, so it is refused while the registry
+                is built rather than when a call happens to reach it.
+        """
+        return OperationRegistry((*self._operations.values(), *operations))
+
     def require(self, name: str) -> Operation:
         """Return one registered operation, or raise the typed policy rejection.
 
@@ -217,10 +247,13 @@ def describe_contracts(request: OperationRequest) -> DescribeContractsResult:
     )
 
 
-#: The closed catalogue of internal operations this milestone registers.
+#: The closed catalogue of internal operations this module registers.
 #:
-#: Later operations are added here in their own task, with their own payload and result models; the
-#: facade, the API and the tests then address them by name without a second entry point.
+#: An operation whose handler needs injected collaborators is registered by the application
+#: composition that owns those collaborators, through `with_operations`; it is not added here,
+#: because a module-level handler would need module-level state to reach a store or an adapter.
+#: Either way the facade, the API and the tests address an operation by name without a second
+#: entry point.
 INTERNAL_OPERATIONS: Final[OperationRegistry] = OperationRegistry(
     (
         Operation(
