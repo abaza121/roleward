@@ -257,7 +257,7 @@ and its evidence is recorded in the ledger.
   `backend/tests/invariants/test_i3_pack_lifecycle.py`.
   Backlog: L2-01 · LK-02/09/14.
 
-- [ ] **I3.02 · Build the derived passage index** · lane B · est 0.8 · deps: X.04
+- [x] **I3.02 · Build the derived passage index** · lane B · est 0.8 · deps: X.04
   Implement the scoped passage index: stable passage IDs (`span:` instances) allocated once and
   reused by a rebuild, deterministic chunk boundaries from source version + offsets, FTS5 write in
   the same transaction as the passage rows, scope filters before search, rebuild and verify commands,
@@ -267,6 +267,13 @@ and its evidence is recorded in the ledger.
   Acceptance: `uv run pytest tests/invariants/test_i3_passage_index.py -q`.
   Allowlist: `backend/roleward/adapters/persistence/passages.py`, `backend/roleward/engine/ports/passages.py`,
   `backend/roleward/dev/**` (reindex command), `backend/tests/invariants/test_i3_passage_index.py`.
+  **Done 2026-12-05:** `c4c93e5` (merge `bb55c57`). Deterministic code-point chunking (blank-line, then
+  whitespace, then hard budget), identity keyed by `(source, version, chunk index)` so a rebuild keeps
+  every existing `span:` id, passage and FTS rows in one transaction, owner/journey scope in every
+  statement, and `reindex-passages`/`verify-passages` developer commands. 13 focused tests in the
+  integration tree: stable ids, content-hash rebuild comparison, byte-identical foreign/unknown
+  probes, rollback, and read-only drift reporting. Not wired to a route or the deletion service —
+  both outside the card.
 
 - [ ] **I3.03 · Version the notebook selection** · lane B · est 0.7 · deps: I3.01
   Implement `select_notebook_sources` and the one-notebook-per-journey rule: expected version, add and
