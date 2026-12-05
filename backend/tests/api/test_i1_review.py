@@ -1227,6 +1227,37 @@ def test_an_out_of_scope_profile_is_refused_without_writing(harness: _Harness) -
 # --------------------------------------------------------------------------------------------
 
 
+def test_the_read_reports_the_reviewed_profile_a_correction_must_extend(
+    harness: _Harness,
+) -> None:
+    """The read names the profile and current version a further correction has to state."""
+    before = _read(harness)
+    assert before.status_code == 200
+    assert _object(_json(before)["result"])["profile"] is None
+
+    first = _decide(harness, _decision(), key=REVIEW_KEY)
+    assert first.status_code == 200
+    after_first = _object(_json(_read(harness))["result"])
+    assert _object(after_first["profile"]) == {
+        "schema_version": 1,
+        "profile_id": PROFILE_ID,
+        "profile_version": 2,
+    }
+
+    second = _decide(
+        harness,
+        _removal(expected_version=2, expected_profile_version=2),
+        key=REMOVE_KEY,
+    )
+    assert second.status_code == 200
+    after_second = _object(_json(_read(harness))["result"])
+    assert _object(after_second["profile"])["profile_version"] == 3
+    # A superseded analysis version reports the same current profile, so a stale copy still sends a
+    # version the store will accept rather than a superseded one.
+    superseded = _object(_json(_read(harness, version=1))["result"])
+    assert _object(superseded["profile"])["profile_version"] == 3
+
+
 def test_a_reload_reads_the_reviewed_version_and_keeps_the_original(migrated_db_path: Path) -> None:
     """A second application over the same file reads the decision and the superseded version."""
     with _serve(migrated_db_path) as first:
@@ -1243,6 +1274,11 @@ def test_a_reload_reads_the_reviewed_version_and_keeps_the_original(migrated_db_
     assert current["version"] == 2
     assert current["is_current"] is True
     assert current["gap_id"] == GAP_ID
+    # The reviewed profile the correction wrote, with the version a further correction extends.
+    assert (
+        _text(_object(current["profile"])["profile_id"]),
+        _integer(_object(current["profile"])["profile_version"]),
+    ) == (PROFILE_ID, 2)
     analysis = _object(current["analysis"])
     assert analysis["review_status"] == KnowledgeStatus.ACCEPTED.value
     assert analysis["basis"] == GapBasis.SELF_REPORTED.value

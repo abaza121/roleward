@@ -150,7 +150,8 @@ class GapReviewReadEnvelope(StrictModel):
 
     Attributes:
         status: Always `complete`.
-        result: The stored analysis version, with its record version and whether it is current.
+        result: The stored analysis version, with its record version, whether it is current and the
+            reviewed profile a further correction must name.
     """
 
     status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
@@ -267,9 +268,13 @@ def review_journey_gap(
     description=(
         "Read one stored version of a gap analysis: its classification, basis, mapping, cited "
         "claims and review status, with the record version it is and whether a newer one exists. "
-        "Without a version the current one is read, which is what a reload of the review panel "
-        "shows; with one, a superseded version is read exactly as it was stored. An analysis of "
-        "another journey, of another account and an unknown identifier are answered identically."
+        "When a review has been committed for it, the read also reports the reviewed profile "
+        "identifier and that profile's current version, which is the version a further "
+        "correction must state; both are read from the committed correction and never from the "
+        "caller. Without a version the current one is read, which is what a reload of the review "
+        "panel shows; with one, a superseded version is read exactly as it was stored. An "
+        "analysis of another journey, of another account and an unknown identifier are answered "
+        "identically."
     ),
     responses={
         401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
@@ -294,8 +299,8 @@ def read_journey_gap_review(
         version: Exact record version to read, or `None` for the current one.
 
     Returns:
-        The success envelope with the stored analysis, its record version and whether it is
-        current, uncacheable.
+        The success envelope with the stored analysis, its record version, whether it is current
+        and the reviewed profile a correction must extend, uncacheable.
 
     Raises:
         NotFoundFailure: `NOT_FOUND` (404) if the journey or the analysis version is not visible in

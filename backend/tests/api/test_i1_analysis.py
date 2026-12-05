@@ -1,10 +1,10 @@
-"""I1.28 acceptance tests for the unmounted analysis start, status and detail routes.
+"""I1.28 acceptance tests for the analysis start, status, gaps and detail routes.
 
 These tests build a minimal application around `roleward.api.routes.i1_analysis.router` and seed
 two synthetic principals, their sessions, their journeys and the frozen `backend-01` inputs
 directly, so nothing here needs the real application factory, the sign-in routes or a password
-hash. The real factory does not mount this router yet; one test proves that by asking it, so the
-"unmounted until I1.30" boundary is evidence rather than a comment.
+hash. One test asks the real factory whether it mounts this router, so the mounted boundary is
+evidence rather than a comment.
 
 Each test proves one part of the card:
 
@@ -32,6 +32,9 @@ Each test proves one part of the card:
   the pinned snapshot's own slice at its offsets, priorities and explicit-or-inferred bases come
   from the closed vocabularies, an inferred item carries its labelled note, and the uncertainty the
   posting leaves open is stated rather than filled in;
+* the gap findings read returns the document a run committed — the classification, basis, mapping
+  edge, claim and source refs, uncertainty and exact span — and refuses a run of another operation
+  or without a result, so a read never re-runs the deterministic policy;
 * a candidate run, an unfinished run and a run of another operation are refused by the service's
   typed `INVALID_DOCUMENT` without returning any content;
 * a foreign journey, a foreign run, a foreign snapshot and an unknown identifier produce the
@@ -70,6 +73,7 @@ from roleward.adapters.llm.scripted import ScriptedGateway
 from roleward.adapters.persistence.sqlite.analysis_runs import (
     AnalysisRunPhase,
     AnalysisRunPin,
+    AnalysisRunStage,
     SqliteAnalysisRuns,
 )
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
@@ -98,7 +102,15 @@ from roleward.api.auth import (
     hash_session_token,
 )
 from roleward.api.errors import register_error_handlers
-from roleward.api.i1_analysis import NO_RESULT_MESSAGE, WRONG_OPERATION_MESSAGE
+from roleward.api.i1_analysis import (
+    NO_RESULT_MESSAGE,
+    WRONG_OPERATION_MESSAGE,
+    AnalyseGapsResult,
+    GapClaimRefDocument,
+    GapFindingDocument,
+    GapRecommendationDocument,
+    SpanDocument,
+)
 from roleward.api.middleware import add_http_middleware
 from roleward.api.routes import i1_analysis
 from roleward.api.routes.i1_analysis import MAX_START_BODY_BYTES
@@ -106,7 +118,17 @@ from roleward.api.settings import Settings, TelemetryMode
 from roleward.api.telemetry import build_sink
 from roleward.dev.fixtures import load_scenario
 from roleward.engine.contracts.base import StrictModel
-from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.contracts.enums import ErrorCode, RelationType
+from roleward.engine.contracts.gap_analysis import (
+    GapBasis,
+    GapMappingRef,
+    RequirementVersionRef,
+    SourceVersionRef,
+)
+from roleward.engine.contracts.requirements import (
+    GapClassification,
+    RequirementPriority,
+)
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
     SourceAccessState,
@@ -125,6 +147,7 @@ from roleward.engine.ports.model_gateway import (
 from roleward.engine.ports.store import CapturedSourceRecord
 from roleward.engine.runtime.errors import RolewardError
 from roleward.engine.runtime.extraction import InputPin
+from roleward.engine.runtime.gap_analysis import RecommendationKind
 from roleward.engine.runtime.input_text import NormalisedText
 
 #: Environment the fixture application reports. `test` is not `dev`, so no dev route is mounted.
@@ -168,6 +191,7 @@ UNKNOWN_SOURCE_ID: Final[str] = "source:0190f3a0-0000-7000-8000-0000000000fe"
 STARTING_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-000000000001"
 STRANGER_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-000000000090"
 UNFINISHED_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-000000000091"
+STRANGER_GAP_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000e4"
 UNKNOWN_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000ff"
 
 #: Replay keys, each inside the documented 8..128 character URL-safe set.
@@ -197,6 +221,13 @@ CSHARP_REQUIREMENT: Final[str] = "C# experience required: our services are writt
 
 #: Exact span of that requirement in the frozen job text.
 CSHARP_SPAN: Final[tuple[int, int, str]] = (799, 821, "C# experience required")
+
+#: Run, requirement, claim and skill identifiers of the seeded gap analysis.
+GAP_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000e1"
+GAP_REQUIREMENT_ID: Final[str] = "requirement:0190f3a0-0000-7000-8000-0000000000e2"
+GAP_CLAIM_ID: Final[str] = "claim:0190f3a0-0000-7000-8000-0000000000e3"
+GAP_SKILL_ID: Final[str] = "skill:api-idempotency"
+GAP_REPLAY_KEY: Final[str] = "seeded-gap-run"
 
 #: How many identifiers the facade may mint in one test.
 RUN_ID_COUNT: Final[int] = 20
@@ -482,8 +513,8 @@ def _build_app(
 
     The application carries exactly what the router depends on — the engine, the sign-in throttle
     the session dependency requires, a request-ID/logging/telemetry stack and the failure-envelope
-    handlers — and the analysis router. The real factory is deliberately not used, so the router
-    stays unmounted there and this module proves it.
+    handlers — and the analysis router. The real factory is not used, so this module drives the
+    router without the sign-in flow; one test asks the factory directly about the mount.
 
     Args:
         engine: Engine over this test's migrated database.
@@ -764,6 +795,101 @@ def _requirements_path(journey: str, run_id: str) -> str:
         The request path.
     """
     return f"{_analyses_path(journey)}/{run_id}/requirements"
+
+
+def _gaps_path(journey: str, run_id: str) -> str:
+    """Return the gap-findings path of one analysis run.
+
+    Args:
+        journey: Journey identifier the run belongs to.
+        run_id: Run identifier.
+
+    Returns:
+        The request path.
+    """
+    return f"{_analyses_path(journey)}/{run_id}/gaps"
+
+
+def _gap_result_document() -> AnalyseGapsResult:
+    """Build one deterministic gap analysis document with an exact cited span.
+
+    Returns:
+        The document a run of the gap policy would commit: one documented finding whose span is
+        the frozen job text's own slice, with its mapping edge and pinned lineage.
+    """
+    start, end, excerpt = CSHARP_SPAN
+    return AnalyseGapsResult(
+        analysis_run_id=GAP_RUN_ID,
+        policy_version="gap-policy-v1",
+        findings=(
+            GapFindingDocument(
+                requirement=RequirementVersionRef(id=GAP_REQUIREMENT_ID, version=1),
+                skill_id=GAP_SKILL_ID,
+                priority=RequirementPriority.ESSENTIAL,
+                depth=".NET service ownership",
+                classification=GapClassification.SUPPORTED,
+                basis=GapBasis.DOCUMENTED,
+                rationale=f"The candidate's CV quotes the experience at {GAP_CLAIM_ID}.",
+                uncertainty="The CV states the years worked, not the depth of the design work.",
+                transfer_scope=None,
+                mapping=GapMappingRef(
+                    relation_type=RelationType.MAPS_TO_SKILL,
+                    from_id=GAP_REQUIREMENT_ID,
+                    to_id=GAP_SKILL_ID,
+                ),
+                claim_refs=(
+                    GapClaimRefDocument(id=GAP_CLAIM_ID, version=1, skill_id=GAP_SKILL_ID),
+                ),
+                source_refs=(SourceVersionRef(id=JOB_SOURCE_ID, version=1),),
+                evidence_refs=(),
+                spans=(
+                    SpanDocument(snapshot_id=JOB_SOURCE_ID, start=start, end=end, excerpt=excerpt),
+                ),
+                recommendation=GapRecommendationDocument(
+                    kind=RecommendationKind.DIAGNOSTIC,
+                    text="Ask for one design walkthrough of an API this candidate shipped.",
+                ),
+            ),
+        ),
+    )
+
+
+def _seed_gap_run(engine: Engine, account: _Account, *, run_id: str, result: bool = True) -> None:
+    """Seed one gap-analysis run, optionally with its committed result document.
+
+    Args:
+        engine: This test's engine.
+        account: Principal whose scope the run belongs to.
+        run_id: Run identifier to write.
+        result: Whether to commit the gap document at `result_ready`.
+    """
+    runs = SqliteAnalysisRuns(engine)
+    opened = runs.open_run(
+        _scope(account),
+        AnalysisRunPin(
+            run_id=run_id,
+            operation="analyse_gaps",
+            idempotency_key=GAP_REPLAY_KEY,
+            request={"requirement_id": GAP_REQUIREMENT_ID},
+            inputs=(InputPin(source_id=JOB_SOURCE_ID, version=1),),
+            policy_version="gap-policy-v1",
+            prompt_version=None,
+            output_schema_name="AnalyseGapsResult",
+            output_schema_version=1,
+            budget={"max_calls": 0},
+            started_at=START,
+        ),
+    )
+    assert opened.phase is AnalysisRunPhase.START
+    if not result:
+        return
+    runs.commit_result(
+        _scope(account),
+        run_id,
+        stage=AnalysisRunStage.RESULT_READY,
+        payload=_gap_result_document().model_dump(mode="json"),
+        finished_at=START,
+    )
 
 
 def _job_start(source_id: str = JOB_SOURCE_ID) -> dict[str, object]:
@@ -1569,6 +1695,119 @@ def _offset(span: dict[str, object], field: str) -> int:
 
 
 # --------------------------------------------------------------------------------------------
+# Gap findings detail
+# --------------------------------------------------------------------------------------------
+
+
+def test_the_gaps_read_returns_the_stored_document_with_its_exact_spans(
+    harness: _Harness,
+) -> None:
+    """The read reports the committed findings, their lineage and the stored span, unchanged."""
+    _seed_gap_run(harness.engine, harness.learner, run_id=GAP_RUN_ID)
+    job_text = _stored_text(harness.engine, harness.learner, JOB_SOURCE_ID)
+
+    response = harness.client.get(
+        _gaps_path(harness.learner.journey, GAP_RUN_ID), headers=harness.learner.headers()
+    )
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    document = _result(response)
+    assert document["schema_version"] == SCHEMA_VERSION
+    assert (document["analysis_run_id"], document["policy_version"]) == (
+        GAP_RUN_ID,
+        "gap-policy-v1",
+    )
+    findings = [_object(item) for item in _items(document["findings"])]
+    assert len(findings) == 1
+    finding = findings[0]
+
+    # Identity, the closed vocabularies and the two labelled readings travel as the policy stated
+    # them; nothing here is derived from the response.
+    assert _text(_object(finding["requirement"])["id"]) == GAP_REQUIREMENT_ID
+    assert _text(finding["skill_id"]) == GAP_SKILL_ID
+    assert (
+        _text(finding["priority"]),
+        _text(finding["classification"]),
+        _text(finding["basis"]),
+    ) == ("essential", "supported", "documented")
+    assert _text(finding["depth"]) == ".NET service ownership"
+    assert _text(finding["rationale"])
+    assert _text(finding["uncertainty"])
+    assert finding["transfer_scope"] is None
+
+    # The mapping edge and both lineages are pinned exactly, and no evidence was cited.
+    mapping = _object(finding["mapping"])
+    assert (
+        _text(mapping["relation_type"]),
+        _text(mapping["from_id"]),
+        _text(mapping["to_id"]),
+    ) == ("MAPS_TO_SKILL", GAP_REQUIREMENT_ID, GAP_SKILL_ID)
+    claim_refs = [_object(item) for item in _items(finding["claim_refs"])]
+    assert [(_text(ref["id"]), ref["version"]) for ref in claim_refs] == [(GAP_CLAIM_ID, 1)]
+    assert _text(claim_refs[0]["skill_id"]) == GAP_SKILL_ID
+    assert [
+        (_text(_object(ref)["id"]), _object(ref)["version"])
+        for ref in _items(finding["source_refs"])
+    ] == [(JOB_SOURCE_ID, 1)]
+    assert _items(finding["evidence_refs"]) == []
+
+    # The span is the pinned snapshot's own half-open slice, not a re-typed quote.
+    spans = [_object(item) for item in _items(finding["spans"])]
+    assert len(spans) == 1
+    span = spans[0]
+    start = _offset(span, "start")
+    end = _offset(span, "end")
+    assert (start, end, _text(span["excerpt"])) == CSHARP_SPAN
+    assert job_text[start:end] == _text(span["excerpt"])
+    assert _text(span["snapshot_id"]) == JOB_SOURCE_ID
+
+    recommendation = _object(finding["recommendation"])
+    assert _text(recommendation["kind"]) == "diagnostic"
+    assert _text(recommendation["text"])
+    # No provider text, prompt or CV excerpt can appear in a document the gap policy produced.
+    assert CV_PRIVATE_NEEDLE not in json.dumps(_json(response))
+
+
+def test_the_gaps_read_refuses_other_runs_and_answers_a_foreign_run_as_unknown(
+    harness: _Harness,
+) -> None:
+    """A job run and an unfinished gap run are typed refusals; a foreign run is the same 404."""
+    job = _start(harness, _job_start(), key=JOB_KEY)
+    job_run = _started_run(job)
+    _seed_gap_run(harness.engine, harness.learner, run_id=UNFINISHED_RUN_ID, result=False)
+    _seed_gap_run(harness.engine, harness.stranger, run_id=STRANGER_GAP_RUN_ID)
+
+    wrong_operation = harness.client.get(
+        _gaps_path(harness.learner.journey, job_run), headers=harness.learner.headers()
+    )
+    unfinished = harness.client.get(
+        _gaps_path(harness.learner.journey, UNFINISHED_RUN_ID), headers=harness.learner.headers()
+    )
+    foreign = harness.client.get(
+        _gaps_path(harness.stranger.journey, STRANGER_GAP_RUN_ID),
+        headers=harness.learner.headers(),
+    )
+    unknown = harness.client.get(
+        _gaps_path(harness.stranger.journey, UNKNOWN_RUN_ID), headers=harness.learner.headers()
+    )
+
+    assert wrong_operation.status_code == 422
+    assert _failure_code(wrong_operation) == ErrorCode.INVALID_DOCUMENT.value
+    assert _text(_result(wrong_operation)["message"]) == WRONG_OPERATION_MESSAGE
+    assert unfinished.status_code == 422
+    assert _failure_code(unfinished) == ErrorCode.INVALID_DOCUMENT.value
+    assert _text(_result(unfinished)["message"]) == NO_RESULT_MESSAGE
+
+    # The stranger's own gap run and a run nobody holds are one answer: same body and headers.
+    assert foreign.status_code == unknown.status_code == 404
+    assert foreign.content == unknown.content
+    assert _failure_code(foreign) == ErrorCode.NOT_FOUND.value
+    for response in (wrong_operation, unfinished, foreign, unknown):
+        assert "findings" not in json.dumps(_json(response))
+
+
+# --------------------------------------------------------------------------------------------
 # Failure, retry and redaction
 # --------------------------------------------------------------------------------------------
 
@@ -1695,12 +1934,12 @@ def test_a_candidate_analysis_is_started_and_marks_its_result_available(
 
 
 # --------------------------------------------------------------------------------------------
-# Unmounted boundary
+# Mounted boundary
 # --------------------------------------------------------------------------------------------
 
 
 def test_the_application_factory_mounts_the_analysis_router(migrated_db_path: Path) -> None:
-    """The real factory serves the three paths and refuses an unknown session with 401."""
+    """The real factory serves the four paths and refuses an unknown session with 401."""
     settings = _settings(migrated_db_path)
     application = create_app(settings)
     try:
@@ -1709,6 +1948,7 @@ def test_the_application_factory_mounts_the_analysis_router(migrated_db_path: Pa
             # the cast restores the API the assertions below use, as other API tests do.
             client = cast("httpx.Client", raw_client)
             status = client.get(_status_path(LEARNER_JOURNEY, STARTING_RUN_ID))
+            gaps = client.get(_gaps_path(LEARNER_JOURNEY, STARTING_RUN_ID))
             detail = client.get(_requirements_path(LEARNER_JOURNEY, STARTING_RUN_ID))
             start = client.post(
                 _analyses_path(LEARNER_JOURNEY),
@@ -1724,13 +1964,13 @@ def test_the_application_factory_mounts_the_analysis_router(migrated_db_path: Pa
 
     # A mounted route refuses the missing session with 401; an unknown path would answer the
     # failure envelope's 404, so the status itself proves these paths exist in the real factory.
-    for response in (status, detail, start):
+    for response in (status, gaps, detail, start):
         assert response.status_code == 401
         assert _failure_code(response) == ErrorCode.UNAUTHENTICATED.value
 
 
-def test_the_unmounted_router_serves_exactly_the_three_analysis_paths() -> None:
-    """The unmounted surface is the start, the status read and the requirements detail."""
+def test_the_router_serves_exactly_the_four_analysis_paths() -> None:
+    """The surface is the start, the status read, the gap findings and the detail."""
     routes = [route for route in i1_analysis.router.routes if isinstance(route, APIRoute)]
 
     assert i1_analysis.ROUTER_PREFIX == "/api/v1/journeys"
@@ -1738,11 +1978,13 @@ def test_the_unmounted_router_serves_exactly_the_three_analysis_paths() -> None:
     assert {(route.path, tuple(sorted(route.methods or ()))) for route in routes} == {
         ("/api/v1/journeys/{journey_id}/analyses", ("POST",)),
         ("/api/v1/journeys/{journey_id}/analyses/{run_id}/status", ("GET",)),
+        ("/api/v1/journeys/{journey_id}/analyses/{run_id}/gaps", ("GET",)),
         ("/api/v1/journeys/{journey_id}/analyses/{run_id}/requirements", ("GET",)),
     }
     assert {route.operation_id for route in routes} == {
         "startJourneyAnalysis",
         "readJourneyAnalysisStatus",
+        "readJourneyAnalysisGaps",
         "readJourneyAnalysisRequirements",
     }
     assert all(route.tags == ["analysis"] for route in routes)

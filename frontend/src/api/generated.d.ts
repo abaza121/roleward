@@ -192,6 +192,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/journeys/{journey_id}/analyses/{run_id}/gaps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one committed gap analysis
+         * @description Read the committed gap analysis of one analysis run: each finding's requirement and skill, its priority and depth, its classification and basis, its rationale and the uncertainty it leaves open, the transfer scope a hypothesis holds at, the exact mapping edge, the claim and source references it pins, the accepted evidence it cites and the exact verified source spans with their offsets and excerpts, together with the recommended next step. The document is the one the run stored: the deterministic gap policy is never re-run by a read, so no priority, uncertainty or recommendation can be invented for it. A run of another operation or a run without a committed result is refused without returning any content, and a foreign or unknown run and journey are answered identically.
+         */
+        get: operations["readJourneyAnalysisGaps"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/journeys/{journey_id}/analyses/{run_id}/requirements": {
         parameters: {
             query?: never;
@@ -261,7 +281,7 @@ export interface paths {
         };
         /**
          * Read the reviewed gap analysis
-         * @description Read one stored version of a gap analysis: its classification, basis, mapping, cited claims and review status, with the record version it is and whether a newer one exists. Without a version the current one is read, which is what a reload of the review panel shows; with one, a superseded version is read exactly as it was stored. An analysis of another journey, of another account and an unknown identifier are answered identically.
+         * @description Read one stored version of a gap analysis: its classification, basis, mapping, cited claims and review status, with the record version it is and whether a newer one exists. When a review has been committed for it, the read also reports the reviewed profile identifier and that profile's current version, which is the version a further correction must state; both are read from the committed correction and never from the caller. Without a version the current one is read, which is what a reload of the review panel shows; with one, a superseded version is read exactly as it was stored. An analysis of another journey, of another account and an unknown identifier are answered identically.
          */
         get: operations["readJourneyGapReview"];
         put?: never;
@@ -381,6 +401,29 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * AnalyseGapsResult
+         * @description One deterministic gap analysis: a finding per analysed requirement and skill pair.
+         *
+         *     Attributes:
+         *         analysis_run_id: Operation-run identifier of the call that produced the result.
+         *         policy_version: Version of the gap policy that produced the findings.
+         *         findings: The findings, ordered by requirement identifier and then skill.
+         */
+        AnalyseGapsResult: {
+            /** Analysis Run Id */
+            analysis_run_id: string;
+            /** Findings */
+            findings: components["schemas"]["GapFindingDocument"][];
+            /** Policy Version */
+            policy_version: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
          * AnalyseJobResult
          * @description The reviewable result of one job analysis, with the provenance a reviewer needs.
          *
@@ -442,6 +485,20 @@ export interface components {
             unknowns: string[];
             usage: components["schemas"]["Usage"];
         };
+        /**
+         * AnalysisKind
+         * @description Which analyst extraction one start request asks for, in transport vocabulary.
+         *
+         *     The values are the client-facing choice, not the engine's operation names: the route owns the
+         *     one mapping onto the two registered operations, so a client is not required to know the facade
+         *     catalogue and a renamed operation would not silently change the wire contract.
+         *
+         *     Attributes:
+         *         JOB: Requirements extraction over a saved job snapshot.
+         *         CANDIDATE: Claim and experience extraction over a saved CV snapshot.
+         * @enum {string}
+         */
+        AnalysisKind: "job" | "candidate";
         /**
          * AnalysisRunStage
          * @description The closed checkpoint vocabulary one analysis run moves through.
@@ -1175,6 +1232,29 @@ export interface components {
          */
         GapBasis: "documented" | "inferred_transfer" | "self_reported" | "unknown";
         /**
+         * GapClaimRefDocument
+         * @description One claim a finding rests on, with the skill it is about and the version it pins.
+         *
+         *     Attributes:
+         *         id: `claim:<uuid7>` identifier.
+         *         version: Record version of the claim this analysis pinned.
+         *         skill_id: Canonical skill the claim is about.
+         */
+        GapClaimRefDocument: {
+            /** Id */
+            id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Skill Id */
+            skill_id: string;
+            /** Version */
+            version: number;
+        };
+        /**
          * GapClassification
          * @description Classification of one requirement against the candidate (IDD §5.2).
          *
@@ -1193,6 +1273,85 @@ export interface components {
          * @enum {string}
          */
         GapClassification: "supported" | "transferable_needs_validation" | "partially_supported" | "confirmed_learning_gap" | "unknown";
+        /**
+         * GapFindingDocument
+         * @description One requirement analysed against the candidate, with its basis and exact lineage.
+         *
+         *     The projection states no proficiency, mastery or hiring probability: a claim is not an
+         *     assessment and a transfer is a hypothesis (IDD §3.3, T05).
+         *
+         *     Attributes:
+         *         requirement: Requirement identity and record version the analysis pinned.
+         *         skill_id: Canonical skill the requirement maps to.
+         *         priority: Priority the requirement carries.
+         *         depth: Expected depth the requirement states, or `None`.
+         *         classification: One of the five IDD §5.2 classes.
+         *         basis: What the classification rests on.
+         *         rationale: Why this classification and basis hold.
+         *         uncertainty: What the analysis still cannot establish.
+         *         transfer_scope: Conditions a transfer hypothesis holds at, on that basis only.
+         *         mapping: The exact edge that produced the finding.
+         *         claim_refs: Claims the finding rests on, each once.
+         *         source_refs: Source snapshots the finding pins, each once.
+         *         evidence_refs: Accepted evidence used only as additional documentation.
+         *         spans: The verified passages behind the finding, in stable order.
+         *         recommendation: The diagnostic or learning objective it recommends next.
+         */
+        GapFindingDocument: {
+            basis: components["schemas"]["GapBasis"];
+            /** Claim Refs */
+            claim_refs: components["schemas"]["GapClaimRefDocument"][];
+            classification: components["schemas"]["GapClassification"];
+            /** Depth */
+            depth?: string | null;
+            /** Evidence Refs */
+            evidence_refs: string[];
+            mapping: components["schemas"]["GapMappingRef"];
+            priority: components["schemas"]["RequirementPriority"];
+            /** Rationale */
+            rationale: string;
+            recommendation: components["schemas"]["GapRecommendationDocument"];
+            requirement: components["schemas"]["RequirementVersionRef"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Skill Id */
+            skill_id: string;
+            /** Source Refs */
+            source_refs: components["schemas"]["SourceVersionRef"][];
+            /** Spans */
+            spans: components["schemas"]["SpanDocument"][];
+            /** Transfer Scope */
+            transfer_scope?: string | null;
+            /** Uncertainty */
+            uncertainty: string;
+        };
+        /**
+         * GapFindingsEnvelope
+         * @description Success envelope of one committed gap analysis read.
+         *
+         *     Attributes:
+         *         status: Always `complete`; a refused read answers the shared failure envelope instead.
+         *         result: The stored gap analysis, with every finding's lineages, spans and recommendation.
+         */
+        GapFindingsEnvelope: {
+            result: components["schemas"]["AnalyseGapsResult"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
         /**
          * GapMappingRef
          * @description The exact IDD §3.3 edge that produced one gap analysis.
@@ -1219,6 +1378,25 @@ export interface components {
             schema_version: 1;
             /** To Id */
             to_id: string;
+        };
+        /**
+         * GapRecommendationDocument
+         * @description The next useful step for one finding: a diagnostic question or a learning objective.
+         *
+         *     Attributes:
+         *         kind: Whether the recommendation is a diagnostic or an objective.
+         *         text: The recommendation itself, naming no candidate text.
+         */
+        GapRecommendationDocument: {
+            kind: components["schemas"]["RecommendationKind"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Text */
+            text: string;
         };
         /**
          * GapReviewEnvelope
@@ -1257,7 +1435,8 @@ export interface components {
          *
          *     Attributes:
          *         status: Always `complete`.
-         *         result: The stored analysis version, with its record version and whether it is current.
+         *         result: The stored analysis version, with its record version, whether it is current and the
+         *             reviewed profile a further correction must name.
          */
         GapReviewReadEnvelope: {
             result: components["schemas"]["GapReviewReadResult"];
@@ -1288,6 +1467,9 @@ export interface components {
          *         version: Record version this document is.
          *         is_current: True when this is the highest stored version, so a client knows whether its
          *             copy can still be reviewed or is superseded history.
+         *         profile: The reviewed profile that carries this analysis's newest committed correction, with
+         *             the version a correction must state, or `None` when no review has been committed for
+         *             it yet. It is read from the correction that named this analysis, never from the caller.
          *         analysis: The stored analysis version, re-validated against its contract model.
          */
         GapReviewReadResult: {
@@ -1296,6 +1478,7 @@ export interface components {
             gap_id: string;
             /** Is Current */
             is_current: boolean;
+            profile?: components["schemas"]["ProfileRefDocument"] | null;
             /**
              * Schema Version
              * @default 1
@@ -2209,6 +2392,29 @@ export interface components {
             target_id: string;
         };
         /**
+         * ProfileRefDocument
+         * @description The reviewed profile and the version a correction of this analysis must state.
+         *
+         *     A correction creates a new profile version, so the expected version is the current one of the
+         *     record the earlier review wrote. Reporting it here is what lets the correction form submit a
+         *     legitimate expected version instead of guessing one; the caller cannot supply either member.
+         *
+         *     Attributes:
+         *         profile_id: `profile:<uuid7>` identifier the correction is recorded on.
+         *         profile_version: Current record version of that profile, positive.
+         */
+        ProfileRefDocument: {
+            /** Profile Id */
+            profile_id: string;
+            profile_version: components["schemas"]["RecordVersion"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
          * PromptSection
          * @description Prompt asset facts.
          *
@@ -2226,6 +2432,18 @@ export interface components {
              */
             schema_version: 1;
         };
+        /**
+         * RecommendationKind
+         * @description What one finding recommends next, per IDD §7.1 "diagnostic or learning objective".
+         *
+         *     Attributes:
+         *         DIAGNOSTIC: Ask or set one check, because something is claimed and unverified, or because a
+         *             transfer needs validating before a plan counts it.
+         *         OBJECTIVE: Make the ability a learning objective, because the requirement is inferred, only
+         *             partly covered, or stated by the learner as missing.
+         * @enum {string}
+         */
+        RecommendationKind: "diagnostic" | "objective";
         /**
          * RecordType
          * @description Record types this store can decode, one per contract model it supports.
@@ -3121,7 +3339,22 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Which analysis to start and the saved input it reads. The replay key travels in the `Idempotency-Key` header, and no member names an owner, a journey, a run or source text. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    kind: components["schemas"]["AnalysisKind"];
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                    /** Source Id */
+                    source_id: string;
+                };
+            };
+        };
         responses: {
             /** @description Successful Response */
             201: {
@@ -3215,6 +3448,56 @@ export interface operations {
             };
             /** @description The fixture gateway could not answer within the pinned attempt. The failed run keeps its pinned inputs and a retry can start again. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readJourneyAnalysisGaps: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GapFindingsEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey or analysis run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The path does not satisfy the identifier grammar, the run is not a completed analysis of the operation this route reads, or a stored document no longer decodes; the URL and query never carry source text. The run exists in the caller's scope but is not a committed gap analysis, so its result is not a findings document; no content is returned, and the policy is not run again. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
