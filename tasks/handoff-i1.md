@@ -1,6 +1,6 @@
 # I1 handoff — final state, gates and what is left
 
-Written 2026-12-05 at integration head **`acd7b9a`** for the owner and for anyone picking I1 up after the
+Written 2026-12-05 at integration head **`251bd7f`** for the owner and for anyone picking I1 up after the
 gate. Read it with [plan](plan.md), [todo](todo.md), [backlog status](../docs/backlog-status.md),
 [CP9](../docs/evidence/i1/cp9/gate.md), [CP10](../docs/evidence/i1/cp10/README.md) and
 [`.orca/state.json`](../.orca/state.json).
@@ -8,8 +8,8 @@ gate. Read it with [plan](plan.md), [todo](todo.md), [backlog status](../docs/ba
 ## Where things stand
 
 - Branch `milestone-I1`, tree clean, every card merged. I1 is **implementation-complete and verified**;
-  **CP9 and CP10 are assembled and awaiting the owner's signature**. No real data, no live provider, no
-  network call was used anywhere.
+  **CP9 and CP10 are passed (owner, 2026-12-05)** and the milestone cleanup is merged. No real data, no
+  live provider, no network call was used anywhere. The tree is ready for the milestone PR.
 - Backend **1739 passed / 1 platform skip**, ruff/format clean (178 files), mypy clean (90 files),
   Pyright 0 errors. Frontend **243 unit / 26 browser**, typecheck, lint and build clean; the post-build
   bundle scan passes serially.
@@ -34,27 +34,23 @@ cards beyond the original 36:
 | I1.44 | Fixed the three defects the browser suite found (accessible names, 375 px overflow, missing route) |
 | I1.33-PRE2R / I1.33R / I1.34R2 / I1.36R | Refreshed and re-run for the new pipeline |
 | DOCS-I1 | Corrected the docstrings the mounted contracts made false |
+| CLEANUP-I1 | Renamed the six backend surface modules to subsystem names, byte-identical artifacts, and closed F-34 |
 
 Superseded dispatches were abandoned and their tasks cancelled with a reason; no duplicate worker exists.
 
 ## What is left
 
-1. **Owner signature on CP9 and CP10.** Both records end with an empty sign-off block. Neither is a
-   pass until signed. CP9 §6 and §7 ask for explicit decisions (operational limits, F-40, F-35, F-36,
-   F-39, F-29, F-28, F-18); CP10 asks that its eleven residuals are accepted rather than carried
-   silently.
-2. **CLEANUP-I1** — rename `api/i1_analysis.py`, `i1_intake.py`, `i1_review.py` and the matching routers
-   to subsystem names, keeping the `test_i1_*` names as card provenance. Queued in
-   [todo](todo.md#cleanup-after-the-milestone); mechanical only, OpenAPI must stay byte-identical.
-3. **Milestone close** — merge `milestone-I1` to `main` and record the merge, once the owner signs.
-   `main` currently holds only the setup commits.
+1. **Milestone PR and close.** `milestone-I1` is ready at `251bd7f`; the owner raises the PR and merges
+   to `main`, then records the merge. `main` currently holds only the setup commits.
+2. **Nothing else is queued for I1.** CLEANUP-I1 merged at `251bd7f` (six module renames, artifacts
+   byte-identical) and F-34's stale review-service sentence is corrected in the same lane.
 
 ## Recorded residuals (do not silently carry them)
 
 F-40 (gold annotation names two ids absent from the reviewed seed), F-35 (weakest mapping), F-36
 (`asserted_level` wording), F-39 (re-rendered gap run mints a fresh record set), F-29 (no candidate
 read), F-28 (no `evidence_refs` in the reviewed gap record), F-18 (`analysis_reviewed` milestone),
-F-34 (one stale docstring), I1.33R (correction form keeps the caller's profile version), I1-F (a genuine
+I1.33R (correction form keeps the caller's profile version), I1-F (a genuine
 concurrent duplicate ingest can conflict rather than replay), F-10 (chunk-size advisory), F-22
 (104-week journey cap). Details and consequences are in the CP10 record's table.
 
