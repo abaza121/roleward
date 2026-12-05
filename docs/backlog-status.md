@@ -127,6 +127,7 @@ this worktree.
 | Docs-I1 | — | done | `da97d1c` (merge `594e63e`) | Documentation only: the review router docstring now states the mounted truth, `ValidationFailure` lists `PAYLOAD_TOO_LARGE` (413) and `UNSUPPORTED_MEDIA_TYPE` (415), and two test modules stop calling the router unmounted; 46 focused tests, ruff/format clean, mypy 89 files, Pyright 0, OpenAPI and schema `--check` clean with no artifact edit | 0.3 |
 | I1.37 | I1-03 | done | `e9faf5f` (merge `c4d0f59`) | `skill:csharp` and `skill:distributed-systems` added to the accepted seed with own-words definitions, alias contexts, applicability and provenance; `Sense.LANGUAGE` added because the surface names a language rather than a tool; the change note records the owner as addendum reviewer under ADR-008 and the true counts (45 entries: 44 `skill:` plus one `concept:`); `c#` and `distributed systems` each resolve to exactly one entry with `di` still the only ambiguity; 90 focused tests, full suite **1648 passed / 1 platform skip**, schema/OpenAPI/fixture gates and ruff/mypy/Pyright clean | 2 / 0.4 |
 | I1.41 | — | done | `f683ec4` (merge `5c2a105`) | The lifespan records the committed reviewed catalog before the first request is served, idempotently: a migrated start stores version 1 with 45 entries and 135 claims, a second start logs the unchanged receipt and adds nothing, and an unmigrated database (absent or zero-length file) still starts, answers `/healthz` and `/api/v1/meta`, logging one fixed skip reason with no path, statement or seed text; no request-path write and no new configuration. 4 focused tests, full suite **1652 passed / 1 platform skip**, migration/OpenAPI gates and ruff/mypy/Pyright clean | 3 / 0.4 |
+| I1.38 | I1-02 | done | `a518085` (merge `0565a64`) | `analyse-job/v2` and `analyse-candidate/v2` return a canonical slug plus rationale for every requirement, claim and transfer endpoint; the catalog listing is read from the reviewed seed document and the stored catalog version is pinned on the result and the request, with `INVALID_DOCUMENT` on a version mismatch; membership runs as a gateway business rule (an unlisted slug, a `concept:`, a label or a case variant is refused, repaired once, then fails `INVALID_MODEL_OUTPUT`); v1 assets and manifest entries stay readable and the OpenAPI/schema artifacts are byte-identical. The netcode transfer maps to `skill:distributed-systems`, the C# work to `skill:csharp`; one negative-retry statement is the weakest mapping and is recorded as F-35. 157 focused, full suite **1665 passed / 1 platform skip**, all gates and ruff/mypy/Pyright clean | 6 / 0.9 |
 
 Actuals are wall-clock from the approval/base commit to the worker commit, including spec, dispatch and any owner hold,
 not human-equivalent effort. The `store.put` finding is closed by I1.04; I1.13 still must confirm alias normalisation.
@@ -177,6 +178,14 @@ idempotent write, a structured skip when the schema is absent so an unmigrated p
 answers `/healthz`, and no write on any request path. Until it lands, an attempt with no reviewed
 vocabulary answers `INVALID_DOCUMENT`, which is the honest refusal rather than a weakened guard.
 
+I1.39 then hit the same seam from the other side: the only transaction that stores a run and its
+analysis lives in the analysis-run adapter, while minted records were reachable only through the
+record store's own transaction. The decision was atomicity, not a smaller diff: the record store's
+row writer is lifted into one shared function, the run adapter writes the derived records inside
+the transaction it already opens, and `ExtractionCommitRequest` carries them as one additive field.
+A convergent write after the checkpoint was rejected because a complete-but-unrendered run never
+re-mints, so a crash would leave an analysis whose records nothing recovers.
+
 **Owner-approved exceptions, 2026-12-05.** Each extends one task by one path, for one documented edit:
 
 - I1.04 may edit `backend/tests/persistence/test_store_scope.py` solely to swap the seeded unsupported
@@ -205,6 +214,16 @@ the intent of the test must stay the same. Recorded applications:
 - I1.37 updates the two literals `ENTRY_COUNT` (43 → 45) and `CLAIM_COUNT` (129 → 135) in
   `backend/tests/invariants/test_i1_resolver.py`, because the seed addendum changes the catalog size
   those constants assert; no other line in that file changes.
+
+**Module naming convention, 2026-12-05.** New surface that an I1 card introduced carries an
+`i1_` prefix (`api/i1_analysis.py`, `i1_intake.py`, `i1_review.py`, the matching routers and the
+`test_i1_*` modules), so a milestone's new files are visible in review and an allowlist can name
+them unambiguously. The prefix is a milestone marker, not a version or a subsystem name: in the
+tests it is card provenance and stays, while in the production modules it ages badly because
+`i1_analysis.py` is the product's analysis API rather than a milestone artifact. Renaming those
+modules to subsystem names is deferred to the **CLEANUP-I1** card after I1.36, because I1.39 and
+I1.40 hold `api/i1_analysis.py` in their allowlists and a rename mid-flight would invalidate
+them and collide with the live lanes.
 
 ## Evidence log
 
@@ -334,3 +353,4 @@ file is edited to resolve a conflict.
 | 2026-12-05 | ADR-008 card sequence recorded (I1.37–I1.40) and the stale docstrings corrected; I1.34's first dispatch cancelled with no commit | `7139893`, `594e63e` (worker `da97d1c`) | `pytest tests/api/test_i1_review.py tests/api/test_i1_inputs.py` 46 passed; ruff check/format clean (168 files); mypy clean (89 files); Pyright 0 errors; `export-openapi --check` and `export-schemas --check` clean |
 | 2026-12-05 | Seed addendum merged; the frozen scenario's C# and distributed-systems surfaces become reachable | `e9faf5f` (merge `c4d0f59`) | 23 seed + 41 resolver + 26 fixture-research tests; full suite **1648 passed / 1 platform skip**; `export-schemas` and `export-openapi` `--check` clean; `check-fixtures` clean; ruff/format clean (168 files); mypy clean (89 files); Pyright 0 errors |
 | 2026-12-05 | Start-up catalog seeding merged; a migrated process serves a reviewed vocabulary without a test seeding it | `f683ec4` (merge `5c2a105`) | 4 focused tests plus `tests/api` and `tests/persistence` 384 passed; full suite **1652 passed / 1 platform skip**; `check-migrations` clean (4 revisions); `export-openapi --check` clean; ruff/format clean (169 files); mypy clean (89 files); Pyright 0 errors |
+| 2026-12-05 | Analyst proposals now carry validated canonical skills; the gap analyst card was created and is held by the dependency gate until the record mint lands | `a518085` (merge `0565a64`) | 157 focused tests; full suite **1665 passed / 1 platform skip**; `export-schemas`, `export-openapi` and `check-fixtures` clean; `check-migrations` clean; ruff/format clean (171 files); mypy clean (89 files); Pyright 0 errors |
