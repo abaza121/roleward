@@ -346,7 +346,8 @@ class SeedDocument(_SeedModel):
         comment: Short header comment: what the file is, its version and its provenance policy.
         change_note: What changed in this version, so a reviewer reads the delta first.
         review_status: Review lifecycle every entry is published under (IDD §3.2). Version 1 is
-            `pending_review`, because CP8 is where a technical reviewer signs the seed off.
+            `accepted`, because the owner is recorded as the CP8 reviewer, and the flip changed the
+            data value plus the three assertions that pin it.
         domains: Every domain the entries may reference, in review order.
         entries: The canonical entries, in the order the file lists them.
     """

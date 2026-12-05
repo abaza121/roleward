@@ -38,7 +38,7 @@ from .enums import (
 from .envelope import CommitReceipt, OperationRefs, OperationResult, Usage, Warning
 from .evidence import Evidence
 from .journey import Journey, JourneyConstraints
-from .knowledge import Concept, Relation, SharedEntity, Skill, Technology
+from .knowledge import Concept, Relation, RelationV2, SharedEntity, Skill, Technology
 from .notebook import (
     Citation,
     CoverageFacet,
@@ -149,11 +149,13 @@ SCHEMA_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
 
 #: Every contract exported to `schema/v2/` — the additive contracts of the F-03 claim event.
 #:
-#: Version 2 is additive, not a replacement. `CompetencyClaim` publishes here while every contract
-#: above keeps its v1 file and hash, so an existing v1 document and an opted-in v2 consumer both
-#: decode without either grammar widening the other. A contract belongs in the version that declares
-#: it, and adding one here never edits a `schema/v1/` file.
-SCHEMA_V2_EXPORTS: Final[tuple[SchemaTarget, ...]] = (CompetencyClaim,)
+#: Version 2 is additive, not a replacement. `CompetencyClaim` and `RelationV2` publish here while
+#: every contract above keeps its v1 file and hash, so an existing v1 document and an opted-in v2
+#: consumer both decode without either grammar widening the other. A contract belongs in the version
+#: that declares it, and adding one here never edits a `schema/v1/` file. `RelationV2` is the edge
+#: that can carry a `claim:` endpoint; the frozen v1 `Relation` keeps its own file and grammar, so a
+#: consumer that names a v1 contract cannot receive a document with a v2 endpoint pattern.
+SCHEMA_V2_EXPORTS: Final[tuple[SchemaTarget, ...]] = (CompetencyClaim, RelationV2)
 
 
 @dataclass(frozen=True, slots=True)

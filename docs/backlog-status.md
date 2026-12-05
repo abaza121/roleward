@@ -123,10 +123,22 @@ typed stub; I1.15/I1.34 must either exercise it through the fixture path or reco
 The CP8 pre-review's five evidence-preserving seed fixes are merged; three provenance fixes still need
 a source that can be opened (OWASP revision, *Game Feel* chapter, resource-modelling reference).
 
-**Owner-approved exception, 2026-12-05.** I1.04 may edit one path beyond its five-file allowlist,
-`backend/tests/persistence/test_store_scope.py`, solely to swap the seeded unsupported record type from
-`source:` to `span:` and keep its two assertions equivalent. Registering `CapturedSource` makes `source`
-a supported type, so the old example no longer tested an unregistered one; the test's intent is unchanged.
+**Owner-approved exceptions, 2026-12-05.** Each extends one task by one path, for one documented edit:
+
+- I1.04 may edit `backend/tests/persistence/test_store_scope.py` solely to swap the seeded unsupported
+  record type from `source:` to `span:` and keep its two assertions equivalent. Registering
+  `CapturedSource` makes `source` a supported type, so the old example no longer tested an unregistered
+  one; the test's intent is unchanged.
+- I1.14 may edit `backend/tests/contract/test_schema_drift.py` solely so the missing-v2 assertion expects
+  both `CompetencyClaim.json` and `RelationV2.json`. Publishing the second v2 schema is the approved
+  change; the test's intent is unchanged.
+- The seed flip follow-up may edit `backend/roleward/engine/runtime/knowledge_seed.py:348-349` solely to
+  replace the stale `pending_review` sentence with the accepted status. No code or seed data changes.
+- The I1.17 lineage follow-up may edit exactly `backend/roleward/engine/contracts/sources.py`,
+  `backend/roleward/engine/ports/store.py`, `backend/roleward/engine/runtime/ingestion.py`,
+  `backend/roleward/api/i1_intake.py` and `backend/tests/api/test_i1_intake_service.py` solely to
+  persist preview-to-snapshot lineage. It must not change the v1 `SourceSnapshot` contract or the
+  frozen v1 schema set.
 
 ## Evidence log
 
