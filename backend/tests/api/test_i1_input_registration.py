@@ -34,10 +34,11 @@ Status mapping note
 -------------------
 The card asks whether the published contract still describes the actual statuses. It does: the save
 route documents `413` and `415` beside the mapped `422`, and this module performs all three, proving
-each answers the shared failure envelope. The body-limit and media-type refusals carry the existing
-`INVALID_DOCUMENT` code, whose single `CODE_TO_STATUS` row is `422`, so the transport status is
-documented per operation while the code's canonical mapping stays unchanged. No new error code is
-added here.
+each answers the shared failure envelope. Since CP9 the two transport refusals carry their own typed
+codes — `PAYLOAD_TOO_LARGE` (413) and `UNSUPPORTED_MEDIA_TYPE` (415) — each with exactly one
+`CODE_TO_STATUS` row, and the central mapper renders them instead of a route-local envelope.
+`INVALID_DOCUMENT` keeps its single 422 row for a document whose content is malformed or
+unsupported, which is why the blocked-signature preview below still answers it.
 
 Every value is synthetic: `example.test` addresses, invented advert text, a payload that is not a
 PDF, a migrated copy of the session's database template and telemetry switched off. Nothing here
@@ -594,6 +595,13 @@ def test_the_transport_gates_answer_the_documented_statuses_with_the_shared_enve
         assert _documented_failure(save_operation, status)["$ref"] == (
             "#/components/schemas/FailureEnvelope"
         )
+    # The transport refusals name their own typed codes, and the published vocabulary lists both,
+    # so a generated client switches on the code the operation documents.
+    for status, code in (("413", "PAYLOAD_TOO_LARGE"), ("415", "UNSUPPORTED_MEDIA_TYPE")):
+        description = _object(_responses(save_operation)[status])["description"]
+        assert isinstance(description, str) and code in description
+    published = _object(_object(_object(_document()["components"])["schemas"])["ErrorCode"])
+    assert {"PAYLOAD_TOO_LARGE", "UNSUPPORTED_MEDIA_TYPE"} <= set(_items(published["enum"]))
 
     with _client(migrated_db_path) as client:
         csrf = _text(_register(client)["csrf_token"])
@@ -611,9 +619,25 @@ def test_the_transport_gates_answer_the_documented_statuses_with_the_shared_enve
 
     for response, expected_status in ((wrong_type, 415), (oversize, 413)):
         assert response.status_code == expected_status, response.text
-        assert _failure_code(response) == "INVALID_DOCUMENT"
         assert _result(response)["retryable"] is False
         assert _json(response)["status"] == "failed"
+    assert _failure_code(wrong_type) == "UNSUPPORTED_MEDIA_TYPE"
+    assert _failure_code(oversize) == "PAYLOAD_TOO_LARGE"
+    # The refusals are the shared envelope: no submitted byte, path or filename is echoed, and the
+    # only details are the D-06 allowlisted facts a client needs to correct the request.
+    assert _result(oversize)["details"] == {"field": "body", "limit": 135_168}
+    assert _result(wrong_type)["details"] == {"field": "content_type"}
+    assert set(_result(oversize)) == {
+        "code",
+        "message",
+        "details",
+        "retryable",
+        "schema_version",
+    }
+    for response in (wrong_type, oversize):
+        assert PASTED_TEXT.strip() not in response.text
+        assert TITLE not in response.text
+        assert str(migrated_db_path) not in response.text
 
 
 def test_the_audit_record_is_delivered_by_the_default_logging_configuration(
@@ -669,7 +693,7 @@ def test_the_audit_record_is_delivered_by_the_default_logging_configuration(
     assert "input_action action=save_input outcome=succeeded" in delivered
     assert "input_action action=preview_pdf outcome=refused code=INVALID_DOCUMENT" in delivered
     assert f"journey_id={journey_id}" in delivered
-    assert f"input_id={_text(_result(saved)["source_id"])}" in delivered
+    assert f"input_id={_text(_result(saved)['source_id'])}" in delivered
     # The record is still the closed set: no submitted byte, title or page text is in it.
     assert PASTED_TEXT.strip() not in delivered
     assert TITLE not in delivered

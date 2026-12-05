@@ -392,7 +392,7 @@
         "type": "object"
       },
       "ErrorCode": {
-        "description": "Closed error vocabulary of the engine and the HTTP layer (D-06, plan section 17.3).\n\nThe first ten members are the documented set in Engine Spec section 4.1. `NOT_FOUND` and\n`IDEMPOTENCY_CONFLICT` were added by the confirmed D-06 decision; they keep missing and unseen\nrecords indistinguishable and make idempotency conflicts typed. H1 adds `UNAUTHENTICATED` so a\nrefused session has a typed code instead of reusing `ACCESS_DENIED`, which D-06 reserves for an\nauthenticated caller that may not perform an action. `INTERNAL` closes the set: plan section\n6.6 maps an unhandled failure to a 500, so the HTTP layer needs a code for it even though no\nengine operation may raise one. Every addition so far is additive; removing or renaming a member\nis a contract version event.",
+        "description": "Closed error vocabulary of the engine and the HTTP layer (D-06, plan section 17.3).\n\nThe first ten members are the documented set in Engine Spec section 4.1. `NOT_FOUND` and\n`IDEMPOTENCY_CONFLICT` were added by the confirmed D-06 decision; they keep missing and unseen\nrecords indistinguishable and make idempotency conflicts typed. H1 adds `UNAUTHENTICATED` so a\nrefused session has a typed code instead of reusing `ACCESS_DENIED`, which D-06 reserves for an\nauthenticated caller that may not perform an action. `INTERNAL` closes the set: plan section\n6.6 maps an unhandled failure to a 500, so the HTTP layer needs a code for it even though no\nengine operation may raise one. Every addition so far is additive; removing or renaming a member\nis a contract version event.\n\nCP9 adds the two transport refusals the input boundary needed: `PAYLOAD_TOO_LARGE` for a body\nover its byte cap and `UNSUPPORTED_MEDIA_TYPE` for a request that declared a type the route does\nnot read. Both are appended, so every earlier member keeps its value and position, and both are\nraised through `ValidationFailure`, because a refused request is an input that does not satisfy\nits contract rather than a missing record or a policy denial. The owner decision of 2026-12-05\nrecords them as additive D-06 codes in `docs/decisions/index.md`; the ADR-004 D-06 table itself\npredates them. They replace the route-local 413/415 rendering that lent `INVALID_DOCUMENT` a\nstatus its one mapping row does not own.\n\nThe v1 JSON Schema grammar stays frozen at the fourteen members this class published before\nCP9: `V1_ERROR_CODES` below is that grammar, and `schema/v1/ErrorCode.json` is rendered from it\nrather than from this class. The live vocabulary, including the two new codes, is published\nseparately as `schema/v2/ErrorCodeV2.json`, so a consumer that names the v1 contract keeps\ndecoding exactly the vocabulary it decoded before.",
         "enum": [
           "SOURCE_UNAVAILABLE",
           "INVALID_DOCUMENT",
@@ -407,7 +407,9 @@
           "UNAUTHENTICATED",
           "NOT_FOUND",
           "IDEMPOTENCY_CONFLICT",
-          "INTERNAL"
+          "INTERNAL",
+          "PAYLOAD_TOO_LARGE",
+          "UNSUPPORTED_MEDIA_TYPE"
         ],
         "title": "ErrorCode",
         "type": "string"
@@ -2651,7 +2653,7 @@
                 }
               }
             },
-            "description": "The request body exceeded its byte cap and was refused without reading further; nothing was written."
+            "description": "The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written."
           },
           "415": {
             "content": {
@@ -2661,7 +2663,7 @@
                 }
               }
             },
-            "description": "The request declared a media type this route does not accept, so its body was not read; nothing was written."
+            "description": "The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written."
           },
           "422": {
             "content": {
@@ -2767,7 +2769,7 @@
                 }
               }
             },
-            "description": "The request body exceeded its byte cap and was refused without reading further; nothing was written."
+            "description": "The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written."
           },
           "415": {
             "content": {
@@ -2777,7 +2779,7 @@
                 }
               }
             },
-            "description": "The request declared a media type this route does not accept, so its body was not read; nothing was written."
+            "description": "The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written."
           },
           "422": {
             "content": {

@@ -13,20 +13,30 @@ rewrote a committed v1 byte, so an existing v1 document keeps decoding exactly a
 record is reached only by a consumer that opts in by name, because no v2 grammar is substituted
 into a v1 schema. `CONTRACT_SCHEMA_VERSION` stays 1 because the claim event added history beside the
 v1 set rather than moving the shared version.
+
+The error vocabulary is the one contract published under two spellings. `schema/v1/ErrorCode.json`
+is rendered from `V1_ERROR_CODES`, the frozen fourteen-value grammar the v1 set published, not from
+the live `ErrorCode`; the live vocabulary is v2's `schema/v2/ErrorCodeV2.json`, named by
+`CONTRACT_FILE_NAME_OVERRIDES` so the live class keeps its own name while the two version sets still
+share no file name. A v1 reader therefore sees exactly the codes it always saw, and a v2 reader opts
+in to the two transport codes CP9 added.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final
 
 from .base import CONTRACT_SCHEMA_VERSION, StrictModel
 from .claim import CLAIM_SCHEMA_VERSION, CompetencyClaim
 from .enums import (
+    V1_ERROR_CODES,
     CoverageState,
     ErrorCode,
     OperationStatus,
@@ -81,7 +91,58 @@ SCHEMA_V1_DIRECTORY: Final[Path] = SCHEMA_ROOT / "v1"
 SCHEMA_V2_DIRECTORY: Final[Path] = SCHEMA_ROOT / "v2"
 
 #: A contract that is exported as one JSON Schema file.
-type SchemaTarget = type[StrictModel] | type[StrEnum]
+type SchemaTarget = type[StrictModel] | type[StrEnum] | FrozenEnumContract
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenEnumContract:
+    """A committed enum grammar rendered from a pinned member list rather than the live enum.
+
+    A version's published enum grammar is an artefact, not a view of today's module: an additive
+    member on the live `StrEnum` would otherwise rewrite the older version's document. This target
+    carries the value list that version actually published, so its bytes stay stable while the
+    live vocabulary grows in a later version's file.
+
+    Attributes:
+        name: Contract name; the committed file is `<name>.json` and the document's `title` is
+            `name`, exactly as a live `StrEnum` target renders.
+        values: Member values in the order the version published them, which is the order the
+            document's `enum` list keeps.
+    """
+
+    name: str
+    values: tuple[str, ...]
+
+    @property
+    def __name__(self) -> str:
+        """Return the contract name, answering the manifest's name protocol like a class target.
+
+        `SCHEMA_EXPORTS` consumers read `target.__name__` to report the contract set the engine
+        speaks. The frozen v1 grammar is one of those contracts, so it answers the same way a
+        `StrEnum` or model class does, and no caller has to know which of the three kinds it holds.
+
+        Returns:
+            The contract name, which is also the document's `title` and file stem.
+        """
+        return self.name
+
+
+#: The frozen v1 `ErrorCode` grammar. `V1_ERROR_CODES` is the fourteen-value list the v1 document
+#: published; the live `ErrorCode`, with CP9's two transport codes, is v2's `ErrorCodeV2.json`.
+V1_ERROR_CODE_SCHEMA: Final[FrozenEnumContract] = FrozenEnumContract(
+    name="ErrorCode",
+    values=V1_ERROR_CODES,
+)
+
+#: File name a contract publishes under when its class name would collide across versions.
+#:
+#: Every other contract's file name is its class name. The error vocabulary is the exception the
+#: version split creates: v1 keeps `ErrorCode.json` (the frozen grammar above) while the live
+#: `ErrorCode` publishes its additive v2 grammar as `ErrorCodeV2.json`, so the version sets share no
+#: file name and a consumer still chooses by version rather than by guess.
+CONTRACT_FILE_NAME_OVERRIDES: Final[Mapping[SchemaTarget, str]] = MappingProxyType(
+    {ErrorCode: "ErrorCodeV2"}
+)
 
 #: Every contract exported to `schema/v1/`: the closed enums of `enums.py`, then the scope,
 #: envelope, knowledge, source, notebook and journey-scoped models.
@@ -92,14 +153,16 @@ type SchemaTarget = type[StrictModel] | type[StrEnum]
 #: are defined in their own modules, not in `enums.py`, so they are mirrored to JSON Schema through
 #: the models that use them instead of as standalone enum files.
 #:
-#: `SharedEntity` is exported although it is the shared base of the three entity types: it is the
-#: one schema that validates "any canonical shared entity", and it shares the closed field set the
-#: concrete types refine. `ScheduleValidation`, `WeekLoad` and `ScheduleProblem` are exported
-#: because they are the typed result `validate_schedule` returns to the API, not only an internal
-#: helper.
+#: `ErrorCode` appears here as `V1_ERROR_CODE_SCHEMA`, the frozen v1 grammar, rather than as the
+#: live enum: CP9 added two codes to the live vocabulary and published them in v2, so exporting
+#: the class here would have rewritten a published v1 document. `SharedEntity` is exported although
+#: it is the shared base of the three entity types: it is the one schema that validates "any
+#: canonical shared entity", and it shares the closed field set the concrete types refine.
+#: `ScheduleValidation`, `WeekLoad` and `ScheduleProblem` are exported because they are the typed
+#: result `validate_schedule` returns to the API, not only an internal helper.
 SCHEMA_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     CoverageState,
-    ErrorCode,
+    V1_ERROR_CODE_SCHEMA,
     OperationStatus,
     RelationType,
     RubricOutcome,
@@ -162,7 +225,17 @@ SCHEMA_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
 #: record identity with the frozen v1 `GapRecord`, so `gap_analysis.GAP_ANALYSIS_SCHEMA_VERSION`
 #: names the version this set publishes and the store selects between the two models from the
 #: version each stored payload declares.
-SCHEMA_V2_EXPORTS: Final[tuple[SchemaTarget, ...]] = (CompetencyClaim, RelationV2, GapAnalysis)
+#:
+#: `ErrorCode` is CP9's version event: the live vocabulary gained `PAYLOAD_TOO_LARGE` and
+#: `UNSUPPORTED_MEDIA_TYPE`, so the sixteen-value grammar publishes here as `ErrorCodeV2.json` while
+#: the frozen fourteen-value v1 file keeps its name, bytes and hash. Exporting the class here rather
+#: than a pinned grammar is what would make a published v1 byte move, so the v1 set never does.
+SCHEMA_V2_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
+    CompetencyClaim,
+    RelationV2,
+    GapAnalysis,
+    ErrorCode,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +267,9 @@ SCHEMA_V1_SET: Final[SchemaSet] = SchemaSet(
     exports=SCHEMA_EXPORTS,
 )
 
-#: The additive v2 contract set the F-03 claim event published beside v1.
+#: The additive v2 contract set published beside v1: the claim event, the gap projection and
+#: CP9's error vocabulary. Every member was added by a recorded version event and none moved a v1
+#: file, so the set's wire version stays 2.
 SCHEMA_V2_SET: Final[SchemaSet] = SchemaSet(
     version=CLAIM_SCHEMA_VERSION,
     directory=SCHEMA_V2_DIRECTORY,
@@ -244,12 +319,16 @@ def export_name(target: SchemaTarget) -> str:
     """Return the committed file name for one exported contract.
 
     Args:
-        target: Contract class in `SCHEMA_EXPORTS`.
+        target: Contract in one `SchemaSet`'s exports.
 
     Returns:
-        The class's exported name with a `.json` suffix.
+        The contract's file name with a `.json` suffix. A frozen enum grammar uses the name it
+        published under; a live contract uses its class name unless
+        `CONTRACT_FILE_NAME_OVERRIDES` records the one versioned spelling it publishes as.
     """
-    return f"{target.__name__}.json"
+    if isinstance(target, FrozenEnumContract):
+        return f"{target.name}.json"
+    return f"{CONTRACT_FILE_NAME_OVERRIDES.get(target, target.__name__)}.json"
 
 
 def _render_json(document: dict[str, object]) -> str:
@@ -273,25 +352,43 @@ def _render_json(document: dict[str, object]) -> str:
     )
 
 
+def _render_enum(name: str, values: Sequence[str]) -> str:
+    """Render one closed enum vocabulary to its canonical committed text.
+
+    Args:
+        name: Contract name the document's `title` carries.
+        values: Member values in published order, which is the order `enum` keeps.
+
+    Returns:
+        Sorted-key JSON ending in one newline, shaped exactly like a live `StrEnum` export so a
+        frozen grammar and the class it was taken from render incomparable bytes only when a value
+        actually changed.
+    """
+    document: dict[str, object] = {
+        "$schema": JSON_SCHEMA_DIALECT,
+        "enum": list(values),
+        "title": name,
+        "type": "string",
+    }
+    return _render_json(document)
+
+
 def render_schema(target: SchemaTarget) -> str:
     """Render one exported contract to deterministic JSON Schema text.
 
     Args:
-        target: A `StrEnum` vocabulary or a `StrictModel` contract.
+        target: A `StrEnum` vocabulary, a frozen enum grammar, or a `StrictModel` contract.
 
     Returns:
         Canonical JSON text for the contract's validation schema.
     """
+    if isinstance(target, FrozenEnumContract):
+        return _render_enum(target.name, target.values)
     if issubclass(target, StrEnum):
-        members = [member.value for member in target.__members__.values()]
-        document: dict[str, object] = {
-            "$schema": JSON_SCHEMA_DIALECT,
-            "enum": members,
-            "title": target.__name__,
-            "type": "string",
-        }
-        return _render_json(document)
-    # `SchemaTarget` admits only the two contract kinds, so the remaining branch is a model.
+        return _render_enum(
+            target.__name__, [member.value for member in target.__members__.values()]
+        )
+    # `SchemaTarget` admits only the three contract kinds, so the remaining branch is a model.
     model_document: dict[str, object] = dict(target.model_json_schema(mode="validation"))
     model_document["$schema"] = JSON_SCHEMA_DIALECT
     return _render_json(model_document)

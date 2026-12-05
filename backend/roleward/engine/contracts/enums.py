@@ -9,6 +9,7 @@ every member so a reader can check that nothing here is invented.
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Final
 
 
 class OperationStatus(StrEnum):
@@ -43,6 +44,21 @@ class ErrorCode(StrEnum):
     6.6 maps an unhandled failure to a 500, so the HTTP layer needs a code for it even though no
     engine operation may raise one. Every addition so far is additive; removing or renaming a member
     is a contract version event.
+
+    CP9 adds the two transport refusals the input boundary needed: `PAYLOAD_TOO_LARGE` for a body
+    over its byte cap and `UNSUPPORTED_MEDIA_TYPE` for a request that declared a type the route does
+    not read. Both are appended, so every earlier member keeps its value and position, and both are
+    raised through `ValidationFailure`, because a refused request is an input that does not satisfy
+    its contract rather than a missing record or a policy denial. The owner decision of 2026-12-05
+    records them as additive D-06 codes in `docs/decisions/index.md`; the ADR-004 D-06 table itself
+    predates them. They replace the route-local 413/415 rendering that lent `INVALID_DOCUMENT` a
+    status its one mapping row does not own.
+
+    The v1 JSON Schema grammar stays frozen at the fourteen members this class published before
+    CP9: `V1_ERROR_CODES` below is that grammar, and `schema/v1/ErrorCode.json` is rendered from it
+    rather than from this class. The live vocabulary, including the two new codes, is published
+    separately as `schema/v2/ErrorCodeV2.json`, so a consumer that names the v1 contract keeps
+    decoding exactly the vocabulary it decoded before.
     """
 
     SOURCE_UNAVAILABLE = "SOURCE_UNAVAILABLE"  # Engine Spec section 4.1.
@@ -59,6 +75,34 @@ class ErrorCode(StrEnum):
     NOT_FOUND = "NOT_FOUND"  # D-06, plan section 17.3.
     IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"  # D-06, plan section 17.3.
     INTERNAL = "INTERNAL"  # Plan section 6.6: unhandled failure, mapped to HTTP 500 by the API.
+    PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE"  # CP9: body over its cap, mapped to HTTP 413.
+    UNSUPPORTED_MEDIA_TYPE = "UNSUPPORTED_MEDIA_TYPE"  # CP9: wrong declared type, HTTP 415.
+
+
+#: The frozen version 1 grammar of `ErrorCode`: the fourteen members `schema/v1/ErrorCode.json`
+#: published before CP9.
+#:
+#: This is a contract artefact, not a runtime vocabulary: `schema_manifest` renders
+#: `schema/v1/ErrorCode.json` from this tuple and never from `ErrorCode`, so adding a member to the
+#: live enum cannot move a published v1 byte. It is append-never, in the order the v1 document
+#: already lists its values; a new code belongs to the live enum and to the v2 file, and a change
+#: here needs a recorded contract-version decision rather than a regeneration.
+V1_ERROR_CODES: Final[tuple[str, ...]] = (
+    "SOURCE_UNAVAILABLE",
+    "INVALID_DOCUMENT",
+    "INVALID_MODEL_OUTPUT",
+    "UNKNOWN_REFERENCE",
+    "AMBIGUOUS_ENTITY",
+    "POLICY_REJECTED",
+    "STALE_VERSION",
+    "BUDGET_EXCEEDED",
+    "PROVIDER_UNAVAILABLE",
+    "ACCESS_DENIED",
+    "UNAUTHENTICATED",
+    "NOT_FOUND",
+    "IDEMPOTENCY_CONFLICT",
+    "INTERNAL",
+)
 
 
 class RelationType(StrEnum):
