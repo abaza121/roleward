@@ -1,0 +1,63 @@
+{
+  "criterion_results": [
+    {
+      "criterion_id": "rubric:idempotency-durable-key",
+      "outcome": "not_met",
+      "response_excerpt": {
+        "start": 8,
+        "end": 59,
+        "excerpt": "keep the request identifiers in a HashSet in memory"
+      },
+      "rationale": "The answer stores the identifier in a process-local set, which a restart discards and a second instance never sees."
+    },
+    {
+      "criterion_id": "rubric:idempotency-atomic-coordination",
+      "outcome": "not_met",
+      "response_excerpt": {
+        "start": 360,
+        "end": 394,
+        "excerpt": "two instances do not share the set"
+      },
+      "rationale": "The answer states that instances do not share the set, so no mechanism makes two instances agree on one key."
+    },
+    {
+      "criterion_id": "rubric:idempotency-stored-outcome",
+      "outcome": "not_met",
+      "response_excerpt": {
+        "start": 161,
+        "end": 192,
+        "excerpt": "if it is, I return 409 Conflict"
+      },
+      "rationale": "A duplicate is refused rather than answered from a stored outcome, and no outcome is recorded to replay."
+    },
+    {
+      "criterion_id": "rubric:idempotency-conflict-retry",
+      "outcome": "not_met",
+      "response_excerpt": {
+        "start": 107,
+        "end": 159,
+        "excerpt": "I check whether its identifier is already in the set"
+      },
+      "rationale": "The check is against process memory, so a same-key retry with a different body is treated exactly like any other repeat and no conflict rule is stated."
+    },
+    {
+      "criterion_id": "rubric:idempotency-failure-boundary",
+      "outcome": "not_met",
+      "response_excerpt": {
+        "start": 326,
+        "end": 355,
+        "excerpt": "it does not survive a restart"
+      },
+      "rationale": "The answer names the restart as a limitation instead of stating what the service does when its shared store is unavailable."
+    }
+  ],
+  "observations": [
+    {
+      "kind": "possible_misconception",
+      "statement": "The answer treats an in-memory set as a cross-instance record, so a duplicate reaching another instance is not recognised.",
+      "skill_id": "skill:api-idempotency",
+      "applicability": "attempt 1 of rubric:api-idempotency-written-answer version 1"
+    }
+  ],
+  "feedback": "The answer keeps the identifiers in process memory, so a duplicate is only caught by the one process that saw the first attempt. A durable, shared key, one transaction that writes the key with the outcome, and a stated failure boundary are what the rubric asks for next."
+}

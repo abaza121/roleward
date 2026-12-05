@@ -16,6 +16,12 @@ Three rules shape this module:
   `FailureKind` values leave the validation path.
 * **Honest usage.** A fixture that recorded no usage yields `Usage(unknown=True)` with a null cost;
   zeros are never substituted (T30).
+
+The adapter also implements the D-14 tutor stream for the recorded `tutor` answer. It validates the
+whole recorded response first, because it holds the whole answer already, then replays the draft
+text as provisional deltas and ends with the one terminal validated result. The replay is
+deterministic: fixed-width chunks, no clock, no sleep and no socket. It is deliberately not reported
+as provider streaming capability, because replaying a recorded answer is not streaming a generation.
 """
 
 from __future__ import annotations
@@ -23,10 +29,11 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
-from typing import Final, Literal, Self
+from typing import Final, Literal, Self, cast
 
 from pydantic import (
     BaseModel,
@@ -40,6 +47,7 @@ from pydantic import (
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import Usage
+from roleward.engine.contracts.notebook import TutorProposal
 from roleward.engine.ports.model_gateway import (
     Capabilities,
     FailureKind,
@@ -47,6 +55,9 @@ from roleward.engine.ports.model_gateway import (
     ModelGatewayError,
     ModelResult,
     TutorStream,
+    TutorStreamEvent,
+    TutorStreamResult,
+    TutorTextDelta,
 )
 
 from .capabilities import SCRIPTED_CAPABILITIES
@@ -77,6 +88,20 @@ PROMPT_FILENAME: Final[str] = "prompt.md"
 
 #: Exact resolution key of one scripted response (plan section 7, ADR-005).
 type ResolutionKey = tuple[str, str, str, int]
+
+#: Task slug whose recorded answer the scripted adapter can replay as a D-14 stream.
+#:
+#: The tutor is the only streamed surface the engine has (ADR-010), and the scripted backend holds
+#: one recorded answer per prompt version, so it cannot invent a stream for another task.
+STREAM_TASK: Final[str] = "tutor"
+
+#: Width of one replayed delta in code points.
+#:
+#: Fixed width rather than sentence splitting, so two runs of the same fixture produce the same
+#: event sequence on every platform, and so a test can recompute the expected chunk count instead
+#: of trusting the adapter. A consumer sees a boundary at 60 code points, which is a replay detail
+#: and not a contract.
+DELTA_CHARS: Final[int] = 60
 
 #: Semantic rule run after schema validation; it raises `ValueError` to reject a proposal.
 #:
@@ -397,6 +422,142 @@ def _aggregate_usage(reported: Sequence[Usage]) -> Usage:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Generation[ProposalT: StrictModel]:
+    """Internal record of one scripted generation that reached a validated proposal.
+
+    It exists because two callers need different parts of the same run: `generate` returns the
+    proposal and its usage, while `stream` also needs the first response text to replay as the
+    provisional draft. Both therefore share one validation path and one read of each fixture.
+
+    Attributes:
+        output: Parsed and validated proposal.
+        reported: Usage of every consulted call, in call order, including failed attempts.
+        repairs: Repair calls used, equal to the successful call index.
+        responses: Raw response text of every consulted call, in call order. Untrusted text: it is
+            only replayed or re-validated, never logged.
+    """
+
+    output: ProposalT
+    reported: tuple[Usage, ...]
+    repairs: int
+    responses: tuple[str, ...]
+
+
+def _provisional_answer_text(response_text: str) -> str:
+    """Return the draft answer text a recorded response streams, or empty when it holds none.
+
+    The deltas a consumer shows must be the text the model actually wrote, even when that response
+    then fails validation: a provisional answer that was quietly corrected is exactly the case
+    ADR-010 warns about. So this reads the response as data rather than validating it, and an
+    unparseable response yields no provisional text instead of an error here — validation decides
+    what happens next.
+
+    Args:
+        response_text: Raw recorded response standing in for provider output. Untrusted text: it is
+            never logged, and it is not interpreted as anything but a JSON document.
+
+    Returns:
+        The `answer_text` value when the response is a JSON object carrying a non-empty string under
+        that name, otherwise an empty string.
+    """
+    try:
+        payload: object = json.loads(response_text)
+    except ValueError:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    # The mapping came from parsed JSON, so its keys are strings; narrowing keeps the lookup typed
+    # without asserting anything about the value, which is still untrusted.
+    document = cast("dict[str, object]", payload)
+    answer = document.get("answer_text")
+    return answer if isinstance(answer, str) else ""
+
+
+def _delta_chunks(text: str) -> tuple[str, ...]:
+    """Split one answer into the fixed-width chunks a scripted stream replays.
+
+    The split is by code point and not by byte, so an answer containing non-ASCII text is never cut
+    inside a character; and because the width is a module constant, two runs of the same fixture
+    produce the same event sequence. Concatenating the chunks always returns `text` exactly.
+
+    Args:
+        text: Answer text to split; empty yields no chunk.
+
+    Returns:
+        The consecutive chunks, each `DELTA_CHARS` code points wide except possibly the last.
+    """
+    return tuple(text[start : start + DELTA_CHARS] for start in range(0, len(text), DELTA_CHARS))
+
+
+class ScriptedTutorStream:
+    """Deterministic replay of one recorded tutor answer as the D-14 stream.
+
+    It is built already validated: the gateway resolved and checked the response, so every event
+    here comes from the same recorded answer. Iteration yields the provisional deltas and then the
+    one terminal result; `close` ends the stream where it is, which is how a dropped connection
+    leaves an interrupted draft instead of a final answer. It reads no clock, sleeps not at all,
+    opens no socket and keeps no state between iterations, so two runs produce the same events.
+
+    Attributes:
+        delta_text: Provisional text the deltas are cut from.
+        result: The validated result the terminal event carries.
+    """
+
+    def __init__(self, *, delta_text: str, result: ModelResult[TutorProposal]) -> None:
+        """Prepare the replay of one validated generation.
+
+        Args:
+            delta_text: Draft answer text to stream as provisional deltas; empty for a draft that
+                carried no readable answer, which yields deltas for nothing and the result alone.
+            result: The validated proposal and its provenance the terminal event carries.
+        """
+        self._delta_text = delta_text
+        self._result = result
+        self._closed = False
+
+    @property
+    def delta_text(self) -> str:
+        """Return the provisional text this stream replays.
+
+        Returns:
+            The draft answer text, which may differ from the final answer after a repair.
+        """
+        return self._delta_text
+
+    @property
+    def result(self) -> ModelResult[TutorProposal]:
+        """Return the validated result the terminal event will carry.
+
+        Returns:
+            The generation's result, before it is emitted.
+        """
+        return self._result
+
+    def __iter__(self) -> Iterator[TutorStreamEvent]:
+        """Yield the provisional deltas and then exactly one terminal validated result.
+
+        Returns:
+            An iterator whose deltas come first and whose last value, when the stream was not
+            closed, is the single `TutorStreamResult`.
+        """
+        # A closed stream stays closed: a retry resumes the draft rather than replaying this one.
+        if self._closed:
+            return
+        for ordinal, text in enumerate(_delta_chunks(self._delta_text), start=1):
+            # A close during iteration (a disconnect) must stop before the next delta, so the
+            # consumer's collected text is a genuine prefix of the provisional answer.
+            if self._closed:
+                return
+            yield TutorTextDelta(ordinal=ordinal, text=text)
+        if not self._closed:
+            yield TutorStreamResult(result=self._result)
+
+    def close(self) -> None:
+        """Stop the stream without producing a terminal result, as a disconnect does."""
+        self._closed = True
+
+
 class ScriptedGateway:
     """Deterministic model gateway that answers from the committed prompt manifest.
 
@@ -455,19 +616,47 @@ class ScriptedGateway:
         return SCRIPTED_CAPABILITIES
 
     def stream(self, task: str, context: str, limits: GenerationLimits) -> TutorStream:
-        """Refuse to stream, because the tutor stream contract belongs to S4-02.
+        """Replay the recorded tutor answer as the D-14 provisional-then-final stream.
+
+        The recorded response is validated before the stream is returned, because this adapter holds
+        the whole answer already: there is no provider to wait on and no partial response to
+        interpret. The deltas are still provisional by contract — the terminal
+        `TutorStreamResult` is the only value a caller may commit — and a consumer that closes the
+        stream early keeps an interrupted draft rather than a final answer (ADR-010). The static
+        capability record keeps `supports_streaming=False`, because replaying a recorded answer is
+        not streaming a generation and claiming otherwise would overstate what this backend tested.
 
         Args:
-            task: Task slug selecting the prompt; unused until S4-02.
-            context: Prompt-ready engine context; unused until S4-02.
-            limits: Generation budget; unused until S4-02.
+            task: Task slug; only `tutor` has a recorded stream, because it is the engine's one
+                streamed surface.
+            context: Prompt-ready engine context. Untrusted data (T09): never parsed, logged or
+                echoed, and text inside it cannot change the stream or its validation.
+            limits: Generation budget; `max_repairs` bounds the validation attempts exactly as it
+                does for `generate`.
+
+        Returns:
+            A stream that yields the recorded draft as fixed-width deltas and then exactly one
+            validated result.
 
         Raises:
-            NotImplementedError: Always. S4-02 defines the stream contract, and ADR-006 keeps
-                provisional streaming out of I0 so no half-built path has to be hardened.
+            NotImplementedError: When the task is not `tutor`, because no recorded stream exists
+                and the tutor transport itself is S4-02's work.
+            MissingFixtureError: If no entry, prompt asset or response file answers the exact key.
+            ModelGatewayError: `ErrorCode.INVALID_MODEL_OUTPUT` when the response and the single
+                permitted repair both fail the validation path, so no terminal result exists.
         """
-        raise NotImplementedError(
-            "the scripted gateway does not stream: the tutor stream contract is S4-02"
+        if task != STREAM_TASK:
+            raise NotImplementedError(
+                f"the scripted gateway has no recorded stream for task {task!r}; the tutor stream "
+                "contract is S4-02 and the recorded streamed task is 'tutor'"
+            )
+        generation = self._generate(task, TutorProposal, limits)
+        # The deltas come from the first consulted response, so a repaired answer can differ from
+        # the provisional text exactly as ADR-010 warns; only the terminal result is authoritative.
+        provisional = _provisional_answer_text(generation.responses[0])
+        return ScriptedTutorStream(
+            delta_text=provisional,
+            result=self._result(task, generation.output, generation.reported, generation.repairs),
         )
 
     def generate[ProposalT: StrictModel](
@@ -500,20 +689,55 @@ class ScriptedGateway:
             TypeError: If `output_schema` is not a `StrictModel` subclass, which is a programming
                 error in the calling engine code rather than model output.
         """
-        # Steps: reject a bad request type, then attempt index 0 and at most one repair. Each
-        # attempt adds its usage before validation, because the call happened either way.
+        # A bad request type is a programming error, so it is rejected before any fixture is read.
         _require_strict_model_subclass(output_schema)
+        generation = self._generate(task, output_schema, limits)
+        return self._result(task, generation.output, generation.reported, generation.repairs)
+
+    def _generate[ProposalT: StrictModel](
+        self,
+        task: str,
+        output_schema: type[ProposalT],
+        limits: GenerationLimits,
+    ) -> _Generation[ProposalT]:
+        """Run the documented validation path for one exact key, with at most one repair.
+
+        Shared by `generate` and `stream` so a streamed answer is validated by the same code, with
+        the same logging and the same redaction, as a non-streamed one. Only closed failure kinds
+        and the key reach the log and the error, never the response text (T09).
+
+        Args:
+            task: Fixture task slug; selects the business rule and the error details.
+            output_schema: Strict proposal model the response must satisfy.
+            limits: Generation budget; `max_repairs` bounds the attempts.
+
+        Returns:
+            The validated proposal, the usage of every consulted call, the repair count and the
+            raw response text of each consulted call in call order.
+
+        Raises:
+            MissingFixtureError: If no entry, prompt asset or response file answers an exact key.
+            ModelGatewayError: When every permitted attempt fails validation.
+        """
         rule = self._business_rules.get(task)
         reported: list[Usage] = []
+        responses: list[str] = []
         failure_kinds: list[FailureKind] = []
         # Index 0 is the first attempt and index 1 the single permitted repair; index 2 is
         # never read, which is why the manifest can index an unreachable tripwire response.
         for call_index in range(limits.max_repairs + 1):
             entry = self._entry(task, output_schema.__name__, call_index)
             reported.append(_recorded_usage(entry))
-            outcome = _validate(output_schema, self._response_text(entry), rule)
+            response_text = self._response_text(entry)
+            responses.append(response_text)
+            outcome = _validate(output_schema, response_text, rule)
             if isinstance(outcome, StrictModel):
-                return self._result(task, outcome, reported, call_index)
+                return _Generation(
+                    output=outcome,
+                    reported=tuple(reported),
+                    repairs=call_index,
+                    responses=tuple(responses),
+                )
             failure_kinds.append(outcome)
         # Only closed failure kinds and the key reach the log and the error, never the text.
         self._log_failure(task, output_schema.__name__, failure_kinds)

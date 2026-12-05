@@ -1,0 +1,10 @@
+{
+  "verdicts": [
+    {
+      "span_id": "span:01a24276-7600-71e9-a083-f932b7e2d623",
+      "claim": "Two instances that receive one request key at the same moment agree through the stored outcome.",
+      "status": "unsupported",
+      "rationale": "The passage states only the replay rule; it says nothing about how two instances agree on which one runs the handler, so it cannot entail the claim."
+    }
+  ]
+}

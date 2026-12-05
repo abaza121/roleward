@@ -12,6 +12,12 @@ for one extraction call and one initial analysis attempt. Those numbers are expe
 rather than provider guarantees, so they live beside the budget type that enforces them instead of
 being copied into every runtime service that needs one.
 
+The tutor stream contract lives here too, because ADR-010 (D-14) made provisional streaming a port
+concern rather than a transport one: `TutorStream` emits provisional `text_delta` events and exactly
+one terminal validated result, and only that result may be committed. The shape is deliberately two
+event types instead of one union with a nullable verdict, so a consumer cannot finalise a turn from
+deltas, and a stream that is closed early leaves the collected text as an interrupted draft.
+
 Two failure families are deliberately separate (plan section 7):
 
 * `ModelGatewayError` reports model output the engine will not accept. It is a D-06
@@ -28,12 +34,14 @@ Two failure families are deliberately separate (plan section 7):
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import ClassVar, Final, Literal, Protocol
 
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import Usage
+from roleward.engine.contracts.notebook import TutorProposal
 from roleward.engine.runtime.errors import ErrorDetails, ProviderFailure
 
 #: Closed set of ways one model response can fail the documented validation path.
@@ -241,14 +249,98 @@ class ModelResult[ProposalT: StrictModel]:
             raise ValueError("repairs must be 0 or 1; at most one bounded repair is allowed")
 
 
-class TutorStream(Protocol):
-    """Reserved type of the tutor stream that S4-02 defines.
+@dataclass(frozen=True, slots=True)
+class TutorTextDelta:
+    """One provisional chunk of streamed tutor answer text (ADR-010 decision 1).
 
-    B4 deliberately declares no member. The engine's milestone behaviour is `stream` raising
-    `NotImplementedError` naming S4-02, and the event shape (text deltas, the terminal validated
-    result, cancellation) belongs to the streaming UI decision that ADR-006 deferred. Declaring a
-    member here would pre-empt that decision with an unused guess.
+    A delta is never authoritative: it is model text the runtime may show while it arrives, and the
+    only record a reload, an export or an evidence projection may read is the turn built from the
+    terminal `TutorStreamResult`. Nothing here carries a verdict, a citation or a turn identifier,
+    so a consumer cannot mistake a delta for a committed answer.
+
+    Attributes:
+        ordinal: One-based position of the delta in its stream, so a consumer can detect a gap or a
+            replay without comparing text.
+        text: The provisional text itself. Never empty: a delta that carries nothing would be
+            indistinguishable from a skipped chunk.
+        kind: Closed event tag, so a transport can serialise the event without inspecting its type.
+
+    Raises:
+        ValueError: If `ordinal` is not positive or `text` is empty.
     """
+
+    ordinal: int
+    text: str
+    kind: Literal["text_delta"] = "text_delta"
+
+    def __post_init__(self) -> None:
+        """Reject a delta that addresses no position or carries no text.
+
+        Raises:
+            ValueError: If `ordinal` is below one or `text` is empty, because either would make a
+                stream ambiguous without saying so.
+        """
+        if self.ordinal < 1:
+            raise ValueError("a text delta ordinal starts at 1")
+        if not self.text:
+            raise ValueError("a text delta carries at least one character")
+
+
+@dataclass(frozen=True, slots=True)
+class TutorStreamResult:
+    """The one terminal event of a tutor stream: a validated result, never a delta (ADR-010).
+
+    It carries the same `ModelResult` a non-streamed generation returns, so the runtime validates
+    citations, usage and provenance exactly once and through one code path. Exactly one of these is
+    the last event of a stream; a stream that ends without one was interrupted, and the text a
+    consumer collected stays a draft.
+
+    Attributes:
+        result: The validated proposal with its prompt version, model version, usage and repair
+            count.
+        kind: Closed event tag, distinct from `TutorTextDelta.kind` so a serialiser and a consumer
+            can tell provisional text from the terminal answer.
+    """
+
+    result: ModelResult[TutorProposal]
+    kind: Literal["result"] = "result"
+
+
+#: Every event a tutor stream may emit, in the order the contract allows: deltas, then one result.
+type TutorStreamEvent = TutorTextDelta | TutorStreamResult
+
+
+class TutorStream(Protocol):
+    """The provisional-then-final tutor stream ADR-010 (D-14) decided.
+
+    Iteration yields zero or more `TutorTextDelta` events followed by at most one
+    `TutorStreamResult`, which is always last. A consumer must therefore treat text collected from
+    deltas as provisional until it has seen that terminal event; committing the draft instead would
+    persist unvalidated model output. `close` ends the stream early, which is what a dropped
+    connection does: the collected text becomes an interrupted `SessionDraft` and no final answer is
+    produced, so a retry resumes rather than duplicating a turn.
+
+    Implementations are synchronous iterators because the engine has no event loop: a transport
+    (SSE) consumes this stream and re-emits its events, it does not replace it.
+    """
+
+    def __iter__(self) -> Iterator[TutorStreamEvent]:
+        """Yield the stream's deltas and, when the answer is validated, its terminal result.
+
+        Returns:
+            An iterator over `TutorStreamEvent` values. The last value, when the answer reached
+            validation, is the single `TutorStreamResult`; no value after it exists.
+        """
+        ...
+
+    def close(self) -> None:
+        """Stop the stream, as a dropped connection does, without producing a result.
+
+        A closed stream yields nothing further, so a consumer that reassembles the deltas it
+        already collected holds an interrupted draft rather than a final answer (ADR-010
+        decision 2). Calling it twice is harmless.
+        """
+        ...
 
 
 class ModelGateway(Protocol):
@@ -286,20 +378,25 @@ class ModelGateway(Protocol):
         ...
 
     def stream(self, task: str, context: str, limits: GenerationLimits) -> TutorStream:
-        """Stream a tutor response, provisional until a final validated result exists.
+        """Stream a tutor response that is provisional until one validated result exists.
 
-        Declared but unused until S4-02 (ADR-005, ADR-006).
+        The returned stream is the D-14 contract: provisional `text_delta` events, then exactly one
+        terminal validated result, and nothing commit-worthy before it. The final answer is the
+        runtime's validated turn, not the streamed text, and the two may differ when a citation
+        needed the one permitted repair (ADR-010 consequences).
 
         Args:
-            task: Task slug selecting the prompt.
+            task: Task slug selecting the prompt; the tutor task is the streamed one.
             context: Prompt-ready engine context; untrusted data.
-            limits: Generation budget.
+            limits: Generation budget, including the single permitted repair.
 
         Returns:
             The backend's tutor stream.
 
         Raises:
-            NotImplementedError: Until S4-02 defines and implements the stream contract.
+            ModelGatewayError: When the response and its single permitted repair both fail the
+                validation path, so no terminal result exists.
+            NotImplementedError: When the backend records no stream for this task.
         """
         ...
 

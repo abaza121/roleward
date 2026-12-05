@@ -1,0 +1,17 @@
+{
+  "answer_text": "Two statements in the selected material disagree about how long a request key is kept. The current note leaves the retention window to the product and fixes no duration, while the earlier revision it quotes fixed the window at a flat 24 hours: a stored key older than that was discarded, and a request that arrived afterwards was treated as a new intent.\n\nBoth readings cannot be applied to one service. Under the 24 hour rule a client that backs off for longer than a day loses its original outcome and never receives a replay, which is why that revision was withdrawn; the note says the current rule is the one to apply, and it fixes no duration.\n\nNeither statement changes the replay rule itself: a duplicate with a stored key is answered from the stored outcome.",
+  "claim_citations": [
+    {
+      "span_id": "span:01a24276-7600-71e9-a083-f932b7e2d623",
+      "claim_start": 700,
+      "claim_end": 746,
+      "display_locator": "Section 3, Recording the outcome"
+    },
+    {
+      "span_id": "span:01a24276-7600-71e9-a083-f9600d24b1e2",
+      "claim_start": 207,
+      "claim_end": 276,
+      "display_locator": "Section 6, Superseded revision, kept for the conflict case"
+    }
+  ]
+}
