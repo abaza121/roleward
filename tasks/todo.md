@@ -2,7 +2,7 @@
 
 **Replaces the I0 task list for milestone I1. I0 is closed.** Proposed on 2026-12-05 for `milestone-I1`. [Plan and task allowlists](plan.md) · [Orca brief](orchestrator-prompt.md). Local card IDs `I1.nn` map to the original backlog in the plan. All cards require CP7 approval. Check a card only after integration verification.
 
-- [ ] **CP7 · Owner** — Approve F-03 and versioning, upload scope and parser policy, fixture-only acquisition and CP6 disposition. Record approval before dispatch.
+- [x] **CP7 · Owner** — **approved 2026-12-05** on the recorded recommendations: F-03 option A with v1 decoding retained, PDF option B with the parser pin and the 128 KiB / 10,000,000 byte / 20-page / 5-second limits, fixture-only acquisition, the synthetic exit accounting, and CP6's synthetic walkthrough closed while the formal privacy sign-off stays open. The CP8 seed reviewer is named before wave 4.
 
 ## Captured input and extraction contracts
 

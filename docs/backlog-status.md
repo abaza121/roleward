@@ -1,13 +1,16 @@
-# Backlog status — I0 and S1
+# Backlog status — I0, S1 and I1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: **H1–H5 and M4–M6 complete** — auth, journeys, privacy inventory, form and local telemetry merged; CP6 evidence assembled at `f7fd92e`; ADR-007 and the privacy sign-off remain `proposed`/open pending owner review.
+[docs/decisions/index.md](decisions/index.md) · Last evidence: **CP7 approved 2026-12-05** — the owner
+approved the I1 plan and its safety resolutions, so implementation starts from this commit. The CP6
+synthetic walkthrough is closed; the formal privacy sign-off (D-3…D-7) stays open.
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
-I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
-records status, the commit that carries the evidence, and the command that produced it. A task is
-`done` only after its acceptance passes in the integration worktree (`milestone-I0`), not merely when a
-worker reports success.
+I0-01…03, L0-01 and S1-01), the following **S1 completion** (tasks H1–H5, backlog S1-02…05) and
+**I1** (cards I1.nn, accounting IDs I1-01…05 and S2-01…05). It records status, the commit that carries
+the evidence, and the command that produced it. A task is `done` only after its acceptance passes in
+the integration worktree (`milestone-I0` for I0/S1, `milestone-I1` for I1), not merely when a worker
+reports success.
 
 Actual hours are wall-clock agent time between dispatch and the worker's commit, not
 human-equivalent effort; the plan's estimates in
@@ -61,7 +64,8 @@ human-equivalent effort; the plan's estimates in
 | CP3 — Persistence | C + E | T01/T21/T22/T29, migrations, deterministic manifests | Yes: inspect DDL and one commit trace | **passed 2026-12-04** (internal) — 53 invariant tests, `alembic upgrade/check/downgrade/upgrade` clean, revision checksum gate bites, pack hash deterministic |
 | CP4 — Fixtures | D | Frozen hashes, 24-pairing split, label isolation | Yes: technical review of backend-01 labels | **passed 2026-12-04** (internal) — 2 scenarios hash-clean, 24 pairings locked at hash `4257226c…`, label isolation proven; the backend-01 label spot-check stays available for the owner at CP5 |
 | CP5 — I0 exit | F + G | All 14 I0 criteria in [plan §3](../tasks/plan.md) | **Required go/no-go** | **passed 2026-12-04** — owner approved after the clean-clone run and the criterion-9 closure (test + CI gate). Phase H is authorised |
-| CP6 — Phase 1 exit | H | US-01/04/17 partial; secure journey shell; two-user denial | Yes: manual security walkthrough | **evidence ready 2026-12-05 — owner review and privacy sign-off pending** |
+| CP6 — Phase 1 exit | H | US-01/04/17 partial; secure journey shell; two-user denial | Yes: manual security walkthrough | **walkthrough closed 2026-12-05** — the owner reviewed the evidence and closed the synthetic-security criterion; the formal privacy sign-off stays open (D-3…D-7), so no real data is permitted |
+| CP7 — I1 entry | I1 plan | Plan, F-03/versioning, upload and parser policy, fixture acquisition, exit accounting, CP6 disposition | **Required go/no-go** | **passed 2026-12-05** — owner GO on the recorded recommendations; resolutions in [the decision log](decisions/index.md#i1-decisions-approved-at-cp7) |
 
 ### CP6 evidence (assembled 2026-12-05; the owner gate is still open)
 
@@ -73,7 +77,20 @@ human-equivalent effort; the plan's estimates in
 | 4 | Telemetry allowlist proven | 9 focused security tests; the real walkthrough wrote 24 records with exactly the per-event key sets; a raw scan of every sink byte found no synthetic email, password, key, CSRF token, title or journey id; off mode writes no file or directory | **pass** |
 | 5 | Security walkthrough reviewed | The scripted backend and live browser evidence above, the screenshot at `.orca/receipts/cp6-ui.png`, and the full authenticated/scoped test suite. The owner reviewed the evidence and chose to defer the remaining privacy decisions (D-3…D-7) rather than close them now | **deferred by owner 2026-12-05** — the walkthrough is reviewed; the formal checklist sign-off stays open with the deferred rows |
 
-Artifacts: the sanitised runs are committed under [`docs/evidence/cp6/`](evidence/cp6/) — `backend-walkthrough.json`, `ui-walkthrough.json` and `ui-walkthrough.png` with a README; the orchestrator-local scripts and raw receipts stay gitignored. The frontend unit count in the 2026-12-04 hand-off (137) was superseded by F-18: six date-dependent journey tests failed once the calendar advanced and were fixed in `627b9da`; the committed suite now reports **141 unit / 12 files** and **16 Playwright**. CP6 is **held open by owner decision** (2026-12-05): D-1 and D-2 are answered, D-3…D-7 are deferred and remain open, and the formal sign-off block covers only what was decided. Implementation continues against the recorded findings (F-11, F-12, F-15, F-16) rather than waiting on policy.
+Artifacts: the sanitised runs are committed under [`docs/evidence/cp6/`](evidence/cp6/) — `backend-walkthrough.json`, `ui-walkthrough.json` and `ui-walkthrough.png` with a README; the orchestrator-local scripts and raw receipts stay gitignored. The frontend unit count in the 2026-12-04 hand-off (137) was superseded by F-18: six date-dependent journey tests failed once the calendar advanced and were fixed in `627b9da`; the committed suite now reports **141 unit / 12 files** and **16 Playwright**. CP6 is **held open by owner decision** (2026-12-05): D-1 and D-2 are answered, D-3…D-7 are deferred and remain open, and the formal sign-off block covers only what was decided. Implementation continues against the recorded findings (F-11, F-12, F-15, F-16) rather than waiting on policy. At CP7 the owner closed this synthetic security walkthrough for the record and kept the privacy sign-off separate and open.
+
+## I1 — ingestion and review (approved at CP7)
+
+Approved 2026-12-05 with the resolutions in
+[I1 decisions approved at CP7](decisions/index.md#i1-decisions-approved-at-cp7). The accounting IDs are
+I1-01…05 and S2-01…05; the synthetic I1 slice is accepted at CP10 while operational URL transport,
+operational PDF scanning and the broader S2 phase gate stay under their original owners. Dispatch
+receipts live in `.orca/state.json`; each wave closes here only after its acceptance is re-verified in
+this worktree.
+
+| Wave | Cards | Status | Evidence |
+|---|---|---|---|
+| 1 | I1.01, I1.02, I1.03 | approved 2026-12-05 | dispatch recorded in `.orca/state.json`; integration evidence pending |
 
 ## Evidence log
 
