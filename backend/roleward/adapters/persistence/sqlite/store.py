@@ -53,6 +53,7 @@ from roleward.engine.ports.store import (
     StoredRecord,
     payload_content_hash,
     record_type_of,
+    require_single_version,
 )
 
 #: Columns one record read selects, written out rather than `SELECT *` so a metadata change cannot
@@ -251,8 +252,11 @@ class SqliteRecordStore:
             ConflictFailure: If the stored version differs from `expected_version`, including a
                 create request for a record that already exists. Nothing is written: the raise
                 rolls the transaction back.
-            InvalidDocumentFailure: If the payload's model has no registered record type, or if
-                the identifier's stored versions use another type already. Nothing is written.
+            InvalidDocumentFailure: If the payload's model has no registered record type, if the
+                identifier's stored versions use another type already, or if the record type has
+                exactly one immutable version and a version already exists
+                (`require_single_version`). A captured source is written once with its own
+                identifier and never superseded. Nothing is written.
             ValueError: If `created_at` is naive or `expected_version` is not positive; both are
                 caller defects rather than domain outcomes (D-06).
         """
@@ -298,6 +302,12 @@ class SqliteRecordStore:
                     raise ConflictFailure(
                         expected_version=expected_version, actual_version=current_version
                     )
+                # Only now, with the caller's expectation matching what is stored, is a second
+                # version a statement about the record's kind rather than a stale read. A captured
+                # source has one immutable version; every other record type keeps its history. The
+                # partial unique index `uq_records_source_single_version` is the backstop, so this
+                # raises the typed refusal before any driver error can reach a caller.
+                require_single_version(record_type.value, record_id, stored_version=current_version)
                 new_version = current_version + 1
             connection.execute(
                 insert(RECORDS).values(

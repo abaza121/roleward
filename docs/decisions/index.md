@@ -59,6 +59,12 @@ upload limits are policy for the synthetic slice only.
 | Candidate evidence semantics | Option A: keep the gap classification vocabulary and add a versioned typed basis with pinned refs | Transfer stays a hypothesis, omission is unknown, and no I4 evidence is instantiated to satisfy a mapping |
 | Progress and recovery | Option A: bounded loopback fixture execution with persisted checkpoints and scoped status reads | The durable worker queue stays with S3-04 and streaming with S4-02 |
 
+**Parser pin (I1.06, 2026-12-05).** Under the approved option B the local PDF parser is `pypdf 7.2.0`:
+BSD-3-Clause, pure Python, `Requires-Python >=3.10`, no applicable runtime dependency on Python 3.14.3.
+It parses locally and never executes active content; I1.09 disables its optional `jbig2dec` process
+surface and enforces the byte, page and time ceilings itself. Replacing the pin is a new recorded
+decision, not a silent bump.
+
 **CP6 disposition.** The owner closed the synthetic security walkthrough as reviewed and approved. The
 formal privacy sign-off stays open: D-1 is accepted, D-2 is answered, D-3…D-7 remain open, and the
 synthetic-only rule applies through CP10.

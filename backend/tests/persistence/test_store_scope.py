@@ -59,7 +59,9 @@ PROFILE_A2 = "profile:0190f3a0-0000-7000-8000-000000000012"
 PROFILE_A3 = "profile:0190f3a0-0000-7000-8000-000000000013"
 PROFILE_B1 = "profile:0190f3a0-0000-7000-8000-000000000014"
 UNKNOWN_PROFILE = "profile:0190f3a0-0000-7000-8000-0000000000ff"
-SOURCE_RECORD = "source:0190f3a0-0000-7000-8000-000000000021"
+#: A D-04 instance prefix this store still does not decode, used to prove an unknown stored type
+#: cannot be guessed into a model.
+UNSUPPORTED_RECORD = "span:0190f3a0-0000-7000-8000-000000000021"
 
 #: Fixed commit timestamp: no test reads the wall clock, so a rerun cannot change a hash.
 COMMIT_TIME = datetime(2026, 12, 4, 9, 30, tzinfo=UTC)
@@ -542,13 +544,13 @@ def test_an_unsupported_record_type_is_refused_instead_of_guessed(
     with write_transaction(engine) as connection:
         connection.execute(
             sa.insert(RECORDS).values(
-                record_id=SOURCE_RECORD,
+                record_id=UNSUPPORTED_RECORD,
                 version=1,
-                record_type="source",
+                record_type="span",
                 schema_version=1,
                 owner_id=OWNER_A,
                 journey_id=None,
-                payload={"id": SOURCE_RECORD},
+                payload={"id": UNSUPPORTED_RECORD},
                 content_hash="0" * 64,
                 created_at=COMMIT_TIME.isoformat(),
                 superseded_by=None,
@@ -556,7 +558,7 @@ def test_an_unsupported_record_type_is_refused_instead_of_guessed(
         )
 
     with pytest.raises(InvalidDocumentFailure) as stored:
-        store.read(_scope(OWNER_A, None), SOURCE_RECORD)
+        store.read(_scope(OWNER_A, None), UNSUPPORTED_RECORD)
 
     # A contract model the registry does not name cannot be written either: the store never guesses
     # which record type a payload belongs to.
