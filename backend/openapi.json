@@ -1,6 +1,547 @@
 {
   "components": {
     "schemas": {
+      "AnalyseJobResult": {
+        "additionalProperties": false,
+        "description": "The reviewable result of one job analysis, with the provenance a reviewer needs.\n\nEvery provenance field is the committed run's own value, never the handler's in-memory copy, so\na replay, a re-render and a first attempt report the same facts.\n\nAttributes:\n    analysis_run_id: Durable run identifier a status read and a replay address.\n    source_id: Snapshot the attempt read.\n    source_version: Snapshot version the attempt pinned.\n    content_hash: Hash of the exact stored text, so a re-read is provable.\n    policy_version: Analysis policy the attempt applied.\n    prompt_version: Prompt version that produced the accepted response.\n    model: Resolved model identifier the gateway reported.\n    output_schema_name: Name of the validated output document.\n    output_schema_version: Version of that document.\n    repairs: Repair calls the attempt used, 0 or 1.\n    usage: Usage the attempt reported; unreported figures stay unknown, never zero.\n    duration_ms: Elapsed milliseconds of the committed attempt.\n    requirements: The de-duplicated requirements, in deterministic source order.\n    unknowns: What the posting never establishes, de-duplicated and in proposal order.\n    replayed: True when this value is the stored receipt of an earlier attempt rather than the\n        result computed by this call.",
+        "properties": {
+          "analysis_run_id": {
+            "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Analysis Run Id",
+            "type": "string"
+          },
+          "content_hash": {
+            "minLength": 1,
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "duration_ms": {
+            "minimum": 0.0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "model": {
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "output_schema_name": {
+            "minLength": 1,
+            "title": "Output Schema Name",
+            "type": "string"
+          },
+          "output_schema_version": {
+            "minimum": 1.0,
+            "title": "Output Schema Version",
+            "type": "integer"
+          },
+          "policy_version": {
+            "minLength": 1,
+            "title": "Policy Version",
+            "type": "string"
+          },
+          "prompt_version": {
+            "minLength": 1,
+            "title": "Prompt Version",
+            "type": "string"
+          },
+          "repairs": {
+            "minimum": 0.0,
+            "title": "Repairs",
+            "type": "integer"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "requirements": {
+            "items": {
+              "$ref": "#/components/schemas/JobRequirementDocument"
+            },
+            "title": "Requirements",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_id": {
+            "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_version": {
+            "minimum": 1.0,
+            "title": "Source Version",
+            "type": "integer"
+          },
+          "unknowns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unknowns",
+            "type": "array"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Usage"
+          }
+        },
+        "required": [
+          "analysis_run_id",
+          "source_id",
+          "source_version",
+          "content_hash",
+          "policy_version",
+          "prompt_version",
+          "model",
+          "output_schema_name",
+          "output_schema_version",
+          "repairs",
+          "usage",
+          "duration_ms",
+          "requirements",
+          "unknowns",
+          "replayed"
+        ],
+        "title": "AnalyseJobResult",
+        "type": "object"
+      },
+      "AnalysisRunStage": {
+        "description": "The closed checkpoint vocabulary one analysis run moves through.\n\nThe vocabulary is closed because \"the last valid checkpoint\" has to be unambiguous: a stage\nname a reader does not know would make a resume decision a guess. Attributes:\n    INPUTS_PINNED: The run's identity document, written before any model, search or research\n        call.\n    ANALYSIS_COMMITTED: The accepted analysis of one extraction attempt with its repair count;\n        never written for a failed attempt.\n    RESULT_READY: The operation's rendered result document, which is what a replay returns.",
+        "enum": [
+          "inputs_pinned",
+          "analysis_committed",
+          "result_ready"
+        ],
+        "title": "AnalysisRunStage",
+        "type": "string"
+      },
+      "AnalysisRunStatusDocument": {
+        "additionalProperties": false,
+        "description": "One durable analysis run as a status read reports it, with no text and no failure message.\n\nThe document is what a route renders for \"in progress\", \"needs input\", \"failed\" and \"complete\":\nit states the run's identity, its pinned inputs and budget, the last committed stage, whether\nthe run can still resume, and — for a completed run — the result it stored. Every field is an\nidentifier, a version, a count, a closed code or the operation's own result document, so the\nread can never echo private text or provider detail.\n\nAttributes:\n    run_id: Durable run identifier.\n    operation: Registered operation name the run belongs to.\n    status: `needs_input`, `complete`, `partial` or `failed`.\n    inputs: Exact input record versions the run pinned.\n    policy_version: Policy version the run pinned, or `None`.\n    prompt_version: Resolved prompt version, or `None` when no model was called.\n    model: Resolved model identifier, or `None`.\n    output_schema_name: Output document name, or `None`.\n    output_schema_version: Output document version, or `None`.\n    usage: Provider-reported usage, or `None` when nothing was reported.\n    error_code: Closed code a failed run ended with, or `None`.\n    started_at: Start instant the pin recorded.\n    finished_at: Instant the terminal row was written, or `None` while the run is in progress.\n    duration_ms: Measured duration of the committed attempt, or `None`.\n    budget: The budget the run pinned, as JSON integers, or `None` for a run that pinned none.\n    stage: Last committed checkpoint stage, or `None`.\n    checkpoints: How many checkpoints the run holds.\n    resumable: True when the pinned inputs can still be resumed.\n    result: The stored result document of a completed run, or `None`.",
+        "properties": {
+          "budget": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget"
+          },
+          "checkpoints": {
+            "minimum": 0.0,
+            "title": "Checkpoints",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/InputVersionDocument"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "operation": {
+            "minLength": 1,
+            "title": "Operation",
+            "type": "string"
+          },
+          "output_schema_name": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Schema Name"
+          },
+          "output_schema_version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Schema Version"
+          },
+          "policy_version": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Version"
+          },
+          "prompt_version": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Version"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationPayload"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resumable": {
+            "title": "Resumable",
+            "type": "boolean"
+          },
+          "run_id": {
+            "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnalysisRunStage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OperationStatus"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Usage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "run_id",
+          "operation",
+          "status",
+          "inputs",
+          "started_at",
+          "checkpoints",
+          "resumable"
+        ],
+        "title": "AnalysisRunStatusDocument",
+        "type": "object"
+      },
+      "AnalysisStartEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of an analysis start.\n\nAttributes:\n    operation: Registered operation that produced the run, for example `analyse_job`.\n    run_id: Durable run identifier the status and detail routes address.\n    status: Always `complete`; a start that fails answers the shared failure envelope, and a\n        run that is not finished is read from the status route instead.\n    result: The pinned input version and whether this was a replay.",
+        "properties": {
+          "operation": {
+            "minLength": 1,
+            "title": "Operation",
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/AnalysisStartReceipt"
+          },
+          "run_id": {
+            "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation",
+          "run_id",
+          "result"
+        ],
+        "title": "AnalysisStartEnvelope",
+        "type": "object"
+      },
+      "AnalysisStartReceipt": {
+        "additionalProperties": false,
+        "description": "What one successful start committed, without the analysis document itself.\n\nAttributes:\n    source_id: Snapshot the run pinned.\n    source_version: Exact snapshot version the run read and recorded.\n    replayed: True when the response is the stored receipt of an earlier attempt with the same\n        key and request rather than a newly computed analysis.",
+        "properties": {
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_id": {
+            "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_version": {
+            "minimum": 1.0,
+            "title": "Source Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "source_version",
+          "replayed"
+        ],
+        "title": "AnalysisStartReceipt",
+        "type": "object"
+      },
+      "AnalysisStatusEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of one persisted analysis status read.\n\nThe envelope's `status` reports that the read completed; the run's own state is\n`result.status`, which may be `needs_input`, `failed`, `complete` or `partial`.\n\nAttributes:\n    status: Always `complete`; a read that cannot be answered is the shared failure envelope.\n    result: The typed persisted run document.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/AnalysisRunStatusDocument"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "AnalysisStatusEnvelope",
+        "type": "object"
+      },
+      "CandidateProfileVersion": {
+        "additionalProperties": false,
+        "description": "One reviewed, immutable baseline version of a candidate's claims.\n\nAttributes:\n    id: `profile:<uuid7>` instance identifier; a correction creates a new version, not a new\n        profile (Engine Spec §5.1).\n    version: Monotonic record version assigned by the commit that stored this baseline.\n    source_ids: Sources the baseline was extracted from — a CV snapshot, a pasted text. PRD\n        US-03 allows a pasted upload; Engine Spec §5.1 permits missing profile input only for a\n        plan labelled as generic, so an empty tuple is representable and the label is the\n        plan's responsibility (I2).\n    experiences: Experience claims of this version (IDD §3.3 `HAS_EXPERIENCE`).\n    claimed_skill_ids: Skills the candidate claims, independent of any one experience\n        (Engine Spec §3.1 \"claimed skills\").\n    corrections: Learner corrections applied to this version, in the order they were made.\n    reviewed_at: When a human accepted this baseline. IDD §3.2 calls the record the \"reviewed\n        baseline\", so an unreviewed extraction is a proposal and is not this type.",
+        "properties": {
+          "claimed_skill_ids": {
+            "default": [],
+            "items": {
+              "maxLength": 64,
+              "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            "title": "Claimed Skill Ids",
+            "type": "array"
+          },
+          "corrections": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ProfileCorrection"
+            },
+            "title": "Corrections",
+            "type": "array"
+          },
+          "experiences": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Experience"
+            },
+            "title": "Experiences",
+            "type": "array"
+          },
+          "id": {
+            "pattern": "^profile:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "reviewed_at": {
+            "format": "date-time",
+            "title": "Reviewed At",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_ids": {
+            "default": [],
+            "items": {
+              "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Source Ids",
+            "type": "array"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "reviewed_at"
+        ],
+        "title": "CandidateProfileVersion",
+        "type": "object"
+      },
+      "ChangedInputRefDocument": {
+        "additionalProperties": false,
+        "description": "One authoritative input version a committed review changed.\n\nAttributes:\n    record_id: D-04 identifier of the record the review versioned.\n    record_type: Registered record type of that identifier.\n    version: Version the commit assigned, positive and monotonic for that record.",
+        "properties": {
+          "record_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^(?:skill|concept|technology|role|objective|resource|exercise|rubric):[a-z0-9]+(?:-[a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "pattern": "^(?:journey|profile|experience|requirement|gap|plan|activity|session|attempt|evaluation|evidence|observation|note|pack|source|span|run|event):[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            ],
+            "title": "Record Id"
+          },
+          "record_type": {
+            "$ref": "#/components/schemas/RecordType"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          }
+        },
+        "required": [
+          "record_id",
+          "record_type",
+          "version"
+        ],
+        "title": "ChangedInputRefDocument",
+        "type": "object"
+      },
+      "ClaimVersionRef": {
+        "additionalProperties": false,
+        "description": "One competency claim the analysis rests on, pinned to its record version.\n\nAttributes:\n    id: `claim:<uuid7>` identifier published by the plan §5 F-03 contract event.\n    version: Record version the analysis pinned; the application copies it from the authorised\n        scoped read, so a claim corrected afterwards does not silently change this analysis.",
+        "properties": {
+          "id": {
+            "pattern": "^claim:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "title": "ClaimVersionRef",
+        "type": "object"
+      },
       "ContractSection": {
         "additionalProperties": false,
         "description": "Contract facts reported by the engine's `describe_contracts` operation.\n\nAttributes:\n    contract_schema_version: The single wire-contract version this build speaks.\n    exported_models: Exported contract names in manifest order; a client can compare its own\n        generated set against it.",
@@ -30,6 +571,16 @@
         ],
         "title": "ContractSection",
         "type": "object"
+      },
+      "CorrectionKind": {
+        "description": "What a learner did to one mapping or claim (PRD US-06 acceptance criteria).\n\nAttributes:\n    CONFIRM: The learner confirmed a proposed mapping as it stands.\n    CORRECT: The learner replaced a proposed mapping with their own wording or target.\n    REMOVE: The learner removed a proposed mapping.",
+        "enum": [
+          "confirm",
+          "correct",
+          "remove"
+        ],
+        "title": "CorrectionKind",
+        "type": "string"
       },
       "CreateJourneyRequest": {
         "additionalProperties": false,
@@ -443,6 +994,70 @@
           }
         ]
       },
+      "Experience": {
+        "additionalProperties": false,
+        "description": "One work or project experience claim with the sources that support it.\n\nIDD §3.2 keeps `Experience` a claim: \"Work or project experience claim\" with \"context, claimed\nresponsibility, source ref\". IDD §3.3's `HAS_EXPERIENCE` edge requires \"Source attribution\", so\nat least one source is mandatory rather than optional; an unattributed claim is exactly the\nself-report that must never read as proof.\n\nAttributes:\n    id: `experience:<uuid7>` instance identifier (D-04).\n    context: Where the work happened, in the learner's or reviewer's words.\n    claimed_responsibility: What the learner says they did there.\n    source_ids: Sources the claim is attributed to, at least one (IDD §3.3).\n    claimed_skill_ids: Canonical skills the claim is about (Engine Spec §3.1 Experience \"claimed\n        skills\"). A claim about a skill is not an assessment of it (IDD §5.1).\n    technology_ids: Canonical technologies the experience used. IDD §3.3 allows\n        `USES_TECHNOLOGY` from a Skill or an Experience, and this is the field that edge reads.",
+        "properties": {
+          "claimed_responsibility": {
+            "minLength": 1,
+            "title": "Claimed Responsibility",
+            "type": "string"
+          },
+          "claimed_skill_ids": {
+            "default": [],
+            "items": {
+              "maxLength": 64,
+              "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            "title": "Claimed Skill Ids",
+            "type": "array"
+          },
+          "context": {
+            "minLength": 1,
+            "title": "Context",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^experience:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_ids": {
+            "items": {
+              "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Source Ids",
+            "type": "array"
+          },
+          "technology_ids": {
+            "default": [],
+            "items": {
+              "maxLength": 64,
+              "pattern": "^technology:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            "title": "Technology Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "context",
+          "claimed_responsibility",
+          "source_ids"
+        ],
+        "title": "Experience",
+        "type": "object"
+      },
       "FailureEnvelope": {
         "additionalProperties": false,
         "description": "Stable failure shape of every non-2xx response, including unknown routes.\n\nThe success envelope is `OperationResult`, which has no error member; this model is the\nfailure counterpart and shares only the `status` and `result` vocabulary. A client recognises a\nfailure by `status == \"failed\"` and reads `result.code` for the typed reason.\n\nAttributes:\n    status: Always `failed`; the envelope never claims a partial or complete result on failure.\n    result: The validated error document.",
@@ -498,6 +1113,414 @@
           "streaming_chat"
         ],
         "title": "FeatureFlags",
+        "type": "object"
+      },
+      "GapAnalysis": {
+        "additionalProperties": false,
+        "description": "One requirement analysed against the candidate, at contract version 2.\n\nThis is a new schema version of the `gap:<uuid7>` record `GapRecord` publishes at version 1,\nnot a second identifier space: both models are registered for the same stored record type, and\nthe version a stored payload declares selects the model that decodes it.\n\nAttributes:\n    schema_version: Wire contract version; always 2 for this record.\n    id: `gap:<uuid7>` instance identifier, shared with the version-1 record.\n    requirement: Requirement identifier and record version this analysis is about.\n    skill_id: Canonical skill the requirement maps to, and the target of the mapping edge.\n    objective_ids: Learning objectives that cover the requirement, when objectives exist yet.\n    classification: One of the five IDD §5.2 gap classes.\n    basis: What the classification rests on (documented, inferred transfer, self-report or\n        unknown), independent of the classification itself.\n    rationale: Why this classification and basis hold, including what remains unknown (Engine\n        Spec §3.1 GapRecord \"rationale\"; IDD §5.1 \"uncertainty\").\n    transfer_scope: Scope at which a transfer hypothesis holds; required exactly for an\n        `INFERRED_TRANSFER` basis and refused for every other one (IDD §3.3; T05).\n    mapping: The exact requirement-to-skill or transfer edge that produced the analysis.\n    claim_refs: Competency claims the analysis rests on, each once, with its pinned version. A\n        claim is a claim, not an assessment: it can support documented or self-reported\n        experience without an I4 evidence record (IDD §5.1).\n    source_refs: Candidate source snapshots the analysis rests on, each once, with its pinned\n        version. A documented basis names at least one, and every source a cited claim rests on\n        is pinned here too, so the lineage is complete (IDD §5.1).\n    review_status: Review lifecycle of this analysis, reusing the shared `KnowledgeStatus`.",
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/GapBasis"
+          },
+          "claim_refs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ClaimVersionRef"
+            },
+            "title": "Claim Refs",
+            "type": "array"
+          },
+          "classification": {
+            "$ref": "#/components/schemas/GapClassification"
+          },
+          "id": {
+            "pattern": "^gap:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "mapping": {
+            "$ref": "#/components/schemas/GapMappingRef"
+          },
+          "objective_ids": {
+            "default": [],
+            "items": {
+              "maxLength": 64,
+              "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            "title": "Objective Ids",
+            "type": "array"
+          },
+          "rationale": {
+            "minLength": 1,
+            "title": "Rationale",
+            "type": "string"
+          },
+          "requirement": {
+            "$ref": "#/components/schemas/RequirementVersionRef"
+          },
+          "review_status": {
+            "$ref": "#/components/schemas/KnowledgeStatus"
+          },
+          "schema_version": {
+            "const": 2,
+            "default": 2,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "skill_id": {
+            "maxLength": 64,
+            "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "title": "Skill Id",
+            "type": "string"
+          },
+          "source_refs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SourceVersionRef"
+            },
+            "title": "Source Refs",
+            "type": "array"
+          },
+          "transfer_scope": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transfer Scope"
+          }
+        },
+        "required": [
+          "id",
+          "requirement",
+          "skill_id",
+          "classification",
+          "basis",
+          "rationale",
+          "mapping",
+          "review_status"
+        ],
+        "title": "GapAnalysis",
+        "type": "object"
+      },
+      "GapBasis": {
+        "description": "What one gap analysis actually rests on, kept independent of its classification.\n\nThe four members are the bases plan §5 names: documented, inferred transfer, self-report and\nunknown. Each is a row of IDD §5.1's evidence table or the absence of one, and none is an\nassessment result — that would be an I4 evidence record, which this contract deliberately\ncannot link.\n\nAttributes:\n    DOCUMENTED: A stored authorised source states the candidate's claim of experience, for\n        example a CV or LinkedIn export (IDD §5.1 \"Documented claims of experience\").\n    INFERRED_TRANSFER: The analysis infers a possible transfer from a related ability. It is a\n        hypothesis with a scope and rationale, never proof (IDD §3.3 `TRANSFERABLE_TO`; T05).\n    SELF_REPORTED: The learner asserted the claim themselves, for example through a correction.\n        It does not directly establish competence (IDD §5.1 \"Candidate correction\").\n    UNKNOWN: Nothing was found or asserted. A CV that omits a skill means unknown, never a\n        confirmed gap (IDD §5.1 \"missing mention is unknown\"; T04).",
+        "enum": [
+          "documented",
+          "inferred_transfer",
+          "self_reported",
+          "unknown"
+        ],
+        "title": "GapBasis",
+        "type": "string"
+      },
+      "GapClassification": {
+        "description": "Classification of one requirement against the candidate (IDD §5.2).\n\nAll five members are the IDD §5.2 list \"supported, transferable/needs validation, partially\nsupported, confirmed learning gap, or unknown\"; each value is the snake-case form of that name.\nThe vocabulary is deliberately parallel to, and separate from, `SkillState`: IDD §5.2 keeps gap\nclassification a separate projection, and no member here states a proficiency level.\n\nAttributes:\n    SUPPORTED: Candidate evidence covers the requirement.\n    TRANSFERABLE_NEEDS_VALIDATION: A plausible transfer from a related ability; requires a\n        stated scope and is never proof (IDD §3.3, T05).\n    PARTIALLY_SUPPORTED: Some candidate evidence covers part of the requirement.\n    CONFIRMED_LEARNING_GAP: Candidate evidence establishes the gap.\n    UNKNOWN: Nothing is asserted; the case where a CV never mentions the skill (IDD §5.1, T04).",
+        "enum": [
+          "supported",
+          "transferable_needs_validation",
+          "partially_supported",
+          "confirmed_learning_gap",
+          "unknown"
+        ],
+        "title": "GapClassification",
+        "type": "string"
+      },
+      "GapMappingRef": {
+        "additionalProperties": false,
+        "description": "The exact IDD §3.3 edge that produced one gap analysis.\n\nA relation has no identifier of its own; its identity is the ordered pair of typed endpoints\nunder one closed relation type. Stating all three keeps the reference exact without inventing a\nrelation identifier or a \"latest edge\" lookup.\n\nAttributes:\n    relation_type: Closed relation type; a gap analysis cites `MAPS_TO_SKILL` or, for a transfer\n        hypothesis, `TRANSFERABLE_TO`.\n    from_id: D-04 identifier of the edge's from-end, in IDD §3.3 direction.\n    to_id: D-04 identifier of the edge's to-end, which is the analysed skill.",
+        "properties": {
+          "from_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^(?:skill|concept|technology|role|objective|resource|exercise|rubric):[a-z0-9]+(?:-[a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "pattern": "^(?:journey|profile|experience|requirement|gap|plan|activity|session|attempt|evaluation|evidence|observation|note|pack|source|span|run|event):[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            ],
+            "title": "From Id"
+          },
+          "relation_type": {
+            "$ref": "#/components/schemas/RelationType"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "to_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^(?:skill|concept|technology|role|objective|resource|exercise|rubric):[a-z0-9]+(?:-[a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "pattern": "^(?:journey|profile|experience|requirement|gap|plan|activity|session|attempt|evaluation|evidence|observation|note|pack|source|span|run|event):[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            ],
+            "title": "To Id"
+          }
+        },
+        "required": [
+          "relation_type",
+          "from_id",
+          "to_id"
+        ],
+        "title": "GapMappingRef",
+        "type": "object"
+      },
+      "GapReviewEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of one applied review decision.\n\nAttributes:\n    operation: Registered operation that produced the reviewed versions, `review_analysis`.\n    run_id: Operation run identifier of the attempt that committed the review, or of the\n        original attempt on a replay.\n    status: Always `complete`; a client reads the failure envelope instead on a failure.\n    result: The reviewed analysis and profile versions, the correction and the changed input\n        references.",
+        "properties": {
+          "operation": {
+            "minLength": 1,
+            "title": "Operation",
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/GapReviewResult"
+          },
+          "run_id": {
+            "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation",
+          "run_id",
+          "result"
+        ],
+        "title": "GapReviewEnvelope",
+        "type": "object"
+      },
+      "GapReviewReadEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of one reviewed analysis read.\n\nAttributes:\n    status: Always `complete`.\n    result: The stored analysis version, with its record version and whether it is current.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/GapReviewReadResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "GapReviewReadEnvelope",
+        "type": "object"
+      },
+      "GapReviewReadResult": {
+        "additionalProperties": false,
+        "description": "One stored gap analysis version, as a reload of the review reads it.\n\nThe analysis document carries the decision itself — `review_status`, `basis` and the\nclassification the learner stated — so a reload reports what was committed without re-deriving\nanything. The version the reload asked for is repeated beside it because a document's own\n`schema_version` is the wire contract version, not the record version.\n\nAttributes:\n    gap_id: `gap:<uuid7>` identifier of the analysis.\n    version: Record version this document is.\n    is_current: True when this is the highest stored version, so a client knows whether its\n        copy can still be reviewed or is superseded history.\n    analysis: The stored analysis version, re-validated against its contract model.",
+        "properties": {
+          "analysis": {
+            "$ref": "#/components/schemas/GapAnalysis"
+          },
+          "gap_id": {
+            "pattern": "^gap:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Gap Id",
+            "type": "string"
+          },
+          "is_current": {
+            "title": "Is Current",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          }
+        },
+        "required": [
+          "gap_id",
+          "version",
+          "is_current",
+          "analysis"
+        ],
+        "title": "GapReviewReadResult",
+        "type": "object"
+      },
+      "GapReviewRequest": {
+        "additionalProperties": false,
+        "description": "One learner review of one stored gap analysis, as the caller states it.\n\nThis is the model the router validates the request body with, so the transport rules and the\nrules the facade applies are one implementation: an unknown key, a missing version or an\nidentifier outside its grammar is refused by the same model, whichever boundary reaches it.\nThe model carries no owner, journey, run or replay key, so the authorised scope and the key\ncome from the session and the header only.\n\nAttributes:\n    gap_id: `gap:<uuid7>` identifier of the analysis being reviewed.\n    expected_version: Analysis version the learner reviewed. A different stored version is\n        `STALE_VERSION` and nothing is written.\n    profile_id: `profile:<uuid7>` identifier of the profile the correction is recorded on.\n    expected_profile_version: Profile version the caller last read, or `None` when it asserts\n        no profile version exists yet and the review creates the first one.\n    intent: What the learner did: `confirm`, `correct` or `remove` (PRD US-06).\n    note: The learner's own reason, in their words. It is stored in the profile correction and\n        never copied into the analysis rationale.\n    corrected_at: When the learner decided, timezone-aware. It is the reviewed profile\n        version's `reviewed_at` and part of the request the idempotency key is bound to, which\n        is why the client states it instead of the server stamping it.\n    classification: The classification a `correct` states, one the self-reported basis\n        supports. Required for `correct` and refused for the other two intents.\n    claim_refs: The self-reported claims a `correct` rests on, each pinned to the version the\n        caller read. Required for `correct` and refused for the other two intents.",
+        "properties": {
+          "claim_refs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ClaimVersionRef"
+            },
+            "maxItems": 32,
+            "title": "Claim Refs",
+            "type": "array"
+          },
+          "classification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GapClassification"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "corrected_at": {
+            "format": "date-time",
+            "title": "Corrected At",
+            "type": "string"
+          },
+          "expected_profile_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordVersion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "gap_id": {
+            "pattern": "^gap:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Gap Id",
+            "type": "string"
+          },
+          "intent": {
+            "$ref": "#/components/schemas/CorrectionKind"
+          },
+          "note": {
+            "maxLength": 131072,
+            "minLength": 1,
+            "title": "Note",
+            "type": "string"
+          },
+          "profile_id": {
+            "pattern": "^profile:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "gap_id",
+          "expected_version",
+          "profile_id",
+          "intent",
+          "note",
+          "corrected_at"
+        ],
+        "title": "GapReviewRequest",
+        "type": "object"
+      },
+      "GapReviewResult": {
+        "additionalProperties": false,
+        "description": "The committed review document `review_analysis` returns.\n\nEvery member is read back from committed state, so a first attempt and a replay of the same key\nreturn equal values apart from `replayed`.\n\nAttributes:\n    policy_version: Version of the review policy that produced the reviewed records.\n    run_id: Run identifier of the attempt that committed the review; on a replay, the original\n        attempt's identifier rather than the retry's. The envelope carries the identifier of the\n        attempt this request made, so a caller can tell the two apart.\n    intent: What the learner did.\n    analysis: The reviewed gap analysis version, as committed.\n    analysis_version: Version the commit assigned to it.\n    profile: The reviewed profile version that carries the correction, as committed.\n    profile_version: Version the commit assigned to it.\n    correction: The correction the reviewed profile version records for this review.\n    changed_input_refs: The analysis and profile versions this review changed, for a later plan\n        approval check to compare (T10). Nothing else was written.\n    replayed: True when the result came from a stored receipt instead of a new write.",
+        "properties": {
+          "analysis": {
+            "$ref": "#/components/schemas/GapAnalysis"
+          },
+          "analysis_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "changed_input_refs": {
+            "items": {
+              "$ref": "#/components/schemas/ChangedInputRefDocument"
+            },
+            "title": "Changed Input Refs",
+            "type": "array"
+          },
+          "correction": {
+            "$ref": "#/components/schemas/ProfileCorrection"
+          },
+          "intent": {
+            "$ref": "#/components/schemas/CorrectionKind"
+          },
+          "policy_version": {
+            "minLength": 1,
+            "title": "Policy Version",
+            "type": "string"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/CandidateProfileVersion"
+          },
+          "profile_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "run_id": {
+            "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "policy_version",
+          "run_id",
+          "intent",
+          "analysis",
+          "analysis_version",
+          "profile",
+          "profile_version",
+          "correction",
+          "changed_input_refs",
+          "replayed"
+        ],
+        "title": "GapReviewResult",
         "type": "object"
       },
       "HealthResponse": {
@@ -791,6 +1814,102 @@
           "created_at"
         ],
         "title": "InputSummaryResult",
+        "type": "object"
+      },
+      "InputVersionDocument": {
+        "additionalProperties": false,
+        "description": "One input record version a run pinned, as a status read reports it.\n\nAttributes:\n    source_id: `source:<uuid7>` snapshot identifier the run read.\n    version: Snapshot version the run consumed.",
+        "properties": {
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_id": {
+            "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "version"
+        ],
+        "title": "InputVersionDocument",
+        "type": "object"
+      },
+      "JobRequirementDocument": {
+        "additionalProperties": false,
+        "description": "One reviewable requirement of a job analysis.\n\nAttributes:\n    logical_key: Stable derived key of the finding, stable across re-extraction of the same\n        snapshot so a review can be carried forward.\n    text: The requirement's wording.\n    basis: Explicit when the posting states it, inferred when it does not.\n    priority: Essential, desirable or uncertain, as the quoted wording states it.\n    spans: Every verified passage that substantiates the item; empty for an inferred one.\n    basis_note: The labelled inference basis, or `None` for an explicit item.\n    uncertainty: What the posting leaves unestablished, when anything was stated.",
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/RequirementBasis"
+          },
+          "basis_note": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis Note"
+          },
+          "logical_key": {
+            "minLength": 1,
+            "title": "Logical Key",
+            "type": "string"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/RequirementPriority"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "spans": {
+            "items": {
+              "$ref": "#/components/schemas/SpanDocument"
+            },
+            "title": "Spans",
+            "type": "array"
+          },
+          "text": {
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "uncertainty": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uncertainty"
+          }
+        },
+        "required": [
+          "logical_key",
+          "text",
+          "basis",
+          "priority",
+          "spans"
+        ],
+        "title": "JobRequirementDocument",
         "type": "object"
       },
       "JourneyConstraints": {
@@ -1098,6 +2217,17 @@
         "type": "object"
       },
       "JsonValue": {},
+      "KnowledgeStatus": {
+        "description": "Review lifecycle of one shared entity or one relation edge.\n\nEvery member is named by a cited section; the graph lifecycle (IDD §3.5) is otherwise I1 work,\nwhich is why this vocabulary carries no quarantine or supersession member yet.\n\nAttributes:\n    PROPOSED: Recorded proposal, not yet reviewed (IDD §3.4 node and edge example, §3.5 step 3).\n    PENDING_REVIEW: Proposal routed for review before it may be used (Engine Spec §3.3\n        \"review-required\"; LKRES §3 review decision `pending_review`).\n    ACCEPTED: Reviewed and accepted into the graph (IDD §3.5 step 5; Engine Spec §3.3).\n    REJECTED: Reviewed and refused; retained only where a caller needs the decision (Engine Spec\n        §3.3).",
+        "enum": [
+          "proposed",
+          "pending_review",
+          "accepted",
+          "rejected"
+        ],
+        "title": "KnowledgeStatus",
+        "type": "string"
+      },
       "LlmMode": {
         "description": "How the engine reaches model output (plan section 7).",
         "enum": [
@@ -1261,6 +2391,23 @@
         ],
         "title": "OperationFailure",
         "type": "object"
+      },
+      "OperationPayload": {
+        "additionalProperties": {
+          "$ref": "#/components/schemas/JsonValue"
+        },
+        "type": "object"
+      },
+      "OperationStatus": {
+        "description": "Terminal status of one facade operation (Engine Spec section 4.1).",
+        "enum": [
+          "complete",
+          "needs_input",
+          "partial",
+          "failed"
+        ],
+        "title": "OperationStatus",
+        "type": "string"
       },
       "PolicySection": {
         "additionalProperties": false,
@@ -1450,6 +2597,53 @@
         "title": "PreviewProvenance",
         "type": "object"
       },
+      "ProfileCorrection": {
+        "additionalProperties": false,
+        "description": "One recorded learner correction inside a profile version.\n\nA correction is self-report, and IDD §5.1 lists \"Candidate correction\" as evidence that \"Does\nnot directly establish competence\". It therefore changes what the candidate claims, never what\nthe candidate has demonstrated; only an accepted assessment can do that (IDD §5.2).\n\nThere is no `id` field: D-04 has no prefix for a correction, and this record is embedded in an\nimmutable `CandidateProfileVersion`, so (profile version, position) identifies it.\n\nAttributes:\n    kind: Whether the learner confirmed, corrected or removed the mapping.\n    target_id: D-04 identifier of what was corrected — a canonical entity, a requirement or\n        another persisted record the mapping referred to.\n    note: The learner's own reason, retained for the next plan version (PRD US-06).\n    corrected_at: When the learner made the correction; must carry a timezone.",
+        "properties": {
+          "corrected_at": {
+            "format": "date-time",
+            "title": "Corrected At",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CorrectionKind"
+          },
+          "note": {
+            "minLength": 1,
+            "title": "Note",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^(?:skill|concept|technology|role|objective|resource|exercise|rubric):[a-z0-9]+(?:-[a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "pattern": "^(?:journey|profile|experience|requirement|gap|plan|activity|session|attempt|evaluation|evidence|observation|note|pack|source|span|run|event):[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              }
+            ],
+            "title": "Target Id"
+          }
+        },
+        "required": [
+          "kind",
+          "target_id",
+          "note",
+          "corrected_at"
+        ],
+        "title": "ProfileCorrection",
+        "type": "object"
+      },
       "PromptSection": {
         "additionalProperties": false,
         "description": "Prompt asset facts.\n\nAttributes:\n    prompt_manifest_version: Version of `prompts/manifest.json`, loaded and validated once at\n        application startup so a broken prompt set fails the process instead of a request.",
@@ -1472,6 +2666,28 @@
         "title": "PromptSection",
         "type": "object"
       },
+      "RecordType": {
+        "description": "Record types this store can decode, one per contract model it supports.\n\nEach member value is the D-04 identifier prefix of the record it stores, so\n`records.record_type` reads like the identifier it belongs to. `OBJECTIVE` is the one canonical\n(slug) prefix among them; `LearningObjective` identifiers persist across plan revisions and are\ntherefore versioned like any other record here. `CLAIM` is the contract-version-2 prefix plan\n§5 F-03 added, so a claim is a stored record with its own identity rather than a child of a\nprofile version.\n\nOne type can hold more than one contract version: `GAP` names the `gap:<uuid7>` identifier\nspace, and a stored `gap` row decodes as `GapRecord` when it declares version 1 and as\n`GapAnalysis` when it declares version 2. A schema version is a version of the same record,\nnot a second identifier space, so the record type does not change when a gap gains its typed\nbasis.\n\n`JobSnapshot` is deliberately absent: D-04 gives the posting no prefix and B2 identifies it by\nits `source:<uuid7>` snapshot, whose identifier space belongs to the captured source record\nthis store supports. Two record types sharing one identifier space would collide on the\n`(record_id, version)` key, so the job snapshot is attached through its source record rather\nthan stored as a second type.\n\nAttributes:\n    JOURNEY: A `Journey` contract record; the authoritative journey, beside the `journeys` read\n        model the shell reads.\n    PROFILE: A reviewed `CandidateProfileVersion` baseline.\n    EXPERIENCE: One `Experience` claim with its source attribution.\n    REQUIREMENT: One `Requirement` extracted from a job snapshot.\n    GAP: One gap record in the `gap:<uuid7>` identifier space: `GapRecord` at contract version\n        1, `GapAnalysis` at contract version 2.\n    CLAIM: One `CompetencyClaim`: a private, unassessed claim in the contract-version-2\n        `claim:<uuid7>` identifier space.\n    OBJECTIVE: One `LearningObjective` with its canonical slug identifier.\n    PLAN: One immutable `PlanVersion`.\n    ACTIVITY: One scheduled `Activity`.\n    EVIDENCE: One `Evidence` record with its provenance.\n    SOURCE: One immutable `CapturedSourceRecord`: a captured private text with its snapshot\n        metadata. It is stored under D-04's `source` prefix and never gains a second version.",
+        "enum": [
+          "journey",
+          "profile",
+          "experience",
+          "requirement",
+          "gap",
+          "claim",
+          "objective",
+          "plan",
+          "activity",
+          "evidence",
+          "source"
+        ],
+        "title": "RecordType",
+        "type": "string"
+      },
+      "RecordVersion": {
+        "minimum": 1.0,
+        "type": "integer"
+      },
       "RegisterRequest": {
         "additionalProperties": false,
         "description": "Body of `POST /api/v1/auth/register`: a new address and a password meeting the policy.\n\nAttributes:\n    email: Address to register; normalised to trimmed lowercase before the shape rule.\n    password: Password that must satisfy `require_valid_password`. Spaces and Unicode are\n        allowed inside it; it is never trimmed.",
@@ -1492,6 +2708,102 @@
           "password"
         ],
         "title": "RegisterRequest",
+        "type": "object"
+      },
+      "RelationType": {
+        "description": "Closed ontology of graph relations (IDD section 3.3).\n\nDirection and semantics are part of the contract; the comment on each member repeats the\nallowed direction from the IDD table so a validator can reject a reversed or incompatible edge.",
+        "enum": [
+          "REQUIRES",
+          "MAPS_TO_SKILL",
+          "HAS_PREREQUISITE",
+          "IS_SPECIALISATION_OF",
+          "RELATED_TO",
+          "TRANSFERABLE_TO",
+          "USES_TECHNOLOGY",
+          "HAS_EXPERIENCE",
+          "CLAIMS_COMPETENCY",
+          "ABOUT_SKILL",
+          "SUPPORTS",
+          "CONTRADICTS",
+          "TARGETS",
+          "TEACHES",
+          "ASSESSES",
+          "EVALUATES",
+          "REVEALS",
+          "ADDRESSES"
+        ],
+        "title": "RelationType",
+        "type": "string"
+      },
+      "RequirementBasis": {
+        "description": "Whether a requirement is stated by the posting or inferred by the engine.\n\nAttributes:\n    EXPLICIT: The posting states it; the record must quote the exact source passage.\n    INFERRED: The engine inferred a preparation topic, for example an unstated prerequisite. It\n        carries no source span, because no employer statement exists to cite (PRD US-05).",
+        "enum": [
+          "explicit",
+          "inferred"
+        ],
+        "title": "RequirementBasis",
+        "type": "string"
+      },
+      "RequirementDetailEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of one requirements detail read.\n\nAttributes:\n    status: Always `complete`; a refused read answers the shared failure envelope instead.\n    result: The committed job analysis, with its exact spans and provenance.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/AnalyseJobResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "RequirementDetailEnvelope",
+        "type": "object"
+      },
+      "RequirementPriority": {
+        "description": "How strongly one requirement bears on readiness (Engine Spec §5.2, §5.4; PRD US-02).\n\nThe readiness projection counts \"by essential/desirable category\" and reports unresolved items\nseparately (Engine Spec §5.4), and PRD US-02 requires extraction to identify \"must-have and\nnice-to-have claims or label uncertain priority\". `ESSENTIAL` and `DESIRABLE` are the\nspecification's own category words; `UNCERTAIN` is the label PRD US-02 names for a claim whose\nstrength the posting does not establish, which is also how PRD US-05 keeps a vague phrase from\nbeing \"promoted to hard requirements\". Engine Spec §3.2's illustrative payload says\n`\"priority\": \"required\"`; that example value maps to `ESSENTIAL` and is not a fourth member,\nbecause the closed categories the engine counts are the ones §5.2 and §5.4 name.\n\nAttributes:\n    ESSENTIAL: Required for the role; UI-visible as must-have.\n    DESIRABLE: Optional or nice-to-have.\n    UNCERTAIN: The posting does not establish the priority, so it must not be treated as\n        required.",
+        "enum": [
+          "essential",
+          "desirable",
+          "uncertain"
+        ],
+        "title": "RequirementPriority",
+        "type": "string"
+      },
+      "RequirementVersionRef": {
+        "additionalProperties": false,
+        "description": "The requirement a gap analysis is about, pinned to one record version.\n\nAttributes:\n    id: `requirement:<uuid7>` identifier of the requirement.\n    version: Record version the analysis pinned. Required and positive: the analysis never\n        resolves \"the latest requirement\", because a later review would then silently change\n        what an existing analysis meant (plan §5 lineage; IDD §3.2).",
+        "properties": {
+          "id": {
+            "pattern": "^requirement:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "title": "RequirementVersionRef",
         "type": "object"
       },
       "SessionEnvelope": {
@@ -1615,6 +2927,32 @@
         "title": "SourcePreviewResult",
         "type": "object"
       },
+      "SourceVersionRef": {
+        "additionalProperties": false,
+        "description": "One candidate source snapshot the analysis rests on, pinned to its version.\n\nAttributes:\n    id: `source:<uuid7>` identifier of the captured snapshot.\n    version: Source version the snapshot carries (LKRES §3), not a \"latest\" lookup. A gap\n        analysis must stay reproducible after a newer source snapshot exists.",
+        "properties": {
+          "id": {
+            "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "title": "SourceVersionRef",
+        "type": "object"
+      },
       "SourceVisibility": {
         "description": "Scope of one source record.\n\nAttributes:\n    SHARED: A public document record that may be shared with other learners (IDD §3.4\n        `\"visibility\": \"shared\"`; LKRES §3 \"public document records may be shared only where\n        permitted\"). It is still a source record, never a shared knowledge entity.\n    JOURNEY_PRIVATE: An uploaded or privately fetched source such as a CV or a job text (Engine\n        Spec §3.2 `\"scope\": \"journey_private\"`; LKRES §3 private locators).",
         "enum": [
@@ -1623,6 +2961,46 @@
         ],
         "title": "SourceVisibility",
         "type": "string"
+      },
+      "SpanDocument": {
+        "additionalProperties": false,
+        "description": "One exact passage of a pinned source, as a result document reports it.\n\nThe offsets are the repository's one convention: zero-based Unicode code-point indices into the\nstored text, with an exclusive end. The excerpt is the stored text's own slice, proved by the\nextraction runner before the value existed, so a reader can check a quote without the source.\n\nAttributes:\n    snapshot_id: Snapshot the passage belongs to.\n    start: Inclusive start offset.\n    end: Exclusive end offset.\n    excerpt: Exactly `stored_text[start:end]`.",
+        "properties": {
+          "end": {
+            "minimum": 0.0,
+            "title": "End",
+            "type": "integer"
+          },
+          "excerpt": {
+            "minLength": 1,
+            "title": "Excerpt",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "snapshot_id": {
+            "minLength": 1,
+            "title": "Snapshot Id",
+            "type": "string"
+          },
+          "start": {
+            "minimum": 0.0,
+            "title": "Start",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "start",
+          "end",
+          "excerpt"
+        ],
+        "title": "SpanDocument",
+        "type": "object"
       },
       "StoredInputResult": {
         "additionalProperties": false,
@@ -1868,6 +3246,62 @@
           "expected_version"
         ],
         "title": "UpdateJourneyRequest",
+        "type": "object"
+      },
+      "Usage": {
+        "additionalProperties": false,
+        "description": "Provider usage actually reported for one operation.\n\nAttributes:\n    input_tokens: Prompt tokens the provider reported, or `None` when it reported none.\n    output_tokens: Completion tokens the provider reported, or `None` when it reported none.\n    cost: Provider-reported cost as a non-negative decimal amount, or `None` when unreported.\n    unknown: True when at least one usage figure was not reported. Callers must treat the\n        missing figures as unknown, never as zero.",
+        "properties": {
+          "cost": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "unknown": {
+            "title": "Unknown",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "unknown"
+        ],
+        "title": "Usage",
         "type": "object"
       }
     }
@@ -2414,6 +3848,497 @@
         "summary": "Replace one journey's title and constraints",
         "tags": [
           "journeys"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/analyses": {
+      "post": {
+        "description": "Start one bounded fixture analysis over a saved input: requirements extraction for a job snapshot, or claim extraction for a CV snapshot. The request must carry an Idempotency-Key; a repeat with the same key and request returns the first attempt's receipt without running the analysis again, and the same key with a different request under the same operation is a 409. The answer names the durable run and the exact input version it pinned; the analysis itself is read from the detail route and its progress from the status route.",
+        "operationId": "startJourneyAnalysis",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 8,
+              "pattern": "^[A-Za-z0-9._~-]+$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisStartEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey or analysis run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The idempotency key already committed a different request for this operation; nothing was written."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body, path or header does not satisfy the analysis contract, or a stored document was refused by a validation gate; nothing was written."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The pinned fixture budget cannot serve the attempt, so the run was refused before any model call and its closed `BUDGET_EXCEEDED` code stays readable from the status route."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The scripted response and its single permitted repair both failed validation. The failed run keeps its pinned inputs and its closed `INVALID_MODEL_OUTPUT` code, and a retry opens a fresh run under the same key."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The fixture gateway could not answer within the pinned attempt. The failed run keeps its pinned inputs and a retry can start again."
+          }
+        },
+        "summary": "Start one requirements or candidate analysis",
+        "tags": [
+          "analysis"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/analyses/{run_id}/requirements": {
+      "get": {
+        "description": "Read the committed requirements of one completed job analysis: each requirement's wording, priority, explicit-or-inferred basis with its labelled note, the exact verified source spans that substantiate it (zero-based Unicode offsets into the pinned snapshot with an exclusive end), the uncertainty the posting leaves open and the unknowns the advert never establishes. A candidate run, an unfinished run or a run of another operation is refused without returning any content.",
+        "operationId": "readJourneyAnalysisRequirements",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequirementDetailEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey or analysis run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The path does not satisfy the identifier grammar, the run is not a completed analysis of the operation this route reads, or a stored document no longer decodes; the URL and query never carry source text. The run exists in the caller's scope but is not a completed job analysis, so its result is not a requirements document; no content is returned."
+          }
+        },
+        "summary": "Read one job analysis's reviewable requirements",
+        "tags": [
+          "analysis"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/analyses/{run_id}/status": {
+      "get": {
+        "description": "Read the persisted operation status of one analysis run: its identifier, operation, status, pinned input versions, budget, last committed stage, checkpoint count, resumability and, when the run completed, the result document it stored. A run whose work is still in flight or was interrupted at its pins is reported as needs_input with resumable true, which is the engine's closed vocabulary for it. No job text, CV text, prompt or provider message is ever reported.",
+        "operationId": "readJourneyAnalysisStatus",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisStatusEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey or analysis run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The path does not satisfy the identifier grammar, the run is not a completed analysis of the operation this route reads, or a stored document no longer decodes; the URL and query never carry source text."
+          }
+        },
+        "summary": "Read one analysis run's persisted status",
+        "tags": [
+          "analysis"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/gap-review": {
+      "put": {
+        "description": "Apply the learner's decision about one gap analysis at the version they read: confirm it as proposed, correct it with their own self-reported statement and the claims that statement rests on, or remove it from the applicable set while its history stays readable. Both the reviewed analysis and the profile version that records the correction are committed in one transaction with the idempotency receipt. A repeated request with the same Idempotency-Key returns the receipt the first attempt committed; a decision stated against a superseded version is refused as a stale version and writes nothing.",
+        "operationId": "reviewJourneyGap",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 8,
+              "pattern": "^[A-Za-z0-9._~-]+$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GapReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GapReviewEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey or analysis with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The analysis or profile changed since the version the request asserts, so the code is `STALE_VERSION` with both versions in its details, or the idempotency key already committed a different request; nothing was written either way."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body, path or header does not satisfy the review contract — an unknown intent, a missing correction field, a version that is not a positive integer — or the request cannot be applied to this analysis; nothing was written. The rejected value is never echoed."
+          }
+        },
+        "summary": "Apply one confirm, correct or remove decision",
+        "tags": [
+          "review"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/gap-review/{gap_id}": {
+      "get": {
+        "description": "Read one stored version of a gap analysis: its classification, basis, mapping, cited claims and review status, with the record version it is and whether a newer one exists. Without a version the current one is read, which is what a reload of the review panel shows; with one, a superseded version is read exactly as it was stored. An analysis of another journey, of another account and an unknown identifier are answered identically.",
+        "operationId": "readJourneyGapReview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "gap_id",
+            "required": true,
+            "schema": {
+              "pattern": "^gap:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Gap Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GapReviewReadEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey or analysis with that identifier is visible to the caller. An identifier of another account and an unknown identifier are answered identically."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body, path or header does not satisfy the review contract — an unknown intent, a missing correction field, a version that is not a positive integer — or the request cannot be applied to this analysis; nothing was written. The rejected value is never echoed."
+          }
+        },
+        "summary": "Read the reviewed gap analysis",
+        "tags": [
+          "review"
         ]
       }
     },
