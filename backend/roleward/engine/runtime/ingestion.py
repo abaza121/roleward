@@ -72,6 +72,7 @@ from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.ids import RunId, SourceId
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
+    CapturedPreviewLineage,
     SourceAccessState,
     SourceReusePolicy,
     SourceSnapshot,
@@ -212,6 +213,23 @@ class SourceSubmission:
             raise _invalid_metadata("publisher")
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ConfirmedSourceSubmission(SourceSubmission):
+    """One accepted private text plus the server-derived lineage of its confirmed preview.
+
+    The base `SourceSubmission` is the engine's paste shape and deliberately has no lineage field,
+    so no caller-constructed paste carries one. The confirm path wraps the already-validated
+    submission in this subtype, which lets the intake service pass the server-derived lineage
+    through the one `ingest_source` boundary without widening the paste contract. Every inherited
+    field keeps the metadata validation of `SourceSubmission.__post_init__`.
+
+    Attributes:
+        lineage: Server-derived lineage of the preview the learner confirmed.
+    """
+
+    lineage: CapturedPreviewLineage
+
+
 @dataclass(frozen=True, slots=True)
 class IngestedSource:
     """One captured source exactly as it was stored, read back through the owning scope.
@@ -225,6 +243,8 @@ class IngestedSource:
             the hash of the stored UTF-8 bytes and its `text` is the text those offsets address.
         created_at: Commit time the stored row carries, timezone-aware.
         replayed: True when the result came from a stored receipt instead of a new write.
+        lineage: Server-derived preview lineage stored with the snapshot, or `None` when the text
+            was pasted and no preview was confirmed.
     """
 
     run_id: RunId | None
@@ -232,6 +252,7 @@ class IngestedSource:
     captured: CapturedSource
     created_at: datetime
     replayed: bool
+    lineage: CapturedPreviewLineage | None = None
 
     @property
     def source_id(self) -> str:
@@ -301,7 +322,8 @@ class SourceIngestionService:
         Args:
             scope: Owner and optional journey the snapshot is scoped to, derived by the runtime from
                 the authenticated principal. It is required and never read from the submission.
-            submission: Accepted private text plus the snapshot's descriptive metadata.
+            submission: Accepted private text plus the snapshot's descriptive metadata, and the
+                server-derived preview lineage when it is a `ConfirmedSourceSubmission`.
             idempotency_key: Caller-supplied replay key, unique per owner and operation.
 
         Returns:
@@ -325,6 +347,9 @@ class SourceIngestionService:
         now = self._clock()
         if now.utcoffset() is None:
             raise ValueError("the ingestion clock must return a timezone-aware instant")
+        # The confirm path carries the server-derived lineage on its own submission subtype, so
+        # this one method stores pastes and confirmations through the same commit boundary.
+        lineage = submission.lineage if isinstance(submission, ConfirmedSourceSubmission) else None
         stored = self._committer.stored_source_commit(
             scope, INGEST_SOURCE_OPERATION, idempotency_key
         )
@@ -336,7 +361,9 @@ class SourceIngestionService:
         else:
             source_id = stored.snapshot.id
             fetched_at = stored.snapshot.fetched_at
-        record = _captured_source_record(submission, source_id=source_id, fetched_at=fetched_at)
+        record = _captured_source_record(
+            submission, source_id=source_id, fetched_at=fetched_at, lineage=lineage
+        )
         committed = self._committer.commit_source(
             scope,
             SourceCommitRequest(
@@ -348,7 +375,7 @@ class SourceIngestionService:
                 finished_at=now,
             ),
         )
-        return _ingested(committed, submission.private_input.text)
+        return _ingested(committed, submission.private_input.text, lineage=lineage)
 
     def read_source(
         self, scope: Scope, source_id: SourceId, version: int | None = None
@@ -401,11 +428,16 @@ class SourceIngestionService:
             captured=captured,
             created_at=record.created_at,
             replayed=False,
+            lineage=payload.lineage,
         )
 
 
 def _captured_source_record(
-    submission: SourceSubmission, *, source_id: str, fetched_at: datetime
+    submission: SourceSubmission,
+    *,
+    source_id: str,
+    fetched_at: datetime,
+    lineage: CapturedPreviewLineage | None,
 ) -> CapturedSourceRecord:
     """Build the immutable document one submission is stored as.
 
@@ -414,6 +446,7 @@ def _captured_source_record(
         source_id: Application-issued `source:<uuid7>` identifier; never derived from the text.
         fetched_at: Retrieval instant for the snapshot, from the caller's clock or from storage on a
             replay.
+        lineage: Server-derived preview lineage to store beside the text, or `None` for a paste.
 
     Returns:
         The snapshot metadata with the exact normalised text beside it. The text hash is the one
@@ -442,16 +475,24 @@ def _captured_source_record(
             visibility=SourceVisibility.JOURNEY_PRIVATE,
         ),
         text=submission.private_input.text.text,
+        lineage=lineage,
     )
 
 
-def _ingested(committed: CommittedSource, text: NormalisedText) -> IngestedSource:
+def _ingested(
+    committed: CommittedSource,
+    text: NormalisedText,
+    *,
+    lineage: CapturedPreviewLineage | None,
+) -> IngestedSource:
     """Bind one commit result to the accepted text it stored.
 
     Args:
         committed: Receipt values the commit path returned or replayed.
         text: Normalised text this attempt submitted; on a replay the commit path has proven it
             equal to the stored text by matching the request hash.
+        lineage: Server-derived preview lineage this attempt submitted. The request hash covers the
+            stored document, so a replay can only happen when this value equals the stored one.
 
     Returns:
         The ingested snapshot with the exact text and the receipt's run identifier.
@@ -478,4 +519,5 @@ def _ingested(committed: CommittedSource, text: NormalisedText) -> IngestedSourc
         captured=captured,
         created_at=committed.created_at,
         replayed=committed.replayed,
+        lineage=lineage,
     )
