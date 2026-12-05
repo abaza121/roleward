@@ -355,7 +355,7 @@ and its evidence is recorded in the ledger.
   through the pack version they pinned, not through a notebook revision. No composition binding was
   added; `prepare_source_pack` is likewise unbound at this milestone head.
 
-- [ ] **I3.04 · Retrieve passages and build the context manifest** · lane B · est 0.9 · deps: I3.02, I3.03
+- [x] **I3.04 · Retrieve passages and build the context manifest** · lane B · est 0.9 · deps: I3.02, I3.03
   Implement `retrieve_passages`: scope before search and again before context, selected pack first,
   eligible library second, selected-only enforced, version applicability, dedup, lexical ranking,
   passage/manifest token budgets and explicit omissions. Never truncate a mandatory rubric or relevant
@@ -364,6 +364,11 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/runtime/notebook.py`, `backend/roleward/engine/ports/passages.py`,
   `backend/tests/invariants/test_i3_retrieval.py`.
   Backlog: I3-01 · T15/T22/T24 · LK-01/08.
+  **Done 2026-12-05:** `6ff4a23` (merge `8a35c70`). Scope applied before ranking and again before
+  context; the selected pack band ranks before the eligible library; both token allotments are
+  enforced and every omission carries a reason. Pure manifest builder with 11 tests (25 with the
+  selection suite). `query_terms` was promoted out of the passage port's FTS builder rather than
+  duplicated. No composition binding yet — X.10 owns it.
 
 - [ ] **I3.10 · Admit a private notebook source** · lane B · est 0.9 · deps: I3.02
   Reuse the I1 ingestion and PDF preview path for notebook materials: accept text, PDF or a fixture
