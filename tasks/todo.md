@@ -403,7 +403,7 @@ and its evidence is recorded in the ledger.
   `backend/roleward/engine/contracts/research.py`, `backend/roleward/adapters/search/**`,
   `backend/tests/adapters/test_search_providers.py`.
 
-- [ ] **SEARCH.02 · Add the safe HTML extractor** · lane C · est 1.5 · deps: X.04, X.05
+- [x] **SEARCH.02 · Add the safe HTML extractor** · lane C · est 1.5 · deps: X.04, X.05
   Implement `ContentExtractor` over `httpx` and `beautifulsoup4==4.15.0`: HTTPS only, host allowlist,
   DNS/IP and redirect checks, 2 MiB/30 s caps, no cookies/auth/scripts, per-host main-content
   selectors (Learn, MDN, Wikipedia, Stack Overflow) plus a generic fallback. Return a pinned source
@@ -414,6 +414,11 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/ports/extract.py`,
   `backend/roleward/adapters/extract/**`, `backend/pyproject.toml`, `backend/uv.lock`,
   `backend/tests/adapters/test_html_extractor.py`, `backend/tests/live/test_free_search.py`.
+  **Done 2026-12-05:** `6b5a39c` (merge `81db2e7`). Exact HTTPS host allowlist, per-hop address
+  checks (44 address-safety sites), 2 MiB/30 s caps, one transient retry, no cookies/auth/scripts,
+  per-host selectors plus a heuristic generic fallback, exact citation spans and metadata-only
+  degradation. `beautifulsoup4==4.15.0` added to the runtime group; 95 focused tests. **No live search
+  or source fetch was made** — that evidence belongs to SEARCH.03.
 
 ### Lane C — Lessons, sessions and tutor
 
