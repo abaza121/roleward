@@ -137,6 +137,13 @@ typed stub; I1.15/I1.34 must either exercise it through the fixture path or reco
 The CP8 pre-review's five evidence-preserving seed fixes are merged; three provenance fixes still need
 a source that can be opened (OWASP revision, *Game Feel* chapter, resource-modelling reference).
 
+**Owner-approved scope addition, 2026-12-05.** I1.33 cannot wire the review page from the
+published contract, so the owner approved two prerequisite cards: (a) a scoped gap-findings route,
+the current profile id/version on the gap-review read, and the analysis start request body; (b) a
+`gaps` start kind that runs the registered policy over completed job and candidate runs and
+persists the result, because nothing produced a gap run. Both regenerate OpenAPI/types. They add
+no policy and enable I1.33's full acceptance.
+
 **Owner-approved exceptions, 2026-12-05.** Each extends one task by one path, for one documented edit:
 
 - I1.04 may edit `backend/tests/persistence/test_store_scope.py` solely to swap the seeded unsupported

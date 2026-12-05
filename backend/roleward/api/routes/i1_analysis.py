@@ -1,9 +1,8 @@
-"""Unmounted analysis routes: start, persisted status and the requirements detail (I1.28).
+"""Mounted analysis routes: start, persisted status, the gaps and the requirements detail.
 
-Three journey-scoped paths under `/api/v1/journeys`, served by the composed analysis service
-I1.25 built. The router is deliberately **not** mounted: I1.30 owns registering it in the
-application factory and publishing the route document, so nothing here edits the factory or the
-router package. The test module mounts this router on a minimal authenticated application.
+The four journey-scoped paths under `/api/v1/journeys` are served by the composed analysis service
+I1.25 built and registered by I1.30. This module owns the transport only: no policy, no store call
+of its own and no second dispatch path.
 
 * **`POST /{journey_id}/analyses`** starts one analyst extraction over a saved input. It requires
   an `Idempotency-Key`, so a retried start replays the first attempt's receipt instead of running
@@ -13,6 +12,10 @@ router package. The test module mounts this router on a minimal authenticated ap
 * **`GET /{journey_id}/analyses/{run_id}/status`** reads the persisted operation status of one
   run. It is the "analysis progress" read a client polls after a start, after a restart or while
   another request is still working.
+* **`GET /{journey_id}/analyses/{run_id}/gaps`** reads the committed gap analysis of one run: every
+  finding with its priority, depth, basis, rationale, uncertainty, mapping edge, claim and source
+  refs, transfer scope and exact verified spans. It returns the document the run stored and never
+  recomputes the policy.
 * **`GET /{journey_id}/analyses/{run_id}/requirements`** reads the authorized job-analysis result:
   every requirement with its exact verified span, priority, explicit-or-inferred basis and the
   uncertainty the posting leaves open. A candidate run, a run that has not committed its result or
@@ -48,8 +51,10 @@ and no provider call.
 
 The status document is the persisted one
 ----------------------------------------
-`AnalysisRunStatusDocument` carries identifiers, versions, counts, a closed error code and the run's
-own stored result document — never job or CV text, a prompt or a provider message. A run whose work
+`AnalysisRunStatusDocument` carries identifiers, versions, counts, a closed error code and a
+`result_available` flag — never job or CV text, a prompt, a provider message or the result
+document itself. The result is the one text-bearing document of an analysis, so it is read only
+from the requirements detail route; the flag says whether that read can succeed. A run whose work
 has not committed a result is stored as `needs_input`: the row states that the attempt is not
 finished, and its stage, checkpoint count and `resumable` flag say what remains. The closed engine
 vocabulary has no `running` member, so this route reports the persisted status rather than
@@ -96,6 +101,7 @@ from roleward.api.auth import application_engine
 from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope
 from roleward.api.i1_analysis import (
     AnalyseCandidateResult,
+    AnalyseGapsResult,
     AnalyseJobResult,
     AnalyseSnapshotPayload,
     AnalysisRunStatusDocument,
@@ -121,7 +127,7 @@ from roleward.engine.runtime.ingestion import mint_run_id
 #: a second `/api/v1` root, so the published document has one spelling of the journey resource.
 ROUTER_PREFIX: Final[str] = "/api/v1/journeys"
 
-#: Tag the three analysis routes share in the OpenAPI document.
+#: Tag the four analysis routes share in the OpenAPI document.
 ROUTER_TAG: Final[str] = "analysis"
 
 #: Media type an analysis start must declare.
@@ -230,6 +236,12 @@ WRONG_ANALYSIS_RESPONSE_DESCRIPTION: Final[str] = (
     "not a requirements document; no content is returned."
 )
 
+#: Description of the 422 the gaps route documents when the run holds another result.
+WRONG_GAPS_RESPONSE_DESCRIPTION: Final[str] = (
+    "The run exists in the caller's scope but is not a committed gap analysis, so its result is "
+    "not a findings document; no content is returned, and the policy is not run again."
+)
+
 #: One non-blank response string.
 NonBlankText = Annotated[str, Field(min_length=1)]
 
@@ -268,6 +280,22 @@ class AnalysisStartRequest(StrictModel):
 
     kind: AnalysisKind
     source_id: SourceId
+
+
+#: OpenAPI request body of the analysis start route, drawn from the model the route validates.
+#:
+#: The body is read by hand rather than declared as a parameter, because the journey guard and the
+#: media-type refusal both have to run before a byte of it is read. The document states it here,
+#: from the same model the route parses, so the published schema cannot drift from the validated
+#: one: two members, no owner, journey, run or text, and the replay key in the header.
+START_REQUEST_BODY: Final[dict[str, object]] = {
+    "required": True,
+    "description": (
+        "Which analysis to start and the saved input it reads. The replay key travels in the "
+        "`Idempotency-Key` header, and no member names an owner, a journey, a run or source text."
+    ),
+    "content": {JSON_MEDIA_TYPE: {"schema": AnalysisStartRequest.model_json_schema()}},
+}
 
 
 class AnalysisStartReceipt(StrictModel):
@@ -327,6 +355,18 @@ class RequirementDetailEnvelope(StrictModel):
 
     status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
     result: AnalyseJobResult
+
+
+class GapFindingsEnvelope(StrictModel):
+    """Success envelope of one committed gap analysis read.
+
+    Attributes:
+        status: Always `complete`; a refused read answers the shared failure envelope instead.
+        result: The stored gap analysis, with every finding's lineages, spans and recommendation.
+    """
+
+    status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
+    result: AnalyseGapsResult
 
 
 def analysis_record_store(
@@ -444,6 +484,7 @@ def analysis_service(
         502: {"model": FailureEnvelope, "description": MODEL_OUTPUT_RESPONSE_DESCRIPTION},
         503: {"model": FailureEnvelope, "description": PROVIDER_RESPONSE_DESCRIPTION},
     },
+    openapi_extra={"requestBody": START_REQUEST_BODY},
 )
 async def start_journey_analysis(
     request: Request,
@@ -521,10 +562,11 @@ async def start_journey_analysis(
     description=(
         "Read the persisted operation status of one analysis run: its identifier, operation, "
         "status, pinned input versions, budget, last committed stage, checkpoint count, "
-        "resumability and, when the run completed, the result document it stored. A run whose work "
-        "is still in flight or was interrupted at its pins is reported as needs_input with "
-        "resumable true, which is the engine's closed vocabulary for it. No job text, CV text, "
-        "prompt or provider message is ever reported."
+        "resumability and whether its result document is available. The status never carries that "
+        "document, an excerpt, a prompt or a provider message: a completed run reports "
+        "result_available true and the text-bearing result is read from the requirements detail "
+        "route. A run whose work is still in flight or was interrupted at its pins is reported as "
+        "needs_input with resumable true, which is the engine's closed vocabulary for it."
     ),
     responses={
         401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
@@ -561,6 +603,67 @@ def read_journey_analysis_status(
     document = service.run_status(scope, run_id)
     response.headers[CACHE_CONTROL_HEADER] = NO_STORE
     return AnalysisStatusEnvelope(result=document)
+
+
+@router.get(
+    "/{journey_id}/analyses/{run_id}/gaps",
+    response_model=GapFindingsEnvelope,
+    operation_id="readJourneyAnalysisGaps",
+    summary="Read one committed gap analysis",
+    description=(
+        "Read the committed gap analysis of one analysis run: each finding's requirement and "
+        "skill, its priority and depth, its classification and basis, its rationale and the "
+        "uncertainty it leaves open, the transfer scope a hypothesis holds at, the exact mapping "
+        "edge, the claim and source references it pins, the accepted evidence it cites and the "
+        "exact verified source spans with their offsets and excerpts, together with the "
+        "recommended next step. The document is the one the run stored: the deterministic gap "
+        "policy is never re-run by a read, so no priority, uncertainty or recommendation can be "
+        "invented for it. A run of another operation or a run without a committed result is "
+        "refused without returning any content, and a foreign or unknown run and journey are "
+        "answered identically."
+    ),
+    responses={
+        401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
+        404: {"model": FailureEnvelope, "description": NOT_FOUND_RESPONSE_DESCRIPTION},
+        422: {
+            "model": FailureEnvelope,
+            "description": (
+                f"{REJECTED_READ_RESPONSE_DESCRIPTION} {WRONG_GAPS_RESPONSE_DESCRIPTION}"
+            ),
+        },
+    },
+)
+def read_journey_analysis_gaps(
+    run_id: RunId,
+    response: Response,
+    scope: Annotated[Scope, Depends(journey_scope)],
+    store: Annotated[RecordStore, Depends(analysis_record_store)],
+    service: Annotated[AnalysisService, Depends(analysis_service)],
+) -> GapFindingsEnvelope:
+    """Read one committed gap analysis inside the caller's scope.
+
+    Args:
+        run_id: Run whose stored result is read, from the path.
+        response: Response the no-store header is attached to.
+        scope: Owner and journey the session and the path prove.
+        store: Scope-filtered record store the journey guard reads.
+        service: Analysis service whose scoped result read decides visibility and type.
+
+    Returns:
+        The success envelope with the stored gap analysis, uncacheable.
+
+    Raises:
+        NotFoundFailure: `NOT_FOUND` (404) if the journey or the run is not visible in this
+            owner and journey, identical to an unknown identifier.
+        ValidationFailure: `INVALID_DOCUMENT` (422) if the run is not a committed gap analysis,
+            or if its stored document no longer decodes. The service's safe message names the
+            rule and never repeats private text.
+        PermissionFailure: `UNAUTHENTICATED` (401) without a session, raised before this handler.
+    """
+    _require_journey(store, scope)
+    document = service.gap_result(scope, run_id)
+    response.headers[CACHE_CONTROL_HEADER] = NO_STORE
+    return GapFindingsEnvelope(result=document)
 
 
 @router.get(

@@ -56,6 +56,16 @@ checkpoint only when the operation itself derived it — a committed analysis pr
 report or a rendered result — because that is the document the operation must be able to return
 without calling a model again.
 
+The gaps read is a stored document, never a recomputation
+---------------------------------------------------------
+`analyse_gaps` is deterministic application policy: it returns its findings and writes no record of
+its own. `gap_result` therefore reads the result document a run committed — the priority, depth,
+basis, rationale, uncertainty, mapping, claim and source refs, transfer scope and exact spans the
+policy produced — and never runs the policy again from a request a read does not carry. A run of
+another operation, and a run that has not committed a result, are the reader's typed
+`INVALID_DOCUMENT`; a foreign, foreign-journey and unknown run are the one `NOT_FOUND` every scoped
+read answers.
+
 Fixture mode only
 -----------------
 `build_analysis_service` wires the committed scripted gateway, the frozen fixture passage corpus and
@@ -99,11 +109,7 @@ from roleward.api.i1_intake import IdempotencyKey
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.claim import ClaimBasis, CompetencyClaim
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
-from roleward.engine.contracts.envelope import (
-    OperationPayload,
-    OperationResult,
-    Usage,
-)
+from roleward.engine.contracts.envelope import OperationResult, Usage
 from roleward.engine.contracts.evidence import Evidence, EvidenceClaimDirection
 from roleward.engine.contracts.gap_analysis import (
     GapBasis,
@@ -1086,13 +1092,15 @@ class AnalyseGapsResult(StrictModel):
 
 
 class AnalysisRunStatusDocument(StrictModel):
-    """One durable analysis run as a status read reports it, with no text and no failure message.
+    """One durable analysis run as a status read reports it: metadata only, with no text.
 
     The document is what a route renders for "in progress", "needs input", "failed" and "complete":
     it states the run's identity, its pinned inputs and budget, the last committed stage, whether
-    the run can still resume, and — for a completed run — the result it stored. Every field is an
-    identifier, a version, a count, a closed code or the operation's own result document, so the
-    read can never echo private text or provider detail.
+    the run can still resume and whether its result document is available to read. Every field is
+    an identifier, a version, a count, a boolean or a closed code, so the read cannot echo private
+    text, a prompt or provider detail. The result document itself is deliberately absent: it is
+    the one text-bearing document of an analysis, and it is read from the operation's own detail
+    route, while `result_available` only says whether that read can succeed.
 
     Attributes:
         run_id: Durable run identifier.
@@ -1113,7 +1121,8 @@ class AnalysisRunStatusDocument(StrictModel):
         stage: Last committed checkpoint stage, or `None`.
         checkpoints: How many checkpoints the run holds.
         resumable: True when the pinned inputs can still be resumed.
-        result: The stored result document of a completed run, or `None`.
+        result_available: True when the run committed its result document at `result_ready`, so a
+            detail read can return it; the status read never carries that document itself.
     """
 
     run_id: RunId
@@ -1134,7 +1143,7 @@ class AnalysisRunStatusDocument(StrictModel):
     stage: AnalysisRunStage | None = None
     checkpoints: Annotated[int, Field(ge=0)]
     resumable: bool
-    result: OperationPayload | None = None
+    result_available: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -1504,7 +1513,7 @@ class AnalysisService:
         return self._served(ANALYSE_GAPS, scope, payload, AnalyseGapsResult)
 
     def run_status(self, scope: Scope, run_id: RunId) -> AnalysisRunStatusDocument:
-        """Read one durable run's status, progress and stored result.
+        """Read one durable run's status, progress and result availability.
 
         Args:
             scope: Authenticated owner and journey; every statement filters on it.
@@ -1512,7 +1521,8 @@ class AnalysisService:
 
         Returns:
             The typed status document. It carries identifiers, versions, counts, a closed error code
-            and the run's own result document — never private text or a failure message.
+            and a `result_available` flag — never private text, a failure message or the result
+            document itself.
 
         Raises:
             NotFoundFailure: If the run is not visible in this scope, identical for a foreign and an
@@ -1579,6 +1589,36 @@ class AnalysisService:
             self._runs.stored_run(scope, run_id),
             RESEARCH_TOPIC,
             ResearchTopicResult,
+            replayed=True,
+        )
+
+    def gap_result(self, scope: Scope, run_id: RunId) -> AnalyseGapsResult:
+        """Read the stored result document of one committed gap analysis.
+
+        The gap policy is deterministic and returns a document rather than writing a record, so
+        this read serves only a run that committed one: it reports the persisted findings, their
+        pinned spans and their lineage exactly as the run stored them and never re-runs the policy.
+        No composition mints an `analyse_gaps` run at this milestone, so a run of the other
+        analysis operations is refused by its own operation, and a run that has not committed a
+        result is refused as unfinished — neither is answered with a recomputed document.
+
+        Args:
+            scope: Authenticated owner and journey; every statement filters on it.
+            run_id: Run to read the result of.
+
+        Returns:
+            The stored result document, re-validated into its typed model.
+
+        Raises:
+            NotFoundFailure: If the run is not visible in this scope, identical for a foreign and
+                an unknown identifier.
+            ValidationFailure: `INVALID_DOCUMENT` when the run belongs to another operation or has
+                not committed a result document.
+        """
+        return _stored_result(
+            self._runs.stored_run(scope, run_id),
+            ANALYSE_GAPS,
+            AnalyseGapsResult,
             replayed=True,
         )
 
@@ -2515,15 +2555,16 @@ def _status_document(run: StoredAnalysisRun) -> AnalysisRunStatusDocument:
         run: Stored run with its checkpoints.
 
     Returns:
-        The status document: identity, pins, budget, last stage, resumability and the stored result
-        document of a completed run. No failure message, prompt or excerpt can appear in it.
+        The status document: identity, pins, budget, last stage, resumability and whether a result
+        document is available. No failure message, prompt, excerpt or result document can appear
+        in it; the flag only states that the detail read can return one.
     """
     pinned = run.checkpoint_at(AnalysisRunStage.INPUTS_PINNED)
     budget = None if pinned is None else _budget(pinned.payload.get(BUDGET_KEY))
-    result = (
-        cast("OperationPayload", dict(run.checkpoint.payload))
-        if run.checkpoint is not None and run.checkpoint.stage is AnalysisRunStage.RESULT_READY
-        else None
+    # The render checkpoint is the only place a result exists, so the flag reports that one fact
+    # without copying the document into a read that must stay free of text.
+    result_available = (
+        run.checkpoint is not None and run.checkpoint.stage is AnalysisRunStage.RESULT_READY
     )
     return AnalysisRunStatusDocument(
         run_id=run.run_id,
@@ -2546,7 +2587,7 @@ def _status_document(run: StoredAnalysisRun) -> AnalysisRunStatusDocument:
         stage=None if run.checkpoint is None else run.checkpoint.stage,
         checkpoints=len(run.checkpoints),
         resumable=run.resumable,
-        result=result,
+        result_available=result_available,
     )
 
 

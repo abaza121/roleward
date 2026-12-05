@@ -20,9 +20,8 @@ migrated SQLite file and the committed fixtures:
 * the authenticated scope is proved before the store or the gateway is reached, a foreign and an
   unknown snapshot, run or cited record produce the identical `NOT_FOUND`, and a stale requirement
   version is `STALE_VERSION`;
-* status reads carry identifiers, versions, counts, closed codes and the run's own result — no job
-  or
-  CV text, no prompt and no provider message;
+* status reads carry identifiers, versions, counts, closed codes and a `result_available` flag —
+  no job or CV text, no prompt, no provider message and no result document;
 * the resolver, graph validator, fixture research, extraction and gap policy run through the same
   facade: a reviewed surface is reused, `DI` defers, an invalid edge leaves the graph version
   unchanged, a known research topic reuses canonical knowledge with no acquisition, extraction
@@ -52,6 +51,7 @@ from sqlalchemy import Engine, Table, func, select, update
 from roleward.adapters.llm.scripted import ScriptedGateway
 from roleward.adapters.persistence.sqlite.analysis_runs import (
     ANALYSIS_KEY,
+    AnalysisRunPin,
     AnalysisRunStage,
     SqliteAnalysisRuns,
 )
@@ -73,7 +73,10 @@ from roleward.adapters.persistence.sqlite.store import (
 )
 from roleward.adapters.topic_fixtures import FixtureTopicAcquisition
 from roleward.api.i1_analysis import (
+    NO_RESULT_MESSAGE,
+    WRONG_OPERATION_MESSAGE,
     AnalyseGapsPayload,
+    AnalyseGapsResult,
     AnalyseJobResult,
     AnalyseSnapshotPayload,
     AnalysisRunStatusDocument,
@@ -82,6 +85,9 @@ from roleward.api.i1_analysis import (
     ClaimFindingInput,
     ExpectedVersionDocument,
     ExtractKnowledgePayload,
+    GapClaimRefDocument,
+    GapFindingDocument,
+    GapRecommendationDocument,
     PinnedClaimInput,
     RequirementFindingInput,
     ResearchTopicPayload,
@@ -97,7 +103,12 @@ from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.claim import ClaimBasis, CompetencyClaim
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus, RelationType
 from roleward.engine.contracts.envelope import Usage
-from roleward.engine.contracts.gap_analysis import GapBasis
+from roleward.engine.contracts.gap_analysis import (
+    GapBasis,
+    GapMappingRef,
+    RequirementVersionRef,
+    SourceVersionRef,
+)
 from roleward.engine.contracts.ids import JourneyId, PersistedId, RunId
 from roleward.engine.contracts.knowledge import (
     KnowledgeStatus,
@@ -105,6 +116,7 @@ from roleward.engine.contracts.knowledge import (
     RelationV2,
 )
 from roleward.engine.contracts.requirements import (
+    GapClassification,
     Requirement,
     RequirementBasis,
     RequirementPriority,
@@ -133,7 +145,13 @@ from roleward.engine.ports.store import (
     RecordType,
     StoredRecord,
 )
-from roleward.engine.runtime import candidate_analysis, graph_changes, job_analysis, topic_research
+from roleward.engine.runtime import (
+    candidate_analysis,
+    gap_analysis,
+    graph_changes,
+    job_analysis,
+    topic_research,
+)
 from roleward.engine.runtime.candidate_analysis import Uncertainty
 from roleward.engine.runtime.entity_resolver import ResolutionOutcome
 from roleward.engine.runtime.errors import (
@@ -190,6 +208,11 @@ CV_SOURCE_ID: Final[str] = "source:0190f3a0-0000-7000-8000-000000000101"
 #: Synthetic requirement and claim identifiers used by the gap test.
 REQUIREMENT_ID: Final[str] = "requirement:0190f3a0-0000-7000-8000-000000000201"
 CLAIM_ID: Final[str] = "claim:0190f3a0-0000-7000-8000-000000000301"
+
+#: A committed gap-analysis run, one pinned without a result, and the CV quote they cite.
+GAP_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000e1"
+UNFINISHED_GAP_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000e2"
+GAP_SPAN_EXCERPT: Final[str] = "Owned the netcode for a squad-based shooter"
 
 #: Canonical skill the reviewed seed publishes and both the requirement and the claim map to.
 IDEMPOTENCY_SKILL: Final[str] = "skill:api-idempotency"
@@ -1029,8 +1052,8 @@ def test_a_completed_job_analysis_reports_run_identity_policy_and_provenance(
     assert status.stage is AnalysisRunStage.RESULT_READY
     assert status.checkpoints == 3
     assert status.resumable is False
-    assert status.result is not None
-    assert status.result["analysis_run_id"] == document.analysis_run_id
+    assert status.result_available is True
+    assert "result" not in AnalysisRunStatusDocument.model_fields
 
 
 def test_a_candidate_analysis_pins_the_cv_and_projects_its_proposal_set(
@@ -1057,6 +1080,10 @@ def test_a_candidate_analysis_pins_the_cv_and_projects_its_proposal_set(
     assert document.claims
     assert document.transfers
     assert document.experiences[0].span.snapshot_id == CV_SOURCE_ID
+    # Every candidate span is the pinned CV's own half-open slice, not a re-typed quote.
+    cv_text = _scenario_text("candidate_text")
+    span = document.experiences[0].span
+    assert cv_text[span.start : span.end] == span.excerpt
     status = harness.service.run_status(scope, document.analysis_run_id)
     assert status.status is OperationStatus.COMPLETE
     assert status.stage is AnalysisRunStage.RESULT_READY
@@ -1158,7 +1185,7 @@ def test_a_run_stranded_after_its_analysis_re_renders_without_a_model_call(
     rendered = harness.service.analyse_job(scope, _job_payload())
 
     assert stranded.stage is AnalysisRunStage.ANALYSIS_COMMITTED
-    assert stranded.result is None
+    assert stranded.result_available is False
     assert len(harness.gateway.calls) == 1
     assert rendered.document.replayed is False
     assert _without_replay_marker(rendered.document) == _without_replay_marker(first.document)
@@ -1242,7 +1269,7 @@ def test_a_refused_model_output_persists_a_failed_run_with_no_analysis(
     document = harness.service.run_status(scope, run_id)
     assert document.status is OperationStatus.FAILED
     assert document.error_code is ErrorCode.INVALID_MODEL_OUTPUT
-    assert document.result is None
+    assert document.result_available is False
     assert document.resumable is True
     assert document.finished_at is not None
     checkpoints = harness.runs.stored_run(scope, run_id).checkpoints
@@ -1314,19 +1341,23 @@ def test_a_too_small_context_window_fails_the_pinned_run_before_any_call(
     assert document.budget is not None
 
 
-def test_the_status_read_carries_no_private_text_prompt_or_provider_message(
+def test_the_status_read_carries_no_result_private_text_prompt_or_provider_message(
     engine: Engine, seeded: SqliteKnowledgeCatalog
 ) -> None:
-    """A status read reports identifiers, versions, counts, codes and the run's own result only."""
+    """A status read reports identifiers, versions, counts and a flag, and no text beside them."""
     scope = _scope(OWNER_A, JOURNEY_A)
     _prepare_job(engine, scope)
     harness = _harness(engine, catalog=seeded)
     served = harness.service.analyse_job(scope, _job_payload())
 
     completed = harness.service.run_status(scope, served.document.analysis_run_id)
-    without_result = json.dumps(completed.model_dump(mode="json", exclude={"result"}))
+    # The result document is the one text-bearing document of the run, and the status does not
+    # carry it: the field is absent, so the scan below covers every field a status does report.
+    assert "result" not in AnalysisRunStatusDocument.model_fields
+    assert completed.result_available is True
+    rendered = json.dumps(completed.model_dump(mode="json"))
     for needle in (JOB_PRIVATE_NEEDLE, "untrusted data", "ignore previous instructions"):
-        assert needle not in without_result
+        assert needle not in rendered
     assert not {"message", "prompt", "context", "detail"} & set(
         AnalysisRunStatusDocument.model_fields
     )
@@ -1351,7 +1382,7 @@ def test_the_status_read_carries_no_private_text_prompt_or_provider_message(
         "untrusted data",
     ):
         assert needle not in rendered
-    assert failed.result is None
+    assert failed.result_available is False
 
 
 def test_a_foreign_or_unknown_snapshot_is_the_identical_not_found_before_any_call(
@@ -1614,6 +1645,106 @@ def test_extraction_proposes_only_from_the_pinned_report_and_refuses_a_diverged_
     assert str(refused.value.code) == str(ErrorCode.INVALID_DOCUMENT)
 
 
+def _gap_document(run_id: str) -> AnalyseGapsResult:
+    """Build one gap-analysis result document whose span is the frozen CV text's own slice.
+
+    Args:
+        run_id: Run identifier the document names, which its run is pinned under.
+
+    Returns:
+        A one-finding document with a documented basis, an exact mapping edge and pinned lineage.
+    """
+    text = _scenario_text("candidate_text")
+    start = text.index(GAP_SPAN_EXCERPT)
+    return AnalyseGapsResult(
+        analysis_run_id=run_id,
+        policy_version="gap-policy-v1",
+        findings=(
+            GapFindingDocument(
+                requirement=RequirementVersionRef(id=REQUIREMENT_ID, version=1),
+                skill_id=IDEMPOTENCY_SKILL,
+                priority=RequirementPriority.ESSENTIAL,
+                classification=GapClassification.SUPPORTED,
+                basis=GapBasis.DOCUMENTED,
+                rationale=f"The stored claim {CLAIM_ID} quotes the experience.",
+                uncertainty="The claim states the work, not how deeply it was owned.",
+                mapping=GapMappingRef(
+                    relation_type=RelationType.MAPS_TO_SKILL,
+                    from_id=REQUIREMENT_ID,
+                    to_id=IDEMPOTENCY_SKILL,
+                ),
+                claim_refs=(
+                    GapClaimRefDocument(id=CLAIM_ID, version=1, skill_id=IDEMPOTENCY_SKILL),
+                ),
+                source_refs=(SourceVersionRef(id=CV_SOURCE_ID, version=1),),
+                evidence_refs=(),
+                spans=(
+                    SpanDocument(
+                        snapshot_id=CV_SOURCE_ID,
+                        start=start,
+                        end=start + len(GAP_SPAN_EXCERPT),
+                        excerpt=GAP_SPAN_EXCERPT,
+                    ),
+                ),
+                recommendation=GapRecommendationDocument(
+                    kind=gap_analysis.RecommendationKind.DIAGNOSTIC,
+                    text="Ask for one design walkthrough of the idempotency work.",
+                ),
+            ),
+        ),
+    )
+
+
+def _pin_gap_run(engine: Engine, scope: Scope, *, run_id: str, key: str) -> None:
+    """Pin one gap-analysis run without committing its result.
+
+    Args:
+        engine: This test's engine.
+        scope: Owner and journey the run belongs to.
+        run_id: Run identifier to write.
+        key: Replay key the run is pinned under.
+    """
+    SqliteAnalysisRuns(engine).open_run(
+        scope,
+        AnalysisRunPin(
+            run_id=run_id,
+            operation=ANALYSE_GAPS,
+            idempotency_key=key,
+            request={"requirement_id": REQUIREMENT_ID},
+            inputs=(InputPin(source_id=CV_SOURCE_ID, version=1),),
+            policy_version="gap-policy-v1",
+            prompt_version=None,
+            output_schema_name="AnalyseGapsResult",
+            output_schema_version=1,
+            budget={"max_calls": 0},
+            started_at=START,
+        ),
+    )
+
+
+def _commit_gap_run(engine: Engine, scope: Scope, *, run_id: str) -> AnalyseGapsResult:
+    """Pin one gap-analysis run and commit its result document, as a producer would.
+
+    Args:
+        engine: This test's engine.
+        scope: Owner and journey the run belongs to.
+        run_id: Run identifier to write.
+
+    Returns:
+        The document the run stored.
+    """
+    document = _gap_document(run_id)
+    _pin_gap_run(engine, scope, run_id=run_id, key="seeded-gap-run")
+    SqliteAnalysisRuns(engine).commit_result(
+        scope,
+        run_id,
+        stage=AnalysisRunStage.RESULT_READY,
+        payload=document.model_dump(mode="json"),
+        finished_at=START,
+    )
+    return document
+
+
 def test_gap_analysis_classifies_a_documented_claim_and_an_omitted_skill(
     engine: Engine, seeded: SqliteKnowledgeCatalog
 ) -> None:
@@ -1737,6 +1868,67 @@ def test_a_gap_analysis_refuses_a_foreign_or_stale_cited_record(
     assert stale.value.code is ErrorCode.STALE_VERSION
     assert dict(stale.value.details) == {"expected_version": 2, "actual_version": 1}
     assert _failure_shape(foreign.value) == NOT_FOUND_SHAPE
+
+
+def test_the_gap_findings_read_returns_the_committed_document_without_running_the_policy(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """The read serves the stored findings and reads no record, so the policy cannot re-run."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_job(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+    committed = _commit_gap_run(engine, scope, run_id=GAP_RUN_ID)
+
+    served = harness.service.gap_result(scope, GAP_RUN_ID)
+
+    assert served == committed
+    assert served.analysis_run_id == GAP_RUN_ID
+    assert served.policy_version == "gap-policy-v1"
+    span = served.findings[0].spans[0]
+    assert span.excerpt == GAP_SPAN_EXCERPT
+    # The policy reads requirements, claims and sources; a read that touched no record and made no
+    # model call is the proof that this route returns the stored document instead of recomputing.
+    assert harness.store.calls == []
+    assert harness.gateway.calls == []
+
+
+def test_the_gap_findings_read_refuses_other_operations_and_unfinished_runs(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """A job run and a gap run without a result are typed refusals, with no document."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_job(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+    job = harness.service.analyse_job(scope, _job_payload())
+    _pin_gap_run(engine, scope, run_id=UNFINISHED_GAP_RUN_ID, key="seeded-gap-unfinished")
+
+    with pytest.raises(ValidationFailure) as wrong_operation:
+        harness.service.gap_result(scope, job.document.analysis_run_id)
+    with pytest.raises(ValidationFailure) as unfinished:
+        harness.service.gap_result(scope, UNFINISHED_GAP_RUN_ID)
+
+    assert wrong_operation.value.code is ErrorCode.INVALID_DOCUMENT
+    assert str(wrong_operation.value) == WRONG_OPERATION_MESSAGE
+    assert unfinished.value.code is ErrorCode.INVALID_DOCUMENT
+    assert str(unfinished.value) == NO_RESULT_MESSAGE
+
+
+def test_a_foreign_or_unknown_gap_run_is_the_identical_not_found(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """A gap run of another owner and a run nobody holds raise the one not-found."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_job(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+    _commit_gap_run(engine, scope, run_id=GAP_RUN_ID)
+
+    with pytest.raises(NotFoundFailure) as foreign:
+        harness.service.gap_result(_scope(OWNER_B, JOURNEY_A), GAP_RUN_ID)
+    with pytest.raises(NotFoundFailure) as unknown:
+        harness.service.gap_result(scope, "run:0190f3a0-0000-7000-8000-0000000000ff")
+
+    assert _failure_shape(foreign.value) == NOT_FOUND_SHAPE
+    assert _failure_shape(unknown.value) == NOT_FOUND_SHAPE
 
 
 def test_the_run_store_refuses_a_policy_identity_the_pin_did_not_state(
