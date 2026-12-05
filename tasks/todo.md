@@ -219,7 +219,7 @@ and its evidence is recorded in the ledger.
   committed schema byte-identical. Decision recorded: `schedule_plan` returns a `SchedulingResult`
   whose `.plan` is the `PlanVersion`, because the frozen plan contract has no field for deferrals.
 
-- [ ] **I2.02 · Validate planner proposals as proposals** · lane A · est 0.7 · deps: I2.01, X.06
+- [x] **I2.02 · Validate planner proposals as proposals** · lane A · est 0.7 · deps: I2.01, X.06
   Validate the scripted planner proposal: every target is a reviewed catalog member, every objective
   has observable criteria, every activity has a deliverable and positive minutes, every rubric has
   unique criteria with observable evidence, every prerequisite exists, and narratives are plain text.
@@ -227,6 +227,13 @@ and its evidence is recorded in the ledger.
   Acceptance: `uv run pytest tests/invariants/test_i2_plan_proposal.py -q`.
   Allowlist: `backend/roleward/engine/runtime/planning.py`,
   `backend/tests/invariants/test_i2_plan_proposal.py`.
+  **Done 2026-12-05:** `909d7af` (merge `bb715a5`). `validate_plan_proposal` with a located
+  `ProposalRefusal` whose `.field` names the offending location (for example
+  `activities[design-request-keys].minutes`), so the gateway's single repair targets one field. 39
+  tests cover catalog membership, observable criteria, activity completeness, rubric integrity,
+  forbidden mastery/readiness claims, plain-text narratives, unchanged output on success and purity.
+  No contract gap: `ProposedRubric` carries no target, so its targets are the objectives of the
+  activity it judges.
 
 - [ ] **I2.03 · Generate and persist a plan draft** · lane A · est 1.0 · deps: I2.02, X.04, X.09
   Implement `generate_plan`: freeze the reviewed analysis/constraints/catalog versions, call the
