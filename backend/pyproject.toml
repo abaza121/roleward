@@ -9,6 +9,10 @@ requires-python = ">=3.14"
 dependencies = [
   "alembic==1.20.1",
   "argon2-cffi==25.1.0",
+  # Runtime HTML extraction for the bounded live-search path (D-23, D-24; SEARCH.02). The adapter
+  # parses untrusted markup with the pure-Python `html.parser` and never executes scripts; a
+  # replacement is a recorded decision, not an incidental bump.
+  "beautifulsoup4==4.15.0",
   "fastapi==0.165.1",
   # Runtime transport for the Deploy live gateway (LIVE.01/D-19). It is pinned below Starlette's
   # requirement (httpx<0.29) so the FastAPI TestClient uses the tested client version; the global
