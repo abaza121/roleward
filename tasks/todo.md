@@ -571,13 +571,21 @@ and its evidence is recorded in the ledger.
 
 ## Wave 2 — Routes, transport and the remaining I4 services
 
-- [ ] **I2.06 · Expose plan routes (unmounted)** · lane A · est 0.7 · deps: I2.04, I2.05
+- [x] **I2.06 · Expose plan routes (unmounted)** · lane A · est 0.7 · deps: I2.04, I2.05
   Define unmounted `POST/GET /api/v1/journeys/{id}/plans`, `GET /plans/{version}`, `POST
   /plans/{version}/approve` and the operation status read. Scope and CSRF before body; expected
   versions; typed errors; no transport artifact edits.
   Acceptance: `uv run pytest tests/api/test_i2_plans.py -q`.
   Allowlist: `backend/roleward/api/plans.py`, `backend/roleward/api/routes/plans.py`,
   `backend/tests/api/test_i2_plans.py`.
+  **Done 2026-12-05:** `94d47e8` (merge `0f6f9b4`). Five unmounted paths — generate, list, read one
+  version, approve, run status — each with its own request/response models, a `PlanSurface` seam bound
+  on `app.state`, and **no body parameter on the writes**, so scope and CSRF resolve before a byte is
+  parsed. `create_app` and the committed `openapi.json` still carry no plan path; a foreign and an
+  unknown journey answer identically with the body undecoded. 44 tests. **Note:** the plan item is
+  named by version, so the surface must resolve a version to exactly one lineage and refuse
+  `AMBIGUOUS_ENTITY` otherwise. **X.10 needs `api/composition.py` added to its allowlist** to bind
+  `PlanSurface` — that makes five production paths, inside the card rule.
 
 - [ ] **I3.09 · Expose notebook, pack, lesson, session and tutor routes (unmounted)** · lane B · est 0.9 · deps: I3.04, I3.08, I3.11
   Define unmounted routes for pack preparation, notebook read/selection, private source admission,
