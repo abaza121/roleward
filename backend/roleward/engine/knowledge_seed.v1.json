@@ -2,8 +2,8 @@
   "document": "roleward.knowledge-seed",
   "version": 1,
   "comment": "Version 1 of the reviewed canonical skill seed for the three fixture domains LKRES section 10 already uses. A canonical identifier is the D-04 slug itself, so it never changes when an entry moves, is renamed in prose or is reordered. Every definition is written in this repository's own words; each entry cites a public reference by publisher, edition and section and reproduces no text, which is why no entry claims a retrieval date. Alias contexts record where a surface form is used and what it means there, so distinct senses stay distinct instead of collapsing into one skill.",
-  "change_note": "First seed version: 42 skills and one concept across backend engineering, CUDA/GPU engineering and game engineering, including the four distinct DI senses - dependency injection as a technique, constructor injection as a technique, ASP.NET Core DI as a framework implementation and the dependency inversion principle as a related principle. Staged for technical review at CP8, so every entry is pending_review. Carries no relations, no fetched source snapshots and no evaluation gold labels.",
-  "review_status": "pending_review",
+  "change_note": "First seed version: 42 skills and one concept across backend engineering, CUDA/GPU engineering and game engineering, including the four distinct DI senses - dependency injection as a technique, constructor injection as a technique, ASP.NET Core DI as a framework implementation and the dependency inversion principle as a related principle. Staged for technical review at CP8. Accepted by the owner as the named technical reviewer at CP8 on 2026-12-05, after the five pre-review corrections. Carries no relations, no fetched source snapshots and no evaluation gold labels.",
+  "review_status": "accepted",
   "domains": [
     {
       "slug": "backend-engineering",
