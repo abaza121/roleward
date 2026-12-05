@@ -93,6 +93,7 @@ this worktree.
 | 2 | I1.04, I1.05, I1.06 | **closed 2026-12-05** | 27 source/scope tests, 52 URL-boundary tests and 7 parser tests; full suite **902 passed / 1 platform skip**; ruff, mypy (66 files), Pyright 0 errors, `check-migrations` and `verify` clean |
 | 3 | I1.07, I1.08, I1.09 | **closed 2026-12-05** | 86 claim tests, 49 extraction tests and 68 PDF tests; full suite **1081 passed / 1 platform skip**; ruff, mypy (70 files), Pyright 0 errors, schema/migration/verify gates clean; seed corrections merged at `f91c2dd` |
 | 4 | I1.10, I1.11, I1.12 | **closed 2026-12-05 (CP8 passed)** | 14 schema, 18 job and 47 candidate tests; full suite **1166 passed / 1 platform skip**; ruff, mypy (72 files), Pyright 0 errors; main's S1 review merged; pack at [`docs/evidence/i1/cp8/README.md`](evidence/i1/cp8/README.md) |
+| 5 | I1.13–I1.26 (revised four-lane) | **in progress 2026-12-05** | Resolver 41, relationships 83, assets 16, gap schema 62, intake 24, topics 56, routes 25, intake fields 13, research 26, mounted contract 43 and page 11; CP9 fixes A/B in flight; task rows below |
 
 ### I1 tasks
 
@@ -110,6 +111,19 @@ this worktree.
 | I1.10 | I1-03 | done | `d8855b2` (merge `6f2b278`) | 14 tests; v2 `CompetencyClaim` published with the `claim:<uuid7>` pattern and `schema_version` 2; 48 v1 schemas unchanged and digest-pinned; export and `--check` deterministic; compatibility rule recorded | 4 / 0.2 |
 | I1.11 | I1-02 | done | `3647b49` (merge `d5734aa`) | 18 tests; exact spans, must/nice/unclear from quoted wording, inferred basis never mandatory, deterministic dedup with all spans, stable keys, injection stays text; responsibility bullet left `uncertain` for CP8 review | 5 / 0.3 |
 | I1.12 | I1-02 | done | `fa32290` (merge `de96afe`) | 47 tests; source-backed vs self-reported, stated/partial/unknown, hypothesis-only transfer, no assessed/evidence surface, model ID/scope/instruction rejection, stable keys per snapshot | 5 / 0.3 |
+| I1.13 | I1-03 | done | `e25ae6c` (merge `5a04514`; tests `a7dd6b3`) | 41 tests; NFKC/casefold/whitespace alias key; DI ambiguity with both owners; idempotent transactional seeding; status expectations aligned to the accepted seed | 5 / 0.4 |
+| I1.14 | I1-03 | done | `6500c1d` (merge `bb6a668`) | 83 tests; `RelationV2` published, v1 untouched; four claim edges validate only with typed visible endpoints; atomic refusals leave the graph version unchanged | 4 / 0.2 |
+| I1.15 | I1-02 | done | `16716da` (merge `2bca41d`) | 16 tests; both analyst assets resolve at v1/index 0; missing key/version fails explicitly; repair limitation recorded, no fake index 1 | 3 / 0.3 |
+| I1.16 | I1-05 | done | `89da064` (merge `fa5f174`) | 62 tests; v2 `GapAnalysis`; v1 digest unchanged; claim/gap registered with versioned decoding; class/basis matrix; invented basis and foreign refs refuse | 4 / 0.4 |
+| I1.17 | S2-01 | done | `2a15dd7` (merge `394fb50`; lineage `742c291`, merge `60a07a0`) | 24 + 44 tests; registry triples, blocked-URL fallback with counters unchanged, preview non-authoritative, scope before ports, lineage persisted on the storage envelope with v1 unchanged | 4 / 0.5 |
+| I1.18 | I1-04 | done | `7d08025` (merge `1df7c8f`) | 56 tests; five public query fields, private strings refused without echo; pinned passage version/locator/reuse/excerpt; metadata-only has no excerpt; 3/3/5 and 4 KiB caps | 4 / 0.3 |
+| I1.19 | S2-02 | done | `7cef060` (merge `139b50c`) | 25 tests; scope before body, CSRF, 128 KiB/10 MB bounds, 415 before parser, scan-before-parse, idempotent save, preview confirm with lineage, redacted audit | 5 / 0.3 |
+| I1.20 | S2-02 | done | `3c7cfc2` (merge `7b93490`) | 13 focused / 161 unit; both modes stay mounted on refusal, drafts preserved, explicit preview confirm, no storage/cookies/URL leakage, escaped text, component axe 0 | 4 / 0.3 |
+| I1.21 | I1-04 | done | `07cfc2a` (merge `e4bf33c`) | 26 tests; lookup before research with zero acquisition for known skills, `DI` defers, private payloads refused before port/catalog, metadata-only `LIMITED`, budgets, review-only spans, SELECT-only catalog | 4 / 0.3 |
+| I1.22 | I1-05 | running | — | deterministic gap policy; CP9 evidence pending | 5 / — |
+| I1.23 | S2-01 | done | `ee11e19` (merge `078b8d1`) | 43 tests; mounted in all environments, 401 without session, foreign/unknown identical; OpenAPI/generated clean after `$defs` hoist | 3 / 0.2 |
+| I1.26 | S2-01 | done | `57d4867` (merge `bffd7a9`) | 11 page tests / 172 unit / 16 Playwright; typed client, CSRF and per-draft idempotency, metadata-only refresh, explicit preview | 4 / 0.3 |
+| Seed flip | I1-03 | done | `8c9a357` (merge `d22ea75`); doc `719741e` | `review_status` accepted, owner recorded as CP8 reviewer; entries unchanged; loader sentence synced | 0.2 |
 
 Actuals are wall-clock from the approval/base commit to the worker commit, including spec, dispatch and any owner hold,
 not human-equivalent effort. The `store.put` finding is closed by I1.04; I1.13 still must confirm alias normalisation.
