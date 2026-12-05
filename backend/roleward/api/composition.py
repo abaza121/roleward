@@ -28,12 +28,19 @@ The model gateway seam is one injected factory, called with the derived facts an
 micro-USD budget; the scripted fixture deployment supplies its own factory with the prompt tree it
 pins. Selecting between them by `ROLEWARD_LLM_MODE` is this module's decision, and live mode without
 a factory is refused at composition time rather than at the first learner request.
+
+The durable runner seam is `build_operation_runner`: it derives `OperationPolicy` from the same
+validated limits and binds it to a caller-supplied `RunRepository` and clock. It opens no database
+and imports no storage adapter, so the lease length and attempt cap have one derivation from
+`Settings` and X.09 adds no second configuration layer; X.11 supplies the per-owner run budget
+through the same method.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from types import MappingProxyType
 from typing import Final, Protocol
 
@@ -50,6 +57,12 @@ from roleward.engine.runtime.operation_registry import (
     OperationHandler,
     OperationRegistry,
     bind_i2_i4_operations,
+)
+from roleward.engine.runtime.runner import (
+    OperationPolicy,
+    OperationRunner,
+    OwnerBudget,
+    RunRepository,
 )
 
 #: No handlers yet: a composition built without a vertical serves only the probe operation.
@@ -352,3 +365,48 @@ class EngineComposition:
             them.
         """
         return tuple(name for name in I2_I4_OPERATIONS if name not in self._registry)
+
+    def runner_policy(self, *, budget: OwnerBudget | None = None) -> OperationPolicy:
+        """Derive the durable runner's bounded policy from this composition's limits.
+
+        Args:
+            budget: Per-owner run ceiling to apply. `None` leaves the owner-wide gate unset until
+                X.11 supplies the operation-family ceilings; the attempt cap and lease still
+                bound every run.
+
+        Returns:
+            The policy whose lease and attempt cap are the two facts X.05 derived from `Settings`.
+            No setting is read twice and no new configuration is introduced here.
+        """
+        return OperationPolicy(
+            lease_seconds=self._limits.operation_lease_seconds,
+            max_attempts=self._limits.operation_max_attempts,
+            budget=budget,
+        )
+
+    def build_operation_runner(
+        self,
+        *,
+        repository: RunRepository,
+        clock: Callable[[], datetime],
+        budget: OwnerBudget | None = None,
+    ) -> OperationRunner:
+        """Build the durable runner over a caller-supplied repository and clock.
+
+        The composition owns the policy derivation and the adapter owns the transactions, so this
+        method imports neither SQLite nor a model: the caller supplies the repository it opened
+        and the clock its tests or process use. Nothing is opened, read or written here.
+
+        Args:
+            repository: Storage port over `operation_runs` and its checkpoints.
+            clock: Injected instant source the runner and its steps read.
+            budget: Optional per-owner run ceiling; see `runner_policy`.
+
+        Returns:
+            A runner bounded by this composition's lease and attempt cap.
+        """
+        return OperationRunner(
+            repository=repository,
+            policy=self.runner_policy(budget=budget),
+            clock=clock,
+        )
