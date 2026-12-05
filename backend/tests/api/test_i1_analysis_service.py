@@ -37,12 +37,13 @@ provider or touches a real CV: the suite's autouse network guard stays in force.
 
 from __future__ import annotations
 
+import dataclasses
 import json
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
 import pytest
 import sqlalchemy as sa
@@ -73,7 +74,9 @@ from roleward.adapters.persistence.sqlite.store import (
 )
 from roleward.adapters.topic_fixtures import FixtureTopicAcquisition
 from roleward.api.i1_analysis import (
+    ANALYST_PROMPT_VERSION,
     NO_RESULT_MESSAGE,
+    UNSEEDED_CATALOG_MESSAGE,
     WRONG_OPERATION_MESSAGE,
     AnalyseGapsPayload,
     AnalyseGapsResult,
@@ -96,6 +99,7 @@ from roleward.api.i1_analysis import (
     TopicRequestDocument,
     ValidateGraphChangesPayload,
     VisibleEndpointDocument,
+    analyst_business_rules,
     build_analysis_service,
 )
 from roleward.dev.fixtures import load_scenario
@@ -176,6 +180,7 @@ from roleward.engine.runtime.job_analysis import (
     POLICY_VERSION,
     JobAnalystProposal,
 )
+from roleward.engine.runtime.knowledge_seed import load_committed_seed
 from roleward.engine.runtime.operation_registry import (
     ANALYSE_CANDIDATE,
     ANALYSE_GAPS,
@@ -596,7 +601,14 @@ def _harness(
         tuple(run_ids) if run_ids is not None else _deterministic_run_ids(60)
     )
     recorder = _RecordingGateway(
-        ScriptedGateway() if gateway is None else gateway,
+        (
+            ScriptedGateway(
+                prompt_version=ANALYST_PROMPT_VERSION,
+                business_rules=analyst_business_rules(catalog),
+            )
+            if gateway is None
+            else gateway
+        ),
         lambda: _run_counts(engine),
     )
     service = build_analysis_service(
@@ -1021,6 +1033,70 @@ def test_a_job_analysis_pins_the_snapshot_policy_and_budget_before_the_model_cal
         "request_digest",
     }
     assert JOB_PRIVATE_NEEDLE not in json.dumps(dict(pinned.payload))
+    # The pinned request carries the reviewed catalog version the attempt mapped against, so a
+    # later version is a different request rather than a replay of an older vocabulary.
+    request_document = pinned.payload["request"]
+    assert isinstance(request_document, dict)
+    pinned_request = cast("Mapping[str, object]", request_document)
+    assert pinned_request["catalog_version"] == seeded.current_version() == 1
+    assert pinned.payload["prompt_version"] == ANALYST_PROMPT_VERSION
+
+
+def test_a_later_catalog_version_cannot_replay_an_earlier_mapping(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """A catalog version is part of the request, so a newer one is a conflict, never a replay.
+
+    The pinned request is what the run store compares, so recording a second reviewed version makes
+    the same idempotency key and the same snapshot a different request: the earlier analysis mapped
+    against the earlier vocabulary is not returned as if it had been mapped against the new one.
+    """
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_job(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+    first = harness.service.analyse_job(scope, _job_payload())
+
+    seeded.record_catalog(dataclasses.replace(load_committed_seed(), version=2))
+
+    with pytest.raises(ConflictFailure) as refused:
+        harness.service.analyse_job(scope, _job_payload())
+
+    assert str(refused.value.code) == str(ErrorCode.IDEMPOTENCY_CONFLICT)
+    assert len(harness.gateway.calls) == 1
+    assert first.document.replayed is False
+    assert seeded.current_version() == 2
+
+
+def test_an_analysis_with_no_reviewed_catalog_is_refused_before_any_run_or_call(
+    engine: Engine,
+) -> None:
+    """An unseeded catalog cannot name a vocabulary, so the attempt answers `INVALID_DOCUMENT`."""
+    catalog = SqliteKnowledgeCatalog(engine)
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_job(engine, scope)
+    _store_source(
+        engine,
+        scope,
+        source_id=CV_SOURCE_ID,
+        kind="candidate_text",
+        title="Synthetic CV",
+        text=_scenario_text("candidate_text"),
+    )
+    harness = _harness(engine, catalog=catalog)
+    counts = _counts(engine)
+
+    with pytest.raises(InvalidDocumentFailure) as refused:
+        harness.service.analyse_job(scope, _job_payload())
+    with pytest.raises(InvalidDocumentFailure) as candidate_refused:
+        harness.service.analyse_candidate(scope, _candidate_payload())
+
+    assert refused.value.message == UNSEEDED_CATALOG_MESSAGE
+    assert candidate_refused.value.message == UNSEEDED_CATALOG_MESSAGE
+    assert dict(refused.value.details) == {"field": "catalog_version"}
+    # No run row, no checkpoint and no model call: a failed row would claim an attempt that never
+    # had a vocabulary to map against.
+    assert _counts(engine) == counts
+    assert harness.gateway.calls == []
 
 
 def test_a_completed_job_analysis_reports_run_identity_policy_and_provenance(
@@ -1041,7 +1117,7 @@ def test_a_completed_job_analysis_reports_run_identity_policy_and_provenance(
     assert document.source_id == JOB_SOURCE_ID
     assert document.content_hash
     assert document.policy_version == "analysis-policy-v1"
-    assert document.prompt_version == "v1"
+    assert document.prompt_version == ANALYST_PROMPT_VERSION == "v2"
     assert document.output_schema_name == OUTPUT_SCHEMA_NAME
     assert document.output_schema_version == OUTPUT_SCHEMA_VERSION
     assert document.requirements
@@ -1997,7 +2073,7 @@ def _extraction_request(scope: Scope, run_id: RunId) -> ExtractionCommitRequest:
             idempotency_key=JOB_KEY,
             status="complete",
             inputs=(InputPin(source_id=JOB_SOURCE_ID, version=1),),
-            prompt_version="v1",
+            prompt_version=ANALYST_PROMPT_VERSION,
             model="scripted-fixture-v1",
             policy_version="analysis-policy-v2",
             output_schema_name=OUTPUT_SCHEMA_NAME,
@@ -2026,7 +2102,7 @@ def _job_proposal() -> JobAnalystProposal:
             / "prompts"
             / "tasks"
             / "analyse-job"
-            / "v1"
+            / ANALYST_PROMPT_VERSION
             / "response-backend-01.json"
         ).read_text(encoding="utf-8")
     )

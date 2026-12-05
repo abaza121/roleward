@@ -91,7 +91,7 @@ from typing import Annotated, Final, Literal, cast
 from pydantic import AwareDatetime, Field, StringConstraints
 
 from roleward.adapters.llm.capabilities import SCRIPTED_CAPABILITIES
-from roleward.adapters.llm.scripted import DEFAULT_PROMPT_VERSION, ScriptedGateway
+from roleward.adapters.llm.scripted import ScriptedGateway
 from roleward.adapters.persistence.sqlite.analysis_runs import (
     ANALYSIS_KEY,
     BUDGET_KEY,
@@ -144,6 +144,7 @@ from roleward.engine.contracts.sources import SourceAccessState, SourceSnapshot
 from roleward.engine.ports.knowledge_catalog import (
     AliasClaimKind,
     KnowledgeCatalog,
+    normalise_alias_key,
 )
 from roleward.engine.ports.model_gateway import (
     Capabilities,
@@ -164,7 +165,7 @@ from roleward.engine.ports.topic_research import (
     TopicAcquisition,
     TopicDomain,
 )
-from roleward.engine.runtime import gap_analysis, job_analysis
+from roleward.engine.runtime import candidate_analysis, gap_analysis, job_analysis
 from roleward.engine.runtime.candidate_analysis import (
     ANALYSE_CANDIDATE,
     ANALYSIS_POLICY_VERSION,
@@ -211,7 +212,7 @@ from roleward.engine.runtime.input_text import (
     VerifiedSpan,
     verify_text_hash,
 )
-from roleward.engine.runtime.knowledge_seed import Sense
+from roleward.engine.runtime.knowledge_seed import SeedCatalog, Sense, load_committed_seed
 from roleward.engine.runtime.operation_registry import (
     ANALYSE_GAPS,
     ANALYSE_JOB,
@@ -287,6 +288,22 @@ RECORD_MISMATCH_MESSAGE: Final[str] = (
 
 #: Most topics one fixture research run may name, matching the acquisition port's own ceiling.
 MAX_FIXTURE_TOPICS: Final[int] = 3
+
+#: Prompt version the two analyst tasks resolve their prompt tree and scripted response with. The
+#: analysts are the only tasks this service calls, so the version is pinned here once and travels
+#: with the run pin, the gateway and the result; `contract-probe` and every other task stay on `v1`
+#: because no other gateway is constructed here. A missing `v2` entry raises the gateway's
+#: `MissingFixtureError`; there is no fallback to an earlier version.
+ANALYST_PROMPT_VERSION: Final[str] = "v2"
+
+#: Safe text a refused analyst attempt whose stored catalog holds no reviewed version carries.
+UNSEEDED_CATALOG_MESSAGE: Final[str] = (
+    "The analysis maps every requirement, claim and transfer to a reviewed skill, and the stored "
+    "catalog holds no reviewed version to map against."
+)
+
+#: Canonical kind a proposed skill identifier must claim in the pinned catalog.
+SKILL_KIND: Final[str] = "skill"
 
 
 class SpanDocument(StrictModel):
@@ -423,14 +440,16 @@ class ExperienceFindingDocument(StrictModel):
 
 
 class ClaimFindingDocument(StrictModel):
-    """One competency claim of a candidate analysis, in the CV's own terms.
+    """One competency claim of a candidate analysis, in the reviewed catalog's terms.
 
-    `skill` is the surface the CV used, not a canonical identifier: resolving it is the reviewed
-    resolver's job, and a result document must not imply a canonical claim exists.
+    `skill` is the reviewed label of the canonical entry the analyst mapped the claim to, for
+    example `C#`, rather than the identifier the proposal carries: the result document shows what
+    the candidate's statement is about in the catalog's own words, and the identifier stays with
+    the proposal the analysis committed.
 
     Attributes:
         logical_key: Stable logical identity of the finding.
-        skill: The skill in the CV's terms.
+        skill: Reviewed label of the canonical skill the claim was mapped to.
         basis: Whether a quoted statement documents the claim or the learner asserts it.
         uncertainty: What the CV leaves open about the claim.
         asserted_level: The learner's own words about their level, on a self-reported claim.
@@ -452,8 +471,8 @@ class TransferFindingDocument(StrictModel):
 
     Attributes:
         logical_key: Stable logical identity of the finding.
-        from_skill: The ability the CV documents.
-        to_skill: The target ability the hypothesis is about.
+        from_skill: Reviewed label of the canonical skill the CV documents.
+        to_skill: Reviewed label of the canonical skill the hypothesis targets.
         condition: When the transfer may reduce learning effort, and what it does not establish.
         span: The verified passage the hypothesis starts from.
     """
@@ -1647,7 +1666,12 @@ class AnalysisService:
         return ServedResult(envelope=envelope, document=_document(envelope, model))
 
     def _handle_analyse_job(self, request: OperationRequest) -> AnalyseJobResult:
-        """Handler of `analyse_job`: prove scope, pin the snapshot, then extract.
+        """Handler of `analyse_job`: prove scope, pin the snapshot and catalog, then extract.
+
+        The reviewed catalog version is read once for the attempt, before the run is pinned, so
+        the pinned request, the context the prompt carries and the analysis result all name one
+        vocabulary. A replay compares that request document, so a run mapped against an older
+        catalog version cannot be replayed as if it had been mapped against the current one.
 
         Args:
             request: Validated invocation; `payload` is the caller's `AnalyseSnapshotPayload`.
@@ -1658,21 +1682,23 @@ class AnalysisService:
         Raises:
             NotFoundFailure: If the snapshot or journey is not visible in this scope.
             ConflictFailure: `IDEMPOTENCY_CONFLICT` when the key already committed another request.
-            InvalidDocumentFailure: If a stored run, proposal or snapshot cannot be decoded.
+            InvalidDocumentFailure: If a stored run, proposal or snapshot cannot be decoded, or the
+                stored catalog holds no reviewed version to map against.
             RolewardError: Any typed failure the extraction path raises.
         """
         payload = _payload(request, AnalyseSnapshotPayload)
         captured = self._pinned_source(request.scope, payload.source_id)
+        catalog_version = self._pinned_catalog_version()
         opened = self._runs.open_run(
             request.scope,
             AnalysisRunPin(
                 run_id=request.run_id,
                 operation=ANALYSE_JOB,
                 idempotency_key=payload.idempotency_key,
-                request=_snapshot_request(captured),
+                request=_snapshot_request(captured, catalog_version=catalog_version),
                 inputs=(InputPin(source_id=captured.source_id, version=captured.version),),
                 policy_version=job_analysis.POLICY_VERSION,
-                prompt_version=DEFAULT_PROMPT_VERSION,
+                prompt_version=ANALYST_PROMPT_VERSION,
                 output_schema_name=job_analysis.OUTPUT_SCHEMA_NAME,
                 output_schema_version=job_analysis.OUTPUT_SCHEMA_VERSION,
                 budget=FIXTURE_BUDGET,
@@ -1686,6 +1712,7 @@ class AnalysisService:
                 self._replay_runner(opened.run),
                 request.scope,
                 job=captured,
+                catalog_version=catalog_version,
                 idempotency_key=opened.run.idempotency_key,
                 limits=FIXTURE_EXTRACTION_LIMITS,
             )
@@ -1695,6 +1722,7 @@ class AnalysisService:
                     self._runner(run_id=opened.run.run_id),
                     request.scope,
                     job=captured,
+                    catalog_version=catalog_version,
                     idempotency_key=payload.idempotency_key,
                     limits=FIXTURE_EXTRACTION_LIMITS,
                 )
@@ -1709,7 +1737,12 @@ class AnalysisService:
         return self._store_job_result(request.scope, opened.run.run_id, analysis)
 
     def _handle_analyse_candidate(self, request: OperationRequest) -> AnalyseCandidateResult:
-        """Handler of `analyse_candidate`: prove scope, pin the CV, then extract.
+        """Handler of `analyse_candidate`: prove scope, pin the CV and catalog, then extract.
+
+        The reviewed catalog version is read once for the attempt, before the run is pinned, so
+        the pinned request, the context the prompt carries and the analysis result all name one
+        vocabulary. A replay compares that request document, so a run mapped against an older
+        catalog version cannot be replayed as if it had been mapped against the current one.
 
         Args:
             request: Validated invocation; `payload` is the caller's `AnalyseSnapshotPayload`.
@@ -1720,21 +1753,23 @@ class AnalysisService:
         Raises:
             NotFoundFailure: If the snapshot or journey is not visible in this scope.
             ConflictFailure: `IDEMPOTENCY_CONFLICT` when the key already committed another request.
-            InvalidDocumentFailure: If a stored run, proposal or snapshot cannot be decoded.
+            InvalidDocumentFailure: If a stored run, proposal or snapshot cannot be decoded, or the
+                stored catalog holds no reviewed version to map against.
             RolewardError: Any typed failure the extraction path raises.
         """
         payload = _payload(request, AnalyseSnapshotPayload)
         captured = self._pinned_source(request.scope, payload.source_id)
+        catalog_version = self._pinned_catalog_version()
         opened = self._runs.open_run(
             request.scope,
             AnalysisRunPin(
                 run_id=request.run_id,
                 operation=ANALYSE_CANDIDATE,
                 idempotency_key=payload.idempotency_key,
-                request=_snapshot_request(captured),
+                request=_snapshot_request(captured, catalog_version=catalog_version),
                 inputs=(InputPin(source_id=captured.source_id, version=captured.version),),
                 policy_version=ANALYSIS_POLICY_VERSION,
-                prompt_version=DEFAULT_PROMPT_VERSION,
+                prompt_version=ANALYST_PROMPT_VERSION,
                 output_schema_name=CANDIDATE_OUTPUT_SCHEMA_NAME,
                 output_schema_version=CANDIDATE_OUTPUT_SCHEMA_VERSION,
                 budget=FIXTURE_BUDGET,
@@ -1750,6 +1785,7 @@ class AnalysisService:
                 self._replay_runner(opened.run),
                 request.scope,
                 captured,
+                catalog_version=catalog_version,
                 idempotency_key=opened.run.idempotency_key,
                 limits=FIXTURE_EXTRACTION_LIMITS,
             )
@@ -1759,6 +1795,7 @@ class AnalysisService:
                     self._runner(run_id=opened.run.run_id),
                     request.scope,
                     captured,
+                    catalog_version=catalog_version,
                     idempotency_key=payload.idempotency_key,
                     limits=FIXTURE_EXTRACTION_LIMITS,
                 )
@@ -2130,6 +2167,27 @@ class AnalysisService:
             return
         self._store.read_journey(scope, scope.journey_id)
 
+    def _pinned_catalog_version(self) -> int:
+        """Read the reviewed catalog version once for one analyst attempt.
+
+        An analyst proposal maps every requirement, claim and transfer to a reviewed skill, so an
+        attempt without a reviewed vocabulary could not name what it mapped against. The version is
+        read here, before the run is pinned, so the pinned request, the prompt context and the
+        result document all carry the one version the attempt used.
+
+        Returns:
+            The stored reviewed catalog version the attempt is pinned to.
+
+        Raises:
+            InvalidDocumentFailure: If the stored catalog holds no reviewed version. No run is
+                opened in that case: a failed row would claim an attempt that never had a
+                vocabulary to map against.
+        """
+        version = self._catalog.current_version()
+        if version is None:
+            raise InvalidDocumentFailure(UNSEEDED_CATALOG_MESSAGE, field="catalog_version")
+        return version
+
 
 def build_analysis_service(
     *,
@@ -2161,10 +2219,160 @@ def build_analysis_service(
         runs=runs,
         catalog=catalog,
         acquisition=FixtureTopicAcquisition() if acquisition is None else acquisition,
-        gateway=ScriptedGateway() if gateway is None else gateway,
+        gateway=(
+            ScriptedGateway(
+                prompt_version=ANALYST_PROMPT_VERSION,
+                business_rules=analyst_business_rules(catalog),
+            )
+            if gateway is None
+            else gateway
+        ),
         new_run_id=new_run_id,
         clock=clock,
     )
+
+
+class AnalystSkillMembership:
+    """Gate every canonical skill one analyst proposal names against the reviewed catalog.
+
+    A `skill:` value that matches the grammar is worth nothing on its own: the model can invent a
+    plausible identifier, spell a real one differently, or name a reviewed concept. This rule is
+    what turns "the shape is right" into "the catalog claims it", and the gateway runs it after the
+    strict proposal model has validated, so a refusal is a `business_rule` failure with the
+    attempt's single bounded repair and then a recorded `INVALID_MODEL_OUTPUT` with no analysis.
+
+    Three checks, all against the one pinned vocabulary:
+
+    * the identifier is an entry of the reviewed seed document of the pinned version, so a model's
+      invented entry and a `concept:` entry both fail;
+    * the entry's own label is a claimed surface of the stored catalog at the version those claims
+      report, so a stored catalog that never wrote that entry fails instead of passing silently;
+    * the claim on that surface is a `skill` whose canonical id is the identifier, so a shared
+      label, another entry's alias and a case variant all fail.
+
+    The seed document is read once per rule instance and the version comparison uses the version the
+    claims read reports, so the rule never re-reads `current_version()` and cannot disagree with the
+    attempt's own pin.
+
+    Attributes:
+        _catalog: Read-only recorded catalog the claims are proved against.
+        _seed: Reviewed seed document of the pinned vocabulary, read on first use.
+    """
+
+    def __init__(self, catalog: KnowledgeCatalog) -> None:
+        """Bind the rule to the catalog an analysis request already holds.
+
+        Args:
+            catalog: Read-only reviewed catalog; the same instance the service maps through.
+        """
+        self._catalog = catalog
+        self._seed: SeedCatalog | None = None
+
+    def __call__(self, proposal: StrictModel) -> None:
+        """Refuse a validated proposal that names a skill the pinned catalog does not claim.
+
+        Args:
+            proposal: Analyst proposal that already satisfied its strict output model.
+
+        Raises:
+            ValueError: If an identifier is not an entry of the pinned vocabulary, if the stored
+                catalog's claims were read at another version, or if the entry's label is not
+                claimed as a `skill` with that identifier. The gateway reduces the failure to the
+                closed `business_rule` kind, so no message and no model text reaches a log or an
+                error.
+        """
+        seed = self._seed_document()
+        labels: dict[str, str] = {}
+        for skill in dict.fromkeys(_proposed_skills(proposal)):
+            entry = seed.by_id.get(skill)
+            if entry is None:
+                # The message stays free of the proposed value: a rule never carries model output
+                # into an error or a log record, even when the value looks harmless.
+                raise ValueError("the proposal names an identifier the pinned catalog lacks")
+            labels[skill] = normalise_alias_key(entry.label)
+        if not labels:
+            return
+        claims = self._catalog.claims_for_keys(tuple(labels.values()))
+        if claims.catalog_version != seed.version:
+            raise ValueError(
+                "the stored catalog moved away from the vocabulary the proposal was pinned to"
+            )
+        claimed = {claim.canonical_id: claim.kind for claim in claims.claims}
+        for skill in labels:
+            if claimed.get(skill) != SKILL_KIND:
+                raise ValueError(
+                    "the stored catalog does not claim a proposed identifier as a reviewed skill"
+                )
+
+    def _seed_document(self) -> SeedCatalog:
+        """Return the pinned reviewed seed document, reading it once per rule instance.
+
+        Returns:
+            The validated seed document whose version the attempt's catalog reported.
+
+        Raises:
+            KnowledgeSeedError: If the committed document is missing, unreadable or invalid. That is
+                a broken asset rather than model output, so it is not reported as a refusal.
+        """
+        if self._seed is None:
+            self._seed = load_committed_seed()
+        return self._seed
+
+
+def _proposed_skills(proposal: StrictModel) -> tuple[str, ...]:
+    """Return every canonical skill one validated analyst proposal names.
+
+    Args:
+        proposal: Analyst proposal that already satisfied its strict output model.
+
+    Returns:
+        The proposed identifiers in document order, with repeats kept so the caller can
+        de-duplicate them: a job requirement names one skill, a candidate claim names one and a
+        transfer names one at each end.
+
+    Raises:
+        ValueError: If the proposal is not one of the two analyst documents. The rules are
+            registered per task slug, so this is a composition defect rather than model output.
+    """
+    if isinstance(proposal, job_analysis.JobAnalystProposal):
+        return tuple(requirement.skill for requirement in proposal.requirements)
+    if isinstance(proposal, candidate_analysis.CandidateAnalystProposal):
+        return (
+            *(claim.skill for claim in proposal.claims),
+            *(
+                skill
+                for transfer in proposal.transfers
+                for skill in (transfer.from_skill, transfer.to_skill)
+            ),
+        )
+    raise ValueError(
+        "a skill-membership rule runs only on an analyst proposal; another task has no canonical "
+        "skill field to check."
+    )
+
+
+def analyst_business_rules(
+    catalog: KnowledgeCatalog,
+) -> Mapping[str, Callable[[StrictModel], None]]:
+    """Return the catalog-membership rule each analyst task runs after schema validation.
+
+    The gateway's business-rule hook is the only place a semantic refusal still has the attempt's
+    single bounded repair behind it, so membership is proved there rather than after the response
+    was accepted: a bad identifier is repaired once and only then ends the attempt.
+
+    Args:
+        catalog: Read-only reviewed catalog the request already holds.
+
+    Returns:
+        The rule keyed by both analyst task slugs. Reading the seed document is deferred to the
+        first analyst call, so a request that never analyses (a status read, a gap read) reads no
+        file.
+    """
+    membership = AnalystSkillMembership(catalog)
+    return {
+        job_analysis.TASK: membership,
+        candidate_analysis.CANDIDATE_TASK: membership,
+    }
 
 
 #: Output schema name the candidate analyst task pins; the handler's own module spells it, and this
@@ -2467,20 +2675,26 @@ def _topic_request_document(document: TopicRequestDocument) -> dict[str, object]
     }
 
 
-def _snapshot_request(captured: CapturedSource) -> dict[str, object]:
-    """Render one pinned snapshot as the JSON document an analyst run pins.
+def _snapshot_request(captured: CapturedSource, *, catalog_version: int) -> dict[str, object]:
+    """Render one pinned snapshot and catalog version as the JSON document an analyst run pins.
+
+    The catalog version belongs in the pin beside the snapshot: a replay compares this document, so
+    an analysis mapped against an older vocabulary cannot be returned for a request made against the
+    current one.
 
     Args:
         captured: Snapshot already read through the scoped store.
+        catalog_version: Reviewed catalog version read once for the attempt.
 
     Returns:
-        The snapshot identifier, its version and its text hash. The text itself is deliberately
-        absent: the hash proves identity without storing the posting again.
+        The snapshot identifier, its version, its text hash and the pinned catalog version. The text
+        itself is deliberately absent: the hash proves identity without storing the posting again.
     """
     return {
         "source_id": captured.source_id,
         "source_version": captured.version,
         "content_hash": captured.content_hash,
+        "catalog_version": catalog_version,
     }
 
 

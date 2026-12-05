@@ -77,6 +77,7 @@ from roleward.adapters.persistence.sqlite.analysis_runs import (
     SqliteAnalysisRuns,
 )
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
+from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
 from roleward.adapters.persistence.sqlite.metadata import (
     ACCOUNTS,
     EVENTS,
@@ -103,6 +104,7 @@ from roleward.api.auth import (
 )
 from roleward.api.errors import register_error_handlers
 from roleward.api.i1_analysis import (
+    ANALYST_PROMPT_VERSION,
     NO_RESULT_MESSAGE,
     WRONG_OPERATION_MESSAGE,
     AnalyseGapsResult,
@@ -110,6 +112,7 @@ from roleward.api.i1_analysis import (
     GapFindingDocument,
     GapRecommendationDocument,
     SpanDocument,
+    analyst_business_rules,
 )
 from roleward.api.middleware import add_http_middleware
 from roleward.api.routes import i1_analysis
@@ -672,7 +675,7 @@ def _seed_pinned_run(engine: Engine, account: _Account, *, run_id: str, key: str
             request={"source_id": JOB_SOURCE_ID},
             inputs=(InputPin(source_id=JOB_SOURCE_ID, version=1),),
             policy_version="analysis-policy-v1",
-            prompt_version="v1",
+            prompt_version=ANALYST_PROMPT_VERSION,
             output_schema_name="JobAnalystProposal",
             output_schema_version=1,
             budget={"max_calls": 3, "max_repairs": 1},
@@ -695,7 +698,14 @@ def _serve(database_path: Path) -> Generator[_Harness]:
         can be removed when the block exits.
     """
     engine = create_sqlite_engine(database_path)
-    gateway = _RecordingGateway(ScriptedGateway())
+    catalog = SqliteKnowledgeCatalog(engine, clock=lambda: START)
+    catalog.seed_committed_catalog()
+    gateway = _RecordingGateway(
+        ScriptedGateway(
+            prompt_version=ANALYST_PROMPT_VERSION,
+            business_rules=analyst_business_rules(catalog),
+        )
+    )
     run_ids = _SequenceIds(_deterministic_run_ids(RUN_ID_COUNT))
     clock = _MovingClock()
     application = _build_app(
