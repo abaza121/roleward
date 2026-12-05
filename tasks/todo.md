@@ -56,19 +56,24 @@
 
 ### Wave 4
 
-- [ ] **I1.10 · Publish the claim schema version** · 4 h · deps: I1.07\
+- [x] **I1.10 · Publish the claim schema version** · 4 h · deps: I1.07 · **done** `6f2b278`\
   Extend the existing schema exporter and drift check to publish the versioned claim contract alongside byte-stable v1. Record the v1/v2 compatibility rule in the test receipt.\
   From `backend/` run `uv run python -m roleward.dev export-schemas --check && uv run pytest tests/contract/test_schema_drift.py -q`.
 
-- [ ] **I1.11 · Extract reviewable job requirements** · 5 h · deps: I1.08\
+- [x] **I1.11 · Extract reviewable job requirements** · 5 h · deps: I1.08 · **done** `d5734aa`\
   Implement `analyse_job` with the Job Analyst prompt, strict internal proposal and synthetic response from `backend-01`.\
   From `backend/` run `uv run pytest tests/invariants/test_i1_job_extraction.py -q`.
 
-- [ ] **I1.12 · Extract source-backed candidate claims** · 5 h · deps: I1.07, I1.08\
+- [x] **I1.12 · Extract source-backed candidate claims** · 5 h · deps: I1.07, I1.08 · **done** `de96afe`\
   Implement `analyse_candidate` with the Candidate Analyst prompt, strict internal proposal and synthetic response from `backend-01`.\
   From `backend/` run `uv run pytest tests/invariants/test_i1_candidate_extraction.py -q`.
 
-- [ ] **Wave 4 checkpoint · CP8 · Owner** — Versioned schema export with retained v1, synthetic requirement and candidate outputs, technical seed review and F-03 implementation receipt.
+- [x] **Wave 4 checkpoint · CP8 · Owner** — **passed 2026-12-05**: the owner is the named seed reviewer and accepted the corrected seed, and gave GO to continue. Versioned v2 claim export beside 48 unchanged v1 files, 18 job and 47 candidate tests, seed pre-review and five corrections, and the F-03/ADR receipt are recorded in [`docs/evidence/i1/cp8/README.md`](../docs/evidence/i1/cp8/README.md). The seed status flip and the accepted provenance debt are tracked next.
+
+> **Revised lane schedule (owner, 2026-12-05).** Remaining waves are regrouped by dependency readiness
+> and run four lanes where a fourth card or an independent review is ready. Card deliverables,
+> acceptance and allowlists do not change. Wave 5 carries I1.13, I1.14, I1.15 and I1.17; later rows
+> are compacted as their dependencies merge.
 
 ## Bounded acquisition and usable intake
 

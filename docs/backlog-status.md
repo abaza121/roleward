@@ -1,9 +1,7 @@
 # Backlog status — I0, S1 and I1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: **CP7 approved 2026-12-05** — the owner
-approved the I1 plan and its safety resolutions, so implementation starts from this commit. The CP6
-synthetic walkthrough is closed; the formal privacy sign-off (D-3…D-7) stays open.
+[docs/decisions/index.md](decisions/index.md) · Last evidence: **CP8 passed 2026-12-05** — the owner is the seed reviewer and accepted the corrected seed; wave 4 is closed and wave 5 is authorised under the revised four-lane schedule.
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
 I0-01…03, L0-01 and S1-01), the following **S1 completion** (tasks H1–H5, backlog S1-02…05) and
@@ -66,6 +64,7 @@ human-equivalent effort; the plan's estimates in
 | CP5 — I0 exit | F + G | All 14 I0 criteria in [plan §3](../tasks/plan.md) | **Required go/no-go** | **passed 2026-12-04** — owner approved after the clean-clone run and the criterion-9 closure (test + CI gate). Phase H is authorised |
 | CP6 — Phase 1 exit | H | US-01/04/17 partial; secure journey shell; two-user denial | Yes: manual security walkthrough | **walkthrough closed 2026-12-05** — the owner reviewed the evidence and closed the synthetic-security criterion; the formal privacy sign-off stays open (D-3…D-7), so no real data is permitted |
 | CP7 — I1 entry | I1 plan | Plan, F-03/versioning, upload and parser policy, fixture acquisition, exit accounting, CP6 disposition | **Required go/no-go** | **passed 2026-12-05** — owner GO on the recorded recommendations; resolutions in [the decision log](decisions/index.md#i1-decisions-approved-at-cp7) |
+| CP8 — Claim and extraction seam | I1 plan (claim, extraction, seed) | v2 export with v1 retained, synthetic job/candidate outputs, technical seed review, F-03 receipt | **Required go/no-go** | **passed 2026-12-05** — owner is the seed reviewer and accepted the corrected seed; evidence in [the CP8 pack](evidence/i1/cp8/README.md) |
 
 ### CP6 evidence (assembled 2026-12-05; the owner gate is still open)
 
@@ -93,6 +92,7 @@ this worktree.
 | 1 | I1.01, I1.02, I1.03 | **closed 2026-12-05** | 22 migration tests plus a clean `check-migrations`; 35 span/normalisation tests; 20 seed tests; full suite **829 passed / 1 platform skip**; ruff, mypy (63 files) and Pyright (0 errors) clean |
 | 2 | I1.04, I1.05, I1.06 | **closed 2026-12-05** | 27 source/scope tests, 52 URL-boundary tests and 7 parser tests; full suite **902 passed / 1 platform skip**; ruff, mypy (66 files), Pyright 0 errors, `check-migrations` and `verify` clean |
 | 3 | I1.07, I1.08, I1.09 | **closed 2026-12-05** | 86 claim tests, 49 extraction tests and 68 PDF tests; full suite **1081 passed / 1 platform skip**; ruff, mypy (70 files), Pyright 0 errors, schema/migration/verify gates clean; seed corrections merged at `f91c2dd` |
+| 4 | I1.10, I1.11, I1.12 | **closed 2026-12-05 (CP8 passed)** | 14 schema, 18 job and 47 candidate tests; full suite **1166 passed / 1 platform skip**; ruff, mypy (72 files), Pyright 0 errors; main's S1 review merged; pack at [`docs/evidence/i1/cp8/README.md`](evidence/i1/cp8/README.md) |
 
 ### I1 tasks
 
@@ -107,6 +107,9 @@ this worktree.
 | I1.07 | I1-03 | done | `75dd466` (merge `675db31`) | 86 tests; `claim:<uuid7>` is a separate v2 grammar; v1 prefixes, patterns and schemas unchanged; `CompetencyClaim` is private with source-backed or self-reported basis; four edge families typed; ADR-004/005 amended at `d8496fb` | 4 / 0.2 |
 | I1.08 | I1-02 | done | `eb01768` (merge `0a4baa6`) | 49 tests; unknown fields and false/foreign spans reject; one repair succeeds then a second invalid response fails `INVALID_MODEL_OUTPUT` with a failed run and no analysis; retries capped; provenance and unknown usage proven; no write transaction spans a call | 4 / 0.4 |
 | I1.09 | S2-02 | done | `15288a2` (merge `e875e2b`) | 68 tests; gate order media type → signature → 10 MB → scan verdict → parse; only an identity-compared clean verdict passes; encrypted/active/malformed/image-only refuse; 20 pages, 5 s and 128 KiB proved at the boundary; no temp file or path in a refusal | 4 / 0.4 |
+| I1.10 | I1-03 | done | `d8855b2` (merge `6f2b278`) | 14 tests; v2 `CompetencyClaim` published with the `claim:<uuid7>` pattern and `schema_version` 2; 48 v1 schemas unchanged and digest-pinned; export and `--check` deterministic; compatibility rule recorded | 4 / 0.2 |
+| I1.11 | I1-02 | done | `3647b49` (merge `d5734aa`) | 18 tests; exact spans, must/nice/unclear from quoted wording, inferred basis never mandatory, deterministic dedup with all spans, stable keys, injection stays text; responsibility bullet left `uncertain` for CP8 review | 5 / 0.3 |
+| I1.12 | I1-02 | done | `fa32290` (merge `de96afe`) | 47 tests; source-backed vs self-reported, stated/partial/unknown, hypothesis-only transfer, no assessed/evidence surface, model ID/scope/instruction rejection, stable keys per snapshot | 5 / 0.3 |
 
 Actuals are wall-clock from the approval/base commit to the worker commit, including spec, dispatch and any owner hold,
 not human-equivalent effort. The `store.put` finding is closed by I1.04; I1.13 still must confirm alias normalisation.
@@ -177,6 +180,8 @@ a supported type, so the old example no longer tested an unregistered one; the t
 | 2026-12-05 | Wave 1 merged and re-verified in the integration worktree; internal gate passed | `1278944`, `0c64750`, `307e9cc` | `pytest tests/persistence/test_migrations.py` 22 passed; `pytest tests/contract/test_i1_input_text.py` 35 passed; `pytest tests/invariants/test_i1_skill_seed.py` 20 passed; full suite **829 passed / 1 platform skip**; `ruff check`/`format --check`, `mypy` (63 files) and `npx pyright` (0 errors) clean |
 | 2026-12-05 | Wave 2 merged and re-verified; source ingestion, URL boundary and parser pin closed the internal gate | `fe94a93`, `966a680`, `11feea0` | 27 source/scope tests, 52 URL tests, 7 parser tests; full suite **902 passed / 1 platform skip**; ruff, mypy (66 files), Pyright 0 errors, `check-migrations` and `verify` clean; `pypdf 7.2.0` pinned and recorded |
 | 2026-12-05 | Wave 3 merged and re-verified; claim v2, extraction, PDF preview and the CP8 seed corrections closed the internal gate | `675db31`, `0a4baa6`, `e875e2b`, `f91c2dd` | 86 claim, 49 extraction and 68 PDF tests; full suite **1081 passed / 1 platform skip**; ruff, mypy (70 files), Pyright 0 errors, schema/migration/verify gates clean; ADR-004/005 amended at `d8496fb` |
+| 2026-12-05 | Owner's `main` merge integrated; the reviewed S1 journey fixes, workflow and client drift checks came onto the I1 branch | `c224986` | Only `docs/backlog-status.md` conflicted (both evidence rows kept); `bf97bd3` is an ancestor; frontend typecheck/lint/148 unit/16 Playwright/build and `gen:api` clean |
+| 2026-12-05 | Wave 4 merged; the main merge's two follow-ups fixed a stale v1 digest and a test-only Pyright import | `6f2b278`, `d5734aa`, `de96afe`, `6a7cfb1`, `9848851` | 14 schema, 18 job and 47 candidate tests; full suite **1166 passed / 1 platform skip**; ruff, mypy (72 files), Pyright 0 errors, schema/OpenAPI/migration/verify clean; CP8 pack at [`docs/evidence/i1/cp8/README.md`](evidence/i1/cp8/README.md) |
 
 ## I0 exit criteria
 
