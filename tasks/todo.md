@@ -8,19 +8,19 @@
 
 ### Wave 1
 
-- [ ] **I1.01 · Add the ingestion persistence revision** · 5 h · deps: I0/S1 baseline\
+- [x] **I1.01 · Add the ingestion persistence revision** · 5 h · deps: I0/S1 baseline · **done** `1278944`\
   Add Alembic `0004_i1_records` for single-version source records, the reviewed canonical catalog and `canonical_aliases` (D-04), and nullable operation output-schema provenance and scoped run checkpoint storage.\
   From `backend/` run `uv run pytest tests/persistence/test_migrations.py -q && uv run python -m roleward.dev check-migrations`.
 
-- [ ] **I1.02 · Define text snapshot and span validation** · 4 h · deps: I0/S1 baseline\
+- [x] **I1.02 · Define text snapshot and span validation** · 4 h · deps: I0/S1 baseline · **done** `0c64750`\
   Define typed private input and captured-source records plus deterministic text normalization and exact span verification.\
   From `backend/` run `uv run pytest tests/contract/test_i1_input_text.py -q`.
 
-- [ ] **I1.03 · Prepare the reviewed canonical seed** · 4 h · deps: I0/S1 baseline\
+- [x] **I1.03 · Prepare the reviewed canonical seed** · 4 h · deps: I0/S1 baseline · **done** `307e9cc`\
   Version a narrow seed of roughly 30–60 skills across the three specified domains with definitions, alias contexts and permitted provenance.\
   From `backend/` run `uv run pytest tests/invariants/test_i1_skill_seed.py -q`.
 
-- [ ] **Wave 1 checkpoint · Internal** — 0003 upgrade and source uniqueness evidence, exact Unicode span fixtures, seed provenance and local review candidate.
+- [x] **Wave 1 checkpoint · Internal** — **passed 2026-12-05**: `0003`→`0004` keeps every I0 row and the source index refuses a second version; 35 Unicode/CRLF span tests agree with the saved snapshot; the seed carries provenance and licence basis with four distinct DI senses and is `pending_review` for CP8.
 
 ### Wave 2
 

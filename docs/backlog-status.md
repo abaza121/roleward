@@ -90,7 +90,19 @@ this worktree.
 
 | Wave | Cards | Status | Evidence |
 |---|---|---|---|
-| 1 | I1.01, I1.02, I1.03 | approved 2026-12-05 | dispatch recorded in `.orca/state.json`; integration evidence pending |
+| 1 | I1.01, I1.02, I1.03 | **closed 2026-12-05** | 22 migration tests plus a clean `check-migrations`; 35 span/normalisation tests; 20 seed tests; full suite **829 passed / 1 platform skip**; ruff, mypy (63 files) and Pyright (0 errors) clean |
+
+### I1 tasks
+
+| Card | Backlog | Status | Commit | Evidence | Hours (plan / actual) |
+|---|---|---|---|---|---|
+| I1.01 | I1-01 | done | `d271e28` (merge `1278944`) | `0003` and empty both reach `0004`; the partial unique index refuses a second `source` version and the commit path raises the typed refusal first; output-schema provenance and scoped checkpoints round-trip; `check-migrations` clean (4 revisions) | 5 / 0.3 |
+| I1.02 | I1-01 | done | `7c9757d` (merge `0c64750`) | 35 tests: CRLF and lone CR become LF once, astral/CJK offsets are code points, combining sequences stay uncomposed, whitespace is never trimmed, exactly 128 KiB passes and one byte more refuses, false/foreign/mixed-snapshot spans reject | 4 / 0.3 |
+| I1.03 | I1-03 | done | `ba3b1b4` (merge `307e9cc`) | 20 tests; 42 skills plus one concept across backend, CUDA/GPU and game engineering; four distinct DI senses with bare `DI` reported ambiguous; per-entry provenance and licence basis; all entries `pending_review` for the CP8 review | 4 / 0.3 |
+
+Actuals are wall-clock from the approval/base commit to the worker commit, including spec and dispatch time, not
+human-equivalent effort. Two findings carry forward: `store.put` still needs the typed single-version guard in
+I1.04, and I1.13 must confirm the seed alias normalisation matches the `0004` comment.
 
 ## Evidence log
 
@@ -138,6 +150,8 @@ this worktree.
 | 2026-12-05 | CP6 scripted backend walkthrough over two real server processes and one SQLite file | `f7fd92e` | register 201 → empty list → create/read → restart → resume → logout/401 → sign-in/resume; B's list empty, B GET/PATCH A byte-identical 404; 24 telemetry records with exact allowlists and no synthetic value in any sink byte |
 | 2026-12-05 | CP6 live browser walkthrough through the Vite proxy against the real API | `f7fd92e` | Chromium: register → create → autosave version 2 → reload resume → sign out → sign in → resume; console clean apart from the documented anonymous 401, no unexpected 4xx/5xx; screenshot `.orca/receipts/cp6-ui.png` |
 | 2026-12-05 | M7 fixed the date-rollover rejection and restored the whole frontend suite | `627b9da` | `pytest`-side unchanged (748 passed, 1 skip); `npm run test -- --run` 141 passed / 12 files (was 6 failed / 131), typecheck and lint clean, build clean, 16 Playwright passed, axe unchanged |
+| 2026-12-05 | CP7 approved; fresh I1 run `run_5455665ee918` bound; wave 1 dispatched on lanes A–C after fast-forward/reset to `1d1661f` | `1d1661f` | owner GO; `orca orchestration run-create`/`run-use`; lane HEADs verified at the approval commit |
+| 2026-12-05 | Wave 1 merged and re-verified in the integration worktree; internal gate passed | `1278944`, `0c64750`, `307e9cc` | `pytest tests/persistence/test_migrations.py` 22 passed; `pytest tests/contract/test_i1_input_text.py` 35 passed; `pytest tests/invariants/test_i1_skill_seed.py` 20 passed; full suite **829 passed / 1 platform skip**; `ruff check`/`format --check`, `mypy` (63 files) and `npx pyright` (0 errors) clean |
 
 ## I0 exit criteria
 
