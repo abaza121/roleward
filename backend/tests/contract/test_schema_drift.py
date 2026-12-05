@@ -59,11 +59,12 @@ FRESH_SCHEMAS: dict[str, dict[str, str]] = {
 #: Instruction printed in a drift failure so the fix is obvious.
 _REGENERATE_HINT = "run `uv run python -m roleward.dev export-schemas` and commit the result"
 
-#: SHA-256 over the 48 committed `schema/v1/*.json` file names and LF-normalised bytes, recorded
-#: when I1.10 published v2. Publishing an additive contract must not change one v1 byte, so this
-#: value changes only with a recorded contract-version decision, never to make a regenerated v1
-#: file pass.
-V1_COMMITTED_DIGEST: Final[str] = "a706e0ae88ec2e80953b65b84faf31ce966afe2ba20b35cfd242f422f3d32eae"
+#: SHA-256 over the 48 committed `schema/v1/*.json` file names and LF-normalised bytes. I1.10
+#: recorded it when it published v2; it was then revised once, because the reviewed S1 work merged
+#: from main added journey/planning fields to five v1 schemas by an approved main commit, not by the
+#: v2 publication. Publishing an additive contract must not change one v1 byte, so this value
+#: changes only with a recorded contract-version decision, never to make a regenerated v1 file pass.
+V1_COMMITTED_DIGEST: Final[str] = "8c6b2c101de5e2ea4715734d74a3f55d221f5e4b76222b4a3d3879d6668ec609"
 
 #: A v2-only claim identifier the frozen v1 grammar must keep refusing.
 CLAIM_INSTANCE_ID: Final[str] = "claim:0190f3a0-0000-7000-8000-0000000000c1"
