@@ -266,7 +266,7 @@ and its evidence is recorded in the ledger.
 
 ### Lane B — Sources, packs and retrieval
 
-- [ ] **I3.01 · Prepare an immutable source pack** · lane B · est 1.0 · deps: X.04, X.07, I3.02
+- [x] **I3.01 · Prepare an immutable source pack** · lane B · est 1.0 · deps: X.04, X.07, I3.02
   Implement `prepare_source_pack` over the seed corpus: derive coverage facets from the objective and
   rubric, reuse an adequate pack, otherwise run the configured research adapter (fixture by default;
   live search is wired by SEARCH.03), evaluate sources, index eligible passages, and publish
@@ -278,6 +278,15 @@ and its evidence is recorded in the ledger.
   `backend/roleward/adapters/persistence/notebook.py` (new),
   `backend/tests/invariants/test_i3_pack_lifecycle.py`.
   Backlog: L2-01 · LK-02/09/14.
+  **Done 2026-12-05:** `d8ffd05` (merge `b28e970`). One facet per objective evidence and rubric
+  criterion; coverage comes only from the passage index under a documented 3/5 significant-term
+  lexical rule; one budget-bounded research request whose payload has no candidate, CV, employer, note
+  or answer field (an unknown field is a `TypeError`); a candidate is captured only when available,
+  permitted and hash-matching. Reuse requires a current ready pack with the same policy, activity,
+  objective version, exclusions, facet labels, snapshot set and still-readable cited passages.
+  10 focused tests: ready with zero research calls, reuse, limited/blocked with named facets, refresh
+  to v2 with v1 still citable, exclusion with an addressable-but-unavailable citation, and
+  metadata-only/unavailable/hash-mismatch keeping no text.
 
 - [x] **I3.02 · Build the derived passage index** · lane B · est 0.8 · deps: X.04
   Implement the scoped passage index: stable passage IDs (`span:` instances) allocated once and
