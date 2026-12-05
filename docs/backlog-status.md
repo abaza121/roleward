@@ -134,6 +134,11 @@ a source that can be opened (OWASP revision, *Game Feel* chapter, resource-model
   change; the test's intent is unchanged.
 - The seed flip follow-up may edit `backend/roleward/engine/runtime/knowledge_seed.py:348-349` solely to
   replace the stale `pending_review` sentence with the accepted status. No code or seed data changes.
+- The I1.17 lineage follow-up may edit exactly `backend/roleward/engine/contracts/sources.py`,
+  `backend/roleward/engine/ports/store.py`, `backend/roleward/engine/runtime/ingestion.py`,
+  `backend/roleward/api/i1_intake.py` and `backend/tests/api/test_i1_intake_service.py` solely to
+  persist preview-to-snapshot lineage. It must not change the v1 `SourceSnapshot` contract or the
+  frozen v1 schema set.
 
 ## Evidence log
 
