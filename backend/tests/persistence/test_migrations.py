@@ -1,15 +1,21 @@
 """Migration tests for the schema baseline, its additive revisions, its pragmas and its manifest.
 
-Each test proves one acceptance criterion of tasks C1 and H1 (plan section 12):
+Each test proves one acceptance criterion of tasks C1, H1 and I1-01 (plan section 12):
 
 * `alembic upgrade head` on an empty file creates every documented table and index, including the
-  `0002` account and session tables and the `0003` one-active-journey index;
+  `0002` account and session tables, the `0003` one-active-journey index and the `0004` I1 objects;
 * `alembic check` reports no pending metadata diff, so `metadata.py` and the revision set agree;
 * `downgrade base` then `upgrade head` reproduces the same schema;
 * the account and session tables carry the documented keys, unique constraints and expiry check;
 * foreign keys are enforced on a real connection, so an orphan insert fails;
 * the connection reports WAL, the busy timeout, `foreign_keys` and `synchronous=NORMAL`;
 * deleting a journey cascades to its journey-scoped rows and leaves the owner alone;
+* a database at `0003` gains the I1 objects without changing one value of an I0 row;
+* the source index refuses a second version of a captured source and no other record type;
+* the shared catalog keeps several alias candidates for one normalised string;
+* run metadata round-trips output-schema identity and checkpoint state, and an I0-shaped run stays
+  readable without it;
+* the commit path refuses a second version of a single-version record before any insert;
 * editing a revision changes its SHA-256 and fails `roleward.dev check-migrations`;
 * importing the application and the engine module opens no connection and creates no file.
 
@@ -26,6 +32,7 @@ import subprocess
 import sys
 from collections.abc import Generator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
@@ -35,6 +42,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import (
     CheckConstraint,
+    Connection,
     Engine,
     ForeignKeyConstraint,
     PrimaryKeyConstraint,
@@ -46,6 +54,12 @@ from sqlalchemy import (
 )
 from sqlalchemy.exc import IntegrityError
 
+from roleward.adapters.persistence.sqlite.commit import (
+    ChangeSet,
+    OperationRun,
+    SqliteCommitter,
+    require_single_version,
+)
 from roleward.adapters.persistence.sqlite.engine import (
     DATABASE_PATH_ENV,
     connection_scope,
@@ -53,17 +67,23 @@ from roleward.adapters.persistence.sqlite.engine import (
 )
 from roleward.adapters.persistence.sqlite.metadata import (
     ACCOUNTS,
+    CANONICAL_ALIASES,
+    CANONICAL_ENTRIES,
     EVENTS,
     IDEMPOTENCY_KEYS,
     JOURNEYS,
     METADATA,
     NAMING_CONVENTION,
+    OPERATION_RUN_CHECKPOINTS,
     OPERATION_RUNS,
     OWNERS,
     RECORDS,
     SESSIONS,
 )
 from roleward.dev import cli
+from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.contracts.scope import Scope
+from roleward.engine.ports.store import InvalidDocumentFailure
 
 #: Alembic configuration for this checkout: `backend/tests/persistence/` -> `backend/`.
 ALEMBIC_CONFIG_PATH: Final[Path] = Path(__file__).resolve().parents[2] / "alembic.ini"
@@ -80,12 +100,17 @@ EXPECTED_TABLES: Final[frozenset[str]] = frozenset(
         "idempotency_keys",
         "accounts",
         "sessions",
+        "canonical_entries",
+        "canonical_aliases",
+        "operation_run_checkpoints",
     }
 )
 
-#: The five documented query-path indexes plus the one-active-journey rule, with the columns each
-#: one covers (plan section 6.2, the session-expiry index H1 adds and the partial unique index H2
-#: adds). The last entry is partial (`WHERE status = 'active'`), which is why `0003` names it
+#: The five documented query-path indexes, the one-active-journey rule, the single-version source
+#: rule and the three read paths of the `0004` I1 objects, with the columns each one covers (plan
+#: section 6.2, H1's session-expiry index, H2's partial unique index and I1-01's catalog,
+#: checkpoint and source indexes). The `uq_journeys_one_active` and
+#: `uq_records_source_single_version` entries are partial, which is why those revisions name them
 #: explicitly instead of letting the naming convention derive an `ix_` name.
 EXPECTED_INDEXES: Final[dict[str, tuple[str, tuple[str, ...]]]] = {
     "ix_journeys_owner_id_status": ("journeys", ("owner_id", "status")),
@@ -97,10 +122,23 @@ EXPECTED_INDEXES: Final[dict[str, tuple[str, tuple[str, ...]]]] = {
     "ix_operation_runs_owner_id_status": ("operation_runs", ("owner_id", "status")),
     "ix_sessions_expires_at": ("sessions", ("expires_at",)),
     "uq_journeys_one_active": ("journeys", ("owner_id",)),
+    "uq_records_source_single_version": ("records", ("record_id",)),
+    "ix_canonical_entries_catalog_version_kind": (
+        "canonical_entries",
+        ("catalog_version", "kind"),
+    ),
+    "ix_canonical_aliases_canonical_id_catalog_version": (
+        "canonical_aliases",
+        ("canonical_id", "catalog_version"),
+    ),
+    "ix_operation_run_checkpoints_owner_id_journey_id_run_id": (
+        "operation_run_checkpoints",
+        ("owner_id", "journey_id", "run_id"),
+    ),
 }
 
-#: Head revision the whole revision set produces; H2 appends `0003` to `0002`.
-EXPECTED_HEAD: Final[str] = "0003"
+#: Head revision the whole revision set produces; I1-01 appends `0004` to `0003`.
+EXPECTED_HEAD: Final[str] = "0004"
 
 #: Tables owned by Alembic or SQLite rather than by a revision, so a downgrade leaves them.
 SYSTEM_TABLES: Final[frozenset[str]] = frozenset({"alembic_version", "sqlite_sequence"})
@@ -108,9 +146,13 @@ SYSTEM_TABLES: Final[frozenset[str]] = frozenset({"alembic_version", "sqlite_seq
 #: Indexes named deliberately instead of by the `ix_` convention, with the prefix each carries.
 #:
 #: A uniqueness rule is named `uq_` so the name states the rule; `metadata.JOURNEYS` and
-#: `0003_one_active_journey` agree on this name, which is what keeps `alembic check` clean. Every
-#: other index still follows the derived `ix_<table>_<columns>` form.
-EXPLICIT_INDEX_NAMES: Final[dict[str, str]] = {"uq_journeys_one_active": "uq"}
+#: `0003_one_active_journey` agree on the first name, and `metadata.RECORDS` and `0004_i1_records`
+#: agree on the second, which is what keeps `alembic check` clean. Every other index still follows
+#: the derived `ix_<table>_<columns>` form.
+EXPLICIT_INDEX_NAMES: Final[dict[str, str]] = {
+    "uq_journeys_one_active": "uq",
+    "uq_records_source_single_version": "uq",
+}
 
 #: Expected name prefix per constraint type; the naming convention is what batch rebuilds rely on.
 CONSTRAINT_PREFIXES: Final[dict[type[object], str]] = {
@@ -122,6 +164,30 @@ CONSTRAINT_PREFIXES: Final[dict[type[object], str]] = {
 
 #: A stable ISO-8601 timestamp: every column is TEXT and no fixture depends on wall-clock time.
 FIXED_TIMESTAMP: Final[str] = "2026-12-04T00:00:00Z"
+
+#: The same instant as an aware `datetime`, which is what the commit path's run carries.
+FIXED_TIMESTAMP_DATETIME: Final[datetime] = datetime(2026, 12, 4, tzinfo=UTC)
+
+#: The demo principal these tests write as, and the owner-only scope a run is committed in.
+OWNER: Final[str] = "owner:metadata"
+
+#: Owner and journey scope used by the run-provenance tests; both are synthetic identifiers.
+SCOPE: Final[Scope] = Scope(owner_id=OWNER, journey_id=None)
+
+#: A captured source: the D-04 `source` prefix plus a lowercase UUIDv7.
+SOURCE_ID: Final[str] = "source:0190f3a0-7777-7000-8000-abcdefabcdef"
+
+#: A versioned record that must keep its history, so the source index can be shown to be narrow.
+GAP_ID: Final[str] = "gap:0190f3a0-9999-7000-8000-abcdefabcdef"
+
+#: Two reviewed canonical entries that share one normalised alias, which is why resolution may end
+#: ambiguous instead of silently merging them.
+SKILL_ID: Final[str] = "skill:api-idempotency"
+CONCEPT_ID: Final[str] = "concept:idempotency-key"
+SHARED_ALIAS: Final[str] = "idempotency key"
+
+#: Reviewed catalog version every `canonical_entries`/`canonical_aliases` fixture row belongs to.
+CATALOG_VERSION: Final[int] = 1
 
 #: Imports an application startup touches, then prints what it resolved. It runs in a subprocess so
 #: a module already imported by another test cannot hide a side effect.
@@ -273,6 +339,84 @@ def _stored_ddl(database_path: Path) -> dict[str, str]:
     return {f"{row['type']}:{row['name']}": str(row["sql"] or "") for row in rows}
 
 
+def _row_snapshot(database_path: Path) -> dict[str, list[dict[str, object]]]:
+    """Read every row of every application table as plain column values.
+
+    Args:
+        database_path: Database file to read.
+
+    Returns:
+        Table name to its rows in primary-key order, each row a column-name-to-value mapping. Two
+        databases holding the same values produce equal snapshots, which is how an upgrade proves it
+        left every existing row alone.
+    """
+    snapshot: dict[str, list[dict[str, object]]] = {}
+    with _engine(database_path) as engine:
+        for table_name in sorted(_application_tables(database_path)):
+            # The table is reflected from the database under test rather than taken from the
+            # metadata, so the comparison sees the columns that are really there.
+            table = sa.Table(table_name, sa.MetaData(), autoload_with=engine)
+            with connection_scope(engine) as connection:
+                rows = connection.execute(
+                    select(table).order_by(*table.primary_key.columns)
+                ).mappings()
+                snapshot[table_name] = [dict(row) for row in rows.all()]
+    return snapshot
+
+
+def _insert_canonical_entry(
+    connection: Connection, *, canonical_id: str, kind: str, label: str
+) -> None:
+    """Insert one reviewed catalog entry of the fixture catalog version.
+
+    Args:
+        connection: Open connection inside the test's transaction.
+        canonical_id: D-04 canonical slug the entry is keyed by.
+        kind: Canonical kind of the entry, for example `skill`.
+        label: Human-readable label of the entry.
+    """
+    connection.execute(
+        insert(CANONICAL_ENTRIES).values(
+            canonical_id=canonical_id,
+            catalog_version=CATALOG_VERSION,
+            kind=kind,
+            label=label,
+            definition="Synthetic definition for the migration fixture.",
+            status="approved",
+            provenance={"kind": "authored", "note": "synthetic fixture"},
+            created_at=FIXED_TIMESTAMP,
+            reviewed_at=FIXED_TIMESTAMP,
+        )
+    )
+
+
+def _insert_record_row(
+    connection: Connection, *, record_id: str, version: int, record_type: str
+) -> None:
+    """Insert one `records` row of the given type and version for the fixture owner.
+
+    Args:
+        connection: Open connection inside the test's transaction.
+        record_id: Record identifier the row is keyed by.
+        version: Record version to store.
+        record_type: Stored record type; `source` is the single-version type.
+    """
+    connection.execute(
+        insert(RECORDS).values(
+            record_id=record_id,
+            version=version,
+            record_type=record_type,
+            schema_version=1,
+            owner_id=OWNER,
+            journey_id=None,
+            payload={"synthetic": True},
+            content_hash="2" * 64,
+            created_at=FIXED_TIMESTAMP,
+            superseded_by=None,
+        )
+    )
+
+
 def test_upgrade_from_an_empty_file_creates_the_documented_schema(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -337,23 +481,446 @@ def test_upgrade_from_0001_adds_the_auth_tables_without_rebuilding_the_baseline(
 
     command.upgrade(config, "head")
 
-    assert baseline_tables == EXPECTED_TABLES - {"accounts", "sessions"}
+    assert baseline_tables == EXPECTED_TABLES - {
+        "accounts",
+        "sessions",
+        "canonical_entries",
+        "canonical_aliases",
+        "operation_run_checkpoints",
+    }
     assert _application_tables(database_path) == EXPECTED_TABLES
     upgraded_ddl = _stored_ddl(database_path)
-    # Additive means additive: `0002` adds two tables and one index, `0003` adds the one-active
-    # index, and neither recreates any of `0001`'s tables or indexes.
+    # Additive means additive: `0002` adds two tables and one index, `0003` the one-active index and
+    # `0004` three tables, four indexes and the two nullable `operation_runs` columns. Only the last
+    # of those touches a `0001` object, and only by appending its column definitions in place; no
+    # baseline table is rebuilt and no baseline index is recreated.
     assert set(upgraded_ddl) - set(baseline_ddl) == {
         "table:accounts",
         "table:sessions",
+        "table:canonical_entries",
+        "table:canonical_aliases",
+        "table:operation_run_checkpoints",
         "index:ix_sessions_expires_at",
         "index:uq_journeys_one_active",
+        "index:uq_records_source_single_version",
+        "index:ix_canonical_entries_catalog_version_kind",
+        "index:ix_canonical_aliases_canonical_id_catalog_version",
+        "index:ix_operation_run_checkpoints_owner_id_journey_id_run_id",
     }
-    assert {node: sql for node, sql in upgraded_ddl.items() if node in baseline_ddl} == baseline_ddl
+    readded = {node for node in baseline_ddl if upgraded_ddl[node] != baseline_ddl[node]}
+    assert readded == {"table:operation_runs"}
+    assert (
+        upgraded_ddl["table:operation_runs"].replace(
+            "output_schema_name TEXT, output_schema_version INTEGER, ", ""
+        )
+        == baseline_ddl["table:operation_runs"]
+    )
     with _engine(database_path) as engine, connection_scope(engine) as connection:
         assert (
             str(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one())
             == EXPECTED_HEAD
         )
+
+
+def test_upgrade_from_0003_keeps_every_i0_row_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A database at `0003` gains the I1 objects and not one stored value changes."""
+    database_path = tmp_path / "from-0003.sqlite3"
+    config = _alembic_config(monkeypatch, database_path)
+
+    command.upgrade(config, "0003")
+    with _engine(database_path) as engine, connection_scope(engine) as connection:
+        # One row of every I0 table, so the assertion is about real stored values rather than an
+        # empty table that could trivially stay empty.
+        connection.execute(
+            insert(OWNERS).values(owner_id=OWNER, created_at=FIXED_TIMESTAMP),
+        )
+        connection.execute(
+            insert(JOURNEYS).values(
+                journey_id="journey:0190f3a0-6666-7000-8000-abcdefabcdef",
+                owner_id=OWNER,
+                mode="career_transition",
+                status="active",
+                title="Synthetic upgrade journey",
+                target_date=None,
+                hours_per_week=10,
+                capacity_minutes=[600, 600],
+                updated_at=FIXED_TIMESTAMP,
+                version=1,
+            )
+        )
+        _insert_record_row(connection, record_id=GAP_ID, version=1, record_type="gap")
+        connection.execute(
+            insert(EVENTS).values(
+                event_id="event:0190f3a0-6666-7000-8000-abcdefabcdef",
+                owner_id=OWNER,
+                journey_id=None,
+                event_type="journey.created",
+                aggregate_type="journal",
+                aggregate_id="journey:0190f3a0-6666-7000-8000-abcdefabcdef",
+                aggregate_version=1,
+                operation_run_id=None,
+                payload={"synthetic": True},
+                occurred_at=FIXED_TIMESTAMP,
+            )
+        )
+        connection.execute(
+            insert(OPERATION_RUNS).values(
+                run_id="run:0190f3a0-6666-7000-8000-abcdefabcdef",
+                operation="analyse_job",
+                owner_id=OWNER,
+                journey_id=None,
+                idempotency_key="fixture-01:analyse-job:legacy",
+                input_versions={"expected_versions": {}, "committed_versions": {}},
+                status="complete",
+                started_at=FIXED_TIMESTAMP,
+                finished_at=FIXED_TIMESTAMP,
+            )
+        )
+        connection.execute(
+            insert(IDEMPOTENCY_KEYS).values(
+                owner_id=OWNER,
+                operation="analyse_job",
+                key="fixture-01:analyse-job:legacy",
+                request_hash="3" * 64,
+                run_id="run:0190f3a0-6666-7000-8000-abcdefabcdef",
+                response_hash=None,
+                created_at=FIXED_TIMESTAMP,
+            )
+        )
+        connection.commit()
+    before = _row_snapshot(database_path)
+
+    command.upgrade(config, "head")
+
+    after = _row_snapshot(database_path)
+    for table_name, rows in before.items():
+        if not rows:
+            assert after[table_name] == [], table_name
+            continue
+        columns = tuple(rows[0])
+        # Each row keeps the value it had. The two columns `0004` appends to `operation_runs` are
+        # the only new keys, and they are excluded by projecting onto the columns that existed
+        # before.
+        assert len(after[table_name]) == len(rows), table_name
+        projected = [{column: row[column] for column in columns} for row in after[table_name]]
+        assert projected == rows, table_name
+    assert after["canonical_entries"] == []
+    assert after["canonical_aliases"] == []
+    assert after["operation_run_checkpoints"] == []
+    # A run written before this revision reads back with no output-schema claim, which is what makes
+    # "legacy runs remain readable" true without a backfill.
+    assert after["operation_runs"][0]["output_schema_name"] is None
+    assert after["operation_runs"][0]["output_schema_version"] is None
+    with _engine(database_path) as engine, connection_scope(engine) as connection:
+        assert (
+            str(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one())
+            == EXPECTED_HEAD
+        )
+
+
+def test_the_source_index_refuses_a_second_version_of_a_captured_source(
+    migrated_db_path: Path,
+) -> None:
+    """A source snapshot is one immutable version; every other record type keeps its history."""
+    with _engine(migrated_db_path) as engine:
+        with connection_scope(engine) as connection:
+            connection.execute(
+                insert(OWNERS).values(owner_id=OWNER, created_at=FIXED_TIMESTAMP),
+            )
+            _insert_record_row(connection, record_id=SOURCE_ID, version=1, record_type="source")
+            connection.commit()
+
+        # Version 2 of the same captured source is what a naive "edit the snapshot" flow would
+        # write, and it is refused by the database rather than by a caller's memory of the rule.
+        with (
+            connection_scope(engine) as connection,
+            pytest.raises(IntegrityError, match="UNIQUE"),
+        ):
+            _insert_record_row(connection, record_id=SOURCE_ID, version=2, record_type="source")
+
+        # The predicate covers the `source` type only: an ordinary versioned record still gains a
+        # second version, which an unconditional unique index on `record_id` would have refused.
+        with connection_scope(engine) as connection:
+            _insert_record_row(connection, record_id=GAP_ID, version=1, record_type="gap")
+            _insert_record_row(connection, record_id=GAP_ID, version=2, record_type="gap")
+            connection.commit()
+            stored = [
+                (str(record_id), int(version))
+                for record_id, version in connection.execute(
+                    select(RECORDS.c.record_id, RECORDS.c.version).order_by(
+                        RECORDS.c.record_id, RECORDS.c.version
+                    )
+                ).all()
+            ]
+
+    assert stored == [(GAP_ID, 1), (GAP_ID, 2), (SOURCE_ID, 1)]
+
+
+def test_the_shared_catalog_holds_several_alias_candidates_for_one_normalised_string(
+    migrated_db_path: Path,
+) -> None:
+    """One normalised alias may name two reviewed entries, and no alias escapes its version."""
+    with _engine(migrated_db_path) as engine:
+        with connection_scope(engine) as connection:
+            _insert_canonical_entry(connection, canonical_id=SKILL_ID, kind="skill", label="API")
+            _insert_canonical_entry(
+                connection, canonical_id=CONCEPT_ID, kind="concept", label="Idempotency key"
+            )
+            for canonical_id in (SKILL_ID, CONCEPT_ID):
+                connection.execute(
+                    insert(CANONICAL_ALIASES).values(
+                        alias=SHARED_ALIAS,
+                        canonical_id=canonical_id,
+                        catalog_version=CATALOG_VERSION,
+                        status="candidate",
+                        note=None,
+                        created_at=FIXED_TIMESTAMP,
+                    )
+                )
+            connection.commit()
+            candidates = sorted(
+                connection.execute(
+                    select(CANONICAL_ALIASES.c.canonical_id).where(
+                        CANONICAL_ALIASES.c.alias == SHARED_ALIAS
+                    )
+                )
+                .scalars()
+                .all()
+            )
+
+        assert candidates == sorted([SKILL_ID, CONCEPT_ID])
+
+        # Repeating one candidate in the same catalog version is not a second opinion.
+        with (
+            connection_scope(engine) as connection,
+            pytest.raises(IntegrityError, match="UNIQUE"),
+        ):
+            connection.execute(
+                insert(CANONICAL_ALIASES).values(
+                    alias=SHARED_ALIAS,
+                    canonical_id=SKILL_ID,
+                    catalog_version=CATALOG_VERSION,
+                    status="approved",
+                    note=None,
+                    created_at=FIXED_TIMESTAMP,
+                )
+            )
+
+        # An alias may only name an entry of its own catalog version: version 2 holds no entry yet.
+        with (
+            connection_scope(engine) as connection,
+            pytest.raises(IntegrityError, match="FOREIGN KEY"),
+        ):
+            connection.execute(
+                insert(CANONICAL_ALIASES).values(
+                    alias="idempotency-key",
+                    canonical_id=SKILL_ID,
+                    catalog_version=CATALOG_VERSION + 1,
+                    status="candidate",
+                    note=None,
+                    created_at=FIXED_TIMESTAMP,
+                )
+            )
+
+        # A catalog version is a positive integer, so `0` cannot become the unknown version.
+        with (
+            connection_scope(engine) as connection,
+            pytest.raises(IntegrityError, match="CHECK constraint failed"),
+        ):
+            connection.execute(
+                insert(CANONICAL_ENTRIES).values(
+                    canonical_id="skill:zero-version",
+                    catalog_version=0,
+                    kind="skill",
+                    label="Zero",
+                    definition="Synthetic definition for the migration fixture.",
+                    status="approved",
+                    provenance=None,
+                    created_at=FIXED_TIMESTAMP,
+                    reviewed_at=None,
+                )
+            )
+
+
+def test_a_committed_run_records_its_output_schema_and_still_replays(
+    migrated_db_path: Path,
+) -> None:
+    """The run row carries the validated document's identity and the receipt still replays."""
+    run_id = "run:0190f3a0-8888-7000-8000-abcdefabcdef"
+    idempotency_key = "fixture-01:analyse-job:0001"
+    with _engine(migrated_db_path) as engine:
+        with connection_scope(engine) as connection:
+            connection.execute(
+                insert(OWNERS).values(owner_id=OWNER, created_at=FIXED_TIMESTAMP),
+            )
+            connection.commit()
+        committer = SqliteCommitter(engine)
+        receipt = committer.commit(
+            SCOPE,
+            ChangeSet(
+                run=OperationRun(
+                    run_id=run_id,
+                    operation="analyse_job",
+                    started_at=FIXED_TIMESTAMP_DATETIME,
+                    finished_at=FIXED_TIMESTAMP_DATETIME,
+                    output_schema_name="analysis_record",
+                    output_schema_version=2,
+                )
+            ),
+            {},
+            idempotency_key,
+        )
+        replayed = committer.stored_receipt(SCOPE, "analyse_job", idempotency_key)
+        with connection_scope(engine) as connection:
+            row = connection.execute(
+                select(
+                    OPERATION_RUNS.c.output_schema_name,
+                    OPERATION_RUNS.c.output_schema_version,
+                    OPERATION_RUNS.c.status,
+                    OPERATION_RUNS.c.owner_id,
+                ).where(OPERATION_RUNS.c.run_id == run_id)
+            ).one()
+        # A half-stated identity is a caller defect, not a stored value: a name without its version
+        # cannot be audited, so the write path refuses it before opening the transaction.
+        with pytest.raises(ValueError, match="together or not at all"):
+            committer.commit(
+                SCOPE,
+                ChangeSet(
+                    run=OperationRun(
+                        run_id="run:0190f3a0-8888-7000-8000-111111111111",
+                        operation="analyse_job",
+                        started_at=FIXED_TIMESTAMP_DATETIME,
+                        finished_at=FIXED_TIMESTAMP_DATETIME,
+                        output_schema_name="analysis_record",
+                    )
+                ),
+                {},
+                "fixture-01:analyse-job:0002",
+            )
+
+    assert replayed == receipt
+    assert tuple(row) == ("analysis_record", 2, "complete", OWNER)
+
+
+def test_a_legacy_run_stays_readable_and_its_checkpoints_stay_scoped(
+    migrated_db_path: Path,
+) -> None:
+    """A run without output-schema identity reads back intact and its checkpoints follow it."""
+    legacy_run = "run:0190f3a0-5555-7000-8000-abcdefabcdef"
+    other_run = "run:0190f3a0-4444-7000-8000-abcdefabcdef"
+    journey_id = "journey:0190f3a0-3333-7000-8000-abcdefabcdef"
+    other_journey = "journey:0190f3a0-2222-7000-8000-abcdefabcdef"
+    with _engine(migrated_db_path) as engine:
+        with connection_scope(engine) as connection:
+            connection.execute(
+                insert(OWNERS).values(owner_id=OWNER, created_at=FIXED_TIMESTAMP),
+            )
+            for journey, run in ((journey_id, legacy_run), (other_journey, other_run)):
+                connection.execute(
+                    insert(JOURNEYS).values(
+                        journey_id=journey,
+                        owner_id=OWNER,
+                        mode="career_transition",
+                        status="paused",
+                        title="Synthetic checkpoint journey",
+                        target_date=None,
+                        hours_per_week=10,
+                        capacity_minutes=[600],
+                        updated_at=FIXED_TIMESTAMP,
+                        version=1,
+                    )
+                )
+                # The documented columns only: this is the row shape `0003` could write.
+                connection.execute(
+                    insert(OPERATION_RUNS).values(
+                        run_id=run,
+                        operation="analyse_job",
+                        owner_id=OWNER,
+                        journey_id=journey,
+                        idempotency_key=f"fixture-01:analyse-job:{run}",
+                        input_versions={"expected_versions": {}, "committed_versions": {}},
+                        status="failed",
+                        error_code="PROVIDER_UNAVAILABLE",
+                        started_at=FIXED_TIMESTAMP,
+                        finished_at=FIXED_TIMESTAMP,
+                    )
+                )
+            connection.commit()
+            for sequence, stage in ((1, "requirements_extracted"), (2, "gaps_classified")):
+                connection.execute(
+                    insert(OPERATION_RUN_CHECKPOINTS).values(
+                        run_id=legacy_run,
+                        checkpoint_seq=sequence,
+                        owner_id=OWNER,
+                        journey_id=journey_id,
+                        stage=stage,
+                        payload={"step": sequence, "synthetic": True},
+                        created_at=FIXED_TIMESTAMP,
+                    )
+                )
+            connection.execute(
+                insert(OPERATION_RUN_CHECKPOINTS).values(
+                    run_id=other_run,
+                    checkpoint_seq=1,
+                    owner_id=OWNER,
+                    journey_id=other_journey,
+                    stage="requirements_extracted",
+                    payload={"step": 1},
+                    created_at=FIXED_TIMESTAMP,
+                )
+            )
+            connection.commit()
+
+            # The documented resume read: the newest checkpoint of one run inside one scope.
+            latest = connection.execute(
+                select(OPERATION_RUN_CHECKPOINTS.c.stage)
+                .where(
+                    OPERATION_RUN_CHECKPOINTS.c.owner_id == OWNER,
+                    OPERATION_RUN_CHECKPOINTS.c.journey_id == journey_id,
+                    OPERATION_RUN_CHECKPOINTS.c.run_id == legacy_run,
+                )
+                .order_by(OPERATION_RUN_CHECKPOINTS.c.checkpoint_seq.desc())
+                .limit(1)
+            ).scalar_one()
+            legacy_row = connection.execute(
+                select(
+                    OPERATION_RUNS.c.output_schema_name,
+                    OPERATION_RUNS.c.output_schema_version,
+                    OPERATION_RUNS.c.status,
+                ).where(OPERATION_RUNS.c.run_id == legacy_run)
+            ).one()
+            assert latest == "gaps_classified"
+            assert tuple(legacy_row) == (None, None, "failed")
+
+            # Derived state never outlives the run it describes: deleting the run removes its
+            # checkpoints and leaves the other journey's checkpoint alone.
+            connection.execute(delete(OPERATION_RUNS).where(OPERATION_RUNS.c.run_id == legacy_run))
+            connection.commit()
+            remaining = {
+                str(row[0]): int(row[1])
+                for row in connection.execute(
+                    select(
+                        OPERATION_RUN_CHECKPOINTS.c.run_id,
+                        func.count(),
+                    ).group_by(OPERATION_RUN_CHECKPOINTS.c.run_id)
+                ).all()
+            }
+
+    assert remaining == {other_run: 1}
+
+
+def test_the_commit_path_refuses_a_second_version_of_a_single_version_record() -> None:
+    """The source rule is stated on the write path, so no driver error can reach a caller."""
+    with pytest.raises(InvalidDocumentFailure) as refused:
+        require_single_version("source", SOURCE_ID, stored_version=1)
+
+    assert refused.value.code is ErrorCode.INVALID_DOCUMENT
+    assert refused.value.details == {"record_id": SOURCE_ID, "field": "version"}
+    # Every versioned record type keeps its history, so the rule must not widen into "records are
+    # immutable".
+    require_single_version("gap", GAP_ID, stored_version=3)
 
 
 def test_the_account_and_session_tables_carry_the_documented_constraints(
@@ -759,6 +1326,8 @@ def test_importing_the_engine_opens_no_connection_and_creates_no_file(tmp_path: 
     assert completed.returncode == 0, completed.stderr
     # The probe resolved the configured path and loaded the metadata without opening a connection.
     assert str(intended) in completed.stdout
-    assert "events,idempotency_keys,journeys,operation_runs,owners,records" in completed.stdout
+    # The probe prints exactly the application tables the metadata declares, so a table that exists
+    # in one and not the other fails here rather than in a later read.
+    assert ",".join(sorted(EXPECTED_TABLES)) in completed.stdout
     assert not intended.exists()
     assert not (tmp_path / "data").exists()
