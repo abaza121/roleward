@@ -1,0 +1,74 @@
+{
+  "$defs": {
+    "EvaluationReviewKind": {
+      "description": "What kind of review a learner filed against an evaluation (I4.04; IDD §7.2).\n\nI4.04 implements \"a learner dispute or correction\", and IDD §5.2 keeps both visible: \"User\ndisputes do not erase previous evaluations or automatically prove competence\".\n\nAttributes:\n    DISPUTE: The learner challenges a judgement (I4.04; IDD §5.2).\n    CORRECTION: The learner supplies a correction, for example a reviewed claim (I4.04).",
+      "enum": [
+        "dispute",
+        "correction"
+      ],
+      "title": "EvaluationReviewKind",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One dispute or correction filed against an evaluation (I4.04; IDD §5.2).\n\nA review has no identifier of its own: D-04 defines no `review:` prefix, so it is keyed by the\nevaluation it reviews plus its kind and is recorded as an event. I4.04 keeps the original\nand evaluation, creates a superseding evaluation where the review changes the judgement, and\nmarks the affected projection `needs_review` when the review is material.\n\nAttributes:\n    evaluation_id: `evaluation:<uuid7>` evaluation under review.\n    attempt_id: `attempt:<uuid7>` attempt it judged, so the review keeps the submission\n    kind: Whether the learner disputes the judgement or supplies a correction.\n    rationale: What the learner says, one paragraph.\n    material: Whether the review is material enough to send the projection to review (I4.04).\n    superseding_evaluation_id: Evaluation that replaced the reviewed one, or `None` while the\n        review is unresolved (I4.04 \"a later independent attempt may resolve\").\n    requested_at: When the review was requested, supplied by the caller's clock.",
+  "properties": {
+    "attempt_id": {
+      "pattern": "^attempt:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Attempt Id",
+      "type": "string"
+    },
+    "evaluation_id": {
+      "pattern": "^evaluation:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Evaluation Id",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/EvaluationReviewKind"
+    },
+    "material": {
+      "title": "Material",
+      "type": "boolean"
+    },
+    "rationale": {
+      "minLength": 1,
+      "title": "Rationale",
+      "type": "string"
+    },
+    "requested_at": {
+      "format": "date-time",
+      "title": "Requested At",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "superseding_evaluation_id": {
+      "anyOf": [
+        {
+          "pattern": "^evaluation:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Superseding Evaluation Id"
+    }
+  },
+  "required": [
+    "evaluation_id",
+    "attempt_id",
+    "kind",
+    "rationale",
+    "material",
+    "requested_at"
+  ],
+  "title": "EvaluationReview",
+  "type": "object"
+}

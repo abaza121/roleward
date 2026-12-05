@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One model-proposed claim-to-passage citation, before the runtime validates it.\n\nLKRES §7 has the model \"return answer text plus claim-to-span proposals\" and the runtime check\nthem, so a proposal carries no snapshot, pack or validation state: the runtime resolves the span\nagainst the turn's manifest and mints the `Citation` (I3.07). It is deliberately narrower than\n`Citation`, which carries the result of that check.\n\nAttributes:\n    span_id: `span:<uuid7>` passage the model cites.\n    claim_start: Zero-based code-point offset of the claim in the proposed answer text.\n    claim_end: Exclusive end offset of the claim, strictly greater than `claim_start`.\n    display_locator: Section or page locator to show with the citation, when the passage has one\n        (LKRES §3 \"display locator\").",
+  "properties": {
+    "claim_end": {
+      "minimum": 0,
+      "title": "Claim End",
+      "type": "integer"
+    },
+    "claim_start": {
+      "minimum": 0,
+      "title": "Claim Start",
+      "type": "integer"
+    },
+    "display_locator": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Display Locator"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "span_id": {
+      "pattern": "^span:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Span Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "span_id",
+    "claim_start",
+    "claim_end"
+  ],
+  "title": "ClaimCitation",
+  "type": "object"
+}

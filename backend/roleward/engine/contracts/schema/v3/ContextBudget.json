@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The per-turn context allotment one retrieval manifest was built against (LKRES §4).\n\nThe defaults transcribe the illustrative split IDD §7.3 and Engine Spec §4.4 publish for one\nturn: instructions 700, candidate summary 500, job goal 400, knowledge 400 graph/concept and 800\npassages, evidence 800, lesson and rubric 1,000 and 1,500 recent conversation, 6,100 in total.\nOnly the parts retrieval can spend are modelled, and the total covers them because LKRES §4\nallocates the knowledge share \"expandable by dropping optional history\". Output allowance is\nseparate, exactly as Engine Spec §4.4 says.\n\nAttributes:\n    input_tokens: Total prompt-token target for one turn (Engine Spec §4.4 \"tutor input 6,100\n        tokens target\"; LKRES §4 \"Context size target remains 6,100 input tokens\").\n    passage_tokens: Share reserved for retrieved source passages (IDD §7.3 \"source passages\n        800\"; LKRES §4 \"800 passage tokens\").\n    graph_concept_tokens: Share reserved for graph and concept context (IDD §7.3 \"knowledge\n        context 400\"; LKRES §4 \"400 graph/concept\").\n    rubric_tokens: Share reserved for the lesson rubric, which is never truncated (IDD §7.3\n        \"lesson/rubric 1,000\"; LKRES §4 \"mandatory rubric/evidence\").\n    evidence_tokens: Share reserved for relevant learner evidence (IDD §7.3 \"evidence 800\").\n    output_tokens: Separate completion allowance (Engine Spec §4.4 \"1,500 output tokens\").",
+  "properties": {
+    "evidence_tokens": {
+      "default": 800,
+      "minimum": 1,
+      "title": "Evidence Tokens",
+      "type": "integer"
+    },
+    "graph_concept_tokens": {
+      "default": 400,
+      "minimum": 1,
+      "title": "Graph Concept Tokens",
+      "type": "integer"
+    },
+    "input_tokens": {
+      "default": 6100,
+      "minimum": 1,
+      "title": "Input Tokens",
+      "type": "integer"
+    },
+    "output_tokens": {
+      "default": 1500,
+      "minimum": 1,
+      "title": "Output Tokens",
+      "type": "integer"
+    },
+    "passage_tokens": {
+      "default": 800,
+      "minimum": 1,
+      "title": "Passage Tokens",
+      "type": "integer"
+    },
+    "rubric_tokens": {
+      "default": 1000,
+      "minimum": 1,
+      "title": "Rubric Tokens",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "title": "ContextBudget",
+  "type": "object"
+}

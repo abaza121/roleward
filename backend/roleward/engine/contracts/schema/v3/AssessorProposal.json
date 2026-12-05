@@ -1,0 +1,195 @@
+{
+  "$defs": {
+    "CriterionResult": {
+      "additionalProperties": false,
+      "description": "One criterion's outcome, with the response text it rests on and the reason for it.\n\nIDD §5.3's illustrative assessment event gives each criterion result three parts — the result,\nthe response excerpt and the rationale — and IDD §5.1 requires qualitative reasons rather than\nan invented confidence percentage. A result is therefore always a closed `RubricOutcome` plus\nthe exact excerpt and a reason; there is no numeric score field to average.\n\nAttributes:\n    criterion_id: Criterion of the frozen rubric this result judges (I4.02 \"known criterion\n        IDs\").\n    outcome: Closed rubric outcome; never a satisfaction or confidence score (IDD §5.2, §5.1).\n    response_excerpt: Exact submitted text the judgement points at (IDD §5.1, §5.3).\n    rationale: Why the outcome was given, one paragraph (IDD §5.1 \"with reasons\").",
+      "properties": {
+        "criterion_id": {
+          "maxLength": 64,
+          "pattern": "^rubric:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "title": "Criterion Id",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/RubricOutcome"
+        },
+        "rationale": {
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "response_excerpt": {
+          "$ref": "#/$defs/ResponseExcerpt"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "criterion_id",
+        "outcome",
+        "response_excerpt",
+        "rationale"
+      ],
+      "title": "CriterionResult",
+      "type": "object"
+    },
+    "ObservationKind": {
+      "description": "What kind of memory one observation records (IDD §5.3).\n\nIDD §5.3 names the useful kinds in one sentence: \"a preferred explanation style, a specific\nconfusion, a successful reasoning pattern or a prior exercise outcome\". Each member is one of\nthose, and none is a psychological profile — IDD §5.3 forbids \"psychological profiling and\nunnecessary sensitive attributes\".\n\nAttributes:\n    LEARNING_PREFERENCE: A preferred explanation style (IDD §5.3).\n    POSSIBLE_MISCONCEPTION: A specific confusion the answer suggests (IDD §5.3).\n    SUCCESSFUL_REASONING_PATTERN: A reasoning pattern that worked (IDD §5.3).\n    EXERCISE_OUTCOME: The outcome of a prior exercise (IDD §5.3).",
+      "enum": [
+        "learning_preference",
+        "possible_misconception",
+        "successful_reasoning_pattern",
+        "exercise_outcome"
+      ],
+      "title": "ObservationKind",
+      "type": "string"
+    },
+    "ObservationProposal": {
+      "additionalProperties": false,
+      "description": "One observation a model proposes, before the runtime assigns it a status and evidence.\n\nIDD §5.3's illustrative event carries `proposed_observations` with a `suspected` status, and\nmints \"suspected observations only\". The proposal therefore has no status and no identifier: a\nmodel cannot confirm its own suspicion, and the runtime decides what a single signal is worth.\n\nAttributes:\n    kind: What kind of memory this is (IDD §5.3).\n    statement: The observation, one paragraph a reviewer can read.\n    concept_id: Canonical concept the observation is about, when it names one (IDD §3.2\n        `Observation` \"concept ID\").\n    skill_id: Canonical skill the observation is about, when it names one.\n    applicability: Where the observation applies, for example the lesson it was noticed in\n        (IDD §5.3 \"applicability\").",
+      "properties": {
+        "applicability": {
+          "minLength": 1,
+          "title": "Applicability",
+          "type": "string"
+        },
+        "concept_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "pattern": "^concept:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Concept Id"
+        },
+        "kind": {
+          "$ref": "#/$defs/ObservationKind"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "skill_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skill Id"
+        },
+        "statement": {
+          "minLength": 1,
+          "title": "Statement",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "statement",
+        "applicability"
+      ],
+      "title": "ObservationProposal",
+      "type": "object"
+    },
+    "ResponseExcerpt": {
+      "additionalProperties": false,
+      "description": "One exact range of a submitted response, with the text it addresses.\n\nIt is the assessment counterpart of `SourceSpan`: offsets are zero-based Unicode code-point\nindices with an exclusive end, `start < end`, and the excerpt is exactly `response[start:end]`.\nConstruction proves the width, which catches a retyped passage immediately; `verify` proves the\ncontent against the stored response, which is the check IDD §5.3 assigns to the application.\n\nAttributes:\n    start: Code-point offset of the first excerpt character.\n    end: Exclusive code-point offset of the last excerpt character; strictly greater than\n        `start`.\n    excerpt: The exact response text; at construction it must be `end - start` code points\n        wide, and `verify` proves it is the slice at those offsets.",
+      "properties": {
+        "end": {
+          "minimum": 0,
+          "title": "End",
+          "type": "integer"
+        },
+        "excerpt": {
+          "minLength": 1,
+          "title": "Excerpt",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "start": {
+          "minimum": 0,
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "excerpt"
+      ],
+      "title": "ResponseExcerpt",
+      "type": "object"
+    },
+    "RubricOutcome": {
+      "description": "Outcome of one rubric criterion or one assessment (IDD section 5.2).",
+      "enum": [
+        "met",
+        "partially_met",
+        "not_met",
+        "insufficient_evidence"
+      ],
+      "title": "RubricOutcome",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The one per-criterion judgement and observation set an assessor model returns (I4.02).\n\nI4.02 validates that the proposal covers \"exactly one result per criterion, known criterion IDs,\nenum results, exact response excerpts, matching rubric version, no model overall grade, and\nobservations that reference known concepts\". The absence of an aggregate field is the structural\npart of \"no model overall grade\": a model cannot state a verdict, so IDD §7.3's published rule\nset is the only source of one.\n\nAttributes:\n    criterion_results: One result per criterion, each carrying its exact response excerpt.\n    observations: Observations the judgement suggests, each recorded as suspected by the runtime\n        rather than confirmed by the model (IDD §5.3).\n    feedback: What the learner reads, one paragraph.",
+  "properties": {
+    "criterion_results": {
+      "items": {
+        "$ref": "#/$defs/CriterionResult"
+      },
+      "minItems": 1,
+      "title": "Criterion Results",
+      "type": "array"
+    },
+    "feedback": {
+      "minLength": 1,
+      "title": "Feedback",
+      "type": "string"
+    },
+    "observations": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ObservationProposal"
+      },
+      "title": "Observations",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "criterion_results",
+    "feedback"
+  ],
+  "title": "AssessorProposal",
+  "type": "object"
+}

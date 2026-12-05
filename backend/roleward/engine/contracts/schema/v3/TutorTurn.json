@@ -1,0 +1,422 @@
+{
+  "$defs": {
+    "AssistanceLevel": {
+      "description": "How much help the learner received while producing the evidence (Engine Spec §5.3).\n\nEngine Spec §5.3 requires the three cases to stay distinguishable: \"Hints, direct solutions, and\nunassisted answers must be distinguishable\", and \"if assistance is unknown or material, record\nsupported practice and request an unseen independent follow-up\". IDD §5.2 adds that \"a heavily\nassisted answer can show learning progress but must not be treated as independent mastery\".\n\nAttributes:\n    UNASSISTED: The learner answered independently.\n    HINTS: The learner used hints or partial guidance.\n    DIRECT_SOLUTION: The learner was shown a direct solution.\n    UNKNOWN: Assistance was not recorded, so independence cannot be claimed.",
+      "enum": [
+        "unassisted",
+        "hints",
+        "direct_solution",
+        "unknown"
+      ],
+      "title": "AssistanceLevel",
+      "type": "string"
+    },
+    "Citation": {
+      "additionalProperties": false,
+      "description": "One claim-to-passage citation, pinned to a pack version (LKRES §3, §7).\n\nIt has no identifier of its own: D-04 defines no `citation:` prefix (finding F-03), so a\ncitation is keyed by the tuple it already carries — pack version, snapshot, passage and claim\nspan — and is embedded in the answer record whose claim it supports. `validate_pack_citations`\nis the pack-side check; a single citation cannot see whether its snapshot is one its pack\nselected.\n\nAttributes:\n    pack_id: `pack:<uuid7>` pack the citation was produced from (LKRES §3).\n    pack_version: Exact pack version the citation is valid against. LKRES §3 requires that new\n        contents are never substituted under an old citation, so the version travels with it.\n    snapshot_id: `source:<uuid7>` snapshot the cited passage belongs to (LKRES §3).\n    span_id: `span:<uuid7>` passage the claim rests on (LKRES §3 \"source span ID\"). E3 owns the\n        check that the span exists in that snapshot and that its offsets match the stored text.\n    claim_start: Zero-based code-point offset of the first character of the claim in the answer\n        text (LKRES §3 \"claim ID or answer span\"). D-04 has no prefix for a claim, so the answer\n        span is used rather than an invented claim identifier.\n    claim_end: Exclusive code-point offset of the end of the claim; strictly greater than\n        `claim_start`, so no empty claim can be cited.\n    display_locator: Section or page locator shown with the citation, when the passage has one\n        (LKRES §3 \"display locator\"; §7 \"inline citation anchors tied to ... section/page\").\n    support: Semantic support judgement, or `None` when support was never judged. LKRES §7 makes\n        structural validity insufficient for entailment, so `None` is the honest value for a\n        structurally validated citation and is never read as support.\n    validation: Runtime validation result (LKRES §3 \"validation result\"; E3 owns the checks).",
+      "properties": {
+        "claim_end": {
+          "minimum": 0,
+          "title": "Claim End",
+          "type": "integer"
+        },
+        "claim_start": {
+          "minimum": 0,
+          "title": "Claim Start",
+          "type": "integer"
+        },
+        "display_locator": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Display Locator"
+        },
+        "pack_id": {
+          "pattern": "^pack:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Pack Id",
+          "type": "string"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/RecordVersion"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "snapshot_id": {
+          "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "span_id": {
+          "pattern": "^span:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Span Id",
+          "type": "string"
+        },
+        "support": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CitationSupportStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "validation": {
+          "$ref": "#/$defs/CitationValidationState"
+        }
+      },
+      "required": [
+        "pack_id",
+        "pack_version",
+        "snapshot_id",
+        "span_id",
+        "claim_start",
+        "claim_end",
+        "validation"
+      ],
+      "title": "Citation",
+      "type": "object"
+    },
+    "CitationSupportStatus": {
+      "description": "Whether a passage actually supports the claim it is cited for (LKRES §7).\n\nLKRES §7 separates this from structural validity: \"A semantic support check ... judges whether\nthe passage actually entails the claim in its version/context. Structural validity alone does\nnot imply entailment.\" The members are the judgements that section names; a citation whose\nsupport was never judged records `None` instead, so no value here can be inferred from a\nresolved offset.\n\nAttributes:\n    SUPPORTED: The passage entails the claim in its version and context (LKRES §7 semantic\n        support check; §10 \"human-reviewed claim/citation pairs supported\").\n    UNSUPPORTED: The claim is not entailed, so it must be revised, qualified or omitted (LKRES\n        §7 \"Unsupported claims must be revised, qualified or omitted\").\n    CONTRADICTORY: The passage contradicts the claim, which must be surfaced rather than hidden\n        (LKRES §5 `validate_citations` \"contradictory claims\"; §7 \"contradictory evidence must\n        be surfaced\").",
+      "enum": [
+        "supported",
+        "unsupported",
+        "contradictory"
+      ],
+      "title": "CitationSupportStatus",
+      "type": "string"
+    },
+    "CitationValidationState": {
+      "description": "Runtime result of checking one citation (LKRES §3 \"validation result\", §5, §7).\n\nThe three values are the vocabulary E3's structural validator returns, and E3 owns the checks\nbehind them; this contract only fixes the wire values so a citation cannot claim an outcome the\nruntime does not have.\n\nAttributes:\n    VALIDATED: The cited snapshot and passage were retrieved and authorised for the turn, the\n        offsets and excerpt matched the stored text and the locator resolved (LKRES §5\n        `validate_citations` \"validated citations\"; §7 structural checks; §10 \"100% of committed\n        citations resolve to authorised retrieved spans\").\n    UNSUPPORTED: The citation could not be supported and the claim was revised, qualified or\n        omitted instead (LKRES §5 \"unsupported/contradictory claims\"; §7 \"If still unsupported,\n        emit an honest limitation\").\n    UNAVAILABLE: The cited source can no longer be read or has been revoked, so the citation is\n        marked rather than silently re-pointed (LKRES §5 `refresh_source` \"unavailable status\";\n        §7 \"access unavailable\"; §3 deletion rules).",
+      "enum": [
+        "validated",
+        "unsupported",
+        "unavailable"
+      ],
+      "title": "CitationValidationState",
+      "type": "string"
+    },
+    "ContextBudget": {
+      "additionalProperties": false,
+      "description": "The per-turn context allotment one retrieval manifest was built against (LKRES §4).\n\nThe defaults transcribe the illustrative split IDD §7.3 and Engine Spec §4.4 publish for one\nturn: instructions 700, candidate summary 500, job goal 400, knowledge 400 graph/concept and 800\npassages, evidence 800, lesson and rubric 1,000 and 1,500 recent conversation, 6,100 in total.\nOnly the parts retrieval can spend are modelled, and the total covers them because LKRES §4\nallocates the knowledge share \"expandable by dropping optional history\". Output allowance is\nseparate, exactly as Engine Spec §4.4 says.\n\nAttributes:\n    input_tokens: Total prompt-token target for one turn (Engine Spec §4.4 \"tutor input 6,100\n        tokens target\"; LKRES §4 \"Context size target remains 6,100 input tokens\").\n    passage_tokens: Share reserved for retrieved source passages (IDD §7.3 \"source passages\n        800\"; LKRES §4 \"800 passage tokens\").\n    graph_concept_tokens: Share reserved for graph and concept context (IDD §7.3 \"knowledge\n        context 400\"; LKRES §4 \"400 graph/concept\").\n    rubric_tokens: Share reserved for the lesson rubric, which is never truncated (IDD §7.3\n        \"lesson/rubric 1,000\"; LKRES §4 \"mandatory rubric/evidence\").\n    evidence_tokens: Share reserved for relevant learner evidence (IDD §7.3 \"evidence 800\").\n    output_tokens: Separate completion allowance (Engine Spec §4.4 \"1,500 output tokens\").",
+      "properties": {
+        "evidence_tokens": {
+          "default": 800,
+          "minimum": 1,
+          "title": "Evidence Tokens",
+          "type": "integer"
+        },
+        "graph_concept_tokens": {
+          "default": 400,
+          "minimum": 1,
+          "title": "Graph Concept Tokens",
+          "type": "integer"
+        },
+        "input_tokens": {
+          "default": 6100,
+          "minimum": 1,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "default": 1500,
+          "minimum": 1,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "passage_tokens": {
+          "default": 800,
+          "minimum": 1,
+          "title": "Passage Tokens",
+          "type": "integer"
+        },
+        "rubric_tokens": {
+          "default": 1000,
+          "minimum": 1,
+          "title": "Rubric Tokens",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        }
+      },
+      "title": "ContextBudget",
+      "type": "object"
+    },
+    "ManifestPassage": {
+      "additionalProperties": false,
+      "description": "One passage a turn retrieved, with the version and rank it was retrieved at.\n\nAttributes:\n    span_id: `span:<uuid7>` passage the turn may cite (LKRES §3 \"source span ID\").\n    snapshot_id: `source:<uuid7>` snapshot the passage belongs to.\n    snapshot_version: Exact snapshot version the passage was read from, so a later refresh\n        cannot change what an answer rested on (LKRES §3, §4.1).\n    pack_id: `pack:<uuid7>` pack the passage was selected under.\n    pack_version: Exact pack version, because \"refresh or selection changes create a new pack\n        revision\" and a turn names the version it used (LKRES §3).\n    origin: Where the passage came from in the LKRES §4 retrieval order.\n    rank: One-based position in the ranking; a manifest ranks every passage it kept.\n    tokens: Exact token share the passage consumed, in whole tokens.\n    reason: Why the passage was retrieved, in rank terms (LKRES §4 \"ranking reasons\"; I3.04).",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/PassageOrigin"
+        },
+        "pack_id": {
+          "pattern": "^pack:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Pack Id",
+          "type": "string"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/RecordVersion"
+        },
+        "rank": {
+          "minimum": 1,
+          "title": "Rank",
+          "type": "integer"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "snapshot_id": {
+          "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "snapshot_version": {
+          "$ref": "#/$defs/RecordVersion"
+        },
+        "span_id": {
+          "pattern": "^span:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Span Id",
+          "type": "string"
+        },
+        "tokens": {
+          "minimum": 1,
+          "title": "Tokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "span_id",
+        "snapshot_id",
+        "snapshot_version",
+        "pack_id",
+        "pack_version",
+        "origin",
+        "rank",
+        "tokens",
+        "reason"
+      ],
+      "title": "ManifestPassage",
+      "type": "object"
+    },
+    "OmissionKind": {
+      "description": "Why one candidate passage is absent from a retrieval manifest (LKRES §4, §9; T24).\n\nLKRES §4 requires \"per-turn context manifests with source IDs/versions, ranking, omissions and\nbudget\" and T24 forbids silently omitting a mandatory record, so an omission always names one\nof these reasons instead of disappearing. The members are the four causes the specification\nstates: the budget, an exclusion, an inapplicable version and a duplicate.\n\nAttributes:\n    TOKEN_BUDGET: The passage did not fit the turn's passage allotment (LKRES §4 \"enforce ...\n        budget\"; Engine Spec §4.4).\n    SCOPE_EXCLUDED: The learner deselected the source, and \"explicitly deselected sources stay\n        excluded\" (LKRES §6).\n    VERSION_INAPPLICABLE: The source does not apply to the target version (LKRES §4\n        \"enforce version applicability\"; §4.1).\n    DUPLICATE: The same passage or an equivalent one was already ranked (LKRES §4 \"dedup\").",
+      "enum": [
+        "token_budget",
+        "scope_excluded",
+        "version_inapplicable",
+        "duplicate"
+      ],
+      "title": "OmissionKind",
+      "type": "string"
+    },
+    "PassageOrigin": {
+      "description": "Where one retrieved passage came from (LKRES §4 \"Retrieval order\").\n\nLKRES §4 fixes the order and the vocabulary in one sentence: \"selected lesson pack -> eligible\nshared/private library ... -> live research\". A manifest names the origin so a reader can see\nwhether an answer rest on the lesson's pack or on material added later.\n\nAttributes:\n    PACK: The selected lesson pack (LKRES §4 retrieval order step 1).\n    LIBRARY: The eligible shared or private library the learner's selection policy allows\n        (LKRES §4 retrieval order step 2).\n    RESEARCH: Material acquired by live research for this objective (LKRES §4 retrieval order\n        step 3).",
+      "enum": [
+        "pack",
+        "library",
+        "research"
+      ],
+      "title": "PassageOrigin",
+      "type": "string"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "RetrievalManifest": {
+      "additionalProperties": false,
+      "description": "The exact retrieval one tutor turn was grounded on (LKRES §3, §4; plan §7.1).\n\nLKRES §3 requires \"each tutor turn records its exact retrieval manifest\", and I3.04 adds what it\nmust name: \"IDs, versions, ranking reasons and omissions\". The manifest is stored with the turn\nevent rather than in a table of its own (plan §7.2), so it is the record a citation is validated\nagainst (I3.07).\n\nAttributes:\n    query: The retrieval query the manifest answers (Engine Spec §4.2 `retrieve_passages`).\n    budget: The allotment the ranking had to fit (LKRES §4; Engine Spec §4.4).\n    passages: Passages that were kept, in rank order.\n    omissions: Candidates that were left out, each with a stated reason.\n    retrieval_policy_version: Independent version of the ranking and selection policy, so a\n        rebuilt manifest can be compared with the one a turn used (LKRES §9 \"cache keys include\n        scope, pack/version and retrieval policy\").",
+      "properties": {
+        "budget": {
+          "$ref": "#/$defs/ContextBudget"
+        },
+        "omissions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RetrievalOmission"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "passages": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ManifestPassage"
+          },
+          "title": "Passages",
+          "type": "array"
+        },
+        "query": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Query",
+          "type": "string"
+        },
+        "retrieval_policy_version": {
+          "minLength": 1,
+          "title": "Retrieval Policy Version",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "query",
+        "retrieval_policy_version"
+      ],
+      "title": "RetrievalManifest",
+      "type": "object"
+    },
+    "RetrievalOmission": {
+      "additionalProperties": false,
+      "description": "One candidate passage a turn left out, with the reason it was left out (LKRES §4; T24).\n\nAttributes:\n    kind: Which of the four stated causes applies.\n    span_id: Passage that was left out, or `None` when the omission is about a whole source\n        snapshot rather than one of its passages.\n    snapshot_id: Snapshot that was left out, or `None` when the omission names a passage.\n    reason: One paragraph a reviewer can read, so the omission is inspectable (LKRES §4\n        \"omissions\"; T24 \"no silent omission\").",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/OmissionKind"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "snapshot_id": {
+          "anyOf": [
+            {
+              "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snapshot Id"
+        },
+        "span_id": {
+          "anyOf": [
+            {
+              "pattern": "^span:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Span Id"
+        }
+      },
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "title": "RetrievalOmission",
+      "type": "object"
+    },
+    "TurnRole": {
+      "description": "Who produced one session turn (Engine Spec §4.2 `tutor_turn`; PRD US-11).\n\nEngine Spec §4.2 names the two sides of a turn: the user's \"turn\" is an input and the Tutor's\nis the cited answer. No third role is invented, because the system prompt is assembled per turn\nrather than stored as dialogue (IDD §7.3 \"The dynamic master prompt is assembled per turn\").\n\nAttributes:\n    LEARNER: The learner's message; it can never carry a citation or a retrieval manifest.\n    TUTOR: The tutor's validated answer, which records the manifest it was grounded on.",
+      "enum": [
+        "learner",
+        "tutor"
+      ],
+      "title": "TurnRole",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One committed session turn with the retrieval it was grounded on (LKRES §3, §4; §7).\n\nA turn is an append-only event payload (plan §7.2), so it is immutable and complete: a learner\nturn carries no citation and no manifest, and a tutor turn carries the exact manifest its answer\nwas validated against. LKRES §7 keeps the two apart deliberately — \"Citation checks happen\nbefore committing final grounded response\" — so an unvalidated provisional answer is never a\nturn.\n\nAttributes:\n    session_id: `session:<uuid7>` session the turn belongs to.\n    index: One-based position of the turn in the session.\n    role: Whether the learner or the tutor produced it.\n    text: The message exactly as it was committed.\n    assistance: Assistance metadata of the turn (Engine Spec §5.3; IDD §5.3 \"a skip or revealed\n        answer updates activity state and assistance metadata, not mastery\"). On a tutor turn it\n        records how much the answer gives away.\n    citations: Claim-to-passage citations of a tutor answer (LKRES §3, §7). A learner turn\n        carries none.\n    manifest: The retrieval manifest the tutor answer was grounded on (LKRES §3). A learner turn\n        carries none, and a tutor turn always carries one, even when it retrieved nothing.",
+  "properties": {
+    "assistance": {
+      "$ref": "#/$defs/AssistanceLevel"
+    },
+    "citations": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Citation"
+      },
+      "title": "Citations",
+      "type": "array"
+    },
+    "index": {
+      "minimum": 1,
+      "title": "Index",
+      "type": "integer"
+    },
+    "manifest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RetrievalManifest"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "role": {
+      "$ref": "#/$defs/TurnRole"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "session_id": {
+      "pattern": "^session:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Session Id",
+      "type": "string"
+    },
+    "text": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "index",
+    "role",
+    "text",
+    "assistance"
+  ],
+  "title": "TutorTurn",
+  "type": "object"
+}

@@ -1,0 +1,79 @@
+{
+  "$defs": {
+    "ProjectionState": {
+      "description": "The closed vocabulary a skill projection reports (IDD §5.2; plan §7.1).\n\nIDD §5.2's five public states are `not_assessed`, `familiar`, `practising`, `demonstrated` and\n`needs_review`. A projection states what the engine *knows* about a skill at a scope, so a skill\nnothing supports is reported as `unknown` — IDD §5.1's \"missing mention is unknown\" and IDD\n§5.2's \"remain practising or unknown\" — rather than as an assessment the learner never had.\nThere is deliberately no percentage, level or confidence member: IDD §5.1 rejects invented\nconfidence percentages and IDD §7.3 forbids a hiring probability.\n\nAttributes:\n    DEMONSTRATED: Required objective criteria were met by accepted, independent evidence at the\n        stated scope (IDD §5.2 row 3).\n    PRACTISING: The learner is working on the skill (IDD §5.2 row 2).\n    FAMILIAR: A reviewed claim or self-report supports familiarity, not competence (IDD §5.2\n        row 1).\n    NEEDS_REVIEW: Conflicting or disputed evidence makes the state material to review (IDD §5.2\n        row 5).\n    UNKNOWN: Nothing supports a state at this scope; IDD §5.1's \"missing mention is unknown\".",
+      "enum": [
+        "demonstrated",
+        "practising",
+        "familiar",
+        "needs_review",
+        "unknown"
+      ],
+      "title": "ProjectionState",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The derived skill state for one scope, with its evidence and watermark (plan §7.2).\n\nEngine Spec §3.1 makes a projection derived data: \"event watermark, policy version, relevant\nrecord versions, coverage and supporting evidence IDs\". I4.03 rebuilds it purely from accepted\nrecords, so a stored projection always names the watermark it was rebuilt to and the evidence it\nrests on, and the two rules a single record can prove are enforced here: `demonstrated` cannot\nexist without evidence, and `unknown` carries none.\n\nAttributes:\n    skill_id: Canonical skill the projection reports.\n    state: Closed projected state (IDD §5.2; see `ProjectionState`).\n    scope: Stated scope of the claim; IDD §5.2 allows `demonstrated` only at a stated scope.\n    policy_version: Evidence policy version the projection was computed under (plan §7.2).\n    watermark: Event watermark the projection was rebuilt to (Engine Spec §3.1; C3).\n    evidence_ids: Accepted evidence records supporting the state, each once.\n    objective_ids: Objectives covered at this scope, each once.",
+  "properties": {
+    "evidence_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Evidence Ids",
+      "type": "array"
+    },
+    "objective_ids": {
+      "default": [],
+      "items": {
+        "maxLength": 64,
+        "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+        "type": "string"
+      },
+      "title": "Objective Ids",
+      "type": "array"
+    },
+    "policy_version": {
+      "minLength": 1,
+      "title": "Policy Version",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    },
+    "skill_id": {
+      "maxLength": 64,
+      "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Skill Id",
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/ProjectionState"
+    },
+    "watermark": {
+      "minimum": 0,
+      "title": "Watermark",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "skill_id",
+    "state",
+    "scope",
+    "policy_version",
+    "watermark"
+  ],
+  "title": "SkillProjection",
+  "type": "object"
+}

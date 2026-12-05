@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The one activity the engine recommends next, with its reason (I4.05; IDD §7.3).\n\nIDD §7.3 permits only a focused recommendation: \"Offer a focused follow-up within the remaining\nscheduled time, with a clear reason. Do not silently reschedule the whole programme.\" The\nrecommendation therefore names an activity of the approved plan and why it comes next; it never\ncarries a new schedule.\n\nAttributes:\n    activity_id: `activity:<uuid7>` activity of the approved plan to work on next.\n    title: Its title, so the dashboard needs no second lookup (PRD flow B step 1).\n    minutes: Its exact integer effort, so the learner sees the commitment.\n    reason: Why this activity is next, one paragraph, including the evidence it follows from\n        (IDD §7.3 \"with a clear reason\").\n    objective_ids: Objectives it advances, each once.\n    evidence_ids: Evidence that motivated the recommendation, each once.",
+  "properties": {
+    "activity_id": {
+      "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Activity Id",
+      "type": "string"
+    },
+    "evidence_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Evidence Ids",
+      "type": "array"
+    },
+    "minutes": {
+      "minimum": 1,
+      "title": "Minutes",
+      "type": "integer"
+    },
+    "objective_ids": {
+      "default": [],
+      "items": {
+        "maxLength": 64,
+        "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+        "type": "string"
+      },
+      "title": "Objective Ids",
+      "type": "array"
+    },
+    "reason": {
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "title": {
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "activity_id",
+    "title",
+    "minutes",
+    "reason"
+  ],
+  "title": "NextAction",
+  "type": "object"
+}

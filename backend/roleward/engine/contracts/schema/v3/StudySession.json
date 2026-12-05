@@ -1,0 +1,173 @@
+{
+  "$defs": {
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "SessionDraft": {
+      "additionalProperties": false,
+      "description": "An unfinished draft a session keeps across a reload or a dropped stream (S4-01; LKRES §8).\n\nLKRES §8 requires a source addition to \"preserve a saved draft\", and Engine Spec §4.4 says\nincomplete streamed tutor text must \"save it as interrupted if retained\" rather than be\ncommitted. The draft therefore records who wrote it and whether a stream was cut short, so a\nprovisional tutor answer is never mistaken for a validated one.\n\nAttributes:\n    role: Whether the draft is the learner's unsent message or provisional tutor text.\n    text: The draft exactly as it was saved.\n    interrupted: True when a tutor stream ended before its answer was validated (Engine Spec\n        §4.4). A learner draft is never interrupted, because nothing was streaming.",
+      "properties": {
+        "interrupted": {
+          "default": false,
+          "title": "Interrupted",
+          "type": "boolean"
+        },
+        "role": {
+          "$ref": "#/$defs/TurnRole"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "text": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "text"
+      ],
+      "title": "SessionDraft",
+      "type": "object"
+    },
+    "SessionTurnRef": {
+      "additionalProperties": false,
+      "description": "Pointer from a session to its last completed turn (plan §7.2; LKRES §3).\n\nPlan §7.2 keeps tutor turns in the append-only `events` journal and stores only the pointer on\nthe session, so a session never duplicates a conversation table. The pointer names the event and\nits index, which is what a reload needs to re-render the last turn.\n\nAttributes:\n    event_id: `event:<uuid7>` identifier of the committed turn event.\n    index: One-based position of that turn in the session.",
+      "properties": {
+        "event_id": {
+          "pattern": "^event:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "index": {
+          "minimum": 1,
+          "title": "Index",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "event_id",
+        "index"
+      ],
+      "title": "SessionTurnRef",
+      "type": "object"
+    },
+    "SourcePackRef": {
+      "additionalProperties": false,
+      "description": "Reference to one frozen source-pack version (LKRES §3 \"active pack references\", §5).\n\nIt exists because a notebook must pin the pack *version* it uses: LKRES §3 makes a lesson\nreference a \"frozen pack version\", and D-04 never embeds a version inside an identifier, so the\nversion travels beside the `pack:<uuid7>` identifier rather than inside it.\n\nAttributes:\n    pack_id: `pack:<uuid7>` identifier of the pack.\n    version: Exact pack version the reference pins.",
+      "properties": {
+        "pack_id": {
+          "pattern": "^pack:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Pack Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "version": {
+          "$ref": "#/$defs/RecordVersion"
+        }
+      },
+      "required": [
+        "pack_id",
+        "version"
+      ],
+      "title": "SourcePackRef",
+      "type": "object"
+    },
+    "StudySessionStatus": {
+      "description": "Whether a study session still accepts turns and attempts (I3.06; S4-01).\n\nS4-01 requires the notebook to \"resume after reload\", so a session is either open or finished\nand never deleted; I3.06 resumes \"the latest session for the same activity\" and creates a new\none only when none is resumable. Two members are all those rules need, and neither states an\noutcome about the learner.\n\nAttributes:\n    ACTIVE: Open for further turns and attempts; the session a reload resumes (S4-01; I3.06).\n    COMPLETE: The activity's work in this session is finished, so a reload starts afresh.",
+      "enum": [
+        "active",
+        "complete"
+      ],
+      "title": "StudySessionStatus",
+      "type": "string"
+    },
+    "TurnRole": {
+      "description": "Who produced one session turn (Engine Spec §4.2 `tutor_turn`; PRD US-11).\n\nEngine Spec §4.2 names the two sides of a turn: the user's \"turn\" is an input and the Tutor's\nis the cited answer. No third role is invented, because the system prompt is assembled per turn\nrather than stored as dialogue (IDD §7.3 \"The dynamic master prompt is assembled per turn\").\n\nAttributes:\n    LEARNER: The learner's message; it can never carry a citation or a retrieval manifest.\n    TUTOR: The tutor's validated answer, which records the manifest it was grounded on.",
+      "enum": [
+        "learner",
+        "tutor"
+      ],
+      "title": "TurnRole",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One resumable study session for one activity (PRD `StudySession`; I3.06; plan §7.2).\n\nPRD lists \"id, activityId, messages and compact context summary, time/usage metadata\" and\nEngine Spec §3.1 adds the versions a session pins. The messages live in the append-only journal,\nso this record carries the lesson and pack versions, the last-turn pointer and the saved draft,\nwhich is exactly the set plan §7.2 keeps on the session record.\n\nAttributes:\n    id: `session:<uuid7>` identifier (D-04).\n    activity_id: Activity the learner is working on (PRD `StudySession.activityId`).\n    lesson_version: Exact lesson version the session works through, so a stale lesson is\n        reported rather than silently replaced (I3.06; LKRES §3).\n    pack: The pack version the session is allowed to retrieve from (LKRES §3 \"StudySession\n        references the lesson and current allowed pack version\").\n    status: Whether the session still accepts turns and attempts.\n    last_turn: Pointer to the last completed turn, or `None` before the first turn.\n    draft: The saved draft, or `None` when nothing is pending.",
+  "properties": {
+    "activity_id": {
+      "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Activity Id",
+      "type": "string"
+    },
+    "draft": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionDraft"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "id": {
+      "pattern": "^session:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "last_turn": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionTurnRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "lesson_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "pack": {
+      "$ref": "#/$defs/SourcePackRef"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "status": {
+      "$ref": "#/$defs/StudySessionStatus"
+    }
+  },
+  "required": [
+    "id",
+    "activity_id",
+    "lesson_version",
+    "pack",
+    "status"
+  ],
+  "title": "StudySession",
+  "type": "object"
+}

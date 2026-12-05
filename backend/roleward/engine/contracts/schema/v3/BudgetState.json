@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The live spend ledger's cap, spend and remaining balance (plan §7.3; LIVE.02).\n\nPlan §7.3 makes the budget check happen \"before the call and the spend record after it\", and\n`ROLEWARD_LIVE_BUDGET_USD` defaults to 10 while this milestone's owner decision sets the cap\nat $30. The three figures are integers in micro-USD and the model keeps them consistent, so no\ncaller has to trust an arithmetic convention: `remaining` is always `cap - spent`.\n\nAttributes:\n    cap_micro_usd: Hard ceiling for the run or account, in micro-USD.\n    spent_micro_usd: Total recorded spend, in micro-USD.\n    remaining_micro_usd: `cap - spent`, in micro-USD; zero is a spend budget that is used up.",
+  "properties": {
+    "cap_micro_usd": {
+      "minimum": 0,
+      "title": "Cap Micro Usd",
+      "type": "integer"
+    },
+    "remaining_micro_usd": {
+      "minimum": 0,
+      "title": "Remaining Micro Usd",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "spent_micro_usd": {
+      "minimum": 0,
+      "title": "Spent Micro Usd",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "cap_micro_usd",
+    "spent_micro_usd",
+    "remaining_micro_usd"
+  ],
+  "title": "BudgetState",
+  "type": "object"
+}

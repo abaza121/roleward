@@ -1,0 +1,217 @@
+{
+  "$defs": {
+    "NextAction": {
+      "additionalProperties": false,
+      "description": "The one activity the engine recommends next, with its reason (I4.05; IDD §7.3).\n\nIDD §7.3 permits only a focused recommendation: \"Offer a focused follow-up within the remaining\nscheduled time, with a clear reason. Do not silently reschedule the whole programme.\" The\nrecommendation therefore names an activity of the approved plan and why it comes next; it never\ncarries a new schedule.\n\nAttributes:\n    activity_id: `activity:<uuid7>` activity of the approved plan to work on next.\n    title: Its title, so the dashboard needs no second lookup (PRD flow B step 1).\n    minutes: Its exact integer effort, so the learner sees the commitment.\n    reason: Why this activity is next, one paragraph, including the evidence it follows from\n        (IDD §7.3 \"with a clear reason\").\n    objective_ids: Objectives it advances, each once.\n    evidence_ids: Evidence that motivated the recommendation, each once.",
+      "properties": {
+        "activity_id": {
+          "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Activity Id",
+          "type": "string"
+        },
+        "evidence_ids": {
+          "default": [],
+          "items": {
+            "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "minutes": {
+          "minimum": 1,
+          "title": "Minutes",
+          "type": "integer"
+        },
+        "objective_ids": {
+          "default": [],
+          "items": {
+            "maxLength": 64,
+            "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "type": "string"
+          },
+          "title": "Objective Ids",
+          "type": "array"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "activity_id",
+        "title",
+        "minutes",
+        "reason"
+      ],
+      "title": "NextAction",
+      "type": "object"
+    },
+    "ReadinessCoverage": {
+      "description": "Requirement coverage in the readiness projection (IDD §7.3; I4.05).\n\nIDD §7.3 describes coverage as demonstrated, partially evidenced or unassessed/weak, and I4.05\nfixes the three report values: \"per-requirement coverage `adequate`/`partial`/`missing`\". An\nunknown mapping is `missing`, never `adequate` (I4.05; T04).\n\nAttributes:\n    ADEQUATE: Accepted evidence covers the requirement at its scope (IDD §7.3).\n    PARTIAL: Some evidence covers part of the requirement (IDD §7.3 \"partially evidenced\").\n    MISSING: Nothing supports the requirement, including an unknown mapping (I4.05; T04).",
+      "enum": [
+        "adequate",
+        "partial",
+        "missing"
+      ],
+      "title": "ReadinessCoverage",
+      "type": "string"
+    },
+    "ReadinessItem": {
+      "additionalProperties": false,
+      "description": "Coverage of one employer requirement in the readiness report (I4.05; IDD §7.3).\n\nIDD §7.3 requires every status to point at evidence or explain its absence, and I4.05 fixes the\ndenominator: the actual job requirements, split essential and desirable, with inferred topics\nreported separately. A report therefore counts requirements, not skills, and an adequate row can\nnever be empty of evidence.\n\nAttributes:\n    requirement_id: `requirement:<uuid7>` requirement this row covers.\n    priority: Essential, desirable or uncertain, as the reviewed requirement records it\n        (Engine Spec §5.2, §5.4; PRD US-02).\n    coverage: Closed coverage value (I4.05).\n    evidence_ids: Accepted evidence supporting `adequate` or `partial`, each once.\n    objective_ids: Objectives that address the requirement, each once (IDD §3.3 `ADDRESSES`).\n    reason: Why this coverage applies, one paragraph (IDD §7.3 \"Each status points to evidence\n        or explains its absence\").\n    needs_review: True when the evidence behind the row is disputed (IDD §5.2 row 5).",
+      "properties": {
+        "coverage": {
+          "$ref": "#/$defs/ReadinessCoverage"
+        },
+        "evidence_ids": {
+          "default": [],
+          "items": {
+            "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "needs_review": {
+          "default": false,
+          "title": "Needs Review",
+          "type": "boolean"
+        },
+        "objective_ids": {
+          "default": [],
+          "items": {
+            "maxLength": 64,
+            "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "type": "string"
+          },
+          "title": "Objective Ids",
+          "type": "array"
+        },
+        "priority": {
+          "$ref": "#/$defs/RequirementPriority"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "requirement_id": {
+          "pattern": "^requirement:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Requirement Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "requirement_id",
+        "priority",
+        "coverage",
+        "reason"
+      ],
+      "title": "ReadinessItem",
+      "type": "object"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "RequirementPriority": {
+      "description": "How strongly one requirement bears on readiness (Engine Spec §5.2, §5.4; PRD US-02).\n\nThe readiness projection counts \"by essential/desirable category\" and reports unresolved items\nseparately (Engine Spec §5.4), and PRD US-02 requires extraction to identify \"must-have and\nnice-to-have claims or label uncertain priority\". `ESSENTIAL` and `DESIRABLE` are the\nspecification's own category words; `UNCERTAIN` is the label PRD US-02 names for a claim whose\nstrength the posting does not establish, which is also how PRD US-05 keeps a vague phrase from\nbeing \"promoted to hard requirements\". Engine Spec §3.2's illustrative payload says\n`\"priority\": \"required\"`; that example value maps to `ESSENTIAL` and is not a fourth member,\nbecause the closed categories the engine counts are the ones §5.2 and §5.4 name.\n\nAttributes:\n    ESSENTIAL: Required for the role; UI-visible as must-have.\n    DESIRABLE: Optional or nice-to-have.\n    UNCERTAIN: The posting does not establish the priority, so it must not be treated as\n        required.",
+      "enum": [
+        "essential",
+        "desirable",
+        "uncertain"
+      ],
+      "title": "RequirementPriority",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One derived readiness report for an approved plan version (PRD `ReadinessReport`; I4.05).\n\nPRD lists \"planVersionId, requirements coverage and recommendations\", and IDD §7.3 adds the\nauthority rule: the narrative is model prose, \"but cannot upgrade coverage without a valid\nevidence record\". The report has no identifier of its own — D-04 defines no `readiness:` prefix\n— so it is keyed by its plan version, policy version and watermark in the projections table\n§7.2), and it carries no percentage and no hiring probability at all (IDD §7.3).\n\nAttributes:\n    plan_id: `plan:<uuid7>` approved plan the report covers.\n    plan_version: Exact approved plan version, so a regenerated draft cannot be reported on.\n    policy_version: Evidence policy version the coverage was computed under (plan §7.2).\n    watermark: Event watermark the projections were rebuilt to (Engine Spec §3.1).\n    items: One row per employer requirement, at least one, each requirement once.\n    next_action: The recommended next activity, or `None` when nothing is schedulable.\n    narration: Optional model-written commentary the learner reads beside the counts. It carries\n        no coverage value, so it can never upgrade a row (IDD §7.3).",
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/$defs/ReadinessItem"
+      },
+      "minItems": 1,
+      "title": "Items",
+      "type": "array"
+    },
+    "narration": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Narration"
+    },
+    "next_action": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NextAction"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "plan_id": {
+      "pattern": "^plan:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Plan Id",
+      "type": "string"
+    },
+    "plan_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "policy_version": {
+      "minLength": 1,
+      "title": "Policy Version",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "watermark": {
+      "minimum": 0,
+      "title": "Watermark",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "plan_id",
+    "plan_version",
+    "policy_version",
+    "watermark",
+    "items"
+  ],
+  "title": "ReadinessReport",
+  "type": "object"
+}

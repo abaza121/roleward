@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The copy-ready, anonymised tutor prompt the export appends as Appendix B (IDD §7.1).\n\nEngine Spec §12 requires \"a copy-ready self-contained anonymised tutor master prompt including\nthe actual syllabus\", and IDD §7.1 adds that it must contain \"No contact details or unnecessary\nprivate identifiers\". The prompt text embeds the syllabus and the selected sources; the two\nidentifier lists record what it embeds so a reader can check it against the plan and the\nmanifest, and neither list can carry a person, an employer or a URL.\n\nAttributes:\n    text: The prompt itself, copy-ready for an external tutor.\n    objective_ids: Objectives whose syllabus the prompt embeds, each once.\n    source_snapshot_ids: Snapshots the prompt instructs the tutor to use, each once (LKRES §8\n        \"the standalone external tutor prompt embeds actual curriculum and source manifest\").",
+  "properties": {
+    "objective_ids": {
+      "default": [],
+      "items": {
+        "maxLength": 64,
+        "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+        "type": "string"
+      },
+      "title": "Objective Ids",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "source_snapshot_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Source Snapshot Ids",
+      "type": "array"
+    },
+    "text": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "title": "MasterPrompt",
+  "type": "object"
+}

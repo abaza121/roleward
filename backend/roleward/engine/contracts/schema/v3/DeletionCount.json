@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "How many stored rows of one family a deletion removed.\n\nAttributes:\n    table: Store table or registered record type the count is about.\n    rows: Rows removed, never negative. Zero is legitimate: a journey that never had a\n        projection removes none, and the receipt still states the family was considered.",
+  "properties": {
+    "rows": {
+      "minimum": 0,
+      "title": "Rows",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "table": {
+      "minLength": 1,
+      "title": "Table",
+      "type": "string"
+    }
+  },
+  "required": [
+    "table",
+    "rows"
+  ],
+  "title": "DeletionCount",
+  "type": "object"
+}
