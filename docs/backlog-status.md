@@ -189,6 +189,8 @@ the transaction it already opens, and `ExtractionCommitRequest` carries them as 
 A convergent write after the checkpoint was rejected because a complete-but-unrendered run never
 re-mints, so a crash would leave an analysis whose records nothing recovers.
 
+**I1.33 prerequisite C, 2026-12-05 (owner-directed scope).** A gaps start persisted a result but minted no `gap:<uuid7>` record, while both the review read and the review route address one, so a learner who started a gap run from the page had nothing legitimate to review. **I1.42** closes it: one `GapAnalysis` v2 record per composed finding, `pending_review`, in the same transaction as the run and result, with the identifier and version published on each finding document. I1.33 wires the rest of the page now and mounts the correction form against that identifier in a second commit.
+
 **Owner-approved exceptions, 2026-12-05.** Each extends one task by one path, for one documented edit:
 
 - I1.04 may edit `backend/tests/persistence/test_store_scope.py` solely to swap the seeded unsupported
