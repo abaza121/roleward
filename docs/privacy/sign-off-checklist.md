@@ -51,7 +51,7 @@ One decision has been taken; the record below covers exactly that decision and c
 | Signed off by | Owner (abaza121) |
 | Date | 2026-12-05 (D-1 and D-2) |
 | Commit or tag the sign-off applies to | The commit that adds this record on `milestone-I0` |
-| Decisions accepted, replaced or still open | **D-1 accepted** — journey content 90 days after last activity, telemetry 30 days, backups 14 days confirmed as approved policy. **D-2 answered** — provider terms reviewed; the position governs the first live deployment because this build contacts no provider. D-3, D-4, D-5, D-6 and D-7 remain **open** |
+| Decisions accepted, replaced or still open | **D-1 accepted** — journey content 90 days after last activity, telemetry 30 days, backups 14 days confirmed as approved policy. **D-2 answered** — provider terms reviewed; the position governs the first live deployment because this build contacts no provider. **D-3 to D-7 deferred by the owner on 2026-12-05**: they remain `open`, not answered, and the no-real-data rule below stays in force. D-4 and D-5 additionally depend on deletion and export controls that do not exist yet |
 | Evidence location | ADR-007 (status `accepted`) and this row; the no-real-data rule below stays in force |
 
 A completed record here is the only thing that may be cited as a sign-off in
