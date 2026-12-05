@@ -36,7 +36,10 @@ other pair would report a skill the CV never mentions as a classification the da
 **Transfer stays a hypothesis.** T05 — "CV shows game networking" — is a scoped transfer, not
 mastery. `inferred_transfer` requires a `transfer_scope` (IDD §3.3 makes `TRANSFERABLE_TO` "Not
 proof of competence; conditions required"), cites that edge as its mapping, and pairs only with
-`transferable_needs_validation`, which IDD §5.2 keeps outside the evidence-backed classes.
+`transferable_needs_validation`, which IDD §5.2 keeps outside the evidence-backed classes. Its
+claims are about the edge's `from_id` — the related ability the transfer starts from — and never
+about the analysed skill, because the documented experience that makes T05 a hypothesis is the
+related one; the analysed skill is only the edge's target, which stays unproven.
 
 **Lineage is exact.** The record pins the requirement record version, each candidate source
 snapshot's identifier and version, and each competency claim's identifier and version. There is no
@@ -479,16 +482,41 @@ def _require_claim_matches_analysis(
 ) -> None:
     """Check that one resolved claim can support this analysis.
 
+    A documented, self-reported or unknown analysis rests on a claim about the analysed skill. An
+    inferred transfer is the one basis that does not: IDD §3.3 and T05 rest it on documented
+    experience of a *related* ability, so its claims must be about the mapping edge's `from_id` —
+    the skill the `TRANSFERABLE_TO` edge starts from — and must be source-backed. That branch stays
+    narrow: `_require_mapping_matches_basis` already proved the edge is `TRANSFERABLE_TO` and that
+    its `to_id` is the analysed skill, so nothing here widens the relation or the target.
+
     Args:
         ref: The claim reference the analysis carries; its version is the pin the caller copied.
         claim: The claim the reference resolved to inside the caller's scope.
         analysis: The analysis being validated.
 
     Raises:
-        ContractValidationError: With `INVALID_DOCUMENT` when the claim is about another skill, or
-            when its basis cannot support the analysis's basis. A self-report never documents, and a
-            source-backed claim is not a self-report.
+        ContractValidationError: With `INVALID_DOCUMENT` when the claim is about the wrong skill
+            for this basis — another skill for a documented, self-reported or unknown analysis, or
+            anything but the related ability for a transfer — or when its basis cannot support the
+            analysis's basis. A self-report never documents, and a source-backed claim is not a
+            self-report.
     """
+    if analysis.basis is GapBasis.INFERRED_TRANSFER:
+        if claim.skill_id != analysis.mapping.from_id:
+            raise ContractValidationError(
+                ErrorCode.INVALID_DOCUMENT,
+                f"claim {ref.id} is not about the related ability this transfer starts from; IDD "
+                "§3.3 and T05 rest a transfer on documented experience of the mapping's from-end, "
+                "so a claim about the analysed skill or a third skill cannot support it.",
+            )
+        if claim.basis is not ClaimBasis.SOURCE_BACKED:
+            raise ContractValidationError(
+                ErrorCode.INVALID_DOCUMENT,
+                f"claim {ref.id} is self-reported and cannot document the related ability a "
+                "transfer rests on; IDD §5.1 separates a documented claim from a candidate "
+                "correction, and T05 keeps the transfer a hypothesis over documented experience.",
+            )
+        return
     if claim.skill_id != analysis.skill_id:
         raise ContractValidationError(
             ErrorCode.INVALID_DOCUMENT,
@@ -539,9 +567,11 @@ def validate_gap_analysis(
     Raises:
         ContractValidationError: With `INVALID_DOCUMENT` when the requirement identity differs from
             the pinned one, when a claim or source reference does not resolve, when a source
-            reference names another version than the supplied snapshot, when a claim is about
-            another skill or carries a basis that cannot support this one, or when a claim's own
-            source is missing from the analysis lineage.
+            reference names another version than the supplied snapshot, when a claim is about the
+            wrong skill for the analysis's basis (another skill for a documented, self-reported or
+            unknown analysis, anything but the mapping's `from_id` for a transfer), when a claim's
+            basis cannot support the analysis's basis, or when a claim's own source is missing
+            from the analysis lineage.
     """
     if requirement.id != analysis.requirement.id:
         raise ContractValidationError(
