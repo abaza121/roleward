@@ -6,6 +6,12 @@ its data types only, and imports nothing but the standard library and `roleward.
 so the engine, the offline scripted gateway and a future OpenAI-compatible adapter share one shape
 while the engine stays free of any transport dependency (ADR-005).
 
+It also owns the three vocabularies a caller and an adapter must spell the same way: the task-slug
+and prompt-version grammar of the versioned prompt tree, and the Engine Spec section 4.4 ceilings
+for one extraction call and one initial analysis attempt. Those numbers are experiment settings
+rather than provider guarantees, so they live beside the budget type that enforces them instead of
+being copied into every runtime service that needs one.
+
 Two failure families are deliberately separate (plan section 7):
 
 * `ModelGatewayError` reports model output the engine will not accept. It is a D-06
@@ -37,6 +43,30 @@ from roleward.engine.runtime.errors import ErrorDetails, ProviderFailure
 #: semantic rule rejects. The vocabulary is closed because these kinds reach error details and log
 #: records; free-form text from a provider never does.
 type FailureKind = Literal["json_syntax", "schema", "business_rule"]
+
+#: Task slugs name a directory under the versioned prompt tree, so they follow its grammar.
+#:
+#: A caller chooses the slug and two surfaces read it — the gateway that resolves a prompt and the
+#: operation run that records which task produced a result — so the grammar is stated once, here.
+TASK_SLUG_PATTERN: Final[str] = r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+
+#: Prompt versions are version directories (`v1`, `v2`, ...); `v0`, `v01` and free text stay out.
+PROMPT_VERSION_PATTERN: Final[str] = r"^v[1-9][0-9]*$"
+
+#: Engine Spec section 4.4 ceiling on prompt tokens for one extraction/assessment call.
+MAX_EXTRACTION_CONTEXT_TOKENS: Final[int] = 8_000
+
+#: Engine Spec section 4.4 ceiling on completion tokens for one extraction/assessment call.
+MAX_EXTRACTION_OUTPUT_TOKENS: Final[int] = 2_000
+
+#: Engine Spec section 4.4 ceiling on model calls for one initial analysis run.
+MAX_ANALYSIS_CALLS: Final[int] = 12
+
+#: ADR-005 and Engine Spec section 4.4: at most one schema-repair call per operation.
+MAX_SCHEMA_REPAIRS: Final[int] = 1
+
+#: Engine Spec section 4.4: at most two transient retries per operation, inside the same budget.
+MAX_TRANSIENT_RETRIES: Final[int] = 2
 
 #: Detail keys a `ModelGatewayError` may carry.
 #:
@@ -107,9 +137,9 @@ class GenerationLimits:
 
     The engine asks for a bounded, attributable request rather than an open-ended one (Engine Spec
     section 10, Technical Design section 5). Token limits have no defaults on purpose: inventing a
-    number would silently become policy. `max_repairs` defaults to the one bounded repair the plan
-    allows and cannot exceed it, because a larger value is a new decision, not a configuration
-    change (ADR-005).
+    number would silently become policy. `max_repairs` defaults to the one bounded repair
+    `MAX_SCHEMA_REPAIRS` allows and cannot exceed it, because a larger value is a new decision, not
+    a configuration change (ADR-005).
 
     Attributes:
         max_output_tokens: Upper bound on completion tokens the caller pays for.
@@ -126,13 +156,14 @@ class GenerationLimits:
         """Reject limits no gateway can honour.
 
         Raises:
-            ValueError: If a token limit is not positive or `max_repairs` is outside 0..1.
+            ValueError: If a token limit is not positive, or `max_repairs` is outside
+                `0..MAX_SCHEMA_REPAIRS`.
         """
         if self.max_output_tokens <= 0:
             raise ValueError("max_output_tokens must be positive")
         if self.max_context_tokens <= 0:
             raise ValueError("max_context_tokens must be positive")
-        if not 0 <= self.max_repairs <= 1:
+        if not 0 <= self.max_repairs <= MAX_SCHEMA_REPAIRS:
             raise ValueError("max_repairs must be 0 or 1; at most one bounded repair is allowed")
 
 
@@ -190,7 +221,8 @@ class ModelResult[ProposalT: StrictModel]:
         repairs: Validation-repair calls used, 0 or 1.
 
     Raises:
-        ValueError: If `repairs` is outside 0..1, which would contradict the bounded repair rule.
+        ValueError: If `repairs` is outside 0..`MAX_SCHEMA_REPAIRS`, which would contradict the
+            bounded repair rule.
     """
 
     output: ProposalT
@@ -203,9 +235,9 @@ class ModelResult[ProposalT: StrictModel]:
         """Reject a repair count the one-repair policy cannot produce.
 
         Raises:
-            ValueError: If `repairs` is negative or greater than one.
+            ValueError: If `repairs` is negative or greater than `MAX_SCHEMA_REPAIRS`.
         """
-        if not 0 <= self.repairs <= 1:
+        if not 0 <= self.repairs <= MAX_SCHEMA_REPAIRS:
             raise ValueError("repairs must be 0 or 1; at most one bounded repair is allowed")
 
 
