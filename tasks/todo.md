@@ -240,3 +240,9 @@ until I1.40 merges. The deterministic gap policy becomes a validator/composer, n
 - [ ] **I1.40 · Classify gaps from model findings** · 6 h · deps: I1.39 \
   Add the `analyse-gaps/v1` prompt returning typed findings for every pinned requirement and turn `analyse_gaps` into the validator/composer: refs, versions, spans, catalog membership, basis combinations, omission as unknown, no mastery field, one repair and ADR-005 budgets.\
   From `backend/` run `uv run pytest tests/invariants/test_i1_gap_analysis.py tests/invariants/test_i1_gap_record.py -q`.
+
+## Cleanup after the milestone
+
+- [ ] **CLEANUP-I1 · Rename the milestone-prefixed surface modules** · 1 h · deps: I1.36\
+  Rename `backend/roleward/api/i1_analysis.py`, `i1_intake.py`, `i1_review.py` and the matching `api/routes/i1_*.py` modules to subsystem names (`analysis`, `intake`, `review`), update every import and docstring reference, and keep the `test_i1_*` module names because there the prefix is genuine card provenance. Mechanical only: no behaviour, schema, route or contract change, and the OpenAPI document stays byte-identical.\
+  From `backend/` run `uv run pytest -q && uv run mypy && uv run python -m roleward.dev export-openapi --check && uv run python -m roleward.dev export-schemas --check`.

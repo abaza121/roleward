@@ -215,6 +215,16 @@ the intent of the test must stay the same. Recorded applications:
   `backend/tests/invariants/test_i1_resolver.py`, because the seed addendum changes the catalog size
   those constants assert; no other line in that file changes.
 
+**Module naming convention, 2026-12-05.** New surface that an I1 card introduced carries an
+`i1_` prefix (`api/i1_analysis.py`, `i1_intake.py`, `i1_review.py`, the matching routers and the
+`test_i1_*` modules), so a milestone's new files are visible in review and an allowlist can name
+them unambiguously. The prefix is a milestone marker, not a version or a subsystem name: in the
+tests it is card provenance and stays, while in the production modules it ages badly because
+`i1_analysis.py` is the product's analysis API rather than a milestone artifact. Renaming those
+modules to subsystem names is deferred to the **CLEANUP-I1** card after I1.36, because I1.39 and
+I1.40 hold `api/i1_analysis.py` in their allowlists and a rename mid-flight would invalidate
+them and collide with the live lanes.
+
 ## Evidence log
 
 | Date | Event | Commit | Command / artefact |
