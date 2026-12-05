@@ -398,6 +398,29 @@ def test_the_earlier_analyst_entries_stay_registered_and_readable() -> None:
         assert "skill:" not in document
         if entry.task == JOB_TASK:
             assert "skill" not in document
+            # The earlier job contract asked the model for the snapshot identifier in every span.
+            # That asset is frozen, so it still says so; only the current response below quotes by
+            # offsets and text alone.
+            assert '"snapshot_id"' in document
+
+
+def test_the_registered_job_response_names_no_snapshot() -> None:
+    """The current job response quotes offsets and text only, so any identifier verifies."""
+    document = _response_document(JOB_RESPONSE)
+    requirements = cast("list[object]", document["requirements"])
+    spans = [
+        span
+        for requirement in requirements
+        for span in cast("list[object]", cast("dict[str, object]", requirement)["spans"])
+    ]
+
+    assert "snapshot_id" not in json.dumps(document)
+    assert "source:" not in json.dumps(document)
+    assert len(spans) == 3
+    # The span object is closed to the three citable fields: the engine supplies the identity.
+    assert all(
+        set(cast("dict[str, object]", span)) == {"start", "end", "excerpt"} for span in spans
+    )
 
 
 def test_the_manifest_metadata_binds_the_prompt_schema_policy_and_scenario() -> None:
