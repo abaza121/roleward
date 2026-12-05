@@ -40,19 +40,19 @@
 
 ### Wave 3
 
-- [ ] **I1.07 · Define versioned competency claim identity** · 4 h · deps: I0/S1 baseline\
+- [x] **I1.07 · Define versioned competency claim identity** · 4 h · deps: I0/S1 baseline · **done** `675db31`\
   Implement the owner-approved F-03 grammar and typed private claim contract with `claim:<uuid7>` in v2.\
   From `backend/` run `uv run pytest tests/contract/test_i1_claim.py -q`.
 
-- [ ] **I1.08 · Add the bounded extraction runner** · 4 h · deps: I1.04\
+- [x] **I1.08 · Add the bounded extraction runner** · 4 h · deps: I1.04 · **done** `0a4baa6`\
   Run a strict typed proposal through `ModelGateway` using pinned inputs, semantic validation and operation limits.\
   From `backend/` run `uv run pytest tests/adapters/test_i1_extraction.py tests/adapters/test_scripted_gateway.py -q`.
 
-- [ ] **I1.09 · Validate private PDF preview** · 4 h · deps: I1.06\
+- [x] **I1.09 · Validate private PDF preview** · 4 h · deps: I1.06 · **done** `e875e2b`\
   Implement the PDF parser/scanner ports and local fixture preview adapter. The default scanner fails closed outside the approved synthetic fixture path.\
   From `backend/` run `uv run pytest tests/adapters/test_i1_pdf_preview.py -q`.
 
-- [ ] **Wave 3 checkpoint · Internal** — V1 identifier compatibility, strict once-only repair and scan-before-parse with edit/paste fallback.
+- [x] **Wave 3 checkpoint · Internal** — **passed 2026-12-05**: v1 prefixes, schemas and rows still decode while `claim:<uuid7>` is a separate v2 grammar; extraction rejects false spans, repairs once, then fails `INVALID_MODEL_OUTPUT` without an analysis; the PDF adapter checks media type, signature, size and scan before parsing and enforces page/time bounds with edit/paste fallback. Seed corrections from the CP8 pre-review are merged.
 
 ### Wave 4
 
