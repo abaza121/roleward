@@ -352,6 +352,28 @@ describe("JourneyPage", () => {
     expect(server.writes).toHaveLength(0);
   });
 
+  it("offers the review page beside the intake link before anything is saved", async () => {
+    // Arrange: a signed-in account with no journey, so nothing has been saved yet.
+    serve(emptyServer());
+    renderRoute("/journey");
+    await screen.findByRole("button", { name: "Create journey" });
+
+    // Act
+    const review = screen.getByRole("link", {
+      name: "Review the analysis of your job and experience",
+    });
+    const intake = screen.getByRole("link", { name: "Add your job and experience" });
+
+    // Assert: a real anchor at the review address, in the same paragraph as the intake link and
+    // outside the form, so a keyboard user reaches it with Tab before saving anything.
+    expect(review.getAttribute("href")).toBe("/journey/review");
+    expect(intake.getAttribute("href")).toBe("/journey/inputs");
+    expect(review.parentElement).toBe(intake.parentElement);
+    expect(review.closest("form")).toBeNull();
+    review.focus();
+    expect(document.activeElement).toBe(review);
+  });
+
   it("creates the journey once with an idempotency key and the session's CSRF token", async () => {
     // Arrange
     const server = serve(emptyServer());

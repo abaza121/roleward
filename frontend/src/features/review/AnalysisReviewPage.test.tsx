@@ -934,6 +934,41 @@ describe("AnalysisReviewPage", () => {
     ]);
   });
 
+  it("names each mapping's review control with its visible text and opens the decision form", async () => {
+    // Arrange: a complete run with two reviewable mappings, so both controls are on the page.
+    serve();
+    renderRoute("/journey/review");
+    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    await screen.findByRole("region", { name: "Candidate mappings" });
+
+    // Act
+    const documented = await screen.findByRole("button", {
+      name: `Review this mapping for ${SKILL_ID}`,
+    });
+    const selfReported = screen.getByRole("button", {
+      name: `Review this mapping for ${SELF_SKILL_ID}`,
+    });
+
+    // Assert: each accessible name starts with the visible label, so a speech-input user can say
+    // what the control shows (axe label-content-name-mismatch), and the skill keeps the two apart.
+    expect(documented.textContent).toBe("Review this mapping");
+    expect(documented.getAttribute("aria-label")).toBe(`Review this mapping for ${SKILL_ID}`);
+    expect(selfReported.getAttribute("aria-label")).not.toBe(
+      documented.getAttribute("aria-label"),
+    );
+
+    // Act: choose the self-reported mapping.
+    fireEvent.click(selfReported);
+
+    // Assert: the decision form opens for the chosen mapping, and its control now says so with a
+    // close label that also begins with the visible text.
+    await screen.findByRole("region", { name: "Your review of this mapping" });
+    expect(selfReported.getAttribute("aria-expanded")).toBe("true");
+    expect(documented.getAttribute("aria-expanded")).toBe("false");
+    expect(selfReported.textContent).toBe("Close this mapping");
+    expect(selfReported.getAttribute("aria-label")).toBe(`Close this mapping for ${SELF_SKILL_ID}`);
+  });
+
   it("mounts the form on the saved review and re-reads the committed version", async () => {
     // Arrange: a previous review already left the documented mapping at version 2 with a profile,
     // and after the commit the page's re-read reports a version even newer than the commit's.
@@ -978,7 +1013,7 @@ describe("AnalysisReviewPage", () => {
     expect(recorder.reviewWrites).toHaveLength(0);
 
     // Act: open one mapping, which reads its saved review and never submits.
-    fireEvent.click(screen.getByRole("button", { name: `Review the mapping for ${SKILL_ID}` }));
+    fireEvent.click(screen.getByRole("button", { name: `Review this mapping for ${SKILL_ID}` }));
     const form = await screen.findByRole("region", { name: "Your review of this mapping" });
     expect(recorder.reviewReads.map((read) => read.url)).toEqual([
       reviewPathOf(DOCUMENTED_GAP_ID),
@@ -1046,7 +1081,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/journey/review");
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
     await screen.findByRole("region", { name: "Candidate mappings" });
-    fireEvent.click(screen.getByRole("button", { name: `Review the mapping for ${SKILL_ID}` }));
+    fireEvent.click(screen.getByRole("button", { name: `Review this mapping for ${SKILL_ID}` }));
     const form = await screen.findByRole("region", { name: "Your review of this mapping" });
     fireEvent.change(within(form).getByLabelText("Your reason"), { target: { value: note } });
     fireEvent.click(within(form).getByRole("button", { name: "Send this decision" }));
@@ -1089,7 +1124,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/journey/review");
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
     await screen.findByRole("region", { name: "Candidate mappings" });
-    fireEvent.click(screen.getByRole("button", { name: `Review the mapping for ${SELF_SKILL_ID}` }));
+    fireEvent.click(screen.getByRole("button", { name: `Review this mapping for ${SELF_SKILL_ID}` }));
     const form = await screen.findByRole("region", { name: "Your review of this mapping" });
 
     // Act: state a correction with the claim the finding pinned.
@@ -1140,7 +1175,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/journey/review");
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
     await screen.findByRole("region", { name: "Candidate mappings" });
-    fireEvent.click(screen.getByRole("button", { name: `Review the mapping for ${SKILL_ID}` }));
+    fireEvent.click(screen.getByRole("button", { name: `Review this mapping for ${SKILL_ID}` }));
     const form = await screen.findByRole("region", { name: "Your review of this mapping" });
     fireEvent.change(within(form).getByLabelText("Your reason"), { target: { value: note } });
     fireEvent.click(within(form).getByRole("button", { name: "Send this decision" }));
@@ -1179,7 +1214,7 @@ describe("AnalysisReviewPage", () => {
     renderRoute("/journey/review");
     fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
     await screen.findByRole("region", { name: "Candidate mappings" });
-    fireEvent.click(screen.getByRole("button", { name: `Review the mapping for ${SKILL_ID}` }));
+    fireEvent.click(screen.getByRole("button", { name: `Review this mapping for ${SKILL_ID}` }));
 
     // Assert: the failure is a focused alert with its typed code and no form or decision.
     const alert = await screen.findByRole("alert");
