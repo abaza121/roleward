@@ -77,6 +77,18 @@ draft plan with its objectives, activities and rubrics under the caller's replay
 below states the three groups — freeze, propose, persist — and why generation can only ever write a
 draft. `plan_projection` owns the rendering; this module owns the order of the steps and the one
 commit they end in.
+
+**The approval operation (I2.04).** `approve_plan` is the only path that turns a draft into the
+journey's active plan, and it is deliberately smaller than generation: it reads the exact draft
+version the learner reviewed, refuses anything that is not a draft, writes the same content at the
+next record version with `APPROVED`, and moves the journey's `active_plan_id`/
+`active_plan_version` to it in the same commit. Its expected-version check runs *inside* that
+commit, comparing the reviewed draft's own pin — `PlanVersion.input_versions` — with what storage
+holds, so a review, a revision or a second approval that landed after the learner read the draft
+produces `STALE_VERSION` naming both versions instead of activating a stale plan (T10; Engine Spec
+§4.2). `require_approved_version` is the guard every later operation passes a plan version through
+before pinning lesson or notebook work to it, so `PROPOSED` stays a review state and never a basis
+for work (PRD US-09; T14).
 """
 
 from __future__ import annotations
@@ -155,7 +167,11 @@ from roleward.engine.ports.store import (
     RecordType,
     StoredRecord,
 )
-from roleward.engine.runtime.errors import ValidationFailure
+from roleward.engine.runtime.errors import (
+    ConflictFailure,
+    PermissionFailure,
+    ValidationFailure,
+)
 from roleward.engine.runtime.ingestion import mint_run_id, utc_now
 from roleward.engine.runtime.plan_projection import build_plan_document
 from roleward.engine.runtime.runner import OperationRunner, RunContext
@@ -3653,3 +3669,698 @@ def _read_record[RecordT: StrictModel](
             field="payload",
         )
     return record.payload
+
+
+# -------------------------------------------------------------------------------------------------
+# Plan approval: activate the draft a learner reviewed, under the versions it pinned (I2.04).
+#
+# Engine Spec §4.2 gives `approve_plan` two inputs and one outcome: "draft ID and expected input
+# versions" in, "approved active version; stale approvals denied" out. IDD §7.2 draws the same line
+# from the other side — the learner reviews a plan and approves it, the latest approved version
+# stays active until a revision is approved, and prior versions remain intact. This section
+# implements exactly that, and nothing else:
+#
+# 1. **Draft to active, never sideways.** Only a `PROPOSED` version can be approved. A version that
+#    is already approved is refused with `POLICY_REJECTED` before any write, so a second approval
+#    cannot move the pointer and an activation can never edit a plan that is already in force
+#    (PRD US-09).
+# 2. **A new version, not an edit.** Activation writes the same plan content at the next record
+#    version with `APPROVED` in place of `PROPOSED`, and the draft stays readable as history. A
+#    change to an approved plan is therefore a new version by construction: no path in this module
+#    mutates a stored plan version (T10; PRD US-09).
+# 3. **The expected versions are checked inside the commit.** The approval carries the pin of the
+#    exact draft it names — `PlanVersion.input_versions` — and the commit compares that pin, and
+#    the plan version itself, with what storage holds once the write transaction is open. A review,
+#    a revision or a second approval that landed after the learner read the draft fails the commit
+#    with `STALE_VERSION` naming both versions instead of activating a plan nobody reviewed (T10;
+#    Engine Spec §4.2). Nothing is written on that refusal, so the active plan and its history stay
+#    as they were — a stale approval is a refusal to re-read, never a repair.
+# 4. **The pointer moves with the status.** The journey's `active_plan_id` and
+#    `active_plan_version` are written in the same transaction as the approved plan version, so no
+#    reader can see an approved version the journey does not point at, or a pointer to a version
+#    that is still a draft. A failure anywhere in the commit rolls both back.
+# 5. **Replay mints nothing.** A key that already committed an approval returns the stored receipt
+#    and reads the approved version back; it writes no second version and moves no pointer. A key
+#    reused for a different decision — another plan, another reviewed version, another
+#    acknowledgement — is an `IDEMPOTENCY_CONFLICT` rather than a replay of a decision the caller
+#    did not make (D-06).
+#
+# What approval is *not* is a repair. A stale approval says that the state the caller read is gone
+# and returns the two versions that disagree; re-reading the draft, or regenerating it, is the
+# caller's decision. Nothing here retries, re-reads or regenerates on its own, which is the "no
+# invalid activation" half of T14.
+#
+# The commit is a port operation, not SQL: `PlanApprovalStore` is the boundary this operation is
+# written against, and its SQLite implementation belongs to the card that mounts the operation
+# (X.10), exactly as `PlanDraftCommitter` does for generation. The port states where each check
+# runs; the card's test exercises the rules through a recording implementation of it.
+
+#: Registered operation name an approval is recorded under (plan §7.3; X.05 registers it).
+#:
+#: The name is stated here rather than imported from `operation_registry` so the engine runtime has
+#: no import edge to the operation catalogue; `tests/invariants/test_i2_plan_approval.py` pins the
+#: two spellings to one another, as the generation test pins its own.
+APPROVE_PLAN_OPERATION: Final[str] = "approve_plan"
+
+
+@dataclass(frozen=True, slots=True)
+class CommittedPlanApproval:
+    """One activation, as its receipt reports it.
+
+    A replay rebuilds this value from the stored receipt and must produce an equal object, so two
+    calls under one replay key are indistinguishable to a caller that could not otherwise tell them
+    apart.
+
+    Attributes:
+        run_id: `run:<uuid7>` identifier of the approval's own operation run; on a replay, the first
+            attempt's identifier rather than the retry's.
+        journey_id: Journey whose `active_plan_id`/`active_plan_version` moved to this version.
+        plan_id: `plan:<uuid7>` identifier the approval activated.
+        plan_version: Approved version the journey now points at: the reviewed draft's successor.
+        previous_version: Draft version the learner reviewed and this approval superseded.
+        acknowledge_uncovered: Whether the learner explicitly accepted the plan's uncovered
+            essential objectives. The receipt states it, so a later replay can prove it returns
+            the same decision rather than a different one (IDD §7.2).
+    """
+
+    run_id: RunId
+    journey_id: JourneyId
+    plan_id: PlanId
+    plan_version: RecordVersion
+    previous_version: RecordVersion
+    acknowledge_uncovered: bool
+
+    def __post_init__(self) -> None:
+        """Refuse a receipt that could not describe one activation.
+
+        Raises:
+            ValueError: If a version is not a positive integer, or if the approved version is not
+                the reviewed draft's successor. Each case would leave the receipt naming a write the
+                commit cannot have performed, so it is a composition defect rather than an outcome.
+        """
+        for label, version in (
+            ("approved", self.plan_version),
+            ("previous", self.previous_version),
+        ):
+            if isinstance(version, bool) or version < 1:
+                raise ValueError(f"a committed plan approval names a positive {label} version")
+        if self.plan_version != self.previous_version + 1:
+            raise ValueError(
+                "an approval activates the next version of the plan it reviewed; the approved "
+                "version must be the draft's successor."
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class PlanApprovalCommit:
+    """Everything one activation writes, prepared before its transaction opens.
+
+    A plain value: the approved plan version, the draft version and pin it expects to find, and the
+    run provenance. It holds no connection, clock or callback, so every read, the acknowledgement
+    check and the approved version's construction happen before the commit path opens its one short
+    write.
+
+    Attributes:
+        operation: Registered operation name the commit is recorded under.
+        replay_key: Caller-supplied replay key, unique per owner, journey and operation.
+        run_id: `run:<uuid7>` identifier of the approval's own operation run, minted per attempt;
+            the durable attempt the X.09 runner leases has its own identifier, and the receipt names
+            the row it wrote.
+        started_at: When the attempt started, timezone-aware.
+        finished_at: When the commit produced its result, timezone-aware; also the creation instant
+            the approved version carries.
+        plan: The approved `PlanVersion` to write, at the reviewed draft's next version.
+        expected_plan_version: Exact draft version the learner reviewed and the commit must still
+            find current inside its transaction.
+        expected_inputs: The pin the reviewed draft records, checked against what is current inside
+            the same transaction. It must equal `plan.input_versions`: an approval may not repin a
+            plan it is activating (T10).
+        acknowledge_uncovered: Whether the learner explicitly accepted the plan's uncovered
+            essential objectives (IDD §7.2). Recorded with the receipt; the operation refuses an
+            incomplete plan the learner has not acknowledged.
+    """
+
+    operation: str
+    replay_key: str
+    run_id: RunId
+    started_at: datetime
+    finished_at: datetime
+    plan: PlanVersion
+    expected_plan_version: RecordVersion
+    expected_inputs: tuple[PlanInputVersion, ...]
+    acknowledge_uncovered: bool
+
+    def __post_init__(self) -> None:
+        """Refuse a commit that could not activate exactly one reviewed draft.
+
+        Raises:
+            ValueError: If the operation or replay key is blank, a timestamp is naive or the attempt
+                ends before it starts, the plan is not approved, the approved version is not the
+                draft's successor, or the expected pin is empty, repeated or different from the pin
+                the approved plan records. Every case is a composition defect rather than a
+                learner-facing outcome.
+        """
+        if not self.operation.strip():
+            raise ValueError("a plan approval commit names the operation it belongs to")
+        if not self.replay_key.strip():
+            raise ValueError("a plan approval commit names the replay key it is recorded under")
+        if self.started_at.utcoffset() is None or self.finished_at.utcoffset() is None:
+            raise ValueError("a plan approval commit records timezone-aware instants")
+        if self.finished_at < self.started_at:
+            raise ValueError("a plan approval commit cannot finish before it started")
+        if isinstance(self.expected_plan_version, bool) or self.expected_plan_version < 1:
+            raise ValueError(
+                "an approval states the positive draft version the learner reviewed; a commit "
+                "without one could not prove which version it superseded."
+            )
+        if self.plan.approval_state is not PlanApprovalState.APPROVED:
+            raise ValueError(
+                "an approval commit writes an approved plan version and nothing else; generation "
+                "owns the draft, so a proposed plan cannot be written through this commit."
+            )
+        if self.plan.version != self.expected_plan_version + 1:
+            raise ValueError(
+                "an approval writes the next version of the plan it reviewed; the approved plan "
+                "must be the reviewed draft's successor, never another version of it."
+            )
+        kinds = [entry.kind for entry in self.expected_inputs]
+        if not kinds:
+            raise ValueError(
+                "an approval states the input versions it expects; an activation with no "
+                "expectation could not be refused when the reviewed inputs moved on (T10)."
+            )
+        if len(set(kinds)) != len(kinds):
+            raise ValueError(
+                "an approval states one expected version per frozen input kind; a repeated kind "
+                "would make the stale check ambiguous (Engine Spec §5.2 step 1)."
+            )
+        if self.expected_inputs != self.plan.input_versions:
+            raise ValueError(
+                "an approval checks the pin the approved plan records; an activation that pinned "
+                "other versions would validate something the learner never reviewed (T10)."
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class PlanApprovalRequest:
+    """One learner decision: activate this exact draft version.
+
+    The request names the plan version the learner saw and nothing else about the plan. The input
+    versions the approval expects are the ones that version carries — `PlanVersion.input_versions`,
+    written when the draft was generated — so naming the draft version names its pin exactly, and a
+    caller cannot state one expectation and approve another plan (Engine Spec §4.2 "draft ID and
+    expected input versions"; T10).
+
+    Attributes:
+        plan_id: `plan:<uuid7>` plan being approved.
+        plan_version: Exact draft version the learner reviewed; the activation writes its successor.
+        acknowledge_uncovered: True when the learner explicitly accepted the plan's uncovered
+            essential objectives, which IDD §7.2 requires before an incomplete plan may be approved.
+    """
+
+    plan_id: PlanId
+    plan_version: RecordVersion
+    acknowledge_uncovered: bool = False
+
+    def __post_init__(self) -> None:
+        """Refuse a request that names no reviewable version.
+
+        Raises:
+            ValueError: If the plan version is not a positive integer. A caller defect, refused
+                before anything is read or written.
+        """
+        if isinstance(self.plan_version, bool) or self.plan_version < 1:
+            raise ValueError("an approval names one positive plan version the learner reviewed")
+
+
+@dataclass(frozen=True, slots=True)
+class PlanApproval:
+    """One approved plan version, read back from the record the receipt activated.
+
+    The returned plan is read back from storage at the version the receipt names, so a caller can
+    never hold an approval that storage does not. The draft it superseded is history and is read at
+    its own version, never rewritten.
+
+    Attributes:
+        plan: The committed `PlanVersion`, always `APPROVED`.
+        receipt: The approval receipt, naming both versions and the journey whose pointer moved.
+        replayed: True when this call returned a stored receipt instead of committing a new
+            activation.
+    """
+
+    plan: PlanVersion
+    receipt: CommittedPlanApproval
+    replayed: bool
+
+    def __post_init__(self) -> None:
+        """Refuse a result whose parts do not describe the activation its receipt names.
+
+        Raises:
+            ValueError: If the plan is not approved, or it is not the plan and version the receipt
+                names. Each case would let a caller read an activation storage does not hold.
+        """
+        if self.plan.approval_state is not PlanApprovalState.APPROVED:
+            raise ValueError("an approval result carries an approved plan version and nothing else")
+        if self.plan.id != self.receipt.plan_id or self.plan.version != self.receipt.plan_version:
+            raise ValueError("an approval result must be the plan version its receipt activated")
+
+
+class PlanApprovalStore(Protocol):
+    """The scoped reads and the one atomic write one plan approval needs.
+
+    Four methods, and each states a rule the operation is written against: the receipt a replay key
+    already committed, the exact plan version a learner reviewed, the objective records that decide
+    whether an incomplete plan needs an explicit acknowledgement, and the commit itself. Every
+    method takes the caller's `Scope` first and applies it inside the statement it runs, so a
+    foreign owner or journey is the same `NOT_FOUND` an equivalent read raises (D-06).
+
+    The protocol lives here rather than in `ports/store.py` for the reason `PlanDraftCommitter`
+    does: the store port is the generic record surface, while this write is one operation's plan
+    version, journey pointer, receipt and run together. Its SQLite implementation belongs to the
+    card that mounts the operation (X.10) and is not part of this one.
+    """
+
+    def stored_approval(
+        self, scope: Scope, operation: str, replay_key: str
+    ) -> CommittedPlanApproval | None:
+        """Read the approval one replay key already committed, if any.
+
+        Args:
+            scope: Owner and optional journey the key belongs to; the lookup is filtered on it, so
+                another owner's key is simply not found.
+            operation: Registered operation name the key was used with.
+            replay_key: Caller-supplied replay key.
+
+        Returns:
+            The committed activation and both versions it names, or `None` when this key has not
+            committed in the scope yet. Reading changes nothing.
+
+        Raises:
+            InvalidDocumentFailure: If the stored receipt no longer decodes.
+        """
+        ...
+
+    def stored_plan(self, scope: Scope, plan_id: PlanId, version: RecordVersion) -> PlanVersion:
+        """Read one exact plan version inside the scope.
+
+        Args:
+            scope: Owner and optional journey the plan belongs to; a foreign plan is not found.
+            plan_id: `plan:<uuid7>` identifier to read.
+            version: Exact version to read. Approval never reads "the current version" here, because
+                the decision is about the version the learner actually reviewed.
+
+        Returns:
+            The stored plan version. Its own `version` must equal the requested version, so the
+            approval can compare what it read with what it is about to activate.
+
+        Raises:
+            NotFoundFailure: If the identifier or the version is not visible in the scope, identical
+                to the failure an unknown identifier raises.
+            InvalidDocumentFailure: If the stored payload is not a `PlanVersion`, or its recorded
+                version disagrees with the row's.
+        """
+        ...
+
+    def stored_objectives(
+        self, scope: Scope, objective_ids: Sequence[ObjectiveId]
+    ) -> Mapping[ObjectiveId, LearningObjective]:
+        """Read the current version of each objective one plan version declares.
+
+        Args:
+            scope: Owner and optional journey the objectives belong to.
+            objective_ids: Canonical `objective:<slug>` identifiers the plan declares; each is read
+                at its current version, because the question is whether the objective is essential
+                now, not when the plan was generated.
+
+        Returns:
+            One mapping entry per identifier the scope holds. An identifier the scope does not hold
+            is absent rather than invented, so the operation can refuse a plan that declares an
+            objective storage cannot read.
+
+        Raises:
+            InvalidDocumentFailure: If a stored payload is not a `LearningObjective`.
+            NotFoundFailure: If the scope names a journey this owner does not have.
+        """
+        ...
+
+    def commit_approval(self, scope: Scope, request: PlanApprovalCommit) -> CommittedPlanApproval:
+        """Activate one plan version atomically, idempotently and only if its expectations hold.
+
+        One short transaction, and every check runs inside it before the first write:
+
+        * the replay key is looked up first: a key that already committed this request returns the
+          stored receipt and writes nothing;
+        * `request.expected_plan_version` must be the current stored version of `request.plan.id`,
+          otherwise `STALE_VERSION` names both versions and nothing is written. This is the check
+          that turns a concurrent revision or a second approval into a refusal rather than a stale
+          activation (T10);
+        * that current version must still carry `PROPOSED`, otherwise `POLICY_REJECTED` and nothing
+          is written;
+        * every `request.expected_inputs` entry must still be current. Which stored fact answers
+          each kind is the adapter's own business: `CONSTRAINTS` is the journey record's current
+          version, `ONTOLOGY` the reviewed catalogue version, `EVIDENCE` the version of the
+          projection the reviewed analyses produce, and `PROFILE` the reviewed profile baseline. A
+          kind the adapter cannot resolve is a refusal and never a skipped check. A mismatch is
+          `STALE_VERSION` naming the expected and the current version of that kind, and nothing is
+          written (T10);
+        * only then, in that same transaction, the approved plan version is written at
+          `request.plan.version`, the journey's `active_plan_id` and `active_plan_version` move to
+          it, and the receipt and the operation-run row are recorded. A failure at any point rolls
+          the whole commit back, so the plan and the journey pointer can never disagree about which
+          version is active.
+
+        Args:
+            scope: Owner and journey the plan and the pointer are scoped to; the journey must be
+                set.
+            request: The approved version, the expectations it is checked against and the receipt's
+                provenance.
+
+        Returns:
+            The committed activation, or the identical stored receipt when this key and request
+            already committed. Nothing is written on a replay.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` if the plan version or a pinned input moved, and
+                `IDEMPOTENCY_CONFLICT` if the key already committed a different request. Nothing is
+                written either way.
+            PermissionFailure: `POLICY_REJECTED` if the stored current version is not a draft.
+            NotFoundFailure: If the plan or the journey is not visible in the scope.
+            InvalidDocumentFailure: If a stored plan or receipt no longer decodes.
+            RolewardError: Any other typed failure the commit path raises.
+        """
+        ...
+
+
+def approve_plan(
+    scope: Scope,
+    request: PlanApprovalRequest,
+    *,
+    approvals: PlanApprovalStore,
+    idempotency_key: str,
+    run_id: RunId,
+    started_at: datetime,
+    finished_at: datetime,
+    operation: str = APPROVE_PLAN_OPERATION,
+) -> PlanApproval:
+    """Activate one reviewed draft plan version, atomically and idempotently.
+
+    The whole decision is settled before the commit path opens its write: the exact draft version
+    is read in the caller's scope, refused unless it is still a `PROPOSED` version, checked against
+    the learner's explicit acknowledgement when it lists uncovered essential objectives, and
+    revalidated as the `APPROVED` successor of that draft. The commit then proves, inside its own
+    transaction, that the version it is activating is still current and that every input the draft
+    pinned is still current, and writes the plan version and the journey pointer together. A stale
+    expectation is the typed `STALE_VERSION` refusal naming both versions, and nothing is written.
+
+    Args:
+        scope: Journey-scoped authorisation; a plan version and its journey pointer belong to
+            exactly that journey.
+        request: The exact draft version the learner reviewed and whether they acknowledged its
+            omissions.
+        approvals: Scoped plan reads and the activation commit.
+        idempotency_key: Caller-supplied replay key for this decision.
+        run_id: `run:<uuid7>` identifier minted for this attempt; a replay keeps the first
+            attempt's.
+        started_at: When the operation started, timezone-aware.
+        finished_at: When the operation produced its request, timezone-aware.
+        operation: Registered operation name; `approve_plan` unless a caller registers the same
+            handler under another documented name.
+
+    Returns:
+        The approved plan version read back from the version the receipt names, the receipt and
+        whether this call replayed a stored decision.
+
+    Raises:
+        ValueError: If the scope is not journey-scoped or the request is not a
+            `PlanApprovalRequest`. Caller defects, refused before anything is read.
+        ConflictFailure: `STALE_VERSION` if the reviewed draft or a pinned input moved on, with both
+            versions in the details and nothing written; `IDEMPOTENCY_CONFLICT` if this replay key
+            already recorded a different decision.
+        PermissionFailure: `POLICY_REJECTED` if the named version is not a draft, or if it lists
+            uncovered essential objectives the learner did not acknowledge.
+        NotFoundFailure: If the plan or one of its objectives is not visible in the scope.
+        InvalidDocumentFailure: If a stored plan or objective no longer decodes, or a receipt names
+            a version that is not approved.
+        RolewardError: Whatever the commit boundary raises on its own.
+    """
+    if scope.journey_id is None:
+        raise ValueError(
+            "approve_plan needs a journey-scoped Scope; a plan is journey-scoped state"
+        )
+    if type(request) is not PlanApprovalRequest:
+        raise ValueError("approve_plan needs one PlanApprovalRequest")
+    stored = approvals.stored_approval(scope, operation, idempotency_key)
+    if stored is not None:
+        _require_same_decision(stored, request, operation)
+        return _approval_result(scope, stored, approvals=approvals, replayed=True)
+    draft = _stored_plan(scope, request.plan_id, request.plan_version, approvals=approvals)
+    _require_draft(draft)
+    _require_acknowledgement(scope, draft, request, approvals=approvals)
+    committed = approvals.commit_approval(
+        scope,
+        PlanApprovalCommit(
+            operation=operation,
+            replay_key=idempotency_key,
+            run_id=run_id,
+            started_at=started_at,
+            finished_at=finished_at,
+            plan=_approved_version(draft),
+            expected_plan_version=draft.version,
+            expected_inputs=draft.input_versions,
+            acknowledge_uncovered=request.acknowledge_uncovered,
+        ),
+    )
+    return _approval_result(scope, committed, approvals=approvals, replayed=False)
+
+
+def require_approved_version(plan: PlanVersion) -> PlanVersion:
+    """Return the plan version a lesson, notebook or activity may pin, or refuse a draft.
+
+    Engine Spec §4.2 and PRD US-09 make approval the gate between a generated plan and any work
+    planned from it, so every operation that pins a plan version — lesson materialisation, notebook
+    selection, activity work — passes what it read through this guard. It is the same rule
+    `approve_plan` applies to its own read-back, stated once so a later card cannot decide that a
+    draft is good enough.
+
+    Args:
+        plan: Plan version read from storage, at the exact version the caller intends to pin.
+
+    Returns:
+        The same plan version, so a guard can sit inline in a pin.
+
+    Raises:
+        PermissionFailure: `POLICY_REJECTED` if the version is not approved. The message names the
+            plan, its version and the field, so the caller can tell the learner what to approve.
+    """
+    if plan.approval_state is PlanApprovalState.APPROVED:
+        return plan
+    raise PermissionFailure(
+        ErrorCode.POLICY_REJECTED,
+        f"plan {plan.id} version {plan.version} is still a draft; a lesson, notebook or activity "
+        "may only pin an approved plan version, so the plan must be approved first (PRD US-09; "
+        "I2.04).",
+        details={"record_id": plan.id, "field": "approval_state"},
+    )
+
+
+def _stored_plan(
+    scope: Scope,
+    plan_id: PlanId,
+    version: RecordVersion,
+    *,
+    approvals: PlanApprovalStore,
+) -> PlanVersion:
+    """Read one exact plan version and prove it is the version the caller named.
+
+    Args:
+        scope: Owner and optional journey the plan is read inside.
+        plan_id: `plan:<uuid7>` identifier to read.
+        version: Exact version requested.
+        approvals: Scoped plan reads.
+
+    Returns:
+        The stored plan version.
+
+    Raises:
+        InvalidDocumentFailure: If the stored payload answers with another identifier or version,
+            which would let an approval act on a version nobody reviewed.
+        NotFoundFailure: If the identifier or version is not visible in the scope.
+    """
+    plan = approvals.stored_plan(scope, plan_id, version)
+    if plan.id != plan_id or plan.version != version:
+        raise InvalidDocumentFailure(
+            f"plan {plan_id} returned version {plan.version} of {plan.id} while version {version} "
+            "was requested; an approval cannot act on a version the caller did not name.",
+            record_id=plan_id,
+            field="version",
+        )
+    return plan
+
+
+def _require_draft(plan: PlanVersion) -> None:
+    """Require the named plan version to be a draft that may be activated.
+
+    Args:
+        plan: The exact plan version the learner reviewed.
+
+    Raises:
+        PermissionFailure: `POLICY_REJECTED` if the version is not `PROPOSED`. An approved version
+            stays active until a revision is approved, so a second approval is a policy refusal
+            rather than a second activation (PRD US-09).
+    """
+    if plan.approval_state is PlanApprovalState.PROPOSED:
+        return
+    raise PermissionFailure(
+        ErrorCode.POLICY_REJECTED,
+        f"plan {plan.id} version {plan.version} is not a draft; only a proposed version can be "
+        "activated, and the journey's active plan is unchanged. A change to an approved plan is a "
+        "new version (PRD US-09; I2.04).",
+        details={"record_id": plan.id, "field": "approval_state"},
+    )
+
+
+def _require_same_decision(
+    receipt: CommittedPlanApproval,
+    request: PlanApprovalRequest,
+    operation: str,
+) -> None:
+    """Require a stored receipt under this key to describe the decision the caller now repeats.
+
+    A replay key names one decision. Reusing it for another plan, another reviewed version or
+    another acknowledgement is not a replay of the caller's decision but a second one disguised as
+    a retry, so it is refused instead of silently answering with somebody else's approval (D-06).
+
+    Args:
+        receipt: The approval this key already committed.
+        request: The decision the caller now asks for.
+        operation: Registered operation name the key belongs to, for the error detail.
+
+    Raises:
+        ConflictFailure: `IDEMPOTENCY_CONFLICT` when the stored receipt answers a different plan,
+            version or acknowledgement. The message names the operation and never a payload.
+    """
+    if (
+        receipt.plan_id == request.plan_id
+        and receipt.previous_version == request.plan_version
+        and receipt.acknowledge_uncovered == request.acknowledge_uncovered
+    ):
+        return
+    raise ConflictFailure(
+        ErrorCode.IDEMPOTENCY_CONFLICT,
+        "this replay key already committed a different approval decision; a key names one "
+        "decision, so another plan, version or acknowledgement under it is a conflict rather "
+        "than a replay. Nothing is written.",
+        details={"operation": operation},
+    )
+
+
+def _require_acknowledgement(
+    scope: Scope,
+    draft: PlanVersion,
+    request: PlanApprovalRequest,
+    *,
+    approvals: PlanApprovalStore,
+) -> None:
+    """Require an explicit acknowledgement when the draft omits an essential objective.
+
+    IDD §7.2 allows a valid but incomplete plan to be approved "only when uncovered essentials are
+    clearly displayed", so the acceptance is stated by the caller rather than inferred from a click.
+    A plan whose uncovered objectives are all optional needs no acknowledgement, which is why the
+    objectives are read only when the plan lists an omission the learner did not acknowledge.
+
+    Args:
+        scope: Owner and optional journey the objectives are read inside.
+        draft: The plan version under approval; its `uncovered_objectives` are the displayed
+            omissions.
+        request: The learner's decision, including whether they acknowledged the omissions.
+        approvals: Scoped objective reads.
+
+    Raises:
+        PermissionFailure: `POLICY_REJECTED` if an essential objective is uncovered and the learner
+            did not acknowledge it.
+        InvalidDocumentFailure: If the plan declares an objective the scope does not hold, because
+            approval could not then tell an essential omission from an optional one, or if it lists
+            an uncovered objective it does not declare.
+    """
+    if request.acknowledge_uncovered or not draft.uncovered_objectives:
+        return
+    stored = approvals.stored_objectives(scope, draft.objective_ids)
+    missing = sorted(set(draft.objective_ids) - set(stored))
+    if missing:
+        raise InvalidDocumentFailure(
+            f"plan {draft.id} declares objective {missing[0]}, which this scope does not hold; an "
+            "approval cannot decide whether the plan omits an essential objective it cannot read.",
+            record_id=missing[0],
+            field="objective_ids",
+        )
+    uncovered = {entry.objective_id for entry in draft.uncovered_objectives}
+    undeclared = sorted(uncovered - set(draft.objective_ids))
+    if undeclared:
+        raise InvalidDocumentFailure(
+            f"plan {draft.id} lists objective {undeclared[0]} as uncovered without declaring it in "
+            "its target set; an approval cannot judge an omission of an objective the plan does "
+            "not target.",
+            record_id=undeclared[0],
+            field="uncovered_objectives",
+        )
+    essential = sorted(identifier for identifier in uncovered if stored[identifier].essential)
+    if not essential:
+        return
+    raise PermissionFailure(
+        ErrorCode.POLICY_REJECTED,
+        f"plan {draft.id} version {draft.version} leaves {len(essential)} essential objective(s) "
+        "uncovered; IDD §7.2 allows approving an incomplete plan only when the learner explicitly "
+        "acknowledges the omissions, and the journey's active plan is unchanged.",
+        details={"record_id": draft.id, "field": "uncovered_objectives"},
+    )
+
+
+def _approved_version(draft: PlanVersion) -> PlanVersion:
+    """Build the approved version of one reviewed draft, revalidated rather than copied.
+
+    The approved version is authoritative state, so it is built from the draft's own document and
+    validated again as a whole: the only differences are the approval state and the version number.
+    Nothing else about the plan can change on activation — the weeks, minutes, capacities, pin and
+    declared omissions are the ones the learner approved.
+
+    Args:
+        draft: The `PROPOSED` plan version the learner reviewed.
+
+    Returns:
+        The same plan content at the next record version, with `APPROVED` in place of `PROPOSED`.
+    """
+    document: dict[str, object] = draft.model_dump(mode="python")
+    document["approval_state"] = PlanApprovalState.APPROVED
+    document["version"] = draft.version + 1
+    return PlanVersion.model_validate(document)
+
+
+def _approval_result(
+    scope: Scope,
+    receipt: CommittedPlanApproval,
+    *,
+    approvals: PlanApprovalStore,
+    replayed: bool,
+) -> PlanApproval:
+    """Read one activation back from the exact version its receipt names.
+
+    Args:
+        scope: Owner and optional journey the approved version is read inside.
+        receipt: The stored receipt to rebuild from.
+        approvals: Scoped plan reads.
+        replayed: Whether this call returned a stored receipt instead of committing an activation.
+
+    Returns:
+        The approved plan version with its receipt.
+
+    Raises:
+        InvalidDocumentFailure: If the version the receipt names is not an approved plan version, so
+            a receipt and the record it points at disagree.
+        NotFoundFailure: If the version the receipt names is not visible in the scope.
+    """
+    plan = _stored_plan(scope, receipt.plan_id, receipt.plan_version, approvals=approvals)
+    return PlanApproval(
+        plan=require_approved_version(plan),
+        receipt=receipt,
+        replayed=replayed,
+    )
