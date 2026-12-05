@@ -24,6 +24,11 @@ force and the deployed retention/deletion work is still unbuilt.
 | [ADR-006](ADR-006-rendering-safety.md) | Rendering safety | `accepted` | `rehype-sanitize` allowlist, no raw HTML, URL scheme allowlist, inert Mermaid fence, no streaming announcement until S4-02. |
 | [ADR-008](ADR-008-model-proposed-mapping-and-gap-classification.md) | Model-proposed mapping and gap classification | `accepted` | The LLM proposes canonical skill slugs and typed gap findings; the application validates spans, refs, catalog membership, basis truthfulness and coverage, persists proposals and keeps review authoritative. |
 | ADR-007 | [Data inventory and retention defaults](ADR-007-data-inventory-and-retention.md) | `accepted` | Adopts the data inventory and confirms 90/30/14-day retention as approved policy; D-2 is answered in the checklist and D-3…D-7 remain open, with no purge, export or deletion control built yet. |
+| [ADR-009](ADR-009-deterministic-planning-rubrics-evidence.md) | Deterministic planning, rubrics and evidence | `accepted` | The runtime schedules activities, freezes the rubric before the attempt and projects evidence deterministically from accepted evaluations and exposure; the model proposes only. |
+| [ADR-010](ADR-010-provisional-streaming-validated-final.md) | Provisional streaming, validated final turn | `accepted` | SSE deltas are provisional and only the validated turn is persisted; a disconnect leaves an interrupted draft, and assistive technology hears only the final answer. |
+| [ADR-011](ADR-011-derived-retrieval-deletion-search.md) | Derived retrieval, scoped deletion and search rights | `accepted` | FTS5 over authorised passages only, hard journey/account deletion with a hashed receipt, and a free allowlisted search path that is request-budgeted and citation-only. |
+| [ADR-012](ADR-012-additive-identity-one-export-projection.md) | Additive identity and one export projection | `accepted` | No new identifier prefix; lessons and projections are keyed by existing identifiers, and the web roadmap and `obsidian.md` render from one deterministic plan document. |
+| [ADR-013](ADR-013-live-provider-budget-prompt-optimization.md) | Deploy live provider, hard budget, measured optimization | `accepted` | A probed OpenAI-compatible adapter over `httpx`, an integer micro-USD ledger that refuses at $30, and deterministic prompt-variant scoring with no in-budget judge loop. |
 
 ADR-005 and ADR-006 record confirmed positions from plan §7 and §9 that carry no `D-xx` identifier;
 the ten numbered decisions map to the other four ADRs below.
@@ -86,6 +91,33 @@ instead of the route-local envelope. The live enum grows to 16 members; the comm
 byte-identical, while the live vocabulary publishes as `schema/v2/ErrorCodeV2.json` so no v2 file
 reuses a v1 name. The 503 publication and the lineage read surface are fix-forward items from the
 input pre-review; the data inventory now covers the synthetic input flow and the audit log.
+
+## I2–I4 decisions approved at CP11
+
+The owner approved these on 2026-12-05 with the combined plan (plan §6.2, §6.3 and §15, answers
+O-1…O-7). They bind I2–I4 implementation. ADR-009…ADR-013 record the reasoning; the table below maps
+each decision to its record. No specification was edited to accommodate them.
+
+| ID | Decision | Owning ADR | Consequence |
+|---|---|---|---|
+| D-11 | Runtime-owned scheduling | [ADR-009](ADR-009-deterministic-planning-rubrics-evidence.md) | The planner returns candidates; the runtime orders, packs and validates them, so T11–T13 are pure-function properties. |
+| D-12 | Rubric frozen before the attempt | [ADR-009](ADR-009-deterministic-planning-rubrics-evidence.md) | The assessor maps to frozen criteria only; the runtime computes the aggregate and rejects an invented or missing criterion. |
+| D-13 | Deterministic evidence projection | [ADR-009](ADR-009-deterministic-planning-rubrics-evidence.md) | `demonstrated` needs every required objective, independent and unassisted; assisted success is `practising`; conflict is `needs_review`; rebuild at a watermark, never average. |
+| D-14 | Provisional streaming, validated final | [ADR-010](ADR-010-provisional-streaming-validated-final.md) | Only the validated turn is persisted; a disconnect stores an interrupted draft; polling remains a first-class fallback. |
+| D-15 | Derived lexical retrieval | [ADR-011](ADR-011-derived-retrieval-deletion-search.md) | FTS5 indexes authorised passages only, scope-filtered before search and before context; rebuild compares content hash. |
+| D-16 | No new identifier prefix | [ADR-012](ADR-012-additive-identity-one-export-projection.md) | Lessons key on `(activity_id, version)`; the frozen `InstanceId` grammar and v1 schema stay byte-identical. |
+| D-17 | One export projection | [ADR-012](ADR-012-additive-identity-one-export-projection.md) | The web roadmap and `obsidian.md` render from the same deterministic plan document; books are metadata-only and prose is adapted in our own words. |
+| D-18 | Journey-scoped hard deletion | [ADR-011](ADR-011-derived-retrieval-deletion-search.md) | One transaction removes derived rows and writes a hashed receipt; deployed purge and backup expiry stay open. |
+| D-19 | Deploy live provider, GLM 5.3 Flash | [ADR-013](ADR-013-live-provider-budget-prompt-optimization.md) | A probed OpenAI-compatible adapter over the pinned `httpx`; a model, price or compatibility mismatch is a finding and a stop. |
+| D-20 | Hard $30 live budget | [ADR-013](ADR-013-live-provider-budget-prompt-optimization.md) | Integer micro-USD ledger, pre-call reserve, `BUDGET_EXCEEDED` refusal, unknown usage never zero. |
+| D-21 | Measured, versioned prompt optimization | [ADR-013](ADR-013-live-provider-budget-prompt-optimization.md) | Deterministic scorers, a variant manifest and cost report, v1 assets readable, no model-as-judge loop. |
+| D-22 | Local account deletion | [ADR-011](ADR-011-derived-retrieval-deletion-search.md) | Full local removal across journeys, credentials, sessions and derived data; deployed purge remains a limitation. |
+| D-23 | Free live search, optional Brave | [ADR-011](ADR-011-derived-retrieval-deletion-search.md) | The free composite needs no key; Brave is optional and never required for the demo. |
+| D-24 | Search is request-budgeted and rights-first | [ADR-011](ADR-011-derived-retrieval-deletion-search.md) | 9 queries, 10 results, 5 sources, 2 MiB and 30 s caps; citation-only excerpts with attribution and licence. |
+| D-25 | AI proposes queries, runtime approves | [ADR-011](ADR-011-derived-retrieval-deletion-search.md) | A versioned planner proposes public-safe queries; the runtime validates, caps and dedupes, and never lets the model fetch a URL. |
+
+**Gate record.** CP11 passed 2026-12-05 on the owner's signature after the baseline and lane
+synchronisation were recorded. The I1 CP10 pass is the entry condition (O-1).
 
 ## Specification conflicts
 

@@ -1,0 +1,67 @@
+# ADR-013 — Deploy live provider, hard budget, measured prompt optimization
+
+- **Status:** accepted (owner approval, 2026-12-05; plan §6.2 D-19–D-21, decision O-3)
+- **Related:** ADR-005 (gateway, prompts, one repair, honest usage), ADR-007 (data inventory), plan §10
+- **Scope:** the live model path, the spend ledger and prompt-version promotion
+
+## Context
+
+I0/I1 ran entirely on the scripted gateway: the port, the exact-key lookup, the one-repair rule and
+the redaction rules exist, but no live provider was ever called. The owner has an existing Deploy
+credential and authorized a live path with `zai-org/glm-5.3-flash` and a **$30 USD** cap. Deploy's
+session total is not a hard limit, so the application must enforce its own; a provider that does not
+report usage cannot be allowed to consume an unbounded budget. Prompt optimization must also not
+become an unbounded loop that changes the prompts the offline suite pins.
+
+## Decision
+
+1. **One live adapter behind the existing port (D-19).** `adapters/llm/live.py` is an
+   OpenAI-compatible Chat Completions client using the already-pinned `httpx` (moved from the dev
+   group to runtime). Endpoint `https://api-cdn.deploy.com/api/v1` (or the account's assigned region),
+   model `zai-org/glm-5.3-flash`, key read from `DEPLOY_API_KEY` into `ROLEWARD_LLM_API_KEY` at
+   process start and never written to a file. Published prices: input $0.05/M, output $0.17/M, cached
+   input $0.01/M; context 1,000,000; output limit 16,384. The adapter **probes** JSON mode, usage
+   fields, streaming, developer role, reasoning-effort support and `max_tokens` rather than assuming
+   them, and records the probe result. A mismatch is a finding and a stop, never a silent fallback to
+   another model or endpoint.
+2. **The ledger is the cap (D-20).** A persisted `spend_ledger` holds integer micro-USD per call with
+   reported, estimated or unknown usage. The gateway reserves a conservative per-call estimate before
+   a live call and refuses with `BUDGET_EXCEEDED` when the remaining $30 cannot cover it. Unknown
+   usage is recorded as unknown, never zero. A retry that may have been billed requires a fresh budget
+   check. The $30 is shared by smoke, prompt optimization and any live regression; offline work is
+   unaffected and does not consult the ledger.
+3. **Optimization is measured, versioned and bounded (D-21).** A small labelled evaluation set scores
+   each prompt variant deterministically (schema validity, span and reference exactness, schedule
+   feasibility, citation support, criterion coverage) and records cost per variant. Only a variant
+   that improves the pass rate at acceptable cost becomes a new prompt version, with a manifest entry
+   and evidence; v1 assets stay readable. No model-as-judge loop runs inside the $30 budget. A
+   promoted version either gains exact-key scripted responses for the offline suite or is recorded as
+   live-only with the reason.
+
+## Consequences
+
+- The offline suite is unchanged by default: `ROLEWARD_LLM_MODE=fixture` remains the only mode the
+  default tests and CI use, and live tests are opt-in (`-m live`).
+- The ledger is an authoritative record, so a live run can be reported with real token and cost
+  numbers rather than an estimate presented as fact.
+- A provider change (model, price, endpoint, compatibility) becomes a recorded finding that stops
+  live work instead of an invisible behaviour change.
+- Prompt promotion is a versioned event; a live-only version is honest about not being in the offline
+  fixture set rather than pretending coverage.
+
+## Alternatives rejected
+
+- **Trust the provider's own session cap.** Rejected: Deploy's total is not a hard limit, so the
+  application cannot delegate the $30 cap to it.
+- **Estimate after the call instead of reserving before it.** Rejected: it can overshoot the cap by a
+  single large call.
+- **Record unknown usage as zero.** Rejected: it understates spend and defeats the cap.
+- **A model-as-judge optimization loop.** Rejected: unbounded cost and a judge that changes with the
+  thing it judges; deterministic scorers are cheap and reproducible.
+
+## Revisit trigger
+
+Revisit if Deploy publishes a provider-enforced hard limit or a different price, if the model or
+endpoint changes, if a promoted prompt needs a scripted counterpart that the determinism tests cannot
+express, or if the $30 cap is raised or lowered by the owner. Every one of those is a recorded
+decision, not a configuration tweak.

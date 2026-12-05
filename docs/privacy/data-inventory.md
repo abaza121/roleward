@@ -100,6 +100,32 @@ Three statements follow from that table.
   material (ADR-002 and the Technical Design §4), export must exist, and both must be verified rather
   than described. That verification is a checklist item, not a claim of this document.
 
+## I2–I4 surfaces (approved, not yet built)
+
+[ADR-009](../decisions/ADR-009-deterministic-planning-rubrics-evidence.md) to
+[ADR-013](../decisions/ADR-013-live-provider-budget-prompt-optimization.md) approve the categories
+below. **None of them exists in this build yet**: the tables, routes, adapters and controls arrive in
+waves 0–2, and each row is written here now so the inventory changes in the same milestone as the
+code that will store the data, not after it.
+
+| Category | What will be recorded | Purpose | Storage | Retention | Export or delete planned |
+|---|---|---|---|---|---|
+| Plan, lesson and notebook projections | Plan documents, objectives, activities, rubrics, lessons keyed by activity and version, notebook selections and exclusions, coverage and unresolved facets | The eight-section plan, the frozen lesson and rubric, and the learner's chosen sources | SQLite: `plan_documents`, `lessons`, `notebooks`, `records` | Journey-content default (90 days after last activity, provisional) | Journey and account deletion remove them (ADR-011); the export includes the plan document and source manifest, never private bytes |
+| Derived passage index | Passage text, source and span offsets, locator, content hash and FTS5 rows for authorised passages only | Lexical retrieval scoped to the owner and journey | SQLite: `passages`, `passage_fts` | Derived: dropped and rebuilt from authoritative sources; deleted with them | Deleted in the same transaction as the sources (ADR-011); never exported |
+| Skill, readiness and next-action projections | Watermark, payload and hash per owner, journey, kind and key | Deterministic evidence, coverage and next-action views | SQLite: `projections` | Rebuilt at a watermark; deleted with the journey | Included in the export as derived views; deleted with the journey |
+| Tutor turns and exposure events | Append-only journal entries with the validated turn, citation manifest, assistance state and interrupted-draft pointer | Conversation history and honest exposure evidence | SQLite: `events` (append-only), session record for the draft pointer | Journey-content default (provisional); append-only within retention, still deletable | Exported as the session summary, deleted with the journey |
+| Deletion receipts | Owner-scoped hashed receipt with counts, hashes and timestamp; no private payload | Prove a deletion happened without retaining what was deleted | SQLite: `deletion_receipts` | Retained past the content it describes; no content in it | Not exported; removed only with the account receipt chain |
+| Live model spend | Model, input/output/cached tokens, integer micro-USD cost, reported/estimated/unknown, owner/journey/run and time | Enforce the $30 cap and report real cost | SQLite: `spend_ledger` | Retained as an accounting record; no prompt or response text | Not exported; deleted with the journey or account scope it names |
+| Live model request content (synthetic only) | The prompt, the pinned inputs and the response, held in memory for one call | Produce a live answer; the validated result is persisted as a record | Request memory; the validated result and the run provenance are stored as records and runs | The provider may retain what it receives; no provider retention is assumed (ADR-013) | The key is never stored in the database, a file, a log or the export |
+| Live search | The approved query plan, provider names, query text, result titles and canonical URLs, fetch outcome, extracted citation-only excerpts with attribution and licence, and a URL-hash cache entry | Find current public context for a missing facet and cite it exactly | Request memory plus the pack payload and `passages`; the cache is keyed by URL hash | Journey-content default (provisional) for the plan and excerpts; the cache is derived and rebuildable | Deleted with the journey; the export carries the source manifest and short quotes, never a copied page |
+
+**Live processing is opt-in and operator-configured.** `ROLEWARD_LLM_MODE=live` is never set by the
+product's own tests or CI, and the live search path is a separate provider seam with its own request
+budget. The browser never chooses a destination and never holds a key. A live request can carry the
+learner's job advert, CV, answer or prompt text to the configured provider; that is why no real data
+may be entered before the sign-off checklist is complete, and why the live path is bounded by the
+$30 ledger and the search request caps rather than left to operator discipline.
+
 ## Provider processing
 
 - **Fixture mode is the default and makes no provider call.** The scripted adapter answers from frozen

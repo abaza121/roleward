@@ -133,7 +133,7 @@ and its evidence is recorded in the ledger.
   Allowlist: `evaluations/scenarios/i2-i4/**`, `evaluations/manifests/**`,
   `backend/roleward/dev/fixtures.py`, `backend/tests/invariants/test_i2_i4_corpus.py`.
 
-- [ ] **X.08 · Record ADRs 009–013 and the decision-index entries** · lane D · est 0.8 · deps: X.03
+- [x] **X.08 · Record ADRs 009–013 and the decision-index entries** · lane D · est 0.8 · deps: X.03
   Record runtime-owned scheduling and rubric/evidence (D-11–D-13), provisional streaming (D-14),
   derived FTS/deletion (D-15/D-18), no new identifier prefix (D-16), export provenance (D-17), and the
   Deploy/GLM live provider, $30 budget and prompt-optimization rule (D-19–D-21). Update the decision
@@ -141,6 +141,10 @@ and its evidence is recorded in the ledger.
   Acceptance: `git diff --check`; every ADR has Context, Decision, Alternatives, Consequences, Status
   and Revisit trigger; the index links every ADR.
   Allowlist: `docs/decisions/**`, `docs/backlog-status.md`, `docs/privacy/data-inventory.md`.
+  **Done 2026-12-05 (orchestrator, not lane D):** the shared-file table reserves `docs/**` for the
+  orchestrator, so the card ran there rather than on the lane. ADR-009–ADR-013 record D-11–D-25, the
+  index maps every decision to its ADR, the change log gained its missing header and the CP11 row, and
+  the data inventory gained the approved-but-unbuilt surfaces.
 
 - [ ] **X.09 · Implement the single-process durable operation runner** · lane D · est 1.2 · deps: X.04, X.05
   Add claim/lease/retry/recovery over `operation_runs`, a bounded attempt policy, restart recovery and
