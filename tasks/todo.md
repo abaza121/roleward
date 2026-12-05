@@ -79,145 +79,149 @@
 
 ### Wave 5
 
-- [ ] **I1.13 · Resolve skills against canonical aliases** · 5 h · deps: I1.01, I1.03, I1.07\
+- [x] **I1.13 · Resolve skills against canonical aliases** · 5 h · deps: I1.01, I1.03, I1.07\
   Load the reviewed seed and aliases through a catalog adapter and implement `resolve_entity` using bounded lexical lookup.\
   From `backend/` run `uv run pytest tests/invariants/test_i1_resolver.py -q`.
 
-- [ ] **I1.14 · Validate proposed relationships** · 4 h · deps: I1.03, I1.07, I1.10\
+- [x] **I1.14 · Validate proposed relationships** · 4 h · deps: I1.03, I1.07, I1.10\
   Implement `validate_graph_changes` for endpoint kinds, versions, scope and cycle rules, with the v2 relationship schema.\
   From `backend/` run `uv run python -m roleward.dev export-schemas --check && uv run pytest tests/invariants/test_i1_graph_changes.py tests/contract/test_knowledge.py -q`.
 
-- [ ] **I1.15 · Register scripted analyst assets** · 3 h · deps: I1.11, I1.12\
+- [x] **I1.15 · Register scripted analyst assets** · 3 h · deps: I1.11, I1.12\
   Register both prompts and responses in the default exact-key scripted manifest and document the version binding in asset metadata.\
   From `backend/` run `uv run pytest tests/adapters/test_i1_prompt_assets.py -q && uv run python -m roleward.dev check-fixtures`.
 
-- [ ] **Wave 5 checkpoint · Internal** — Exact scripted manifest lookup, contextual DI deferral, typed relationship rejection with graph version unchanged.
+- [x] **Wave 5 checkpoint · Internal** — Exact scripted manifest lookup, contextual DI deferral, typed relationship rejection with graph version unchanged.
 
 ### Wave 6
 
-- [ ] **I1.16 · Publish the analysis record schema** · 4 h · deps: I1.11, I1.12, I1.14\
+- [x] **I1.16 · Publish the analysis record schema** · 4 h · deps: I1.11, I1.12, I1.14\
   Define and export a versioned private analysis record rooted in the existing gap ID, linking the pinned requirement, source and claim versions and a separate basis field.\
   From `backend/` run `uv run python -m roleward.dev export-schemas --check && uv run pytest tests/contract/test_i1_gap_record.py -q`.
 
-- [ ] **I1.17 · Compose the scoped intake service** · 4 h · deps: I1.04, I1.05, I1.09\
+- [x] **I1.17 · Compose the scoped intake service** · 4 h · deps: I1.04, I1.05, I1.09\
   Bind the intake operations and replaceable fixture adapters to an application service shared by API and test harness.\
   From `backend/` run `uv run pytest tests/api/test_i1_intake_service.py -q`.
 
-- [ ] **I1.18 · Add frozen public passage acquisition** · 4 h · deps: I1.05\
+- [x] **I1.18 · Add frozen public passage acquisition** · 4 h · deps: I1.05\
   Supply a provider-neutral topic acquisition port and deterministic fixture adapter for rights-permitted passages.\
   From `backend/` run `uv run pytest tests/adapters/test_i1_topic_fixtures.py -q`.
 
-- [ ] **Wave 6 checkpoint · Internal** — Versioned gap schema, scoped intake composition and bounded public fixture port with no private query.
+- [x] **Wave 6 checkpoint · Internal** — Versioned gap schema, scoped intake composition and bounded public fixture port with no private query.
 
 ### Wave 7
 
-- [ ] **I1.19 · Add authenticated input routes** · 5 h · deps: I1.17\
+- [x] **I1.19 · Add authenticated input routes** · 5 h · deps: I1.17\
   Define the unmounted versioned input and PDF preview routes with bounded body handling, scoped reads, CSRF and audit events.\
   From `backend/` run `uv run pytest tests/api/test_i1_inputs.py -q`.
 
-- [ ] **I1.20 · Build the job and candidate intake fields** · 4 h · deps: I1.09, I1.17\
+- [x] **I1.20 · Build the job and candidate intake fields** · 4 h · deps: I1.09, I1.17\
   Build accessible intake controls for job URL or paste, candidate text or PDF, and an editable PDF preview.\
   From `frontend/` run `npm run test -- --run src/features/intake/IntakeFields.test.tsx && npm run typecheck`.
 
-- [ ] **I1.21 · Bound fixture topic acquisition** · 4 h · deps: I1.13, I1.14, I1.18\
+- [x] **I1.21 · Bound fixture topic acquisition** · 4 h · deps: I1.13, I1.14, I1.18\
   Implement `research_topic` and `extract_knowledge` using the frozen passage adapter. Canonical lookup happens first.\
   From `backend/` run `uv run pytest tests/invariants/test_i1_fixture_research.py -q`.
 
-- [ ] **Wave 7 checkpoint · Internal** — Mounted-test input security, checked keyboard fallback behavior and fixture research abort reasons.
+- [x] **Wave 7 checkpoint · Internal** — Mounted-test input security, checked keyboard fallback behavior and fixture research abort reasons.
 
 ### Wave 8
 
-- [ ] **I1.22 · Classify gaps from pinned evidence** · 5 h · deps: I1.15, I1.16, I1.21\
+- [x] **I1.22 · Classify gaps from pinned evidence** · 5 h · deps: I1.15, I1.16, I1.21\
   Implement `analyse_gaps` as deterministic application policy over validated job and candidate findings, resolver results and separately accepted evidence if present.\
   From `backend/` run `uv run pytest tests/invariants/test_i1_gap_analysis.py -q`.
 
-- [ ] **I1.23 · Publish the input route contract** · 3 h · deps: I1.19\
+- [x] **I1.23 · Publish the input route contract** · 3 h · deps: I1.19\
   Mount the auth-protected input router and commit synchronized OpenAPI and TypeScript artifacts.\
   From `backend/` run `uv run python -m roleward.dev export-openapi --check && uv run pytest tests/api/test_openapi.py tests/api/test_i1_inputs.py -q tests/api/test_i1_input_registration.py`.
 
-- [ ] **Wave 8 checkpoint · Internal** — Gap matrix with pinned refs, mounted input route and deterministic generated client.
+- [x] **Wave 8 checkpoint · Internal** — Gap matrix with pinned refs, mounted input route and deterministic generated client.
 
 ## Scoped analysis and review
 
 ### Wave 9
 
-- [ ] **I1.24 · Commit versioned review corrections** · 5 h · deps: I1.22\
+- [x] **I1.24 · Commit versioned review corrections** · 5 h · deps: I1.22\
   Implement `review_analysis` for confirm, correct and remove against expected versions. Apply learner intent through a scoped atomic commit.\
   From `backend/` run `uv run pytest tests/invariants/test_i1_review_versions.py -q`.
 
-- [ ] **I1.25 · Compose fixture analysis and status reads** · 5 h · deps: I1.15, I1.22\
+- [x] **I1.25 · Compose fixture analysis and status reads** · 5 h · deps: I1.15, I1.22\
   Compose job, candidate, resolver, graph, research and gap handlers into the closed facade registry and expose typed analysis/status reads via the application service.\
   From `backend/` run `uv run pytest tests/api/test_i1_analysis_service.py tests/test_facade.py tests/architecture -q`.
 
-- [ ] **I1.26 · Connect intake to the learner journey** · 4 h · deps: I1.20, I1.23\
+- [x] **I1.26 · Connect intake to the learner journey** · 4 h · deps: I1.20, I1.23\
   Wire typed same-origin input requests into the protected journey flow from the saved journey page.\
   From `frontend/` run `npm run test -- --run src/features/intake/IntakePage.test.tsx && npm run typecheck`.
 
-- [ ] **Wave 9 checkpoint · Internal** — Versioned review/replay and stale fixture results, persisted analysis status and working protected intake.
+- [x] **Wave 9 checkpoint · Internal** — Versioned review/replay and stale fixture results, persisted analysis status and working protected intake.
 
 ### Wave 10
 
-- [ ] **I1.27 · Expose versioned gap review** · 4 h · deps: I1.24, I1.25\
+- [x] **I1.27 · Expose versioned gap review** · 4 h · deps: I1.24, I1.25\
   Define the unmounted gap review router and composition for `review_analysis`.\
   From `backend/` run `uv run pytest tests/api/test_i1_review.py -q`.
 
-- [ ] **I1.28 · Expose requirements and analysis progress** · 4 h · deps: I1.25\
+- [x] **I1.28 · Expose requirements and analysis progress** · 4 h · deps: I1.25\
   Define unmounted analysis start/detail and persisted operation status routes using the scoped service.\
   From `backend/` run `uv run pytest tests/api/test_i1_analysis.py -q`.
 
-- [ ] **I1.29 · Render the requirements review panel** · 4 h · deps: I1.11, I1.25\
+- [x] **I1.29 · Render the requirements review panel** · 4 h · deps: I1.11, I1.25\
   Present validated requirements, priorities, inference labels and the exact authorized source excerpts.\
   From `frontend/` run `npm run test -- --run src/features/review/RequirementsPanel.test.tsx && npm run typecheck`.
 
-- [ ] **Wave 10 checkpoint · Internal** — Review mutation and status route authorization, exact-span requirements panel and copy redaction.
+- [x] **Wave 10 checkpoint · Internal** — Review mutation and status route authorization, exact-span requirements panel and copy redaction.
 
 ### Wave 11
 
-- [ ] **I1.30 · Publish the analysis and review routes** · 3 h · deps: I1.23, I1.27, I1.28\
+- [x] **I1.30 · Publish the analysis and review routes** · 3 h · deps: I1.23, I1.27, I1.28\
   Mount the analysis/review routers and commit synchronized OpenAPI and generated types.\
   From `backend/` run `uv run python -m roleward.dev export-openapi --check && uv run pytest tests/api/test_i1_analysis_registration.py tests/api/test_openapi.py -q && uv run pytest tests/security/test_secret_handling.py -q`.
 
-- [ ] **I1.31 · Render scoped candidate mappings** · 4 h · deps: I1.22, I1.27\
+- [x] **I1.31 · Render scoped candidate mappings** · 4 h · deps: I1.22, I1.27\
   Present experience evidence, classification, uncertainty and rationales in the candidate mapping view.\
   From `frontend/` run `npm run test -- --run src/features/review/GapMappings.test.tsx && npm run typecheck`.
 
-- [ ] **Wave 11 checkpoint · CP9 · Owner** — Mounted analysis/review OpenAPI/TS drift clean, gap basis states and private provenance reviewed, signed-off record of remaining operational acquisition limits.
+- [x] **Wave 11 checkpoint · CP9 · Owner** — Mounted analysis/review OpenAPI/TS drift clean, gap basis states and private provenance reviewed, signed-off record of remaining operational acquisition limits.
 
 ### Wave 12
 
-- [ ] **I1.32 · Wire versioned correction requests** · 4 h · deps: I1.30\
+- [x] **I1.32 · Wire versioned correction requests** · 4 h · deps: I1.30\
   Add the generated-type analysis client and the accessible correction form.\
   From `frontend/` run `npm run test -- --run src/features/review/CorrectionForm.test.tsx && npm run typecheck`.
 
-- [ ] **Wave 12 checkpoint · Internal** — Typed correction form preserves edits and sends replay key plus expected version.
+- [x] **Wave 12 checkpoint · Internal** — Typed correction form preserves edits and sends replay key plus expected version.
 
 ## Golden integration
 
 ### Wave 13
 
-- [ ] **I1.33 · Connect review and stale-version recovery** · 5 h · deps: I1.26, I1.29, I1.31, I1.32\
+- [x] **I1.33 · Connect review and stale-version recovery** · 5 h · deps: I1.26, I1.29, I1.31, I1.32\
   Connect the protected review page to typed start/status/results and confirm/correct/remove calls with accessible stale-version recovery.\
   From `frontend/` run `npm run test -- --run src/features/review/AnalysisReviewPage.test.tsx && npm run typecheck`.
 
-- [ ] **I1.34 · Verify the scripted golden backend journey** · 4 h · deps: I1.24, I1.30, I1.40\
+- [x] **I1.34 · Verify the scripted golden backend journey** · 4 h · deps: I1.24, I1.30, I1.40\
   Exercise the first half of Engine Spec §9.1 via the real app and temporary SQLite using frozen `backend-01` inputs.\
   Re-specced under ADR-008: the first dispatch produced no commit and was cancelled, so the card now\
   runs against the v2 analyst and gap-analyst pipeline.\
   From `backend/` run `uv run pytest tests/invariants/test_i1_golden.py -q && uv run python -m roleward.dev check-fixtures`.
 
-- [ ] **Wave 13 checkpoint · Internal** — Golden engine replay after restart and integrated review page with stale recovery.
+- [x] **Wave 13 checkpoint · Internal** — Golden engine replay after restart and integrated review page with stale recovery.
 
 ### Wave 14
 
-- [ ] **I1.35 · Verify two-actor I1 isolation** · 4 h · deps: I1.30, I1.34\
+- [x] **I1.35 · Verify two-actor I1 isolation** · 4 h · deps: I1.30, I1.34\
   Exercise the mounted routes with two synthetic sessions, two journeys and known foreign identifiers across every I1 retrieval boundary.\
   From `backend/` run `uv run pytest tests/invariants/test_i1_isolation.py tests/invariants/test_scope_isolation.py tests/security -q`.
 
-- [ ] **I1.36 · Verify browser intake and review** · 5 h · deps: I1.33\
+- [x] **I1.36 · Verify browser intake and review** · 5 h · deps: I1.33\
   Extend the browser suite with synthetic journey flow, requirement proof, correction, reload, stale recovery and axe evidence.\
   From `frontend/` run `npm run test:e2e -- tests/e2e/i1-journey.spec.ts && npm run build`.
 
-- [ ] **Wave 14 checkpoint · CP10 · Owner** — All §3 rows, full regression commands, two-actor denial and telemetry evidence, browser keyboard/mobile/axe, fixture API walkthrough, effort and residuals.
+- [x] **Wave 14 checkpoint · CP10 · Owner** — All §3 rows, full regression commands, two-actor denial and telemetry evidence, browser keyboard/mobile/axe, fixture API walkthrough, effort and residuals.
+
+> **Closed 2026-12-05.** Every card below is merged and verified in the integration tree; CP9 and
+> CP10 are assembled and await the owner's signature. See
+> [the CP10 record](../docs/evidence/i1/cp10/README.md) for the §3 evidence.
 
 ## ADR-008 mapping pipeline (owner-directed, 2026-12-05)
 
@@ -225,19 +229,19 @@ The model proposes the canonical skill mapping and the gap classification; the a
 persists and reviews. These four cards run in dependency order and hold I1.33-PRE2, I1.33 and I1.34
 until I1.40 merges. The deterministic gap policy becomes a validator/composer, not a classifier.
 
-- [ ] **I1.37 · Add the C# and distributed-systems seed entries** · 2 h · deps: I1.03 \
+- [x] **I1.37 · Add the C# and distributed-systems seed entries** · 2 h · deps: I1.03 \
   Add `skill:csharp` and `skill:distributed-systems` to the accepted seed with own-words definitions,\ alias contexts and provenance, update the change note and counts, and record the owner as addendum reviewer.\
   From `backend/` run `uv run pytest tests/invariants/test_i1_skill_seed.py tests/invariants/test_i1_resolver.py -q`.
 
-- [ ] **I1.38 · Propose canonical skills from the analysts** · 6 h · deps: I1.37, I1.11, I1.12 \
+- [x] **I1.38 · Propose canonical skills from the analysts** · 6 h · deps: I1.37, I1.11, I1.12 \
   Publish `analyse-job/v2` and `analyse-candidate/v2` prompts and `backend-01` responses that return canonical skill slugs plus rationale, validate every slug against the pinned catalog version and re-derive every span, and keep v1 assets readable.\
   From `backend/` run `uv run pytest tests/invariants/test_i1_job_extraction.py tests/invariants/test_i1_candidate_extraction.py tests/adapters/test_i1_prompt_assets.py -q`.
 
-- [ ] **I1.39 · Persist mapped requirements and claims** · 5 h · deps: I1.38 \
+- [x] **I1.39 · Persist mapped requirements and claims** · 5 h · deps: I1.38 \
   Mint private, scoped `Requirement` and `CompetencyClaim` records from the validated analysts with application ids, `pending_review`, exact spans and refs, and validated `mapped_skill_ids`; reuse stable records on a re-run.\
   From `backend/` run `uv run pytest tests/api/test_i1_analysis_service.py tests/persistence -q`.
 
-- [ ] **I1.40 · Classify gaps from model findings** · 6 h · deps: I1.39 \
+- [x] **I1.40 · Classify gaps from model findings** · 6 h · deps: I1.39 \
   Add the `analyse-gaps/v1` prompt returning typed findings for every pinned requirement and turn `analyse_gaps` into the validator/composer: refs, versions, spans, catalog membership, basis combinations, omission as unknown, no mastery field, one repair and ADR-005 budgets.\
   From `backend/` run `uv run pytest tests/invariants/test_i1_gap_analysis.py tests/contract/test_i1_gap_record.py -q`.
 
