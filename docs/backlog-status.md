@@ -178,6 +178,14 @@ idempotent write, a structured skip when the schema is absent so an unmigrated p
 answers `/healthz`, and no write on any request path. Until it lands, an attempt with no reviewed
 vocabulary answers `INVALID_DOCUMENT`, which is the honest refusal rather than a weakened guard.
 
+I1.39 then hit the same seam from the other side: the only transaction that stores a run and its
+analysis lives in the analysis-run adapter, while minted records were reachable only through the
+record store's own transaction. The decision was atomicity, not a smaller diff: the record store's
+row writer is lifted into one shared function, the run adapter writes the derived records inside
+the transaction it already opens, and `ExtractionCommitRequest` carries them as one additive field.
+A convergent write after the checkpoint was rejected because a complete-but-unrendered run never
+re-mints, so a crash would leave an analysis whose records nothing recovers.
+
 **Owner-approved exceptions, 2026-12-05.** Each extends one task by one path, for one documented edit:
 
 - I1.04 may edit `backend/tests/persistence/test_store_scope.py` solely to swap the seeded unsupported
