@@ -159,6 +159,16 @@ commit and was cancelled. No frozen v1 schema changes; the seed's file version s
 owner directed the entries into the accepted document, and the change note records the addendum and
 its reviewer.
 
+**ADR-008 card-scope decisions, 2026-12-05 (I1.38).** Two implementation decisions were settled
+before any code was written, because the frozen seams could not express the approved design:
+(a) the analyst prompt listing and entry definitions are read from the reviewable seed document
+through the engine's own loader, with the stored catalog version as the authority and an explicit
+`INVALID_DOCUMENT` refusal on a version mismatch, so the read port, its adapter and its test
+doubles stay untouched and the seed gains no new surfaces; (b) the analyst prompt version is
+pinned in the analysis routes' `analysis_gateway()` composition root, which was added to that
+card's allowlist for that function alone, leaving the injected gateway contract, `contract-probe`
+and every other task on `v1`. Both are recorded here before the worker commits.
+
 **Owner-approved exceptions, 2026-12-05.** Each extends one task by one path, for one documented edit:
 
 - I1.04 may edit `backend/tests/persistence/test_store_scope.py` solely to swap the seeded unsupported
