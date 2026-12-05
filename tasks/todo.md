@@ -292,7 +292,7 @@ and its evidence is recorded in the ledger.
   X.10 implements four port methods: `stored_approval`, `stored_plan`, `stored_objectives`,
   `commit_approval`.
 
-- [ ] **I2.05 · Render the eight-section plan document** · lane A · est 0.8 · deps: I2.03
+- [x] **I2.05 · Render the eight-section plan document** · lane A · est 0.8 · deps: I2.03
   Implement the deterministic `PlanDocument` projection used by both the web and the export: the eight
   named sections, weekly roadmap with capacities and scheduled minutes, uncovered objectives with
   reasons, prerequisite order, resource references and the three appendices. Derive tables,
@@ -302,6 +302,15 @@ and its evidence is recorded in the ledger.
   Acceptance: `uv run pytest tests/invariants/test_i2_plan_projection.py -q`.
   Allowlist: `backend/roleward/engine/runtime/plan_projection.py`,
   `backend/tests/invariants/test_i2_plan_projection.py`.
+  **Done 2026-12-05:** `d49bc24` (merge `996527d`). Eight named sections in one pass producing both
+  Markdown and structured content, plus three appendices; `content_hash = sha256(markdown)`; two
+  renders are byte-identical even when objectives and narratives arrive in reverse order; an audit
+  hook shows no file/socket/subprocess activity during a render. An absent narrative is marked with
+  one fixed sentence and `section.narrative` stays `None`; nothing is invented. Three inert Mermaid
+  diagrams with stable ids, with hostile label characters escaped so a title cannot close a label or
+  the fence. Appendix B (tutor master prompt) is assembled only from records and names no owner,
+  journey or plan id. 22 tests; `PlanDocumentStore.persist_plan_document` is the port X.10
+  implements.
 
 ### Lane B — Sources, packs and retrieval
 
