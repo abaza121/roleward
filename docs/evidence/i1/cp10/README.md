@@ -4,7 +4,7 @@ Gate: plan §3, "I1 exit criteria" — every acceptance command run offline in t
 a clean checkout of `milestone-I1`, with fixture mode, the pytest network guard, no credentials and
 loopback only for the browser suite.
 
-**Status: evidence assembled 2026-12-05 at `acd7b9a`; owner sign-off pending.** Nothing here is a pass
+**Status: passed 2026-12-05 at `acd7b9a` — owner sign-off recorded.** Nothing here is a pass
 until the owner signs the block at the end. CP9's record ([gate.md](../cp9/gate.md)) covers the
 analysis, mapping, review and provenance half; this pack covers the ten §3 rows plus the wave-14
 evidence the plan names.
@@ -95,9 +95,9 @@ delivery, policy-only retention, one real-process walkthrough.
 |---|---|
 | Gate | CP10 — I1 exit |
 | Reviewer | owner |
-| Decision | `pending` |
-| Date | — |
-| Conditions | — |
+| Decision | **passed** |
+| Date | 2026-12-05 |
+| Conditions | none. The eleven residuals in the table are accepted as recorded. CLEANUP-I1 runs after this gate and is not part of it; the milestone PR is raised by the owner |
 
 To sign: record `passed` (or `passed with conditions`), name any condition that must hold before
 milestone close, and confirm the residuals above are accepted as recorded rather than silently carried.

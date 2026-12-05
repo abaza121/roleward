@@ -3,7 +3,7 @@
 Gate for the wave-11 checkpoint: *"Mounted analysis/review OpenAPI/TS drift clean, gap basis states and
 private provenance reviewed, signed-off record of remaining operational acquisition limits."*
 
-**Status: evidence assembled 2026-12-05; owner sign-off pending.** Nothing in this record is a pass
+**Status: passed 2026-12-05 — owner sign-off recorded.** Nothing in this record is a pass
 until the owner signs the block at the end. Two pre-reviews fed it —
 [the input-boundary review](README.md) and [the gap and provenance review](gap-review.md) — and every
 blocker they raised is closed below or explicitly carried as an operational limit.
@@ -111,9 +111,9 @@ These are outside I1 by plan and are stated here so the owner signs a known scop
 |---|---|
 | Gate | CP9 — analysis/review contracts, gap basis, private provenance, operational limits |
 | Reviewer | owner |
-| Decision | `pending` |
-| Date | — |
-| Conditions | — |
+| Decision | **passed** |
+| Date | 2026-12-05 |
+| Conditions | none. The operational limits in §6 are accepted as I1's scope. The decisions in §7 are accepted as recorded: F-40 accepted with the frozen annotation recorded as pre-catalog debt (the reviewed catalog remains the mapping authority), F-35 accepted as the recorded weakest mapping, F-36 accepted with the pinned sentence, F-39 accepted with the duplicate-after-crash residual, F-29 and F-28 accepted for I1, F-18 carried to the journey projection work, F-34 scheduled with CLEANUP-I1 |
 
 To sign: replace the decision with `passed` (or `passed with conditions`), state any condition that
 must hold at CP10, and confirm the operational-limits list in §6 and the choices in §7. The evidence
