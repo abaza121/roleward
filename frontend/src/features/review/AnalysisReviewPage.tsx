@@ -1,0 +1,1591 @@
+/*
+ * The protected review page: one journey's requirements, experience and gap analyses, wired to the
+ * typed analysis routes (I1.33).
+ *
+ * The page is the only place a review analysis becomes a request, so every rule the card states
+ * lives here or in the generated contract it calls.
+ *
+ * **The journey comes from the server, never from the address.** The page reads the account's own
+ * journey list — a route that filters inside the session's scope — and uses the identifier that
+ * answer carries. There is no journey, run or owner parameter in the URL, so a visitor cannot point
+ * the page at a journey or a run the server has not already proved they can see. A journey that
+ * disappears answers `NOT_FOUND`, which the page renders as its normal "no longer available" state
+ * instead of as a defect.
+ *
+ * **Three analyses, in dependency order.** A job-advert analysis reads one saved snapshot, a
+ * candidate analysis reads one saved snapshot, and the gap analysis reads the two *completed* run
+ * identifiers the page received from its own start receipts. No run identifier is guessed, read
+ * from a URL or rebuilt from a source: the gap start is issued only after both earlier runs report
+ * a completed result, and it is never issued with an identifier the page did not receive.
+ *
+ * **Bounded polling.** The start route pins the run and returns only after the attempt committed or
+ * failed, so the persisted status it names is normally terminal at the first read. The page still
+ * polls with a small fixed schedule and a hard attempt ceiling: a status read that fails
+ * transiently is retried within that bound, and the loop stops on `complete`, `partial`, `failed`
+ * or `needs_input` — the closed vocabulary the route publishes. A run that stops short is shown
+ * with its last committed stage, its checkpoint count and whether it can resume, and a retry
+ * re-sends the same chosen inputs.
+ *
+ * **One replay key per request.** A start carries the session's CSRF token and an
+ * `Idempotency-Key` minted for that exact request body: a retry of the same request presents the
+ * same key and replays the receipt instead of running a second analysis, and a different body gets
+ * a fresh key. Keys are never deleted, so a retry after a refusal replays rather than re-runs. They
+ * live in a ref: this page's memory, never browser storage, a cookie or a URL.
+ *
+ * **The documents are the authority.** On a finished run the page reads the requirements detail and,
+ * for the gap run, the persisted gap result. Every priority, basis, classification, rationale,
+ * uncertainty, recommendation and source span is rendered from those documents; the page
+ * recalculates nothing, joins nothing it cannot join, and invents no requirement wording, run
+ * identifier or reviewable record. The gap findings name their requirement by record identifier and
+ * version while the requirements document publishes logical keys, so no join between the two exists
+ * at this contract and a mapping is identified by its analysed skill rather than by a sentence the
+ * page made up.
+ *
+ * **The contract gap this page reports honestly.** A `gap:<uuid7>` record is reviewed by the
+ * `gap-review` routes, but the analysis pipeline publishes no such identifier: a findings document
+ * carries a requirement reference, a skill and a mapping edge, and no reviewable gap record. The
+ * page therefore stops at the authoritative results and states that no review decision is offered
+ * yet, instead of mounting a correction form against an identifier it would have had to invent.
+ * The decision surface is the one thing the contract cannot yet supply, and the page says so.
+ *
+ * **No auto-submit and no stored draft.** Every request is caused by a deliberate activation;
+ * mounting, refreshing or resuming only reads what the server holds. The chosen inputs live in this
+ * component's state, and no draft, token or selection is written to storage or to the URL.
+ */
+import { useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { JSX } from "react";
+import { Link } from "react-router";
+import shellStyles from "../../app/App.module.css";
+import { ApiError, isNotFoundError, listJourneys } from "../../api/client";
+import type { ApiErrorCode, JourneySummary } from "../../api/client";
+import type { components, operations, paths } from "../../api/generated";
+import { listJourneyInputs } from "../../api/i1Inputs";
+import type { InputMetadata } from "../../api/i1Inputs";
+import { privateQueryKey } from "../../api/queryKeys";
+import { LoadingState } from "../../components/LoadingState";
+import { useSession } from "../auth/sessionContext";
+import fieldStyles from "../intake/IntakeFields.module.css";
+import { GapMappings } from "./GapMappings";
+import type { CandidateMappingEntry } from "./GapMappings";
+import { RequirementsPanel } from "./RequirementsPanel";
+import type { ReviewableRequirement } from "./RequirementsPanel";
+
+/** The success document of one analysis start, as the route publishes it. */
+type StartDocument =
+  operations["startJourneyAnalysis"]["responses"][201]["content"]["application/json"];
+
+/** One persisted run status, exactly as the status route publishes it. */
+type RunStatus =
+  operations["readJourneyAnalysisStatus"]["responses"][200]["content"]["application/json"]["result"];
+
+/** One committed job analysis, exactly as the requirements route publishes it. */
+type RequirementsDocument =
+  operations["readJourneyAnalysisRequirements"]["responses"][200]["content"]["application/json"];
+
+/** One committed gap analysis, exactly as the gaps route publishes it. */
+type GapsDocument =
+  operations["readJourneyAnalysisGaps"]["responses"][200]["content"]["application/json"];
+
+/** One start body, exactly as the start route publishes it. */
+type StartRequest = operations["startJourneyAnalysis"]["requestBody"]["content"]["application/json"];
+
+/** The three analyses of one review, in the order the page runs them. */
+type StageName = "job" | "candidate" | "gaps";
+
+/** Every stage, in the order the chain runs them. */
+const STAGES: readonly StageName[] = ["job", "candidate", "gaps"];
+
+/** Path template parameter the generated document publishes for a journey segment. */
+const JOURNEY_PARAM = "{journey_id}";
+
+/** Path template parameter the generated document publishes for a run segment. */
+const RUN_PARAM = "{run_id}";
+
+/** Path template of one journey's analysis collection. */
+const ANALYSES_PATH: Extract<keyof paths, `/api/v1/journeys/${string}/analyses`> =
+  "/api/v1/journeys/{journey_id}/analyses";
+
+/** Path template of one run's persisted status. */
+const STATUS_PATH: Extract<keyof paths, `/api/v1/journeys/${string}/analyses/${string}/status`> =
+  "/api/v1/journeys/{journey_id}/analyses/{run_id}/status";
+
+/** Path template of one run's committed requirements. */
+const REQUIREMENTS_PATH: Extract<
+  keyof paths,
+  `/api/v1/journeys/${string}/analyses/${string}/requirements`
+> = "/api/v1/journeys/{journey_id}/analyses/{run_id}/requirements";
+
+/** Path template of one run's committed gap analysis. */
+const GAPS_PATH: Extract<keyof paths, `/api/v1/journeys/${string}/analyses/${string}/gaps`> =
+  "/api/v1/journeys/{journey_id}/analyses/{run_id}/gaps";
+
+/**
+ * Delays the page waits before each status read, in milliseconds.
+ *
+ * The first read is immediate, because the start route already committed the run before it
+ * answered; the later entries back off so a transient read failure is retried without hammering the
+ * service. The length of this list is the hard attempt ceiling: five status reads with at most one
+ * second between them, after which the page stops polling and reports what it knows instead of
+ * polling without bound.
+ */
+const POLL_DELAYS_MS: readonly number[] = [0, 100, 250, 500, 1000];
+
+/** Documented source kind of a saved job advert, as the intake page records it. */
+const JOB_INPUT_KIND = "job_text";
+
+/** Documented source kind of the learner's saved experience text. */
+const CANDIDATE_INPUT_KIND = "candidate_text";
+
+/** Stage wording a reader sees; the subject forms the sentence the progress region announces. */
+const STAGE_LABELS: Readonly<Record<StageName, string>> = {
+  job: "Job advert requirements",
+  candidate: "Your experience claims",
+  gaps: "Gap mappings",
+};
+
+/** What each analysis reads, so a stage row is never only a label. */
+const STAGE_QUESTIONS: Readonly<Record<StageName, string>> = {
+  job: "What the posting asks for, with the passage that supports each requirement.",
+  candidate: "What your saved experience states, as the claims the gap analysis reads.",
+  gaps:
+    "How far the recorded experience covers each requirement, and what stays open. Starts only " +
+    "once both earlier analyses reached a completed result.",
+};
+
+/** The subject of each stage, used inside the sentences the live region announces. */
+const STAGE_SUBJECTS: Readonly<Record<StageName, string>> = {
+  job: "job advert",
+  candidate: "experience",
+  gaps: "gap",
+};
+
+/** Last committed stage wording, from the closed checkpoint vocabulary the route publishes. */
+const CHECKPOINT_LABELS: Readonly<Record<string, string>> = {
+  inputs_pinned: "Inputs pinned",
+  analysis_committed: "Analysis committed",
+  result_ready: "Result ready",
+};
+
+/** Wording of the four persisted states of a run. */
+const RUN_STATUS_LABELS: Readonly<Record<string, string>> = {
+  complete: "Complete",
+  partial: "Partial: the run committed a result with gaps",
+  needs_input: "Needs input: the run stopped before it finished",
+  failed: "Failed: the run ended without a result",
+};
+
+/** Sentence shown when a start request never reached an answer. */
+const START_FAILURE =
+  "The analysis could not be started. The chosen inputs are still selected, and trying again " +
+  "sends the same request under the same replay key.";
+
+/** Sentence shown when a run's status could not be read. */
+const STATUS_FAILURE =
+  "The analysis was started, but its saved status could not be read, so this page does not know " +
+  "whether it finished. The run itself is unchanged.";
+
+/** Sentence shown when a status read kept failing until the polling limit. */
+const STATUS_TIMEOUT =
+  "The saved status kept failing until the polling limit, so this page stopped asking. The run " +
+  "may still be recorded; trying again reads it without starting another analysis.";
+
+/** Sentence shown when the requirements document could not be read. */
+const REQUIREMENTS_FAILURE =
+  "The requirements of this analysis could not be read. The analysis itself is unchanged.";
+
+/** Sentence shown when the committed gap result could not be read. */
+const GAPS_FAILURE = "The gap mappings could not be read. The analysis itself is unchanged.";
+
+/** What one failed request reported: its typed code, a safe sentence and whether it may pass later. */
+type FailureInfo = {
+  /** Closed error code the failure reported, or null when the request never reached the server. */
+  readonly code: ApiErrorCode | null;
+  /** Explanation written by this page, or the server's own safe message. */
+  readonly message: string;
+  /** Whether the server said the same request may succeed later. */
+  readonly retryable: boolean;
+};
+
+/** One state of a single stage's run. */
+type RunState =
+  | { readonly kind: "idle" }
+  | { readonly kind: "starting" }
+  | {
+      readonly kind: "polling";
+      /** Run identifier the start receipt named. */
+      readonly runId: string;
+      /** Last status read, or null before the first answer. */
+      readonly status: RunStatus | null;
+      /** How many status reads have been answered, so the bound is visible. */
+      readonly reads: number;
+    }
+  | { readonly kind: "finished"; readonly runId: string; readonly status: RunStatus }
+  | { readonly kind: "needs_input"; readonly runId: string; readonly status: RunStatus }
+  | {
+      readonly kind: "failed";
+      /** Run the page received, or null when the start itself failed. */
+      readonly runId: string | null;
+      /** Persisted status when the run itself failed, or null for a request failure. */
+      readonly status: RunStatus | null;
+      /** What the failure reported. */
+      readonly failure: FailureInfo;
+    };
+
+/** The three stages' states. */
+type RunsState = Readonly<Record<StageName, RunState>>;
+
+/** One read of a result document: pending, finished or failed. */
+type ReadState<TDocument> =
+  | { readonly kind: "idle" }
+  | { readonly kind: "loading" }
+  | { readonly kind: "ready"; readonly document: TDocument }
+  | { readonly kind: "failed"; readonly failure: FailureInfo };
+
+/** The state before any analysis has been started. */
+const IDLE_RUNS: RunsState = {
+  job: { kind: "idle" },
+  candidate: { kind: "idle" },
+  gaps: { kind: "idle" },
+};
+
+/** One JSON object parsed from a response, before any member is trusted. */
+type JsonObject = Record<string, unknown>;
+
+/**
+ * Reports whether a parsed response is a non-null JSON object.
+ * @param value Parsed response body, still untrusted.
+ * @returns True when members may be read from the value.
+ */
+function isRecord(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Reports whether a parsed response is the shared failure envelope.
+ *
+ * The check proves only the members this page consumes: the discriminant and the error document's
+ * code, message, details and retryable flag. Everything else is the generated contract's business.
+ * @param document Parsed response body, still untrusted.
+ * @returns True when the document is a failure envelope with a readable error document.
+ */
+function isFailureDocument(document: unknown): document is {
+  status: "failed";
+  result: components["schemas"]["OperationFailure"];
+} {
+  if (!isRecord(document) || document.status !== "failed") {
+    return false;
+  }
+  const result = document.result;
+  return (
+    isRecord(result) &&
+    typeof result.code === "string" &&
+    typeof result.message === "string" &&
+    typeof result.details === "object" &&
+    result.details !== null &&
+    typeof result.retryable === "boolean"
+  );
+}
+
+/**
+ * Reports whether a parsed response is a success envelope carrying a result.
+ * @param document Parsed response body, still untrusted.
+ * @returns True when `status` is `complete` and a `result` member is present.
+ */
+function isSuccessEnvelope(document: unknown): document is { status: "complete"; result: unknown } {
+  return isRecord(document) && document.status === "complete" && Object.hasOwn(document, "result");
+}
+
+/** One response the page read: its status and its parsed body. */
+type ParsedResponse = {
+  /** HTTP status the response carried. */
+  readonly status: number;
+  /** Parsed body, `undefined` when the body was not JSON. */
+  readonly document: unknown;
+};
+
+/**
+ * Requests one analysis route and parses its body, throwing for a documented failure.
+ *
+ * A failure envelope becomes the shell's `ApiError` before the status is inspected, so a caller
+ * switches on the generated code and on `retryable` rather than on message text; a response that is
+ * neither envelope becomes `INTERNAL` with the client's fixed message and never a render of foreign
+ * text. This is the same narrowing `api/client.ts` performs, repeated here because the analysis
+ * routes have no wrapper module yet and this card may not add one.
+ * @param path Versioned path below `/api/v1`, built from a generated template.
+ * @param init Method, headers and body of the request.
+ * @returns The response status and its parsed body, unchecked beyond the failure envelope.
+ * @throws ApiError For a documented failure envelope, or an unenveloped non-ok response.
+ */
+async function requestJson(path: string, init: RequestInit): Promise<ParsedResponse> {
+  const response = await fetch(path, init);
+  let document: unknown;
+  try {
+    document = await response.json();
+  } catch {
+    // A truncated or non-JSON body is not the envelope; the checks below report it as unreadable.
+    document = undefined;
+  }
+  if (isFailureDocument(document)) {
+    throw new ApiError(response.status, document.result);
+  }
+  if (!response.ok) {
+    throw ApiError.unreadable(response.status);
+  }
+  return { status: response.status, document };
+}
+
+/**
+ * Builds the versioned path of one journey's analysis collection.
+ * @param journeyId Server-issued journey identifier, encoded into the one path segment.
+ * @returns The concrete path a start is sent to.
+ */
+function analysesPath(journeyId: string): string {
+  return ANALYSES_PATH.replace(JOURNEY_PARAM, encodeURIComponent(journeyId));
+}
+
+/**
+ * Builds the versioned path of one run's status.
+ * @param journeyId Journey the run belongs to.
+ * @param runId `run:<uuid7>` identifier the start receipt named.
+ * @returns The concrete path a status read is sent to.
+ */
+function statusPath(journeyId: string, runId: string): string {
+  return STATUS_PATH.replace(JOURNEY_PARAM, encodeURIComponent(journeyId)).replace(
+    RUN_PARAM,
+    encodeURIComponent(runId),
+  );
+}
+
+/**
+ * Builds the versioned path of one run's committed requirements.
+ * @param journeyId Journey the run belongs to.
+ * @param runId `run:<uuid7>` identifier the start receipt named.
+ * @returns The concrete path a requirements read is sent to.
+ */
+function requirementsPath(journeyId: string, runId: string): string {
+  return REQUIREMENTS_PATH.replace(JOURNEY_PARAM, encodeURIComponent(journeyId)).replace(
+    RUN_PARAM,
+    encodeURIComponent(runId),
+  );
+}
+
+/**
+ * Builds the versioned path of one run's committed gap analysis.
+ * @param journeyId Journey the run belongs to.
+ * @param runId `run:<uuid7>` identifier the start receipt named.
+ * @returns The concrete path a gaps read is sent to.
+ */
+function gapsPath(journeyId: string, runId: string): string {
+  return GAPS_PATH.replace(JOURNEY_PARAM, encodeURIComponent(journeyId)).replace(
+    RUN_PARAM,
+    encodeURIComponent(runId),
+  );
+}
+
+/**
+ * Starts one analysis with the session's token and the request's replay key.
+ *
+ * The start document carries the run identifier and the pinned input receipt, so it is read as a
+ * whole rather than unwrapped. The pipeline is not re-validated here: the payload comes from this
+ * project's own server and its type is the generated contract, so the one assertion at the end is
+ * the deliberate narrowing at the network boundary.
+ * @param options Journey, session token, replay key and the typed start body.
+ * @returns The start document naming the durable run and what it pinned.
+ * @throws ApiError For a documented refusal, or for a body that is not the start envelope.
+ */
+async function startAnalysis(options: {
+  readonly journeyId: string;
+  readonly csrfToken: string;
+  readonly idempotencyKey: string;
+  readonly request: StartRequest;
+}): Promise<StartDocument> {
+  const response = await requestJson(analysesPath(options.journeyId), {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-CSRF-Token": options.csrfToken,
+      "Idempotency-Key": options.idempotencyKey,
+    },
+    body: JSON.stringify(options.request),
+  });
+  const document = response.document;
+  if (
+    !isRecord(document) ||
+    document.status !== "complete" ||
+    typeof document.run_id !== "string" ||
+    typeof document.operation !== "string" ||
+    !isRecord(document.result)
+  ) {
+    throw ApiError.unreadable(response.status);
+  }
+  // The envelope check proves the members this page reads; the rest is the generated document.
+  return document as StartDocument;
+}
+
+/**
+ * Reads one run's persisted status, which is the authoritative progress document.
+ * @param options Journey the run belongs to and the run identifier the start receipt named.
+ * @returns The typed status document.
+ * @throws ApiError With `NOT_FOUND` for a run this session cannot see, `UNAUTHENTICATED` for an
+ * expired session, and `INTERNAL` when the response is unreadable.
+ */
+async function readAnalysisStatus(options: {
+  readonly journeyId: string;
+  readonly runId: string;
+}): Promise<RunStatus> {
+  const response = await requestJson(statusPath(options.journeyId, options.runId), {
+    method: "GET",
+    headers: { Accept: "application/json" },
+  });
+  if (!isSuccessEnvelope(response.document) || !isRecord(response.document.result)) {
+    throw ApiError.unreadable(response.status);
+  }
+  // The envelope check proves the discriminant; the payload is the generated status document.
+  return response.document.result as RunStatus;
+}
+
+/**
+ * Reads one job run's committed requirements.
+ * @param options Journey the run belongs to and the run identifier the start receipt named.
+ * @returns The typed requirements document with its provenance.
+ * @throws ApiError With `NOT_FOUND` for a run this session cannot see, `INVALID_DOCUMENT` when the
+ * run is not a completed job analysis, and `INTERNAL` when the response is unreadable.
+ */
+async function readAnalysisRequirements(options: {
+  readonly journeyId: string;
+  readonly runId: string;
+}): Promise<RequirementsDocument> {
+  const response = await requestJson(requirementsPath(options.journeyId, options.runId), {
+    method: "GET",
+    headers: { Accept: "application/json" },
+  });
+  if (!isSuccessEnvelope(response.document) || !isRecord(response.document.result)) {
+    throw ApiError.unreadable(response.status);
+  }
+  // The envelope check proves the discriminant; the payload is the generated requirements document.
+  return response.document as RequirementsDocument;
+}
+
+/**
+ * Reads one gap run's committed result.
+ * @param options Journey the run belongs to and the run identifier the start receipt named.
+ * @returns The typed gap document with every finding's lineage and spans.
+ * @throws ApiError With `NOT_FOUND` for a run this session cannot see, `INVALID_DOCUMENT` when the
+ * run is not a completed gap analysis, and `INTERNAL` when the response is unreadable.
+ */
+async function readAnalysisGaps(options: {
+  readonly journeyId: string;
+  readonly runId: string;
+}): Promise<GapsDocument> {
+  const response = await requestJson(gapsPath(options.journeyId, options.runId), {
+    method: "GET",
+    headers: { Accept: "application/json" },
+  });
+  if (!isSuccessEnvelope(response.document) || !isRecord(response.document.result)) {
+    throw ApiError.unreadable(response.status);
+  }
+  // The envelope check proves the discriminant; the payload is the generated gap document.
+  return response.document as GapsDocument;
+}
+
+/**
+ * Turns one caught failure into the fact this page renders.
+ * @param error Value caught from a request, still unknown until narrowed here.
+ * @param fallback Sentence this page wrote for the request that failed.
+ * @returns The typed code, a safe sentence and whether another attempt may succeed.
+ */
+function failureInfo(error: unknown, fallback: string): FailureInfo {
+  if (error instanceof ApiError) {
+    return { code: error.code, message: error.message, retryable: error.retryable };
+  }
+  return { code: null, message: fallback, retryable: true };
+}
+
+/**
+ * Reports whether a stored run state is terminal for this page.
+ *
+ * Every member of the published status vocabulary is terminal here: `complete` and `partial` have
+ * committed their result, `failed` has ended without one, and `needs_input` states that the run
+ * stopped at its pins. Polling therefore never continues past one of them.
+ * @param status Persisted run document.
+ * @returns True when the page must stop polling this run.
+ */
+function isTerminal(status: RunStatus): boolean {
+  return (
+    status.status === "complete" ||
+    status.status === "partial" ||
+    status.status === "failed" ||
+    status.status === "needs_input"
+  );
+}
+
+/**
+ * Reports whether a run committed a result document a detail read can return.
+ * @param status Persisted run document.
+ * @returns True when the requirements or gap detail route can serve this run.
+ */
+function isResultReadable(status: RunStatus): boolean {
+  return status.result_available && (status.status === "complete" || status.status === "partial");
+}
+
+/**
+ * Reports whether a run may supply one side of a gap analysis.
+ *
+ * The gaps route reads the records a completed run pinned, so the page issues the gap start only
+ * for a run that reported `complete` and committed its result. A partial or unfinished run has no
+ * run identifier the gap analysis may be given, and this page never supplies one it did not receive
+ * from a completed run.
+ * @param status Persisted run document.
+ * @returns True when the run can be named in a gap start.
+ */
+function isGapReady(status: RunStatus): boolean {
+  return status.status === "complete" && status.result_available;
+}
+
+/**
+ * Builds the run state one persisted status puts the stage in.
+ * @param stage Stage the run belongs to.
+ * @param runId Run identifier the start receipt named.
+ * @param status Persisted run document.
+ * @returns The finished, needs-input or failed state for that stage.
+ */
+function runStateOf(stage: StageName, runId: string, status: RunStatus): RunState {
+  switch (status.status) {
+    case "complete":
+    case "partial":
+      return { kind: "finished", runId, status };
+    case "needs_input":
+      return { kind: "needs_input", runId, status };
+    case "failed":
+      return {
+        kind: "failed",
+        runId,
+        status,
+        failure: {
+          code: status.error_code ?? null,
+          message:
+            `The ${STAGE_SUBJECTS[stage]} analysis failed at its last committed stage and ` +
+            "committed no result.",
+          retryable: status.resumable,
+        },
+      };
+  }
+}
+
+/**
+ * Reads an optional string member of a persisted document without trusting its meaning.
+ * @param value Member of a persisted run document.
+ * @returns The string, or null when the member is absent or not a string.
+ */
+function optionalString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+/**
+ * Renders one persisted status's stage, checkpoint count and resumability.
+ *
+ * The three facts are exactly what the status route publishes for "in progress", "needs input" and
+ * "finished", so the row never claims progress the document does not state.
+ * @param props Persisted status to describe.
+ * @returns The definition list of persisted facts.
+ */
+function RunStatusFacts({ status }: { readonly status: RunStatus }): JSX.Element {
+  const stage = optionalString(status.stage);
+  return (
+    <dl>
+      <dt>State</dt>
+      <dd>{RUN_STATUS_LABELS[status.status] ?? status.status}</dd>
+      <dt>Last committed stage</dt>
+      <dd>
+        {stage === null ? "No checkpoint has been written" : CHECKPOINT_LABELS[stage] ?? stage}
+      </dd>
+      <dt>Checkpoints</dt>
+      <dd>{status.checkpoints}</dd>
+      <dt>Can resume</dt>
+      <dd>
+        {status.resumable
+          ? "Yes: the pinned inputs can be resumed"
+          : "No: the analysis must be started again"}
+      </dd>
+      <dt>Result document</dt>
+      <dd>{status.result_available ? "Available to read" : "Not available"}</dd>
+    </dl>
+  );
+}
+
+/**
+ * Renders what one stage of the chain is doing.
+ * @param props Stage state to describe.
+ * @returns The stage's current explanation, with its persisted facts when a status exists.
+ */
+function StageDetail({ run }: { readonly run: RunState }): JSX.Element {
+  switch (run.kind) {
+    case "idle":
+      return <p>Not started.</p>;
+    case "starting":
+      return <p>Starting the analysis and recording its pinned input.</p>;
+    case "polling":
+      return (
+        <>
+          <p>
+            {run.status === null
+              ? "Reading the saved status of this run."
+              : `Answered status reads: ${run.reads} of at most ${POLL_DELAYS_MS.length}.`}
+          </p>
+          {run.status === null ? null : <RunStatusFacts status={run.status} />}
+        </>
+      );
+    case "finished":
+      return (
+        <>
+          <p>The analysis finished.</p>
+          <RunStatusFacts status={run.status} />
+        </>
+      );
+    case "needs_input":
+      return (
+        <>
+          <p>The analysis stopped before it finished.</p>
+          <RunStatusFacts status={run.status} />
+        </>
+      );
+    case "failed":
+      return (
+        <>
+          <p>The analysis did not finish.</p>
+          {run.status === null ? null : <RunStatusFacts status={run.status} />}
+        </>
+      );
+  }
+}
+
+/**
+ * Names the stage the chain stopped in, if any.
+ * @param runs Current state of the three stages.
+ * @returns The first failed stage, or the first needs-input stage, or null.
+ */
+function stoppedStage(runs: RunsState): StageName | null {
+  return (
+    STAGES.find((stage) => runs[stage].kind === "failed") ??
+    STAGES.find((stage) => runs[stage].kind === "needs_input") ??
+    null
+  );
+}
+
+/**
+ * Writes the one sentence the page's live region announces.
+ *
+ * The sentence follows the chain's own state rather than a timer, so it changes exactly when the
+ * learner has something new to know: a stage starting, a status being read, a run stopping short, or
+ * every result being ready.
+ * @param runs Current state of the three stages.
+ * @returns The sentence to announce, or an empty string when nothing has been started.
+ */
+function progressSentence(runs: RunsState): string {
+  const stopped = stoppedStage(runs);
+  if (stopped !== null) {
+    return runs[stopped].kind === "failed"
+      ? `The ${STAGE_SUBJECTS[stopped]} analysis failed; the explanation above says what happened.`
+      : `The ${STAGE_SUBJECTS[stopped]} analysis needs input before it can finish.`;
+  }
+  const startingStage = STAGES.find((stage) => runs[stage].kind === "starting");
+  if (startingStage !== undefined) {
+    return `Starting the ${STAGE_SUBJECTS[startingStage]} analysis.`;
+  }
+  const pollingStage = STAGES.find((stage) => runs[stage].kind === "polling");
+  if (pollingStage !== undefined) {
+    return `Reading the saved status of the ${STAGE_SUBJECTS[pollingStage]} analysis.`;
+  }
+  if (STAGES.every((stage) => runs[stage].kind === "idle")) {
+    return "No analysis has been started.";
+  }
+  if (STAGES.every((stage) => runs[stage].kind === "finished")) {
+    return "All three analyses finished. The results are below.";
+  }
+  const job = runs.job;
+  if (job.kind === "finished" && !isGapReady(job.status)) {
+    return "The job advert analysis finished with a partial result, so the gap analysis was not started.";
+  }
+  if (job.kind === "finished" && runs.candidate.kind === "idle") {
+    return "The job advert analysis finished. The experience analysis starts next.";
+  }
+  const candidate = runs.candidate;
+  if (candidate.kind === "finished" && !isGapReady(candidate.status)) {
+    return "The experience analysis finished with a partial result, so the gap analysis was not started.";
+  }
+  if (candidate.kind === "finished" && runs.gaps.kind === "idle") {
+    return "The experience analysis finished. The gap analysis starts next.";
+  }
+  return "";
+}
+
+/**
+ * Maps one generated requirement document onto the requirements panel's view model.
+ *
+ * Only field names move: the wording, priority, basis, labelled inference note, uncertainty and
+ * every span's snapshot, offsets and excerpt are the values the analysis returned, so the panel can
+ * never show a requirement as better supported or more required than the record says.
+ * @param requirement One requirement the analysis returned.
+ * @returns The requirement as the panel renders it.
+ */
+function reviewableRequirement(
+  requirement: components["schemas"]["JobRequirementDocument"],
+): ReviewableRequirement {
+  return {
+    requirementKey: requirement.logical_key,
+    text: requirement.text,
+    priority: requirement.priority,
+    basis: requirement.basis,
+    basisNote: requirement.basis_note ?? null,
+    uncertainty: requirement.uncertainty ?? null,
+    spans: requirement.spans.map((span) => ({
+      snapshotId: span.snapshot_id,
+      start: span.start,
+      end: span.end,
+      excerpt: span.excerpt,
+    })),
+  };
+}
+
+/**
+ * Maps one generated gap finding onto the mapping view's view model.
+ *
+ * `requirementText` is deliberately null: the finding names a `requirement:<uuid7>` record and
+ * version while the requirements document publishes logical keys, so no join between the two
+ * documents exists at this contract. The panel then heads the row with the analysed skill the
+ * analysis returned instead of a sentence this page would have had to invent.
+ * @param finding One finding the gap analysis returned.
+ * @returns The finding as the candidate mapping view renders it.
+ */
+function mappingEntry(finding: components["schemas"]["GapFindingDocument"]): CandidateMappingEntry {
+  return {
+    kind: "mapped",
+    mapping: {
+      requirementKey: finding.requirement.id,
+      requirementVersion: finding.requirement.version,
+      requirementText: null,
+      skillId: finding.skill_id,
+      priority: finding.priority,
+      depth: finding.depth ?? null,
+      classification: finding.classification,
+      basis: finding.basis,
+      rationale: finding.rationale,
+      uncertainty: finding.uncertainty,
+      transferScope: finding.transfer_scope ?? null,
+      mapping: {
+        relationType: finding.mapping.relation_type,
+        fromId: finding.mapping.from_id,
+        toId: finding.mapping.to_id,
+      },
+      claimRefs: finding.claim_refs.map((claim) => ({
+        claimId: claim.id,
+        version: claim.version,
+        skillId: claim.skill_id,
+      })),
+      sourceRefs: finding.source_refs.map((source) => ({
+        sourceId: source.id,
+        version: source.version,
+      })),
+      evidenceRefs: finding.evidence_refs,
+      spans: finding.spans.map((span) => ({
+        snapshotId: span.snapshot_id,
+        start: span.start,
+        end: span.end,
+        excerpt: span.excerpt,
+      })),
+      recommendation: {
+        kind: finding.recommendation.kind,
+        text: finding.recommendation.text,
+      },
+    },
+  };
+}
+
+/**
+ * Waits for one poll delay.
+ * @param milliseconds Delay before the next status read.
+ * @returns A promise that settles after the delay.
+ */
+function wait(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, milliseconds);
+  });
+}
+
+/**
+ * The protected review page: the three analyses and their authoritative results.
+ *
+ * The page reads the account's journey and its saved inputs, starts the job, candidate and gap
+ * analyses over identifiers it received, polls each run's persisted status within a fixed bound,
+ * and renders the requirements and the committed gap result through the two review panels. It
+ * renders no decision surface, because the contract publishes no reviewable gap record for a run
+ * this page started; the page says so rather than inventing an identifier.
+ * @returns The review page, or the waiting, missing-journey or failure state that precedes it.
+ */
+export function AnalysisReviewPage(): JSX.Element {
+  const { expireSession, session } = useSession();
+  const ownerId = session?.owner_id ?? null;
+  const csrfToken = session?.csrf_token ?? null;
+  const prefix = useId();
+  const titleId = `${prefix}-title`;
+  const inputsTitleId = `${prefix}-inputs-title`;
+  const progressTitleId = `${prefix}-progress-title`;
+  const alertTitleId = `${prefix}-alert-title`;
+
+  const [runs, setRuns] = useState<RunsState>(IDLE_RUNS);
+  const [requirements, setRequirements] = useState<ReadState<RequirementsDocument>>({
+    kind: "idle",
+  });
+  const [gapResult, setGapResult] = useState<ReadState<GapsDocument>>({ kind: "idle" });
+  const [chosenJobId, setChosenJobId] = useState<string | null>(null);
+  const [chosenCandidateId, setChosenCandidateId] = useState<string | null>(null);
+
+  // Replay keys per request body, and read tickets per result read. All three live in refs: this
+  // component's memory, never storage, a cookie or the URL.
+  const keys = useRef<Map<string, string>>(new Map());
+  const requirementsTicket = useRef(0);
+  const gapsTicket = useRef(0);
+  const running = useRef(false);
+  const mounted = useRef(true);
+  const alertRef = useRef<HTMLDivElement>(null);
+
+  // The page only writes state while it is mounted. The flag is set again on mount, so the
+  // development double-mount a strict rendering performs cannot leave it stuck at false.
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const journeysKey = useMemo(() => [...privateQueryKey(ownerId), "journeys"], [ownerId]);
+  const listKey = useMemo(() => [...journeysKey, "list"], [journeysKey]);
+  const journeys = useQuery({
+    queryKey: listKey,
+    queryFn: listJourneys,
+    enabled: ownerId !== null,
+  });
+  const journey: JourneySummary | null = journeys.data?.[0] ?? null;
+  const journeyId = journey?.journey_id ?? null;
+
+  const inputsKey = useMemo(
+    () => [...journeysKey, "detail", journeyId, "inputs"],
+    [journeysKey, journeyId],
+  );
+  const inputs = useQuery({
+    queryKey: inputsKey,
+    // The identifier is the one the list proved, so a disabled read never invents a journey path.
+    queryFn: () =>
+      journeyId === null
+        ? Promise.resolve<readonly InputMetadata[]>([])
+        : listJourneyInputs(journeyId),
+    enabled: ownerId !== null && journeyId !== null,
+  });
+
+  const readFailure = journeys.error ?? inputs.error;
+
+  // A 401 from either read ends the in-memory session; the route guard then redirects and explains.
+  useEffect(() => {
+    if (readFailure instanceof ApiError && readFailure.status === 401) {
+      expireSession();
+    }
+  }, [readFailure, expireSession]);
+
+  const savedInputs: readonly InputMetadata[] = inputs.data ?? [];
+  const jobInputs = savedInputs.filter((input) => input.kind === JOB_INPUT_KIND);
+  const candidateInputs = savedInputs.filter((input) => input.kind === CANDIDATE_INPUT_KIND);
+
+  /**
+   * Picks the chosen input of one kind, falling back to the newest saved one.
+   * @param candidates Saved inputs of one kind, in the list route's order.
+   * @param chosen Identifier the learner selected, or null before a choice was made.
+   * @returns The selected input, the newest one, or null when none is saved.
+   */
+  const chosenInput = (
+    candidates: readonly InputMetadata[],
+    chosen: string | null,
+  ): InputMetadata | null =>
+    candidates.find((input) => input.input_id === chosen) ?? candidates.at(-1) ?? null;
+
+  const jobInput = chosenInput(jobInputs, chosenJobId);
+  const candidateInput = chosenInput(candidateInputs, chosenCandidateId);
+  const busy = STAGES.some((stage) => {
+    const run = runs[stage];
+    return run.kind === "starting" || run.kind === "polling";
+  });
+  const started = STAGES.some((stage) => runs[stage].kind !== "idle");
+  const stopped = stoppedStage(runs);
+  const stoppedRun = stopped === null ? null : runs[stopped];
+  const failed = stoppedRun !== null && stoppedRun.kind === "failed" ? stoppedRun : null;
+  const alertFailure = failed === null ? null : failed.failure;
+  const alertStage = failed === null ? null : stopped;
+
+  // A new failure object moves focus to the alert, so a keyboard user reads the reason before
+  // returning to the start control. The object identity changes only when a failure is recorded.
+  useEffect(() => {
+    if (alertFailure !== null) {
+      alertRef.current?.focus();
+    }
+  }, [alertFailure]);
+
+  /**
+   * Records one stage's state, leaving the other two untouched.
+   * @param stage Stage the state belongs to.
+   * @param next State to render for that stage.
+   * @returns Nothing; the new state is rendered on the next pass.
+   */
+  const setRun = useCallback((stage: StageName, next: RunState): void => {
+    setRuns((previous) => ({ ...previous, [stage]: next }));
+  }, []);
+
+  /**
+   * Returns the replay key one start request owns, minting it on first use.
+   *
+   * The key is bound to the exact body: a retry of the same request presents the same key and
+   * replays the first receipt, while a changed body (another snapshot or another run pair) gets a
+   * fresh key and is therefore a different attempt. Keys are kept for the life of the page, so a
+   * retry replays a completed stage instead of analysing it twice.
+   * @param request Body the start will send.
+   * @returns The `Idempotency-Key` this request presents.
+   */
+  const keyFor = useCallback((request: StartRequest): string => {
+    const signature = JSON.stringify([
+      request.kind,
+      request.source_id ?? null,
+      request.job_run_id ?? null,
+      request.candidate_run_id ?? null,
+    ]);
+    const remembered = keys.current.get(signature);
+    if (remembered !== undefined) {
+      return remembered;
+    }
+    const minted = crypto.randomUUID();
+    keys.current.set(signature, minted);
+    return minted;
+  }, []);
+
+  /**
+   * Reads one job run's requirements and records the panel's state.
+   * @param activeJourneyId Journey the list proved.
+   * @param runId Run identifier the start receipt named.
+   * @returns Nothing; the read result is rendered on the next pass.
+   */
+  const loadRequirements = useCallback(
+    async (activeJourneyId: string, runId: string): Promise<void> => {
+      requirementsTicket.current += 1;
+      const ticket = requirementsTicket.current;
+      setRequirements({ kind: "loading" });
+      try {
+        const document = await readAnalysisRequirements({ journeyId: activeJourneyId, runId });
+        if (!mounted.current || ticket !== requirementsTicket.current) {
+          return;
+        }
+        setRequirements({ kind: "ready", document });
+      } catch (error: unknown) {
+        if (!mounted.current || ticket !== requirementsTicket.current) {
+          return;
+        }
+        if (error instanceof ApiError && error.status === 401) {
+          expireSession();
+          return;
+        }
+        setRequirements({ kind: "failed", failure: failureInfo(error, REQUIREMENTS_FAILURE) });
+      }
+    },
+    [expireSession],
+  );
+
+  /**
+   * Reads one gap run's committed result and records the panel's state.
+   * @param activeJourneyId Journey the list proved.
+   * @param runId Run identifier the start receipt named.
+   * @returns Nothing; the read result is rendered on the next pass.
+   */
+  const loadGaps = useCallback(
+    async (activeJourneyId: string, runId: string): Promise<void> => {
+      gapsTicket.current += 1;
+      const ticket = gapsTicket.current;
+      setGapResult({ kind: "loading" });
+      try {
+        const document = await readAnalysisGaps({ journeyId: activeJourneyId, runId });
+        if (!mounted.current || ticket !== gapsTicket.current) {
+          return;
+        }
+        setGapResult({ kind: "ready", document });
+      } catch (error: unknown) {
+        if (!mounted.current || ticket !== gapsTicket.current) {
+          return;
+        }
+        if (error instanceof ApiError && error.status === 401) {
+          expireSession();
+          return;
+        }
+        setGapResult({ kind: "failed", failure: failureInfo(error, GAPS_FAILURE) });
+      }
+    },
+    [expireSession],
+  );
+
+  /**
+   * Polls one run's persisted status within the fixed schedule, stopping at a terminal state.
+   *
+   * A status read that reports `retryable` is retried within the bound, because a dropped read says
+   * nothing about the run; any other refusal stops the loop with the failure the page renders. The
+   * status document is stored before the loop decides, so the stage row always shows the last
+   * authoritative answer even when a later read fails.
+   * @param options Journey, stage, run identifier and the ticket that cancels stale work.
+   * @returns The terminal status, or null when a failure or cancellation ended the loop.
+   */
+  const pollRun = async (options: {
+    readonly activeJourneyId: string;
+    readonly stage: StageName;
+    readonly runId: string;
+    readonly alive: () => boolean;
+  }): Promise<RunStatus | null> => {
+    const { activeJourneyId, stage, runId, alive } = options;
+    let failure: FailureInfo | null = null;
+    for (let index = 0; index < POLL_DELAYS_MS.length; index += 1) {
+      const delay = POLL_DELAYS_MS[index] ?? 0;
+      if (index > 0) {
+        await wait(delay);
+        if (!alive()) {
+          return null;
+        }
+      }
+      let status: RunStatus;
+      try {
+        status = await readAnalysisStatus({ journeyId: activeJourneyId, runId });
+      } catch (error: unknown) {
+        if (!alive()) {
+          return null;
+        }
+        if (error instanceof ApiError && error.status === 401) {
+          expireSession();
+          return null;
+        }
+        failure = failureInfo(error, STATUS_FAILURE);
+        // A refusal the server marks as final (an unknown run, a rejected document) is not worth
+        // another read; a retryable transport failure is retried inside the same bound.
+        if (!(error instanceof ApiError && error.retryable)) {
+          break;
+        }
+        continue;
+      }
+      if (!alive()) {
+        return null;
+      }
+      if (isTerminal(status)) {
+        setRun(stage, runStateOf(stage, runId, status));
+        return status;
+      }
+      setRun(stage, { kind: "polling", runId, status, reads: index + 1 });
+    }
+    if (failure === null) {
+      failure = { code: null, message: STATUS_TIMEOUT, retryable: true };
+    }
+    setRun(stage, { kind: "failed", runId, status: null, failure });
+    return null;
+  };
+
+  /**
+   * Starts one analysis and polls it to its terminal status.
+   * @param options Journey, session token, stage, start body and the ticket that cancels stale work.
+   * @returns The terminal status, or null when the start or its status read failed.
+   */
+  const runStage = async (options: {
+    readonly activeJourneyId: string;
+    readonly token: string;
+    readonly stage: StageName;
+    readonly request: StartRequest;
+    readonly alive: () => boolean;
+  }): Promise<RunStatus | null> => {
+    const { activeJourneyId, token, stage, request, alive } = options;
+    setRun(stage, { kind: "starting" });
+    let started: StartDocument;
+    try {
+      started = await startAnalysis({
+        journeyId: activeJourneyId,
+        csrfToken: token,
+        idempotencyKey: keyFor(request),
+        request,
+      });
+    } catch (error: unknown) {
+      if (!alive()) {
+        return null;
+      }
+      if (error instanceof ApiError && error.status === 401) {
+        expireSession();
+        return null;
+      }
+      setRun(stage, {
+        kind: "failed",
+        runId: null,
+        status: null,
+        failure: failureInfo(error, START_FAILURE),
+      });
+      return null;
+    }
+    if (!alive()) {
+      return null;
+    }
+    setRun(stage, { kind: "polling", runId: started.run_id, status: null, reads: 0 });
+    return pollRun({ activeJourneyId, stage, runId: started.run_id, alive });
+  };
+
+  /**
+   * Runs the chain: job, then candidate, then the gap analysis over the two completed run ids.
+   *
+   * The gap start is issued only when both earlier statuses reported a completed result, so the run
+   * identifiers it carries are the ones the start receipts named. A partial run still has a
+   * readable requirements document, so that read happens, but the chain does not issue a gap start
+   * against it: the gap route reads completed runs only.
+   * @returns Nothing; every state is rendered as it is recorded.
+   */
+  const startReview = async (): Promise<void> => {
+    if (
+      journeyId === null ||
+      csrfToken === null ||
+      jobInput === null ||
+      candidateInput === null ||
+      running.current
+    ) {
+      return;
+    }
+    // One chain at a time. A second activation while the first is in flight is ignored, so a
+    // double click and a re-render cannot issue a duplicate start.
+    running.current = true;
+    const activeJourneyId = journeyId;
+    const token = csrfToken;
+    const alive = (): boolean => mounted.current;
+    setRuns(IDLE_RUNS);
+    setRequirements({ kind: "idle" });
+    setGapResult({ kind: "idle" });
+    try {
+      const job = await runStage({
+        activeJourneyId,
+        token,
+        stage: "job",
+        request: { schema_version: 1, kind: "job", source_id: jobInput.input_id },
+        alive,
+      });
+      if (job === null) {
+        return;
+      }
+      if (isResultReadable(job)) {
+        void loadRequirements(activeJourneyId, job.run_id);
+      }
+      if (!isGapReady(job)) {
+        return;
+      }
+      const candidate = await runStage({
+        activeJourneyId,
+        token,
+        stage: "candidate",
+        request: { schema_version: 1, kind: "candidate", source_id: candidateInput.input_id },
+        alive,
+      });
+      if (candidate === null || !isGapReady(candidate)) {
+        return;
+      }
+      const gaps = await runStage({
+        activeJourneyId,
+        token,
+        stage: "gaps",
+        request: {
+          schema_version: 1,
+          kind: "gaps",
+          job_run_id: job.run_id,
+          candidate_run_id: candidate.run_id,
+        },
+        alive,
+      });
+      if (gaps === null) {
+        return;
+      }
+      if (isResultReadable(gaps)) {
+        void loadGaps(activeJourneyId, gaps.run_id);
+      }
+    } finally {
+      running.current = false;
+    }
+  };
+
+  /**
+   * Renders the alert for a failed stage, with its typed code and one safe retry.
+   * @returns The focused alert, or null when no stage failed.
+   */
+  const failureAlert = (): JSX.Element | null => {
+    if (alertFailure === null || alertStage === null) {
+      return null;
+    }
+    return (
+      <div
+        aria-labelledby={alertTitleId}
+        className={fieldStyles.resultRejected}
+        ref={alertRef}
+        role="alert"
+        tabIndex={-1}
+      >
+        <h2 className={fieldStyles.resultTitle} id={alertTitleId}>
+          The {STAGE_SUBJECTS[alertStage]} analysis could not continue
+        </h2>
+        <p className={fieldStyles.resultText}>{alertFailure.message}</p>
+        {alertFailure.code === null ? (
+          <p className={fieldStyles.resultText}>
+            The request reported no error code, which means it probably never reached the server.
+          </p>
+        ) : (
+          <p className={fieldStyles.resultText}>
+            Reported error code: <code>{alertFailure.code}</code>
+          </p>
+        )}
+        <p className={fieldStyles.hint}>
+          {alertFailure.retryable
+            ? "The server said another attempt may succeed."
+            : "The server said another attempt is unlikely to succeed until the cause is fixed."}
+        </p>
+        <div className={fieldStyles.actions}>
+          <button
+            className={fieldStyles.button}
+            onClick={() => {
+              void startReview();
+            }}
+            type="button"
+          >
+            Try again
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  /**
+   * Renders the notice for a run that stopped before it finished.
+   *
+   * It is a polite status rather than an alert: needing input is a state, not a defect. It states
+   * whether the run can resume, because that is what decides whether the retry can continue the
+   * pinned work or must start again.
+   * @returns The notice with its retry action, or null when no run needs input.
+   */
+  const needsInputNotice = (): JSX.Element | null => {
+    if (stoppedRun === null || stoppedRun.kind !== "needs_input" || stopped === null) {
+      return null;
+    }
+    const status = stoppedRun.status;
+    const stage = optionalString(status.stage);
+    return (
+      <div className={fieldStyles.status}>
+        <p className={fieldStyles.resultTitle}>
+          The {STAGE_SUBJECTS[stopped]} analysis needs input
+        </p>
+        <p>
+          It stopped at{" "}
+          {stage === null
+            ? "its pinned inputs, before a checkpoint was written"
+            : CHECKPOINT_LABELS[stage] ?? stage}
+          .{" "}
+          {status.resumable
+            ? "Its pinned inputs can be resumed."
+            : "It cannot resume from its pins, so starting again is the only way forward."}
+        </p>
+        <div className={fieldStyles.actions}>
+          <button
+            className={fieldStyles.button}
+            onClick={() => {
+              void startReview();
+            }}
+            type="button"
+          >
+            Try again
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  /**
+   * Renders one group of saved inputs as a labelled radio group.
+   * @param props Group key, legend, the empty-state noun, entries, the chosen one and the setter.
+   * @returns The fieldset of choices, or the explanation that none is saved.
+   */
+  const inputChoice = (props: {
+    readonly group: string;
+    readonly legend: string;
+    readonly noun: string;
+    readonly entries: readonly InputMetadata[];
+    readonly chosen: InputMetadata | null;
+    readonly onChoose: (inputId: string) => void;
+  }): JSX.Element => (
+    <fieldset className={fieldStyles.group}>
+      <legend className={fieldStyles.legend}>{props.legend}</legend>
+      {props.entries.length === 0 ? (
+        <p className={fieldStyles.hint}>No saved {props.noun} is available for this journey.</p>
+      ) : (
+        <ul>
+          {props.entries.map((input) => (
+            <li key={input.input_id}>
+              <input
+                checked={props.chosen?.input_id === input.input_id}
+                disabled={busy}
+                id={`${prefix}-${props.group}-${input.input_id}`}
+                name={`${prefix}-${props.group}`}
+                onChange={() => props.onChoose(input.input_id)}
+                type="radio"
+              />
+              <label htmlFor={`${prefix}-${props.group}-${input.input_id}`}>
+                {input.title} (version {input.version}, saved {input.created_at})
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+    </fieldset>
+  );
+
+  /**
+   * Renders the failure panel for a failed read of the journey or its saved inputs.
+   * @param title Heading naming what could not be read.
+   * @param retry Repeats the read that failed.
+   * @returns The alert with its retry action.
+   */
+  const readFailurePanel = (title: string, retry: () => void): JSX.Element => (
+    <div className={fieldStyles.resultRejected} role="alert">
+      <p className={fieldStyles.resultTitle}>{title}</p>
+      <p className={fieldStyles.resultText}>
+        Nothing has been changed. Try again; if it keeps failing, the service is unavailable.
+      </p>
+      <div className={fieldStyles.actions}>
+        <button className={fieldStyles.button} onClick={retry} type="button">
+          Try again
+        </button>
+      </div>
+    </div>
+  );
+
+  /**
+   * Renders the state for a journey the server no longer lists for this session.
+   * @returns The alert with the way back to the journey page.
+   */
+  const missingJourneyPanel = (): JSX.Element => (
+    <div className={fieldStyles.resultRejected} role="alert">
+      <p className={fieldStyles.resultTitle}>The journey is no longer available</p>
+      <p className={fieldStyles.resultText}>
+        This page analyses the one journey your account holds, and the server no longer reports that
+        journey for this session. Nothing was changed here.
+      </p>
+      <p>
+        <Link className={shellStyles.textLink} to="/journey">
+          Open your journey
+        </Link>
+      </p>
+    </div>
+  );
+
+  /**
+   * Renders the state for a journey that has no saved input of one kind yet.
+   * @returns The explanation with the way back to the intake page.
+   */
+  const missingInputsPanel = (): JSX.Element => (
+    <div className={fieldStyles.resultRejected}>
+      <p className={fieldStyles.resultTitle}>Save a job advert and your experience first</p>
+      <p className={fieldStyles.resultText}>
+        The review reads saved inputs only, and this journey is missing{" "}
+        {jobInput === null ? "a job advert" : "experience text"}. Nothing is analysed until both are
+        saved.
+      </p>
+      <p>
+        <Link className={shellStyles.textLink} to="/journey/inputs">
+          Add your job and experience
+        </Link>
+      </p>
+    </div>
+  );
+
+  const journeyMissing = journeyId !== null && isNotFoundError(inputs.error);
+
+  const body = ((): JSX.Element => {
+    if (journeys.status === "pending") {
+      return <LoadingState label="Loading your journey" />;
+    }
+    if (journeys.status === "error") {
+      return readFailurePanel("Your journey could not be loaded", () => {
+        void journeys.refetch();
+      });
+    }
+    if (journeyMissing) {
+      return missingJourneyPanel();
+    }
+    if (journey === null) {
+      return (
+        <div className={fieldStyles.resultRejected}>
+          <p className={fieldStyles.resultTitle}>Save a journey first</p>
+          <p className={fieldStyles.resultText}>
+            An analysis belongs to the one journey your account holds, and this account has none
+            yet.
+          </p>
+          <p>
+            <Link className={shellStyles.textLink} to="/journey">
+              Set up your journey
+            </Link>
+          </p>
+        </div>
+      );
+    }
+    if (inputs.status === "pending") {
+      return <LoadingState label="Loading your saved inputs" />;
+    }
+    if (inputs.status === "error") {
+      return readFailurePanel("Your saved inputs could not be loaded", () => {
+        void inputs.refetch();
+      });
+    }
+    if (jobInput === null || candidateInput === null) {
+      return missingInputsPanel();
+    }
+    return (
+      <>
+        {failureAlert()}
+        {needsInputNotice()}
+        <section aria-labelledby={inputsTitleId}>
+          <h2 className={fieldStyles.summaryTitle} id={inputsTitleId}>
+            Inputs for this analysis
+          </h2>
+          <p className={fieldStyles.lede}>
+            The analysis reads saved inputs only and never the text on this page. Choose which saved
+            job advert and experience text it reads; both choices stay selected if an analysis needs
+            to be tried again.
+          </p>
+          {inputChoice({
+            group: "job",
+            legend: "Job advert",
+            noun: "job advert",
+            entries: jobInputs,
+            chosen: jobInput,
+            onChoose: setChosenJobId,
+          })}
+          {inputChoice({
+            group: "candidate",
+            legend: "Experience",
+            noun: "experience text",
+            entries: candidateInputs,
+            chosen: candidateInput,
+            onChoose: setChosenCandidateId,
+          })}
+          <p>
+            <button
+              className={fieldStyles.button}
+              disabled={busy || started}
+              onClick={() => {
+                void startReview();
+              }}
+              type="button"
+            >
+              {busy ? "Analysing" : started ? "Analyses started" : "Start the analyses"}
+            </button>
+          </p>
+          <p className={fieldStyles.hint}>
+            {started
+              ? "The analyses were started with these inputs. A run that stops short offers a " +
+                "retry that keeps its recorded replay key, so a completed stage is not analysed " +
+                "twice."
+              : "The job advert analysis runs first, then your experience, then the gap " +
+                "analysis over the two completed runs."}
+          </p>
+        </section>
+        <section aria-labelledby={progressTitleId}>
+          <h2 className={fieldStyles.summaryTitle} id={progressTitleId}>
+            Analysis progress
+          </h2>
+          <p className={fieldStyles.status} role="status">
+            {progressSentence(runs)}
+          </p>
+          <ol>
+            {STAGES.map((stage, index) => (
+              <li key={stage}>
+                <h3>
+                  {index + 1}. {STAGE_LABELS[stage]}
+                </h3>
+                <p className={fieldStyles.hint}>{STAGE_QUESTIONS[stage]}</p>
+                <StageDetail run={runs[stage]} />
+              </li>
+            ))}
+          </ol>
+        </section>
+        {runs.job.kind === "finished" ? (
+          <RequirementsPanel
+            state={
+              requirements.kind === "ready"
+                ? {
+                    kind: "ready",
+                    analysisStatus: runs.job.status.status === "partial" ? "partial" : "complete",
+                    requirements: requirements.document.result.requirements.map(
+                      reviewableRequirement,
+                    ),
+                  }
+                : requirements.kind === "failed"
+                  ? {
+                      kind: "failed",
+                      message: requirements.failure.message,
+                      code: requirements.failure.code,
+                      onRetry: () => {
+                        const run = runs.job;
+                        if (run.kind === "finished" && journeyId !== null) {
+                          void loadRequirements(journeyId, run.runId);
+                        }
+                      },
+                    }
+                  : { kind: "loading", label: "Reading the requirements of this analysis" }
+            }
+          />
+        ) : null}
+        {runs.gaps.kind === "finished" ? (
+          <GapMappings
+            state={
+              gapResult.kind === "ready"
+                ? {
+                    kind: "ready",
+                    analysisStatus: runs.gaps.status.status === "partial" ? "partial" : "complete",
+                    entries: gapResult.document.result.findings.map(mappingEntry),
+                  }
+                : gapResult.kind === "failed"
+                  ? {
+                      kind: "failed",
+                      message: gapResult.failure.message,
+                      code: gapResult.failure.code,
+                      onRetry: () => {
+                        const run = runs.gaps;
+                        if (run.kind === "finished" && journeyId !== null) {
+                          void loadGaps(journeyId, run.runId);
+                        }
+                      },
+                    }
+                  : { kind: "loading", label: "Reading the committed gap analysis" }
+            }
+          />
+        ) : null}
+        <p className={fieldStyles.hint}>
+          The two result panels report only what the analysis stored. This build publishes no
+          reviewable gap record for a run started here, so no confirm, correct or remove decision is
+          offered on this page yet.
+        </p>
+      </>
+    );
+  })();
+
+  return (
+    <section className={fieldStyles.section} aria-labelledby={titleId}>
+      <h1 className={fieldStyles.title} id={titleId}>
+        Review the analysis
+      </h1>
+      <p className={fieldStyles.lede}>
+        This page asks what the job advert requires, what your experience states and how far that
+        experience covers each requirement. It reports exactly what the analysis recorded: no
+        priority, basis, classification or quote is added or re-derived here, and the review never
+        states a proficiency or a hiring expectation.
+      </p>
+      {body}
+    </section>
+  );
+}
