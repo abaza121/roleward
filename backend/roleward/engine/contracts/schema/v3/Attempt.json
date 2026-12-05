@@ -1,0 +1,99 @@
+{
+  "$defs": {
+    "AssistanceLevel": {
+      "description": "How much help the learner received while producing the evidence (Engine Spec §5.3).\n\nEngine Spec §5.3 requires the three cases to stay distinguishable: \"Hints, direct solutions, and\nunassisted answers must be distinguishable\", and \"if assistance is unknown or material, record\nsupported practice and request an unseen independent follow-up\". IDD §5.2 adds that \"a heavily\nassisted answer can show learning progress but must not be treated as independent mastery\".\n\nAttributes:\n    UNASSISTED: The learner answered independently.\n    HINTS: The learner used hints or partial guidance.\n    DIRECT_SOLUTION: The learner was shown a direct solution.\n    UNKNOWN: Assistance was not recorded, so independence cannot be claimed.",
+      "enum": [
+        "unassisted",
+        "hints",
+        "direct_solution",
+        "unknown"
+      ],
+      "title": "AssistanceLevel",
+      "type": "string"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One immutable submission of a learner's work (Engine Spec §3.1; I4.01; plan §7.1).\n\nEngine Spec §4.5 makes an attempt immutable and versioned: \"A new attempt is a new ID even when\nthe answer is identical. A retry of the same submission is the same ID.\" I4.01 adds the fields\nthat make it reviewable — an expected lesson and rubric version, bounded text, an attempt\nthe activity and session it belongs to, and an assistance classification. Submitted code is\ntext reviewed statically, never executed, and the assistance level keeps an assisted answer from\never counting as independent demonstration (IDD §5.2).\n\nAttributes:\n    id: `attempt:<uuid7>` identifier (D-04).\n    activity_id: Activity the submission answers.\n    session_id: Session it was submitted in, or `None` for an attempt submitted outside one.\n    lesson_version: Exact lesson version the learner worked through. Required, so a later\n        lesson revision cannot be read as the one the answer was written for (LKRES §3).\n    rubric_id: Rubric record the attempt is judged against (plan §7.1: the rubric is keyed by\n        activity).\n    rubric_version: Exact rubric version frozen before submission (PRD §5 rule 1; IDD §7.2).\n        Required, and `require_rubric_matches_attempt` proves it is the rubric's own version.\n    attempt_number: One-based ordinal of this attempt within the activity.\n    response: The submitted work as text: a written explanation, pasted code or an artefact\n        reference (IDD §5.1). Never executed and never sent to a shell.\n    assistance: Assistance the learner received, recorded so an assisted answer stays\n        distinguishable from an independent one (Engine Spec §5.3; IDD §5.2).\n    submitted_at: Submission instant, supplied by the caller's clock; must carry a timezone.",
+  "properties": {
+    "activity_id": {
+      "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Activity Id",
+      "type": "string"
+    },
+    "assistance": {
+      "$ref": "#/$defs/AssistanceLevel"
+    },
+    "attempt_number": {
+      "minimum": 1,
+      "title": "Attempt Number",
+      "type": "integer"
+    },
+    "id": {
+      "pattern": "^attempt:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "lesson_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "response": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Response",
+      "type": "string"
+    },
+    "rubric_id": {
+      "maxLength": 64,
+      "pattern": "^rubric:[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Rubric Id",
+      "type": "string"
+    },
+    "rubric_version": {
+      "minLength": 1,
+      "title": "Rubric Version",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "session_id": {
+      "anyOf": [
+        {
+          "pattern": "^session:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session Id"
+    },
+    "submitted_at": {
+      "format": "date-time",
+      "title": "Submitted At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "activity_id",
+    "lesson_version",
+    "rubric_id",
+    "rubric_version",
+    "attempt_number",
+    "response",
+    "assistance",
+    "submitted_at"
+  ],
+  "title": "Attempt",
+  "type": "object"
+}

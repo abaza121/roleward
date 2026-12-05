@@ -1,0 +1,74 @@
+{
+  "$defs": {
+    "ObservationKind": {
+      "description": "What kind of memory one observation records (IDD §5.3).\n\nIDD §5.3 names the useful kinds in one sentence: \"a preferred explanation style, a specific\nconfusion, a successful reasoning pattern or a prior exercise outcome\". Each member is one of\nthose, and none is a psychological profile — IDD §5.3 forbids \"psychological profiling and\nunnecessary sensitive attributes\".\n\nAttributes:\n    LEARNING_PREFERENCE: A preferred explanation style (IDD §5.3).\n    POSSIBLE_MISCONCEPTION: A specific confusion the answer suggests (IDD §5.3).\n    SUCCESSFUL_REASONING_PATTERN: A reasoning pattern that worked (IDD §5.3).\n    EXERCISE_OUTCOME: The outcome of a prior exercise (IDD §5.3).",
+      "enum": [
+        "learning_preference",
+        "possible_misconception",
+        "successful_reasoning_pattern",
+        "exercise_outcome"
+      ],
+      "title": "ObservationKind",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One observation a model proposes, before the runtime assigns it a status and evidence.\n\nIDD §5.3's illustrative event carries `proposed_observations` with a `suspected` status, and\nmints \"suspected observations only\". The proposal therefore has no status and no identifier: a\nmodel cannot confirm its own suspicion, and the runtime decides what a single signal is worth.\n\nAttributes:\n    kind: What kind of memory this is (IDD §5.3).\n    statement: The observation, one paragraph a reviewer can read.\n    concept_id: Canonical concept the observation is about, when it names one (IDD §3.2\n        `Observation` \"concept ID\").\n    skill_id: Canonical skill the observation is about, when it names one.\n    applicability: Where the observation applies, for example the lesson it was noticed in\n        (IDD §5.3 \"applicability\").",
+  "properties": {
+    "applicability": {
+      "minLength": 1,
+      "title": "Applicability",
+      "type": "string"
+    },
+    "concept_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^concept:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Concept Id"
+    },
+    "kind": {
+      "$ref": "#/$defs/ObservationKind"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "skill_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Skill Id"
+    },
+    "statement": {
+      "minLength": 1,
+      "title": "Statement",
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "statement",
+    "applicability"
+  ],
+  "title": "ObservationProposal",
+  "type": "object"
+}

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One labelled prompt version under live evaluation (plan §7.4; LIVE.04).\n\nPlan §7.4 evaluates \"A bounded labelled set of planner/lesson/tutor/assessor cases with\ndeterministic scorers, a variant manifest and a cost report\", and a promoted version must either\ngain exact-key scripted responses for the offline suite or be recorded as live-only with the\nreason. A variant therefore names its prompt version and a short label a report can print.\n\nAttributes:\n    version: Task prompt version, for example `assessor/v1` (plan §7.4).\n    label: Short human label for the variant, unique inside one report.\n    description: What the variant changes, one paragraph.",
+  "properties": {
+    "description": {
+      "minLength": 1,
+      "title": "Description",
+      "type": "string"
+    },
+    "label": {
+      "minLength": 1,
+      "title": "Label",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "version": {
+      "minLength": 1,
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "label",
+    "description"
+  ],
+  "title": "PromptVariant",
+  "type": "object"
+}

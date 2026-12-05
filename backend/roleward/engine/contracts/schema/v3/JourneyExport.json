@@ -1,0 +1,372 @@
+{
+  "$defs": {
+    "MasterPrompt": {
+      "additionalProperties": false,
+      "description": "The copy-ready, anonymised tutor prompt the export appends as Appendix B (IDD §7.1).\n\nEngine Spec §12 requires \"a copy-ready self-contained anonymised tutor master prompt including\nthe actual syllabus\", and IDD §7.1 adds that it must contain \"No contact details or unnecessary\nprivate identifiers\". The prompt text embeds the syllabus and the selected sources; the two\nidentifier lists record what it embeds so a reader can check it against the plan and the\nmanifest, and neither list can carry a person, an employer or a URL.\n\nAttributes:\n    text: The prompt itself, copy-ready for an external tutor.\n    objective_ids: Objectives whose syllabus the prompt embeds, each once.\n    source_snapshot_ids: Snapshots the prompt instructs the tutor to use, each once (LKRES §8\n        \"the standalone external tutor prompt embeds actual curriculum and source manifest\").",
+      "properties": {
+        "objective_ids": {
+          "default": [],
+          "items": {
+            "maxLength": 64,
+            "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "type": "string"
+          },
+          "title": "Objective Ids",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "source_snapshot_ids": {
+          "default": [],
+          "items": {
+            "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "title": "Source Snapshot Ids",
+          "type": "array"
+        },
+        "text": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "MasterPrompt",
+      "type": "object"
+    },
+    "PlanAppendix": {
+      "description": "The three appendices every plan document and export carries (IDD §7.1; Engine Spec §12).\n\nIDD §7.1 names them: \"Appendix A is the book companion, B the self-contained AI tutor master\nprompt, C sources and assumptions\". Engine Spec §12 repeats the same three for the export, so\nboth projections share this vocabulary and neither can ship a document with an unnamed\nappendix.\n\nAttributes:\n    BOOK_COMPANION: Appendix A, the book companion with verification state (IDD §7.1).\n    MASTER_PROMPT: Appendix B, the copy-ready anonymised tutor prompt (IDD §7.1; Engine Spec\n        §12).\n    SOURCES_AND_ASSUMPTIONS: Appendix C, evidence, assumptions and provenance (IDD §7.1;\n        Engine Spec §12).",
+      "enum": [
+        "book_companion",
+        "master_prompt",
+        "sources_and_assumptions"
+      ],
+      "title": "PlanAppendix",
+      "type": "string"
+    },
+    "PlanAppendixContent": {
+      "additionalProperties": false,
+      "description": "One rendered appendix of the plan document.\n\nAttributes:\n    appendix: Which of the three named appendices this content is (IDD §7.1).\n    markdown: The appendix body derived from records.",
+      "properties": {
+        "appendix": {
+          "$ref": "#/$defs/PlanAppendix"
+        },
+        "markdown": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Markdown",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "appendix",
+        "markdown"
+      ],
+      "title": "PlanAppendixContent",
+      "type": "object"
+    },
+    "PlanSection": {
+      "description": "The eight named sections of the curriculum document, in their frozen order.\n\nIDD §7.1 requires the eight sections \"in order\" and Engine Spec §12 repeats the same order for\nthe export. The member order below *is* that order, and the projection validators require\nexactly these eight, each once, in this sequence, so a document cannot silently drop, reorder\nor invent a section.\n\nAttributes:\n    PREPARATION_STRATEGY: (1) Preparation strategy (IDD §7.1; Engine Spec §12).\n    WEEKLY_ROADMAP: (2) Weekly roadmap (IDD §7.1; Engine Spec §12).\n    PORTFOLIO_PROJECT: (3) Main portfolio project (IDD §7.1; Engine Spec §12).\n    CERTIFICATION_STRATEGY: (4) Certification strategy (IDD §7.1; Engine Spec §12).\n    ESSENTIAL_RESOURCES: (5) Essential learning resources (IDD §7.1; Engine Spec §12).\n    INTERVIEW_PREPARATION: (6) Interview preparation (IDD §7.1; Engine Spec §12).\n    PROGRESS_TRACKING: (7) Progress tracking (IDD §7.1 \"progress tracking\").\n    PERSONALISED_PRIORITIES: (8) Personalised priorities (IDD §7.1; Engine Spec §12\n        \"personalised focus\").",
+      "enum": [
+        "preparation_strategy",
+        "weekly_roadmap",
+        "portfolio_project",
+        "certification_strategy",
+        "essential_resources",
+        "interview_preparation",
+        "progress_tracking",
+        "personalised_priorities"
+      ],
+      "title": "PlanSection",
+      "type": "string"
+    },
+    "PlanSectionContent": {
+      "additionalProperties": false,
+      "description": "One rendered section of the plan document, with the planner's optional narrative.\n\nAttributes:\n    section: Which of the eight named sections this content belongs to.\n    markdown: The section body derived from records: tables, checklists, lists and Mermaid\n        sources (IDD §7.1; Engine Spec §12).\n    narrative: The validated plain-text narrative for this section, or `None` when the planner\n        supplied none. I2.05 requires an absent narrative to be marked honestly rather than\n        filled with invented text.",
+      "properties": {
+        "markdown": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Markdown",
+          "type": "string"
+        },
+        "narrative": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Narrative"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "section": {
+          "$ref": "#/$defs/PlanSection"
+        }
+      },
+      "required": [
+        "section",
+        "markdown"
+      ],
+      "title": "PlanSectionContent",
+      "type": "object"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "SourceAccessState": {
+      "description": "Whether a source's content could be read (Engine Spec §3.2, LKRES §5, §7).\n\nBoth members are named by a specification section; no paywall, robots or login state is\ninvented.\n\nAttributes:\n    AVAILABLE: The content was retrieved and may be used within its reuse policy (Engine Spec\n        §3.2 `\"access_status\": \"available\"`).\n    UNAVAILABLE: The content could not be read, so no excerpt may be stored and no coverage\n        claimed (LKRES §5 `refresh_source` \"unavailable status\"; LKRES §7 \"access unavailable\").",
+      "enum": [
+        "available",
+        "unavailable"
+      ],
+      "title": "SourceAccessState",
+      "type": "string"
+    },
+    "SourceEvaluationDecision": {
+      "description": "Reviewed decision about one source (LKRES §3 `SourceEvaluation`).\n\nAttributes:\n    ACCEPTED: Usable as pack evidence within its reuse policy (LKRES §3 decision list).\n    LIMITED: Usable only with a stated limitation, for example one applicable version (LKRES §3\n        decision list).\n    REJECTED: Not usable; the reasons stay on the evaluation (LKRES §3 decision list).\n    PENDING_REVIEW: Decided by nobody yet, so it may not be used as evidence (LKRES §3 decision\n        list; the review vocabulary B2 shares for the graph).",
+      "enum": [
+        "accepted",
+        "limited",
+        "rejected",
+        "pending_review"
+      ],
+      "title": "SourceEvaluationDecision",
+      "type": "string"
+    },
+    "SourceManifestEntry": {
+      "additionalProperties": false,
+      "description": "One source behind the export, described by metadata only (LKRES §8; Engine Spec §12).\n\nLKRES §8 requires the manifest to be listed \"by objective, title, publisher, URL,\nversion/fetched date, access/verification status and unresolved facets\", and IDD §7.1 allows\n\"authorised excerpts\" anywhere in the export. The entry therefore names the snapshot and its\nreviewed state and carries no source text at all: a reader who needs the passage follows the\nlocator to the source, which keeps the export free of redistributed content.\n\nAttributes:\n    snapshot_id: `source:<uuid7>` snapshot the entry describes.\n    version: Exact snapshot version the export cites (LKRES §3; §4.1).\n    title: Human-readable title (LKRES §8 \"title\").\n    publisher: Publisher or site name when known (LKRES §8 \"publisher\").\n    locator: Canonical URL or private file locator the snapshot was read from (LKRES §8 \"URL\").\n    fetched_at: Retrieval instant, so the export states how current the source is (LKRES §8\n        \"version/fetched date\").\n    access_state: Whether the content could be read (Engine Spec §3.2; LKRES §7).\n    reuse_policy: What may be stored and shown (IDD §4.3 \"metadata-only where reuse is\n        unavailable\").\n    review: The reviewed verification decision for the snapshot (LKRES §8 \"verification\n        status\"; §3 `SourceEvaluation`).\n    pack_ids: Packs that selected the snapshot, each once (LKRES §8 \"objective links\").\n    objective_ids: Objectives the snapshot was selected for, each once (LKRES §8).\n    unresolved_facets: Facets the source pack could not resolve, each once (LKRES §8\n        \"unresolved facets\").",
+      "properties": {
+        "access_state": {
+          "$ref": "#/$defs/SourceAccessState"
+        },
+        "fetched_at": {
+          "format": "date-time",
+          "title": "Fetched At",
+          "type": "string"
+        },
+        "locator": {
+          "minLength": 1,
+          "title": "Locator",
+          "type": "string"
+        },
+        "objective_ids": {
+          "default": [],
+          "items": {
+            "maxLength": 64,
+            "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "type": "string"
+          },
+          "title": "Objective Ids",
+          "type": "array"
+        },
+        "pack_ids": {
+          "default": [],
+          "items": {
+            "pattern": "^pack:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "title": "Pack Ids",
+          "type": "array"
+        },
+        "publisher": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Publisher"
+        },
+        "reuse_policy": {
+          "$ref": "#/$defs/SourceReusePolicy"
+        },
+        "review": {
+          "$ref": "#/$defs/SourceEvaluationDecision"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "snapshot_id": {
+          "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "unresolved_facets": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Unresolved Facets",
+          "type": "array"
+        },
+        "version": {
+          "$ref": "#/$defs/RecordVersion"
+        }
+      },
+      "required": [
+        "snapshot_id",
+        "version",
+        "title",
+        "locator",
+        "fetched_at",
+        "access_state",
+        "reuse_policy",
+        "review"
+      ],
+      "title": "SourceManifestEntry",
+      "type": "object"
+    },
+    "SourceReusePolicy": {
+      "description": "What may be stored and shown from a source (IDD §4.3, LKRES §4).\n\nAttributes:\n    PERMITTED: Reuse is permitted, so full text and excerpts may be stored (LKRES §4 step 6,\n        \"permitted reuse\").\n    METADATA_ONLY: Rights or access do not allow storing content, so only metadata is kept and\n        no excerpt is invented (IDD §4.3 \"Store metadata-only where reuse is unavailable\";\n        LKRES §4 step 7 \"metadata only\").",
+      "enum": [
+        "permitted",
+        "metadata_only"
+      ],
+      "title": "SourceReusePolicy",
+      "type": "string"
+    },
+    "Warning": {
+      "additionalProperties": false,
+      "description": "One non-fatal warning attached to an operation result.\n\nThe fields mirror the safe part of the error model (D-06, plan section 17.3): a stable code and\na message safe to show a learner. Payload text, prompts, source excerpts, provider detail and\nanother actor's identifiers never belong here. `code` stays a plain string because no\nspecification defines a closed warning catalogue yet; freezing an invented one would be worse\nthan leaving it open.\n\nAttributes:\n    code: Machine-readable warning code chosen by the emitting operation.\n    message: Safe human-readable text containing no secrets and no other actor's content.",
+      "properties": {
+        "code": {
+          "minLength": 1,
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "Warning",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One portable export of an approved journey (Engine Spec §12; LKRES §8; I4.06).\n\nIt is the artefact the learner downloads or keeps in Obsidian: one Markdown document, its eight\nsections, its three appendices, the source manifest, the anonymised master prompt and the\nwarnings a renderer raised. The export is deterministic for a plan version, which the content\nhash makes checkable; a warning states honestly what the renderer could not include rather than\nfilling the gap with invented content (Engine Spec §12 \"show that honestly\" for an unavailable\nobjective or resource).\n\nAttributes:\n    plan_id: `plan:<uuid7>` approved plan the export renders.\n    plan_version: Exact approved plan version; a regenerated draft is never exported under it.\n    markdown: The complete `obsidian.md` document.\n    sections: The eight named sections, in order (IDD §7.1; Engine Spec §12).\n    appendices: The three named appendices, in order (IDD §7.1).\n    source_manifest: One metadata-only entry per source behind the export (LKRES §8).\n    master_prompt: Appendix B's copy-ready anonymised tutor prompt (Engine Spec §12).\n    warnings: Non-fatal renderer warnings in emission order, for example an unavailable\n        objective the export states rather than invents.\n    content_hash: SHA-256 of `markdown`, so a reader or cache can detect a changed export.",
+  "properties": {
+    "appendices": {
+      "items": {
+        "$ref": "#/$defs/PlanAppendixContent"
+      },
+      "minItems": 1,
+      "title": "Appendices",
+      "type": "array"
+    },
+    "content_hash": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Content Hash",
+      "type": "string"
+    },
+    "markdown": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Markdown",
+      "type": "string"
+    },
+    "master_prompt": {
+      "$ref": "#/$defs/MasterPrompt"
+    },
+    "plan_id": {
+      "pattern": "^plan:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Plan Id",
+      "type": "string"
+    },
+    "plan_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "sections": {
+      "items": {
+        "$ref": "#/$defs/PlanSectionContent"
+      },
+      "minItems": 1,
+      "title": "Sections",
+      "type": "array"
+    },
+    "source_manifest": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/SourceManifestEntry"
+      },
+      "title": "Source Manifest",
+      "type": "array"
+    },
+    "warnings": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Warning"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "plan_id",
+    "plan_version",
+    "markdown",
+    "sections",
+    "appendices",
+    "master_prompt",
+    "content_hash"
+  ],
+  "title": "JourneyExport",
+  "type": "object"
+}

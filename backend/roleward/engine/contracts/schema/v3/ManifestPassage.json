@@ -1,0 +1,81 @@
+{
+  "$defs": {
+    "PassageOrigin": {
+      "description": "Where one retrieved passage came from (LKRES §4 \"Retrieval order\").\n\nLKRES §4 fixes the order and the vocabulary in one sentence: \"selected lesson pack -> eligible\nshared/private library ... -> live research\". A manifest names the origin so a reader can see\nwhether an answer rest on the lesson's pack or on material added later.\n\nAttributes:\n    PACK: The selected lesson pack (LKRES §4 retrieval order step 1).\n    LIBRARY: The eligible shared or private library the learner's selection policy allows\n        (LKRES §4 retrieval order step 2).\n    RESEARCH: Material acquired by live research for this objective (LKRES §4 retrieval order\n        step 3).",
+      "enum": [
+        "pack",
+        "library",
+        "research"
+      ],
+      "title": "PassageOrigin",
+      "type": "string"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One passage a turn retrieved, with the version and rank it was retrieved at.\n\nAttributes:\n    span_id: `span:<uuid7>` passage the turn may cite (LKRES §3 \"source span ID\").\n    snapshot_id: `source:<uuid7>` snapshot the passage belongs to.\n    snapshot_version: Exact snapshot version the passage was read from, so a later refresh\n        cannot change what an answer rested on (LKRES §3, §4.1).\n    pack_id: `pack:<uuid7>` pack the passage was selected under.\n    pack_version: Exact pack version, because \"refresh or selection changes create a new pack\n        revision\" and a turn names the version it used (LKRES §3).\n    origin: Where the passage came from in the LKRES §4 retrieval order.\n    rank: One-based position in the ranking; a manifest ranks every passage it kept.\n    tokens: Exact token share the passage consumed, in whole tokens.\n    reason: Why the passage was retrieved, in rank terms (LKRES §4 \"ranking reasons\"; I3.04).",
+  "properties": {
+    "origin": {
+      "$ref": "#/$defs/PassageOrigin"
+    },
+    "pack_id": {
+      "pattern": "^pack:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Pack Id",
+      "type": "string"
+    },
+    "pack_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "rank": {
+      "minimum": 1,
+      "title": "Rank",
+      "type": "integer"
+    },
+    "reason": {
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "snapshot_id": {
+      "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Snapshot Id",
+      "type": "string"
+    },
+    "snapshot_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "span_id": {
+      "pattern": "^span:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Span Id",
+      "type": "string"
+    },
+    "tokens": {
+      "minimum": 1,
+      "title": "Tokens",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "span_id",
+    "snapshot_id",
+    "snapshot_version",
+    "pack_id",
+    "pack_version",
+    "origin",
+    "rank",
+    "tokens",
+    "reason"
+  ],
+  "title": "ManifestPassage",
+  "type": "object"
+}

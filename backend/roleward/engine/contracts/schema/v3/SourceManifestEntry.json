@@ -1,0 +1,133 @@
+{
+  "$defs": {
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "SourceAccessState": {
+      "description": "Whether a source's content could be read (Engine Spec §3.2, LKRES §5, §7).\n\nBoth members are named by a specification section; no paywall, robots or login state is\ninvented.\n\nAttributes:\n    AVAILABLE: The content was retrieved and may be used within its reuse policy (Engine Spec\n        §3.2 `\"access_status\": \"available\"`).\n    UNAVAILABLE: The content could not be read, so no excerpt may be stored and no coverage\n        claimed (LKRES §5 `refresh_source` \"unavailable status\"; LKRES §7 \"access unavailable\").",
+      "enum": [
+        "available",
+        "unavailable"
+      ],
+      "title": "SourceAccessState",
+      "type": "string"
+    },
+    "SourceEvaluationDecision": {
+      "description": "Reviewed decision about one source (LKRES §3 `SourceEvaluation`).\n\nAttributes:\n    ACCEPTED: Usable as pack evidence within its reuse policy (LKRES §3 decision list).\n    LIMITED: Usable only with a stated limitation, for example one applicable version (LKRES §3\n        decision list).\n    REJECTED: Not usable; the reasons stay on the evaluation (LKRES §3 decision list).\n    PENDING_REVIEW: Decided by nobody yet, so it may not be used as evidence (LKRES §3 decision\n        list; the review vocabulary B2 shares for the graph).",
+      "enum": [
+        "accepted",
+        "limited",
+        "rejected",
+        "pending_review"
+      ],
+      "title": "SourceEvaluationDecision",
+      "type": "string"
+    },
+    "SourceReusePolicy": {
+      "description": "What may be stored and shown from a source (IDD §4.3, LKRES §4).\n\nAttributes:\n    PERMITTED: Reuse is permitted, so full text and excerpts may be stored (LKRES §4 step 6,\n        \"permitted reuse\").\n    METADATA_ONLY: Rights or access do not allow storing content, so only metadata is kept and\n        no excerpt is invented (IDD §4.3 \"Store metadata-only where reuse is unavailable\";\n        LKRES §4 step 7 \"metadata only\").",
+      "enum": [
+        "permitted",
+        "metadata_only"
+      ],
+      "title": "SourceReusePolicy",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One source behind the export, described by metadata only (LKRES §8; Engine Spec §12).\n\nLKRES §8 requires the manifest to be listed \"by objective, title, publisher, URL,\nversion/fetched date, access/verification status and unresolved facets\", and IDD §7.1 allows\n\"authorised excerpts\" anywhere in the export. The entry therefore names the snapshot and its\nreviewed state and carries no source text at all: a reader who needs the passage follows the\nlocator to the source, which keeps the export free of redistributed content.\n\nAttributes:\n    snapshot_id: `source:<uuid7>` snapshot the entry describes.\n    version: Exact snapshot version the export cites (LKRES §3; §4.1).\n    title: Human-readable title (LKRES §8 \"title\").\n    publisher: Publisher or site name when known (LKRES §8 \"publisher\").\n    locator: Canonical URL or private file locator the snapshot was read from (LKRES §8 \"URL\").\n    fetched_at: Retrieval instant, so the export states how current the source is (LKRES §8\n        \"version/fetched date\").\n    access_state: Whether the content could be read (Engine Spec §3.2; LKRES §7).\n    reuse_policy: What may be stored and shown (IDD §4.3 \"metadata-only where reuse is\n        unavailable\").\n    review: The reviewed verification decision for the snapshot (LKRES §8 \"verification\n        status\"; §3 `SourceEvaluation`).\n    pack_ids: Packs that selected the snapshot, each once (LKRES §8 \"objective links\").\n    objective_ids: Objectives the snapshot was selected for, each once (LKRES §8).\n    unresolved_facets: Facets the source pack could not resolve, each once (LKRES §8\n        \"unresolved facets\").",
+  "properties": {
+    "access_state": {
+      "$ref": "#/$defs/SourceAccessState"
+    },
+    "fetched_at": {
+      "format": "date-time",
+      "title": "Fetched At",
+      "type": "string"
+    },
+    "locator": {
+      "minLength": 1,
+      "title": "Locator",
+      "type": "string"
+    },
+    "objective_ids": {
+      "default": [],
+      "items": {
+        "maxLength": 64,
+        "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+        "type": "string"
+      },
+      "title": "Objective Ids",
+      "type": "array"
+    },
+    "pack_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^pack:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Pack Ids",
+      "type": "array"
+    },
+    "publisher": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Publisher"
+    },
+    "reuse_policy": {
+      "$ref": "#/$defs/SourceReusePolicy"
+    },
+    "review": {
+      "$ref": "#/$defs/SourceEvaluationDecision"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "snapshot_id": {
+      "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Snapshot Id",
+      "type": "string"
+    },
+    "title": {
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    },
+    "unresolved_facets": {
+      "default": [],
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Unresolved Facets",
+      "type": "array"
+    },
+    "version": {
+      "$ref": "#/$defs/RecordVersion"
+    }
+  },
+  "required": [
+    "snapshot_id",
+    "version",
+    "title",
+    "locator",
+    "fetched_at",
+    "access_state",
+    "reuse_policy",
+    "review"
+  ],
+  "title": "SourceManifestEntry",
+  "type": "object"
+}

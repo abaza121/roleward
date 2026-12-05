@@ -1,0 +1,156 @@
+{
+  "$defs": {
+    "PlanAppendix": {
+      "description": "The three appendices every plan document and export carries (IDD §7.1; Engine Spec §12).\n\nIDD §7.1 names them: \"Appendix A is the book companion, B the self-contained AI tutor master\nprompt, C sources and assumptions\". Engine Spec §12 repeats the same three for the export, so\nboth projections share this vocabulary and neither can ship a document with an unnamed\nappendix.\n\nAttributes:\n    BOOK_COMPANION: Appendix A, the book companion with verification state (IDD §7.1).\n    MASTER_PROMPT: Appendix B, the copy-ready anonymised tutor prompt (IDD §7.1; Engine Spec\n        §12).\n    SOURCES_AND_ASSUMPTIONS: Appendix C, evidence, assumptions and provenance (IDD §7.1;\n        Engine Spec §12).",
+      "enum": [
+        "book_companion",
+        "master_prompt",
+        "sources_and_assumptions"
+      ],
+      "title": "PlanAppendix",
+      "type": "string"
+    },
+    "PlanAppendixContent": {
+      "additionalProperties": false,
+      "description": "One rendered appendix of the plan document.\n\nAttributes:\n    appendix: Which of the three named appendices this content is (IDD §7.1).\n    markdown: The appendix body derived from records.",
+      "properties": {
+        "appendix": {
+          "$ref": "#/$defs/PlanAppendix"
+        },
+        "markdown": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Markdown",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "appendix",
+        "markdown"
+      ],
+      "title": "PlanAppendixContent",
+      "type": "object"
+    },
+    "PlanSection": {
+      "description": "The eight named sections of the curriculum document, in their frozen order.\n\nIDD §7.1 requires the eight sections \"in order\" and Engine Spec §12 repeats the same order for\nthe export. The member order below *is* that order, and the projection validators require\nexactly these eight, each once, in this sequence, so a document cannot silently drop, reorder\nor invent a section.\n\nAttributes:\n    PREPARATION_STRATEGY: (1) Preparation strategy (IDD §7.1; Engine Spec §12).\n    WEEKLY_ROADMAP: (2) Weekly roadmap (IDD §7.1; Engine Spec §12).\n    PORTFOLIO_PROJECT: (3) Main portfolio project (IDD §7.1; Engine Spec §12).\n    CERTIFICATION_STRATEGY: (4) Certification strategy (IDD §7.1; Engine Spec §12).\n    ESSENTIAL_RESOURCES: (5) Essential learning resources (IDD §7.1; Engine Spec §12).\n    INTERVIEW_PREPARATION: (6) Interview preparation (IDD §7.1; Engine Spec §12).\n    PROGRESS_TRACKING: (7) Progress tracking (IDD §7.1 \"progress tracking\").\n    PERSONALISED_PRIORITIES: (8) Personalised priorities (IDD §7.1; Engine Spec §12\n        \"personalised focus\").",
+      "enum": [
+        "preparation_strategy",
+        "weekly_roadmap",
+        "portfolio_project",
+        "certification_strategy",
+        "essential_resources",
+        "interview_preparation",
+        "progress_tracking",
+        "personalised_priorities"
+      ],
+      "title": "PlanSection",
+      "type": "string"
+    },
+    "PlanSectionContent": {
+      "additionalProperties": false,
+      "description": "One rendered section of the plan document, with the planner's optional narrative.\n\nAttributes:\n    section: Which of the eight named sections this content belongs to.\n    markdown: The section body derived from records: tables, checklists, lists and Mermaid\n        sources (IDD §7.1; Engine Spec §12).\n    narrative: The validated plain-text narrative for this section, or `None` when the planner\n        supplied none. I2.05 requires an absent narrative to be marked honestly rather than\n        filled with invented text.",
+      "properties": {
+        "markdown": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "title": "Markdown",
+          "type": "string"
+        },
+        "narrative": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Narrative"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "section": {
+          "$ref": "#/$defs/PlanSection"
+        }
+      },
+      "required": [
+        "section",
+        "markdown"
+      ],
+      "title": "PlanSectionContent",
+      "type": "object"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The validated eight-section projection of one plan version (I2.05; plan §7.2).\n\nplan §7.2 stores this beside the frozen `PlanVersion` rather than extending it: \"It is separate\nfrom `PlanVersion` so the frozen plan record is not extended\". The web view and the export both\nread it, so both render the same text for the same version.\n\nAttributes:\n    plan_id: `plan:<uuid7>` plan the document projects.\n    plan_version: Exact plan version the document rendered, so a regenerated draft cannot be\n        shown under a version the learner approved.\n    markdown: The complete rendered document, including all eight sections and appendices.\n    sections: The eight named sections, in order (IDD §7.1; Engine Spec §12).\n    appendices: The three named appendices, in order (IDD §7.1).\n    content_hash: SHA-256 of `markdown`, so a reader or cache can detect a changed document.",
+  "properties": {
+    "appendices": {
+      "items": {
+        "$ref": "#/$defs/PlanAppendixContent"
+      },
+      "minItems": 1,
+      "title": "Appendices",
+      "type": "array"
+    },
+    "content_hash": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Content Hash",
+      "type": "string"
+    },
+    "markdown": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Markdown",
+      "type": "string"
+    },
+    "plan_id": {
+      "pattern": "^plan:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Plan Id",
+      "type": "string"
+    },
+    "plan_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "sections": {
+      "items": {
+        "$ref": "#/$defs/PlanSectionContent"
+      },
+      "minItems": 1,
+      "title": "Sections",
+      "type": "array"
+    }
+  },
+  "required": [
+    "plan_id",
+    "plan_version",
+    "markdown",
+    "sections",
+    "appendices",
+    "content_hash"
+  ],
+  "title": "PlanDocument",
+  "type": "object"
+}

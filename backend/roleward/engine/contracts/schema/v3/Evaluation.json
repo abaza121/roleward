@@ -1,0 +1,204 @@
+{
+  "$defs": {
+    "CriterionResult": {
+      "additionalProperties": false,
+      "description": "One criterion's outcome, with the response text it rests on and the reason for it.\n\nIDD §5.3's illustrative assessment event gives each criterion result three parts — the result,\nthe response excerpt and the rationale — and IDD §5.1 requires qualitative reasons rather than\nan invented confidence percentage. A result is therefore always a closed `RubricOutcome` plus\nthe exact excerpt and a reason; there is no numeric score field to average.\n\nAttributes:\n    criterion_id: Criterion of the frozen rubric this result judges (I4.02 \"known criterion\n        IDs\").\n    outcome: Closed rubric outcome; never a satisfaction or confidence score (IDD §5.2, §5.1).\n    response_excerpt: Exact submitted text the judgement points at (IDD §5.1, §5.3).\n    rationale: Why the outcome was given, one paragraph (IDD §5.1 \"with reasons\").",
+      "properties": {
+        "criterion_id": {
+          "maxLength": 64,
+          "pattern": "^rubric:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "title": "Criterion Id",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/RubricOutcome"
+        },
+        "rationale": {
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "response_excerpt": {
+          "$ref": "#/$defs/ResponseExcerpt"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "criterion_id",
+        "outcome",
+        "response_excerpt",
+        "rationale"
+      ],
+      "title": "CriterionResult",
+      "type": "object"
+    },
+    "EvaluatorProvenance": {
+      "additionalProperties": false,
+      "description": "Which prompt, model and run produced one evaluation (IDD §5.3; Engine Spec §3.1).\n\nIDD §5.3 requires the evaluation record to store \"model and prompt versions, run ID\", because\nIDD §6.4 forbids silently changing old grades when the provider changes. It records provenance\nonly: no key, endpoint or prompt text, so a stored evaluation is safe to read and cannot\nredirect a later call.\n\nAttributes:\n    prompt_version: Version of the assessor prompt, for example `assessor/v1`.\n    model: Provider model identifier recorded for provenance.\n    run_id: `run:<uuid7>` operation run the evaluation belongs to.",
+      "properties": {
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "prompt_version": {
+          "minLength": 1,
+          "title": "Prompt Version",
+          "type": "string"
+        },
+        "run_id": {
+          "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "prompt_version",
+        "model",
+        "run_id"
+      ],
+      "title": "EvaluatorProvenance",
+      "type": "object"
+    },
+    "ResponseExcerpt": {
+      "additionalProperties": false,
+      "description": "One exact range of a submitted response, with the text it addresses.\n\nIt is the assessment counterpart of `SourceSpan`: offsets are zero-based Unicode code-point\nindices with an exclusive end, `start < end`, and the excerpt is exactly `response[start:end]`.\nConstruction proves the width, which catches a retyped passage immediately; `verify` proves the\ncontent against the stored response, which is the check IDD §5.3 assigns to the application.\n\nAttributes:\n    start: Code-point offset of the first excerpt character.\n    end: Exclusive code-point offset of the last excerpt character; strictly greater than\n        `start`.\n    excerpt: The exact response text; at construction it must be `end - start` code points\n        wide, and `verify` proves it is the slice at those offsets.",
+      "properties": {
+        "end": {
+          "minimum": 0,
+          "title": "End",
+          "type": "integer"
+        },
+        "excerpt": {
+          "minLength": 1,
+          "title": "Excerpt",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "start": {
+          "minimum": 0,
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "excerpt"
+      ],
+      "title": "ResponseExcerpt",
+      "type": "object"
+    },
+    "RubricOutcome": {
+      "description": "Outcome of one rubric criterion or one assessment (IDD section 5.2).",
+      "enum": [
+        "met",
+        "partially_met",
+        "not_met",
+        "insufficient_evidence"
+      ],
+      "title": "RubricOutcome",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One immutable, per-criterion judgement of an attempt (IDD §3.2; plan §7.1).\n\nIDD §3.2 defines an Evaluation as the assessor's judgement of an attempt with \"criterion\nresults, rationale, model/prompt metadata, disputes\", and IDD §7.3 requires the aggregate to be\ncomputed by published rules. The aggregate is therefore a stored result of\n`aggregate_criterion_results`, not a model opinion: `AssessorProposal` has no field for it.\n\nAttributes:\n    id: `evaluation:<uuid7>` identifier (D-04).\n    attempt_id: Attempt judged (IDD §3.3 `EVALUATES`).\n    activity_id: Activity the attempt answers, so a projection can link the judgement without\n        re-reading the attempt.\n    rubric_id: Frozen rubric record the criteria came from (plan §7.1).\n    rubric_version: Exact rubric version judged, which must be the attempt's own version.\n    criterion_results: One result per rubric criterion, at least one.\n    aggregate: Verdict computed from the criterion results by the published rule set\n        (IDD §7.3), never asserted by the assessor. `aggregate_criterion_results` is the one\n        producer of this value: a single record cannot re-derive it without the rubric, so the\n        runtime computes it before constructing the evaluation and a reader re-derives it from\n        the rubric named by `rubric_id` and `rubric_version`.\n    observation_ids: Observations the judgement revealed, each once (IDD §3.3 `REVEALS`).\n    feedback: What the learner reads, one paragraph, written from the criterion results.\n    provenance: Prompt, model and run that produced the judgement (IDD §5.3).\n    evaluated_at: Assessment instant, supplied by the caller's clock.",
+  "properties": {
+    "activity_id": {
+      "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Activity Id",
+      "type": "string"
+    },
+    "aggregate": {
+      "$ref": "#/$defs/RubricOutcome"
+    },
+    "attempt_id": {
+      "pattern": "^attempt:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Attempt Id",
+      "type": "string"
+    },
+    "criterion_results": {
+      "items": {
+        "$ref": "#/$defs/CriterionResult"
+      },
+      "minItems": 1,
+      "title": "Criterion Results",
+      "type": "array"
+    },
+    "evaluated_at": {
+      "format": "date-time",
+      "title": "Evaluated At",
+      "type": "string"
+    },
+    "feedback": {
+      "minLength": 1,
+      "title": "Feedback",
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^evaluation:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "observation_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^observation:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Observation Ids",
+      "type": "array"
+    },
+    "provenance": {
+      "$ref": "#/$defs/EvaluatorProvenance"
+    },
+    "rubric_id": {
+      "maxLength": 64,
+      "pattern": "^rubric:[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Rubric Id",
+      "type": "string"
+    },
+    "rubric_version": {
+      "minLength": 1,
+      "title": "Rubric Version",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "attempt_id",
+    "activity_id",
+    "rubric_id",
+    "rubric_version",
+    "criterion_results",
+    "aggregate",
+    "feedback",
+    "provenance",
+    "evaluated_at"
+  ],
+  "title": "Evaluation",
+  "type": "object"
+}

@@ -1,0 +1,94 @@
+{
+  "$defs": {
+    "DeletionCount": {
+      "additionalProperties": false,
+      "description": "How many stored rows of one family a deletion removed.\n\nAttributes:\n    table: Store table or registered record type the count is about.\n    rows: Rows removed, never negative. Zero is legitimate: a journey that never had a\n        projection removes none, and the receipt still states the family was considered.",
+      "properties": {
+        "rows": {
+          "minimum": 0,
+          "title": "Rows",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "table": {
+          "minLength": 1,
+          "title": "Table",
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "rows"
+      ],
+      "title": "DeletionCount",
+      "type": "object"
+    },
+    "DeletionTarget": {
+      "description": "What one deletion removes (plan §7.1; O-4 \"journey and account deletion\").\n\nAttributes:\n    JOURNEY: One journey and its derived data; the shared catalogue and public sources stay\n        untouched (Engine Spec §4.2 `delete_journey`).\n    ACCOUNT: Every journey of one owner plus credentials and sessions (I4.09).",
+      "enum": [
+        "journey",
+        "account"
+      ],
+      "title": "DeletionTarget",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The hashed receipt one deletion leaves behind (plan §7.2; I4.07; I4.09).\n\nIt states what was removed and when, and it verifies itself: `receipt_hash` is the digest of the\nreceipt's own contents, so a later reader can prove the counts were not edited. It carries no\nprivate payload at all, which is why it can outlive the journey it describes (plan §7.2 \"no\nprivate payload\"; IDD §9 \"Preserve only permitted audit metadata\").\n\nAttributes:\n    target: Whether the deletion removed a journey or an account.\n    journey_id: The journey that was removed, or `None` for an account deletion.\n    counts: One count per store family the deletion touched, at least one, each table once.\n    deleted_at: Instant the deletion committed, supplied by the caller's clock.\n    receipt_hash: Canonical digest of this receipt's target, journey, counts and instant.",
+  "properties": {
+    "counts": {
+      "items": {
+        "$ref": "#/$defs/DeletionCount"
+      },
+      "minItems": 1,
+      "title": "Counts",
+      "type": "array"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "title": "Deleted At",
+      "type": "string"
+    },
+    "journey_id": {
+      "anyOf": [
+        {
+          "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Journey Id"
+    },
+    "receipt_hash": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Receipt Hash",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "target": {
+      "$ref": "#/$defs/DeletionTarget"
+    }
+  },
+  "required": [
+    "target",
+    "counts",
+    "deleted_at",
+    "receipt_hash"
+  ],
+  "title": "DeletionReceipt",
+  "type": "object"
+}

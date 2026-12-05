@@ -1,0 +1,126 @@
+{
+  "$defs": {
+    "ObservationKind": {
+      "description": "What kind of memory one observation records (IDD §5.3).\n\nIDD §5.3 names the useful kinds in one sentence: \"a preferred explanation style, a specific\nconfusion, a successful reasoning pattern or a prior exercise outcome\". Each member is one of\nthose, and none is a psychological profile — IDD §5.3 forbids \"psychological profiling and\nunnecessary sensitive attributes\".\n\nAttributes:\n    LEARNING_PREFERENCE: A preferred explanation style (IDD §5.3).\n    POSSIBLE_MISCONCEPTION: A specific confusion the answer suggests (IDD §5.3).\n    SUCCESSFUL_REASONING_PATTERN: A reasoning pattern that worked (IDD §5.3).\n    EXERCISE_OUTCOME: The outcome of a prior exercise (IDD §5.3).",
+      "enum": [
+        "learning_preference",
+        "possible_misconception",
+        "successful_reasoning_pattern",
+        "exercise_outcome"
+      ],
+      "title": "ObservationKind",
+      "type": "string"
+    },
+    "ObservationStatus": {
+      "description": "Lifecycle of one observation (IDD §5.3).\n\nIDD §5.3 fixes the vocabulary: observations are stored with \"status (`suspected`, `confirmed`,\n`resolved`, `superseded`)\". It also fixes the default: \"A single ambiguous answer creates a\nsuspected misconception, not a permanent trait\", and later correct answers resolve it without\nrewriting the history.\n\nAttributes:\n    SUSPECTED: A single signal; never a permanent label (IDD §5.3).\n    CONFIRMED: Established by accepted evidence (IDD §5.3).\n    RESOLVED: A later answer resolved it (IDD §5.3 \"Later correct answers may resolve it\").\n    SUPERSEDED: Replaced by another observation, which the record names (IDD §5.3).",
+      "enum": [
+        "suspected",
+        "confirmed",
+        "resolved",
+        "superseded"
+      ],
+      "title": "ObservationStatus",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One typed, scoped observation with its evidence and lifecycle (IDD §3.2, §5.3).\n\nIDD §5.3 requires observations to be stored \"as typed observations with evidence, applicability\nand status\", and IDD §3.2 makes them private learner records with a concept reference. The model\nenforces the two lifecycle rules a single record can prove: a superseded observation names its\nsuccessor, and a confirmed observation rests on evidence rather than on one ambiguous answer.\n\nAttributes:\n    id: `observation:<uuid7>` identifier (D-04).\n    kind: What kind of memory this is (IDD §5.3).\n    statement: The observation, one paragraph.\n    concept_id: Canonical concept it is about, when it names one (IDD §3.2).\n    skill_id: Canonical skill it is about, when it names one.\n    status: Lifecycle state (IDD §5.3).\n    evidence_ids: Accepted evidence records it rests on, each once (IDD §5.3 \"with evidence\").\n    attempt_ids: Attempts it was noticed in, each once; a suspected observation may rest on an\n        attempt alone (IDD §5.3).\n    applicability: Where the observation applies (IDD §5.3).\n    superseded_by: The observation that replaced it, required exactly when the status is\n        `superseded` (IDD §5.3).",
+  "properties": {
+    "applicability": {
+      "minLength": 1,
+      "title": "Applicability",
+      "type": "string"
+    },
+    "attempt_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^attempt:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Attempt Ids",
+      "type": "array"
+    },
+    "concept_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^concept:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Concept Id"
+    },
+    "evidence_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Evidence Ids",
+      "type": "array"
+    },
+    "id": {
+      "pattern": "^observation:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/ObservationKind"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "skill_id": {
+      "anyOf": [
+        {
+          "maxLength": 64,
+          "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Skill Id"
+    },
+    "statement": {
+      "minLength": 1,
+      "title": "Statement",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/ObservationStatus"
+    },
+    "superseded_by": {
+      "anyOf": [
+        {
+          "pattern": "^observation:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Superseded By"
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "statement",
+    "status",
+    "applicability"
+  ],
+  "title": "Observation",
+  "type": "object"
+}

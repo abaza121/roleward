@@ -1,0 +1,40 @@
+{
+  "$defs": {
+    "PlanAppendix": {
+      "description": "The three appendices every plan document and export carries (IDD §7.1; Engine Spec §12).\n\nIDD §7.1 names them: \"Appendix A is the book companion, B the self-contained AI tutor master\nprompt, C sources and assumptions\". Engine Spec §12 repeats the same three for the export, so\nboth projections share this vocabulary and neither can ship a document with an unnamed\nappendix.\n\nAttributes:\n    BOOK_COMPANION: Appendix A, the book companion with verification state (IDD §7.1).\n    MASTER_PROMPT: Appendix B, the copy-ready anonymised tutor prompt (IDD §7.1; Engine Spec\n        §12).\n    SOURCES_AND_ASSUMPTIONS: Appendix C, evidence, assumptions and provenance (IDD §7.1;\n        Engine Spec §12).",
+      "enum": [
+        "book_companion",
+        "master_prompt",
+        "sources_and_assumptions"
+      ],
+      "title": "PlanAppendix",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One rendered appendix of the plan document.\n\nAttributes:\n    appendix: Which of the three named appendices this content is (IDD §7.1).\n    markdown: The appendix body derived from records.",
+  "properties": {
+    "appendix": {
+      "$ref": "#/$defs/PlanAppendix"
+    },
+    "markdown": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Markdown",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "appendix",
+    "markdown"
+  ],
+  "title": "PlanAppendixContent",
+  "type": "object"
+}
