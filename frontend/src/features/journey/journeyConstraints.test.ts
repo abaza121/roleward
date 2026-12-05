@@ -23,6 +23,7 @@ const VALID: JourneyFormValues = {
   startsOn: TODAY,
   durationWeeks: "6",
   targetDate: "",
+  finalWeekCapacityMinutes: "",
   hoursPerWeek: "4",
   totalCapHours: "",
 };
@@ -51,6 +52,7 @@ describe("defaultJourneyForm", () => {
       startsOn: today,
       durationWeeks: "",
       targetDate: "",
+      finalWeekCapacityMinutes: "",
       hoursPerWeek: "",
       totalCapHours: "",
     });
@@ -141,6 +143,7 @@ describe("validateJourneyForm", () => {
       horizon: "target_date" as const,
       durationWeeks: "",
       targetDate: "2026-11-01",
+      finalWeekCapacityMinutes: "45",
     };
 
     // Act
@@ -158,6 +161,7 @@ describe("validateJourneyForm", () => {
       horizon: "target_date" as const,
       durationWeeks: "",
       targetDate: "2026-11-01",
+      finalWeekCapacityMinutes: "45",
     };
 
     // Act
@@ -299,6 +303,7 @@ describe("toCreatePayload", () => {
       starts_on: TODAY,
       duration_weeks: 6,
       target_date: null,
+      final_week_capacity_minutes: null,
       hours_per_week: 4,
       total_cap_minutes: 1200,
     });
@@ -306,11 +311,17 @@ describe("toCreatePayload", () => {
 
   it("sends no title, owner, journey, status or version member", () => {
     // Act
-    const payload = toCreatePayload({ ...VALID, horizon: "target_date", targetDate: "2027-02-01" });
+    const payload = toCreatePayload({
+      ...VALID,
+      horizon: "target_date",
+      targetDate: "2027-02-01",
+      finalWeekCapacityMinutes: "45",
+    });
 
     // Assert: the route refuses those fields, and the scope comes from the session.
     expect(Object.keys(payload).sort()).toEqual([
       "duration_weeks",
+      "final_week_capacity_minutes",
       "hours_per_week",
       "mode",
       "starts_on",
@@ -319,6 +330,7 @@ describe("toCreatePayload", () => {
     ]);
     expect(payload.duration_weeks).toBeNull();
     expect(payload.target_date).toBe("2027-02-01");
+    expect(payload.final_week_capacity_minutes).toBe(45);
     expect(payload.total_cap_minutes).toBeNull();
   });
 });
@@ -338,6 +350,7 @@ describe("formFromJourney", () => {
   it("rebuilds a duration-bound form from the stored constraints", () => {
     // Arrange
     const journey = journeyDetail({
+      hours_per_week: 10,
       constraints: {
         schema_version: 1,
         mode: "interview_sprint",
@@ -350,7 +363,7 @@ describe("formFromJourney", () => {
     });
 
     // Act
-    const values = formFromJourney(journey, 10);
+    const values = formFromJourney(journey);
 
     // Assert
     expect(values).toEqual({
@@ -359,36 +372,40 @@ describe("formFromJourney", () => {
       startsOn: "2027-01-04",
       durationWeeks: "3",
       targetDate: "",
+      finalWeekCapacityMinutes: "",
       hoursPerWeek: "10",
       totalCapHours: "15",
     });
   });
 
-  it("resumes a deadline-bound journey with its derived partial final week", () => {
+  it("resumes a short journey with its separate full-week hours and approved minutes", () => {
     // Arrange
     const journey = journeyDetail({
+      hours_per_week: 5,
+      final_week_capacity_minutes: 45,
       constraints: {
         schema_version: 1,
         mode: "career_transition",
         starts_on: "2027-01-04",
         duration_weeks: null,
-        target_date: "2027-02-03",
-        week_capacity_minutes: [300, 300, 300, 300, 120],
+        target_date: "2027-01-06",
+        week_capacity_minutes: [45],
         total_cap_minutes: null,
       },
     });
 
     // Act
-    const values = formFromJourney(journey, 5);
+    const values = formFromJourney(journey);
     const horizon = savedHorizon(journey);
 
     // Assert: the deadline is the field the learner set; the week count is server output.
     expect(values.horizon).toBe("target_date");
-    expect(values.targetDate).toBe("2027-02-03");
+    expect(values.targetDate).toBe("2027-01-06");
     expect(values.durationWeeks).toBe("");
     expect(values.hoursPerWeek).toBe("5");
+    expect(values.finalWeekCapacityMinutes).toBe("45");
     expect(values.totalCapHours).toBe("");
-    expect(horizon).toEqual({ weeks: 5, partialFinalWeek: true });
+    expect(horizon).toEqual({ weeks: 1, partialFinalWeek: true });
   });
 
   it("reports a full final week when the deadline lands on a week boundary", () => {

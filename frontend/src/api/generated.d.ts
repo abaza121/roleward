@@ -251,6 +251,8 @@ export interface components {
         CreateJourneyRequest: {
             /** Duration Weeks */
             duration_weeks?: number | null;
+            /** Final Week Capacity Minutes */
+            final_week_capacity_minutes?: number | null;
             /** Hours Per Week */
             hours_per_week: number;
             mode: components["schemas"]["JourneyMode"];
@@ -588,12 +590,18 @@ export interface components {
          *         status: Stored journey status; `active` for every journey H2 writes.
          *         constraints: The authoritative record's frozen constraints — mode, start, horizon, explicit
          *             weekly minutes and the optional total cap — so a resumed form can be rebuilt exactly.
+         *         hours_per_week: The declared full-week study hours.
+         *         final_week_capacity_minutes: Explicit capacity of the partial final week, if supplied.
          *         updated_at: ISO-8601 UTC instant of the last change, with a `Z` suffix.
          *         version: Record and projection version of this view; a replacement sends it back as
          *             `expected_version`.
          */
         JourneyDetailResult: {
             constraints: components["schemas"]["JourneyConstraints"];
+            /** Final Week Capacity Minutes */
+            final_week_capacity_minutes: number | null;
+            /** Hours Per Week */
+            hours_per_week: number;
             /** Journey Id */
             journey_id: string;
             /**
@@ -988,6 +996,8 @@ export interface components {
             duration_weeks?: number | null;
             /** Expected Version */
             expected_version: number;
+            /** Final Week Capacity Minutes */
+            final_week_capacity_minutes?: number | null;
             /** Hours Per Week */
             hours_per_week: number;
             mode: components["schemas"]["JourneyMode"];

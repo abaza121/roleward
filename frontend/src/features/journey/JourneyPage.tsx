@@ -1,5 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { JSX } from "react";
 import { ApiError, getJourney, listJourneys } from "../../api/client";
 import type { ApiErrorCode, JourneyDetail, JourneySummary } from "../../api/client";
@@ -31,13 +31,16 @@ function errorCode(error: unknown): ApiErrorCode | null {
  */
 export function JourneyPage(): JSX.Element {
   const { expireSession, session } = useSession();
+  const queryClient = useQueryClient();
   const [reloadToken, setReloadToken] = useState(0);
   const [activeJourneyLoaded, setActiveJourneyLoaded] = useState(false);
+  const [createdJourneyId, setCreatedJourneyId] = useState<string | null>(null);
   const ownerId = session?.owner_id ?? null;
-  const ownerKey = privateQueryKey(ownerId);
+  const journeysKey = useMemo(() => [...privateQueryKey(ownerId), "journeys"], [ownerId]);
+  const listKey = useMemo(() => [...journeysKey, "list"], [journeysKey]);
 
   const list = useQuery({
-    queryKey: [...ownerKey, "journeys", "list"],
+    queryKey: listKey,
     queryFn: listJourneys,
     enabled: ownerId !== null,
   });
@@ -45,7 +48,7 @@ export function JourneyPage(): JSX.Element {
   const journeyId = existing?.journey_id ?? null;
 
   const detail = useQuery({
-    queryKey: [...ownerKey, "journeys", "detail", journeyId],
+    queryKey: [...journeysKey, "detail", journeyId],
     queryFn: async (): Promise<JourneyDetail | null> =>
       journeyId === null ? null : getJourney(journeyId),
     enabled: ownerId !== null && journeyId !== null,
@@ -62,11 +65,61 @@ export function JourneyPage(): JSX.Element {
   }, [readFailure, expireSession]);
 
   /**
+   * Publishes an acknowledged write to the two queries used to reopen the editor.
+   * @param saved The server's returned journey detail.
+   */
+  const cacheSavedJourney = useCallback(
+    (saved: JourneyDetail): void => {
+      const summaries = queryClient.getQueryData<JourneySummary[]>(listKey);
+      // A pending write can settle after sign-out removes the owner's cache.
+      if (summaries === undefined) {
+        return;
+      }
+
+      const detailKey = [...journeysKey, "detail", saved.journey_id];
+      const cachedDetail = queryClient.getQueryData<JourneyDetail>(detailKey);
+      const cachedSummary = summaries.find((entry) => entry.journey_id === saved.journey_id);
+      // A replay can acknowledge an older revision. Keep a newer cached read intact.
+      if (
+        (cachedDetail?.version ?? 0) > saved.version ||
+        (cachedSummary?.version ?? 0) > saved.version
+      ) {
+        void queryClient.invalidateQueries({ queryKey: journeysKey });
+        return;
+      }
+
+      const summary: JourneySummary = {
+        schema_version: saved.schema_version,
+        journey_id: saved.journey_id,
+        title: saved.title,
+        status: saved.status,
+        mode: saved.constraints.mode,
+        target_date: saved.constraints.target_date ?? null,
+        hours_per_week: saved.hours_per_week,
+        capacity_minutes: saved.constraints.week_capacity_minutes,
+        updated_at: saved.updated_at,
+        version: saved.version,
+      };
+      // A read started before the commit could otherwise overwrite the acknowledged version.
+      void queryClient.cancelQueries({ queryKey: journeysKey });
+      if (saved.version === 1) {
+        // Keep the original editor alive so it can autosave any edits made during the create.
+        setCreatedJourneyId(saved.journey_id);
+      }
+      // Publish the detail first so switching from the empty list can use it immediately.
+      queryClient.setQueryData(detailKey, saved);
+      queryClient.setQueryData(listKey, [
+        summary,
+        ...summaries.filter((entry) => entry.journey_id !== saved.journey_id),
+      ]);
+    },
+    [journeysKey, listKey, queryClient],
+  );
+
+  /**
    * Reloads the saved journey after a version conflict and remounts the form with the new values.
    *
-   * Both reads are repeated: the detail carries the constraints, and the list carries the weekly
-   * hours the summary declares, so remounting after only one of them could prefill a stale value.
-   * The remount waits for both: the editor then starts from what the server just returned.
+   * Refreshes the journey list and detail before remounting from the detail's saved version.
    */
   const reloadSaved = useCallback((): void => {
     void Promise.all([list.refetch(), detail.refetch()]).then(() => {
@@ -102,7 +155,7 @@ export function JourneyPage(): JSX.Element {
 
   /**
    * Builds the form's starting point from the loaded state.
-   * @returns An empty source, or the resumed journey with the weekly hours its summary declares.
+   * @returns An empty source, or the detail of the journey the account resumes.
    */
   const source = ((): JourneyEditorSource => {
     if (existing === null || detail.data === null || detail.data === undefined) {
@@ -111,11 +164,11 @@ export function JourneyPage(): JSX.Element {
     return {
       kind: "resumed",
       journey: detail.data,
-      hoursPerWeek: existing.hours_per_week,
     };
   })();
 
-  const editorKey = `${journeyId ?? "new"}-${String(reloadToken)}`;
+  const editorJourneyId = journeyId === createdJourneyId ? null : journeyId;
+  const editorKey = `${editorJourneyId ?? "new"}-${String(reloadToken)}`;
 
   /**
    * Renders the retry panel for a failed read.
@@ -160,6 +213,7 @@ export function JourneyPage(): JSX.Element {
         key={editorKey}
         onActiveJourneyExists={recoverActiveJourney}
         onReloadSaved={reloadSaved}
+        onSaved={cacheSavedJourney}
         source={source}
       />
     );

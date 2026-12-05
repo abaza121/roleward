@@ -148,11 +148,28 @@ later without breaking clients.
   5. otherwise it writes and returns a receipt with `run_id`, committed record versions and event IDs.
 - The unique key is `(owner_id, operation, key)`; a retried attempt submission is the same attempt
   ID, and a genuinely new answer is a new ID (Engine Spec §3.4).
+- Journey writes return the immutable revision named by the receipt. That revision supplies the
+  constraints, declared hours and commit time. The verified request supplies its display title and
+  status. A journey GET reads the version named by the owner-scoped projection.
 - Scope is applied inside every lookup, including lists, events, runs and idempotency rows, before
   results reach a model or a client.
 - Every private row carries `owner_id` and, where scoped, `journey_id`, with `ON DELETE CASCADE` from
   `journeys`. A cascade delete is built in S6-03. Immutability is append-only **within** retention
   policy, not an exception to deletion.
+
+### Journey capacity at the S1-03 boundary
+
+The API caps either horizon at 104 study weeks, matching the duration limit in the form. Full weeks
+use the declared hours converted to minutes. A deadline inside a week requires explicit final-week
+minutes between zero and the full-week budget. This implements Engine Spec §5.2 without assuming how
+the learner distributes their time across days.
+
+The immutable journey record stores the declared full-week hours when a partial-week budget is
+explicit, including when the journey spans less than one week. The field is omitted from legacy
+records and their receipt hash input. Existing partial-week records keep their saved allocation and
+the form asks the learner to confirm capacity on their next edit. The SQLite tables retain their
+existing shape, and the version 1 JSON Schema and OpenAPI exports describe the additive fields and
+the explicit zero-minute capacity.
 
 ## Alternatives considered
 

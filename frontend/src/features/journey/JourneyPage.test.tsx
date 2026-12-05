@@ -33,6 +33,8 @@ type JourneyServer = {
   writes: StubbedRequest[];
   /** Overrides the create answer when a test needs a refusal. */
   createAnswer: (() => Response) | null;
+  /** Holds a successful create response so a test can edit while it is pending. */
+  createResponseGate?: Promise<void>;
   /** Overrides the replacement answer when a test needs a refusal. */
   patchAnswer: ((request: StubbedRequest) => Response) | null;
 };
@@ -64,14 +66,18 @@ function journeyStubs(server: JourneyServer): ApiStub[] {
     {
       path: "/api/v1/journeys",
       method: "POST",
-      respond: (request) => {
+      respond: async (request) => {
         server.writes.push(request);
         if (server.createAnswer !== null) {
           return server.createAnswer();
         }
-        const detail = journeyDetail({ constraints: constraintsOf(request.body) });
+        const detail = journeyDetail({
+          constraints: constraintsOf(request.body),
+          hours_per_week: numberMember(request.body, "hours_per_week"),
+        });
         server.detail = detail;
         server.summary = summaryOf(detail, numberMember(request.body, "hours_per_week"));
+        await server.createResponseGate;
         return jsonResponse(201, successBody(detail));
       },
     },
@@ -89,6 +95,7 @@ function journeyStubs(server: JourneyServer): ApiStub[] {
         }
         const detail = journeyDetail({
           constraints: constraintsOf(request.body),
+          hours_per_week: numberMember(request.body, "hours_per_week"),
           version: current.version + 1,
           updated_at: "2026-12-04T10:16:00Z",
         });
@@ -321,6 +328,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("JourneyPage", () => {
@@ -368,6 +376,7 @@ describe("JourneyPage", () => {
       starts_on: todayIso(new Date()),
       duration_weeks: 6,
       target_date: null,
+      final_week_capacity_minutes: null,
       hours_per_week: 4,
       total_cap_minutes: null,
     });
@@ -379,11 +388,133 @@ describe("JourneyPage", () => {
     expect(await screen.findByText(/Saved at \d{2}:\d{2} \(version 1\)/)).toBeDefined();
   });
 
+  it("reopens a newly created journey after navigating away and back", async () => {
+    // Arrange
+    serve(emptyServer());
+    renderRoute("/journey");
+    await screen.findByRole("button", { name: "Create journey" });
+    typeInto("Duration (weeks)", "6");
+    typeInto("Hours per week", "4");
+    fireEvent.click(screen.getByRole("button", { name: "Create journey" }));
+    await screen.findByText(/Saved at .*\(version 1\)/);
+
+    // Act: keep the application and its query cache mounted during navigation.
+    fireEvent.click(screen.getByRole("link", { name: "Start" }));
+    await screen.findByRole("heading", { name: "Roleward foundation build" });
+    fireEvent.click(screen.getByRole("link", { name: "Journey" }));
+
+    // Assert
+    await screen.findByRole("heading", { name: "Journey" });
+    expect(screen.queryByRole("button", { name: "Create journey" })).toBeNull();
+    expect(input("Duration (weeks)").value).toBe("6");
+    expect(input("Hours per week").value).toBe("4");
+  });
+
+  it("requires explicit partial final-week capacity and accepts zero minutes", async () => {
+    // Arrange: the deadline includes one extra day beyond a full week.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 4, 12));
+    const detail = journeyDetail();
+    const server = serve({
+      ...emptyServer(),
+      createAnswer: () => jsonResponse(201, successBody(journeyDetail({
+        final_week_capacity_minutes: 0,
+        constraints: {
+          ...detail.constraints,
+          starts_on: "2026-12-04",
+          duration_weeks: null,
+          target_date: "2026-12-12",
+          week_capacity_minutes: [240, 0],
+        },
+      }))),
+    });
+    renderRoute("/journey");
+    const create = await screen.findByRole("button", { name: "Create journey" });
+    fireEvent.click(radio("End on a target date"));
+    typeInto("Target date", "2026-12-12");
+    typeInto("Hours per week", "4");
+
+    // Act and assert: no write is made until the learner supplies the missing capacity.
+    fireEvent.click(create);
+    expect(server.writes).toHaveLength(0);
+    expect(input("Final week capacity (minutes)").getAttribute("aria-invalid")).toBe("true");
+
+    typeInto("Final week capacity (minutes)", "0");
+    fireEvent.click(create);
+    await expectWrites(server, 1);
+    expect(server.writes[0]?.body).toMatchObject({ final_week_capacity_minutes: 0 });
+    await screen.findByText(/Saved at .*\(version 1\)/);
+  });
+
+  it("omits partial capacity when the deadline falls on a whole-week boundary", async () => {
+    // Arrange: the deadline lands exactly one week after the start.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 4, 12));
+    const detail = journeyDetail();
+    const server = serve({
+      ...emptyServer(),
+      createAnswer: () => jsonResponse(201, successBody(journeyDetail({
+        constraints: {
+          ...detail.constraints,
+          starts_on: "2026-12-04",
+          duration_weeks: null,
+          target_date: "2026-12-11",
+          week_capacity_minutes: [240],
+        },
+      }))),
+    });
+    renderRoute("/journey");
+    const create = await screen.findByRole("button", { name: "Create journey" });
+    fireEvent.click(radio("End on a target date"));
+    typeInto("Target date", "2026-12-11");
+    typeInto("Hours per week", "4");
+
+    // Act
+    fireEvent.click(create);
+
+    // Assert: the full-week hours supply all capacity and the request needs no partial value.
+    expect(screen.queryByLabelText("Final week capacity (minutes)")).toBeNull();
+    await expectWrites(server, 1);
+    const body = recordOf(server.writes[0]?.body);
+    expect(body.target_date).toBe("2026-12-11");
+    expect(body.final_week_capacity_minutes ?? null).toBeNull();
+    await screen.findByText(/Saved at .*\(version 1\)/);
+  });
+
+  it("autosaves an edit made while the initial create response is pending", async () => {
+    // Arrange: hold the create response after committing the original values.
+    const server = serve(emptyServer());
+    let finishCreate: () => void = () => {
+      throw new Error("the create response gate was not initialized");
+    };
+    server.createResponseGate = new Promise<void>((resolve) => {
+      finishCreate = resolve;
+    });
+    renderRoute("/journey");
+    await screen.findByRole("button", { name: "Create journey" });
+    typeInto("Duration (weeks)", "6");
+    typeInto("Hours per week", "4");
+    fireEvent.click(screen.getByRole("button", { name: "Create journey" }));
+    await expectWrites(server, 1);
+
+    // Act: change the weekly hours before the create settles.
+    typeInto("Hours per week", "5");
+    finishCreate();
+
+    // Assert: the editor kept the later edit and saved it against the created journey.
+    await expectWrites(server, 2);
+    await screen.findByText(/Saved at .*\(version 2\)/);
+    expect(server.summary?.hours_per_week).toBe(5);
+    expect(input("Hours per week").value).toBe("5");
+  });
+
   it("resumes the saved journey from the stored constraints, including a partial final week", async () => {
-    // Arrange: a deadline-bound journey whose last week the server derived as partial.
+    // Arrange: a deadline-bound journey with a separately approved final-week capacity.
     const detail = journeyDetail({
       version: 3,
       updated_at: "2026-12-04T09:05:00Z",
+      hours_per_week: 5,
+      final_week_capacity_minutes: 120,
       constraints: {
         schema_version: 1,
         mode: "interview_sprint",
@@ -418,10 +549,35 @@ describe("JourneyPage", () => {
     expect(radio("End on a target date").checked).toBe(true);
     expect(input("Target date").value).toBe("2027-01-06");
     expect(input("Hours per week").value).toBe("5");
+    expect(input("Final week capacity (minutes)").value).toBe("120");
     expect(input("Total study cap (hours, optional)").value).toBe("15");
     expect(screen.getByText(/5 study weeks, and the final week is partial/)).toBeDefined();
     expect(screen.getByRole("status").textContent).toMatch(/Saved at \d{2}:\d{2} \(version 3\)/);
     expect(server.writes).toHaveLength(0);
+  });
+
+  it("autosaves weekly hours from the same detail version when the list is stale", async () => {
+    const saved = savedServer();
+    const detail = journeyDetail({
+      version: 2,
+      hours_per_week: 8,
+      constraints: {
+        ...journeyDetail().constraints,
+        week_capacity_minutes: [480, 480, 480, 480, 480, 480],
+      },
+    });
+    const server = serve({ ...saved, detail });
+    renderRoute("/journey");
+    await screen.findByText(/Resuming your journey/);
+
+    typeInto("Duration (weeks)", "8");
+
+    await expectWrites(server, 1);
+    expect(server.writes[0]?.body).toMatchObject({
+      duration_weeks: 8,
+      expected_version: 2,
+      hours_per_week: 8,
+    });
   });
 
   it("autosaves one changed field after the debounce and reports the advanced version", async () => {
@@ -447,6 +603,30 @@ describe("JourneyPage", () => {
     expect(patch.headers.get("Idempotency-Key")).toMatch(UUID_PATTERN);
     expect(await screen.findByText(/Saved at \d{2}:\d{2} \(version 2\)/)).toBeDefined();
     expect(screen.getByRole("status").textContent).toContain("version 2");
+  });
+
+  it("reopens with the autosaved constraints and uses their version for the next edit", async () => {
+    // Arrange: change fields supplied by the detail and the list respectively.
+    const server = serve(savedServer());
+    renderRoute("/journey");
+    await screen.findByText(/Resuming your journey/);
+    typeInto("Duration (weeks)", "8");
+    typeInto("Hours per week", "5");
+    await expectWrites(server, 1);
+    await screen.findByText(/Saved at .*\(version 2\)/);
+
+    // Act
+    fireEvent.click(screen.getByRole("link", { name: "Start" }));
+    await screen.findByRole("heading", { name: "Roleward foundation build" });
+    fireEvent.click(screen.getByRole("link", { name: "Journey" }));
+
+    // Assert: the reopened form can immediately build its next write from the saved version.
+    await screen.findByText(/Resuming your journey/);
+    expect(input("Duration (weeks)").value).toBe("8");
+    expect(input("Hours per week").value).toBe("5");
+    typeInto("Hours per week", "6");
+    await expectWrites(server, 2);
+    expect(recordOf(server.writes[1]?.body).expected_version).toBe(2);
   });
 
   it("keeps the edit and offers a retry when the save fails", async () => {
@@ -510,6 +690,7 @@ describe("JourneyPage", () => {
     const server = savedServer();
     const newer = journeyDetail({
       version: 2,
+      hours_per_week: 8,
       constraints: {
         schema_version: 1,
         mode: "career_transition",
@@ -567,6 +748,7 @@ describe("JourneyPage", () => {
     const server = emptyServer();
     const existing = journeyDetail({
       version: 4,
+      hours_per_week: 2,
       constraints: {
         schema_version: 1,
         mode: "career_transition",

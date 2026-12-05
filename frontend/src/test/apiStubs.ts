@@ -187,7 +187,7 @@ export function journeySummary(overrides: Partial<JourneySummary> = {}): Journey
  *
  * The default is a six-week, four-hour career transition, which is the shape a create with the
  * form's defaults produces. A deadline-bound journey passes its own constraints, including the
- * partial final week the server derives.
+ * capacity the learner declared for its partial final week.
  * @param overrides Members to replace in the default document.
  * @returns The journey document.
  */
@@ -206,6 +206,8 @@ export function journeyDetail(overrides: Partial<JourneyDetail> = {}): JourneyDe
       week_capacity_minutes: [240, 240, 240, 240, 240, 240],
       total_cap_minutes: null,
     },
+    hours_per_week: 4,
+    final_week_capacity_minutes: null,
     updated_at: "2026-12-04T10:14:00Z",
     version: 1,
     ...overrides,
