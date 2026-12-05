@@ -1,39 +1,41 @@
-"""Invariants of the deterministic gap policy over pinned evidence (I1-05, card I1.22).
+"""Invariants of gap composition over pinned evidence (card I1.40).
 
-`analyse_gaps` is application policy, not another model call, and these tests are the gate for
-the four properties the card states.
+The Gap Analyst proposes a classification and `analyse_gaps` composes the reviewed record from
+the pinned records. These tests are the gate for what the card makes the composer hold.
 
-**Four bases, visibly distinct.** One finding per analysed requirement and skill states what it
-rests on: documented when a stored source states the claim, inferred_transfer when documented
-related experience transfers through a reviewed `TRANSFERABLE_TO` edge, self_reported when only
-the learner's own statement supports it, and unknown when nothing mentions the skill at all. A
-missing mention is never a positive match and never a confirmed gap (T04), and no basis is
-merged into another: a documented claim outranks a self-report without absorbing it, a self-
-report is never lifted to documented, and a transfer never becomes a supported gap (T05).
+**Coverage is exact.** The pinned requirements are numbered `r1..rN` once, in a deterministic
+order that the context block and the coverage check share. Every pinned requirement is composed
+exactly once: a missing finding, a duplicate, a reference the attempt never pinned and a finding
+for a requirement outside the pin are all refused. A requirement nothing establishes is still
+returned once, with the `unknown` basis.
 
-**The frozen `backend-01` shape, encoded rather than described.** The candidate's game-
-networking experience yields one scoped transfer hypothesis for the distributed-systems
-requirement, and API idempotency — an inferred requirement no claim mentions — stays unknown
-with a learning-objective recommendation. The job and claim spans in these fixtures are exact
-slices of the frozen scenario texts, so a retained passage is provably the scenario's own
-wording.
+**One basis, and the matrix reused.** One finding states one of the four bases, and the pair it
+forms with a classification is the contract's own table rather than a second copy: a documented
+finding cites a pinned source-backed claim about its own skill, a transfer cites the related
+ability's claims plus a scope and a pinned hypothesis, a self-report cites the learner's own
+claims and never a source, and an unknown finding cites nothing. A false proposal is refused
+with `INVALID_DOCUMENT`; nothing is narrowed or dropped to make it pass.
 
-**Retained detail without assessment.** Every finding pins the requirement and claim versions
-and the source snapshot versions, and keeps the expected depth, the rationale, the residual
-uncertainty, the verified passages and a diagnostic or objective recommendation. A documented
-finding needs no `Evidence` record, no attempt and no rubric; accepted evidence, when supplied,
-only adds documentary references beside a documented basis and never creates one, never lifts a
-self-report or a transfer and never produces a proficiency, state or readiness verdict.
+**The response cannot supply identity.** `skill_id`, the requirement, claim and source versions,
+the spans and the mapping edges come from the pinned records, so a proposal has no field for an
+identifier, a version, an offset, an excerpt, an authorisation scope, an owner or an assessment,
+and a response that adds one is refused by the schema rather than stored without it.
 
-**Refusals are typed and write nothing.** An input referencing something the caller did not
-supply, one identifier supplied at two versions, a re-labelled or invented basis, a mapping the
-requirement does not carry and a duplicate requirement/skill pair are all refused with
-`ContractValidationError` and `INVALID_DOCUMENT` before any finding exists. The policy reads no
-clock, opens no file and opens no socket while it runs, proved with an audit hook; the suite's
-autouse network guard stays in force.
+**The rule lives where the repair does.** `gap_proposal_rule` validates against the attempt
+bound by `bound_attempt`, fails closed when nothing is bound and refuses another task's
+document, which is the hook the gateway runs inside the attempt's single bounded repair.
 
-Every fixture here is synthetic and comes from the committed `backend-01` scenario or from
-invented identifiers; nothing reads reviewer-only annotation data, a provider or a credential."""
+**The frozen `backend-01` shape, encoded rather than described.** The candidate's C# claim is
+documented, the self-reported HTTP API limitation is a confirmed learning gap, the netcode then
+supports a scoped transfer to distributed systems, and API idempotency — an inferred requirement
+no claim mentions — stays unknown with a learning-objective recommendation. The claim spans in
+these fixtures are exact slices of the frozen scenario texts.
+
+**Purity.** The composition reads no clock, opens no file and opens no socket, proved with an
+audit hook, and the suite's autouse network guard stays in force. Every fixture here is
+synthetic and comes from the committed `backend-01` scenario or from invented identifiers;
+nothing reads reviewer-only annotation data, a provider or a credential.
+"""
 
 from __future__ import annotations
 
@@ -48,6 +50,7 @@ from typing import Final, Literal, cast
 import pytest
 
 from roleward.dev.fixtures import load_scenario
+from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.claim import ClaimBasis, CompetencyClaim
 from roleward.engine.contracts.enums import ErrorCode, RelationType
 from roleward.engine.contracts.evidence import (
@@ -90,18 +93,28 @@ from roleward.engine.runtime.entity_resolver import (
     ResolutionOutcome,
 )
 from roleward.engine.runtime.gap_analysis import (
+    CONTEXT_DATA_SENTENCE,
     MAX_INPUT_ITEMS,
     POLICY_VERSION,
     CandidateInputs,
     GapAnalysisResult,
+    GapAttempt,
+    GapClaimRef,
     GapFinding,
     GapRecommendation,
     PinnedClaim,
     RecommendationKind,
     RequirementFinding,
     analyse_gaps,
+    bound_attempt,
+    gap_analysis_context,
+    gap_proposal_rule,
+    require_gap_attempt,
+    reviewed_skill_ids,
 )
+from roleward.engine.runtime.gap_proposal import GapAnalystProposal, ProposedGapFinding
 from roleward.engine.runtime.input_text import VerifiedSpan
+from roleward.engine.runtime.knowledge_seed import load_committed_seed
 
 #: Frozen synthetic scenario whose texts the explicit requirement and claim spans quote.
 SCENARIO_ID: Final[str] = "backend-01"
@@ -184,6 +197,13 @@ RUNBOOK_TEXT: Final[str] = "Keep operational runbooks current for the endpoints 
 #: Depth the reliability and inferred idempotency requirements state.
 RELIABILITY_DEPTH: Final[str] = "Working depth: design and delivery of a service others depend on."
 IDEMPOTENCY_DEPTH: Final[str] = "Working depth: idempotent handling of retried write requests."
+
+
+class NotAGapProposal(StrictModel):
+    """A strict document from another task, which the gap rule must refuse rather than analyse."""
+
+    note: str = "another task's document"
+
 
 #: Audit-event prefixes that would mean the policy touched something outside its inputs.
 EFFECT_EVENT_PREFIXES: Final[tuple[str, ...]] = ("open", "socket.", "subprocess.", "os.system")
@@ -655,29 +675,6 @@ def _inputs(
     )
 
 
-def _analyse(
-    findings: Sequence[RequirementFinding] | None = None,
-    candidate: CandidateInputs | None = None,
-    *,
-    evidence: Sequence[Evidence] = (),
-) -> GapAnalysisResult:
-    """Run the policy over the frozen fixture shape.
-
-    Args:
-        findings: Requirement findings; `None` uses the four frozen ones.
-        candidate: Candidate inputs; `None` uses the frozen bundle.
-        evidence: Accepted evidence records to supply.
-
-    Returns:
-        The deterministic analysis result.
-    """
-    return analyse_gaps(
-        tuple(_requirements() if findings is None else findings),
-        _inputs() if candidate is None else candidate,
-        accepted_evidence=evidence,
-    )
-
-
 def _gap_for_skill(result: GapAnalysisResult, skill_id: str) -> GapFinding:
     """Return the one finding a fixture result holds for a canonical skill.
 
@@ -760,30 +757,220 @@ def _effect_recorder() -> Generator[list[str]]:
         active["recording"] = False
 
 
-def _refusal(findings: Sequence[RequirementFinding], candidate: CandidateInputs) -> str:
-    """Run one analysis expected to be refused and return its safe message.
+def _proposal_finding(
+    requirement: str,
+    *,
+    basis: GapBasis,
+    classification: GapClassification,
+    claim_refs: tuple[str, ...] = (),
+    evidence_refs: tuple[str, ...] = (),
+    transfer_scope: str | None = None,
+    depth: str | None = None,
+    rationale: str = "Synthetic reasoning over the pinned records.",
+    uncertainty: str = "Synthetic residual uncertainty.",
+) -> ProposedGapFinding:
+    """Build one proposed finding over the fixture's call-local references.
 
     Args:
-        findings: Requirement findings to analyse.
-        candidate: Candidate inputs to analyse.
+        requirement: Call-local requirement reference, for example `r2`.
+        basis: Basis the finding claims.
+        classification: Classification the basis supports.
+        claim_refs: Call-local claim references the finding cites.
+        evidence_refs: Call-local accepted-evidence references the finding cites.
+        transfer_scope: Scope of an inferred transfer.
+        depth: Expected depth the proposal repeats from the pinned requirement.
+        rationale: Why the finding holds.
+        uncertainty: What remains uncertain.
+
+    Returns:
+        The validated proposal finding, whose schema refuses any field it does not declare.
+    """
+    return ProposedGapFinding(
+        requirement=requirement,
+        basis=basis,
+        classification=classification,
+        depth=depth,
+        uncertainty=uncertainty,
+        rationale=rationale,
+        claim_refs=claim_refs,
+        evidence_refs=evidence_refs,
+        transfer_scope=transfer_scope,
+    )
+
+
+def _proposal(*findings: ProposedGapFinding) -> GapAnalystProposal:
+    """Build one proposal from the given findings.
+
+    Args:
+        findings: Proposed findings, in any order.
+
+    Returns:
+        The validated proposal.
+    """
+    return GapAnalystProposal(findings=tuple(findings))
+
+
+def _truthful_proposal() -> GapAnalystProposal:
+    """Build the proposal the frozen fixture's pinned records support.
+
+    The four references are the fixture's own numbering, which is by requirement identifier and
+    analysed skill: `r1` maps `skill:http-api-reliability`, `r2` maps `skill:csharp`, `r3` maps
+    `skill:distributed-systems` and `r4` maps `skill:api-idempotency`. Claims are numbered by
+    identifier, so `c1` is the documented C# claim, `c2` the documented netcode claim and `c3` the
+    self-reported HTTP API limitation.
+
+    Returns:
+        One finding per pinned requirement: a self-report the learner states as a limitation, a
+        documented claim, a scoped transfer and an unknown.
+    """
+    return _proposal(
+        _proposal_finding(
+            "r1",
+            basis=GapBasis.SELF_REPORTED,
+            classification=GapClassification.CONFIRMED_LEARNING_GAP,
+            claim_refs=("c3",),
+            depth=RELIABILITY_DEPTH,
+            rationale=(
+                "The learner's own claim c3 states they have not designed an HTTP API other teams "
+                "depend on, so the gap rests on that statement."
+            ),
+        ),
+        _proposal_finding(
+            "r2",
+            basis=GapBasis.DOCUMENTED,
+            classification=GapClassification.SUPPORTED,
+            claim_refs=("c1",),
+            rationale=(
+                "Claim c1 quotes the CV line about writing the match-session allocator in C#, "
+                "which documents the requirement's own skill."
+            ),
+        ),
+        _proposal_finding(
+            "r3",
+            basis=GapBasis.INFERRED_TRANSFER,
+            classification=GapClassification.TRANSFERABLE_NEEDS_VALIDATION,
+            claim_refs=("c2",),
+            transfer_scope=TRANSFER_CONDITION,
+            depth=None,
+            rationale=(
+                "Claim c2 documents netcode ownership, which the pinned hypothesis transfers to "
+                "distributed systems as a hypothesis only."
+            ),
+        ),
+        _proposal_finding(
+            "r4",
+            basis=GapBasis.UNKNOWN,
+            classification=GapClassification.UNKNOWN,
+            depth=IDEMPOTENCY_DEPTH,
+            rationale=(
+                "No pinned claim is about api-idempotency, so the omission is unknown rather than "
+                "a positive match or a confirmed gap."
+            ),
+        ),
+    )
+
+
+def _attempt(
+    findings: Sequence[RequirementFinding] | None = None,
+    candidate: CandidateInputs | None = None,
+    *,
+    evidence: Sequence[Evidence] = (),
+) -> GapAttempt:
+    """Build the pinned attempt over the frozen fixture shape.
+
+    Args:
+        findings: Requirement findings; `None` uses the four frozen ones.
+        candidate: Candidate inputs; `None` uses the frozen bundle.
+        evidence: Accepted evidence records to supply.
+
+    Returns:
+        The attempt with the reviewed catalog version and its reviewed identifiers.
+    """
+    return GapAttempt(
+        findings=tuple(_requirements() if findings is None else findings),
+        candidate=_inputs() if candidate is None else candidate,
+        catalog_version=load_committed_seed().version,
+        reviewed_skills=reviewed_skill_ids(load_committed_seed().version),
+        accepted_evidence=tuple(evidence),
+    )
+
+
+def _analyse(
+    findings: Sequence[RequirementFinding] | None = None,
+    candidate: CandidateInputs | None = None,
+    *,
+    evidence: Sequence[Evidence] = (),
+    proposal: GapAnalystProposal | None = None,
+) -> GapAnalysisResult:
+    """Compose the frozen fixture's proposal over the pinned attempt.
+
+    Args:
+        findings: Requirement findings; `None` uses the four frozen ones.
+        candidate: Candidate inputs; `None` uses the frozen bundle.
+        evidence: Accepted evidence records to supply.
+        proposal: Proposal to compose; `None` uses the truthful one.
+
+    Returns:
+        The composed analysis result.
+    """
+    return analyse_gaps(
+        _attempt(findings, candidate, evidence=evidence),
+        _truthful_proposal() if proposal is None else proposal,
+    )
+
+
+def _refusal(
+    findings: Sequence[RequirementFinding] | None = None,
+    candidate: CandidateInputs | None = None,
+    *,
+    evidence: Sequence[Evidence] = (),
+    proposal: GapAnalystProposal | None = None,
+) -> str:
+    """Run one composition expected to be refused and return its safe message.
+
+    Args:
+        findings: Requirement findings; `None` uses the four frozen ones.
+        candidate: Candidate inputs; `None` uses the frozen bundle.
+        evidence: Accepted evidence records to supply.
+        proposal: Proposal to compose; `None` uses the truthful one.
 
     Returns:
         The refusal message, for a fragment assertion.
 
     Raises:
-        AssertionError: If the analysis is not refused, or is refused with another code.
+        AssertionError: If the composition is not refused, or is refused with another code.
     """
     with pytest.raises(ContractValidationError) as refused:
-        analyse_gaps(tuple(findings), candidate)
+        _analyse(findings, candidate, evidence=evidence, proposal=proposal)
     assert refused.value.code is ErrorCode.INVALID_DOCUMENT
     return str(refused.value)
 
 
-# --- The four bases ---------------------------------------------------------------------------
+def _with_finding(
+    proposal: GapAnalystProposal, replacement: ProposedGapFinding
+) -> GapAnalystProposal:
+    """Replace the finding one proposal states for one requirement reference.
+
+    Args:
+        proposal: Proposal to copy.
+        replacement: Finding that takes the place of the one with the same reference.
+
+    Returns:
+        The proposal with the replacement applied, in the original order.
+    """
+    return _proposal(
+        *(
+            replacement if finding.requirement == replacement.requirement else finding
+            for finding in proposal.findings
+        )
+    )
+
+
+# --- Coverage and the composed record ---------------------------------------------------------
 
 
 def test_one_finding_per_requirement_and_skill_in_a_stable_order() -> None:
-    """The result holds one finding per requirement and skill, in a stable order."""
+    """The composer returns one finding per pinned requirement, in a stable order."""
     result = _analyse()
     assert result.policy_version == POLICY_VERSION
     assert len(result.gaps) == 4
@@ -826,10 +1013,14 @@ def test_the_four_bases_are_visibly_distinct() -> None:
     assert result.findings_with_basis(GapBasis.UNKNOWN) == (idempotency,)
 
 
-def test_a_documented_finding_rests_on_a_claim_and_its_source() -> None:
-    """Documented experience cites the claim, its source snapshot version and the advert edge."""
+def test_the_application_fills_every_identifier_version_and_span() -> None:
+    """Every pinned value in a finding comes from the records, never from the response."""
     gap = _gap_for_skill(_analyse(), CSHARP_SKILL)
     assert gap.basis is GapBasis.DOCUMENTED
+    assert gap.requirement.id == CSHARP_REQUIREMENT_ID
+    assert gap.requirement.version == OTHER_REQUIREMENT_VERSION
+    assert gap.skill_id == CSHARP_SKILL
+    assert gap.priority is RequirementPriority.ESSENTIAL
     assert [ref.id for ref in gap.claim_refs] == [CSHARP_CLAIM_ID]
     assert gap.claim_refs[0].version == CLAIM_VERSION
     assert gap.claim_refs[0].skill_id == CSHARP_SKILL
@@ -837,30 +1028,30 @@ def test_a_documented_finding_rests_on_a_claim_and_its_source() -> None:
     assert gap.mapping.relation_type is RelationType.MAPS_TO_SKILL
     assert gap.mapping.from_id == CSHARP_REQUIREMENT_ID
     assert gap.mapping.to_id == CSHARP_SKILL
-    assert gap.transfer_scope is None
-    assert gap.evidence_refs == ()
     assert [span.excerpt for span in gap.spans] == [CSHARP_QUOTE]
+    assert gap.evidence_refs == ()
+    assert gap.transfer_scope is None
     assert gap.recommendation.kind is RecommendationKind.DIAGNOSTIC
 
 
-def test_documented_coverage_is_partial_when_every_claim_is_marked_partial() -> None:
-    """A documented claim the extractor marked partial stays partly supported, never supported."""
-    documented = _claims()[0]
-    partial = replace(
-        documented, finding=replace(documented.finding, uncertainty=Uncertainty.PARTIAL)
+def test_a_partially_supported_proposal_keeps_the_analyst_classification() -> None:
+    """A documented finding the analyst reports as partial composes as partial, never supported."""
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r2",
+            basis=GapBasis.DOCUMENTED,
+            classification=GapClassification.PARTIALLY_SUPPORTED,
+            claim_refs=("c1",),
+        ),
     )
-    gap = _gap_for_skill(
-        _analyse(candidate=_inputs(claims=(partial, *_claims()[1:]))), CSHARP_SKILL
-    )
-    assert gap.basis is GapBasis.DOCUMENTED
+    gap = _gap_for_skill(_analyse(proposal=proposal), CSHARP_SKILL)
     assert gap.classification is GapClassification.PARTIALLY_SUPPORTED
     assert gap.recommendation.kind is RecommendationKind.OBJECTIVE
-    assert "partial" in gap.rationale
-    assert "part" in gap.uncertainty
 
 
 def test_a_self_report_never_becomes_documented() -> None:
-    """A self-report stays self-reported, names no source and recommends an objective."""
+    """A self-report composes on its own basis and names no source and no evidence."""
     gap = _gap_for_skill(_analyse(), RELIABILITY_SKILL)
     assert gap.basis is GapBasis.SELF_REPORTED
     assert gap.classification is GapClassification.CONFIRMED_LEARNING_GAP
@@ -868,7 +1059,6 @@ def test_a_self_report_never_becomes_documented() -> None:
     assert gap.source_refs == ()
     assert gap.evidence_refs == ()
     assert gap.transfer_scope is None
-    assert "self-report" in gap.rationale
     assert gap.recommendation.kind is RecommendationKind.OBJECTIVE
 
 
@@ -878,10 +1068,18 @@ def test_a_self_reported_assertion_stays_supported_on_its_own_basis() -> None:
         CONCURRENCY_REQUIREMENT_ID,
         text=CONCURRENCY_TEXT,
         skill_id=CONCURRENCY_SKILL,
-        quote="Time to review design documents",
+        quote=RELIABILITY_QUOTE,
     )
     candidate = _inputs(resolutions=(*_resolutions(), requirement.resolution), transfers=())
-    gap = _gap_for_skill(_analyse((requirement,), candidate), CONCURRENCY_SKILL)
+    proposal = _proposal(
+        _proposal_finding(
+            "r1",
+            basis=GapBasis.SELF_REPORTED,
+            classification=GapClassification.SUPPORTED,
+            claim_refs=("c4",),
+        )
+    )
+    gap = _gap_for_skill(_analyse((requirement,), candidate, proposal=proposal), CONCURRENCY_SKILL)
     assert gap.basis is GapBasis.SELF_REPORTED
     assert gap.classification is GapClassification.SUPPORTED
     assert gap.recommendation.kind is RecommendationKind.DIAGNOSTIC
@@ -889,31 +1087,8 @@ def test_a_self_reported_assertion_stays_supported_on_its_own_basis() -> None:
     assert gap.source_refs == ()
 
 
-def test_a_documented_claim_outranks_a_self_report_without_merging_the_two() -> None:
-    """When both bases mention one skill, only the documented claims are cited by that finding."""
-    self_reported = _pinned(
-        _claim(
-            OTHER_CSHARP_CLAIM_ID,
-            CSHARP_SKILL,
-            ClaimBasis.SELF_REPORTED,
-            scope="C# service ownership",
-            asserted_level="comfortable",
-        ),
-        surface="C#",
-        uncertainty=Uncertainty.STATED,
-        span=_verified(_scenario_text("candidate_text"), CONCURRENCY_QUOTE, CV_SOURCE_ID),
-    )
-    gap = _gap_for_skill(
-        _analyse(candidate=_inputs(claims=(*_claims(), self_reported))), CSHARP_SKILL
-    )
-    assert gap.basis is GapBasis.DOCUMENTED
-    assert [ref.id for ref in gap.claim_refs] == [CSHARP_CLAIM_ID]
-    assert self_reported.claim.id not in {ref.id for ref in gap.claim_refs}
-    assert "self-report" not in gap.rationale
-
-
 def test_game_networking_yields_a_scoped_transfer_hypothesis() -> None:
-    """The frozen CV's game networking supports a scoped, hypothesised transfer, never coverage."""
+    """The frozen CV's netcode supports a scoped, hypothesised transfer, never coverage."""
     gap = _gap_for_skill(_analyse(), DISTRIBUTED_SKILL)
     assert gap.basis is GapBasis.INFERRED_TRANSFER
     assert gap.classification is GapClassification.TRANSFERABLE_NEEDS_VALIDATION
@@ -926,9 +1101,16 @@ def test_game_networking_yields_a_scoped_transfer_hypothesis() -> None:
     assert [(ref.id, ref.version) for ref in gap.source_refs] == [(CV_SOURCE_ID, SOURCE_VERSION)]
     assert gap.evidence_refs == ()
     assert gap.recommendation.kind is RecommendationKind.DIAGNOSTIC
-    assert "hypothesis" in gap.rationale and "not proof" in gap.rationale
-    assert "needs validation" in gap.uncertainty
     assert {span.excerpt for span in gap.spans} == {PACKET_LOSS_QUOTE, NETWORKING_QUOTE}
+
+
+def test_a_transfer_cites_the_related_ability_and_never_the_analysed_skill() -> None:
+    """A transfer's claim pins name the ability it starts from, so no direct claim is implied."""
+    gap = _gap_for_skill(_analyse(), DISTRIBUTED_SKILL)
+    assert gap.claim_refs
+    assert {ref.skill_id for ref in gap.claim_refs} == {gap.mapping.from_id}
+    assert gap.skill_id not in {ref.skill_id for ref in gap.claim_refs}
+    assert gap.classification is not GapClassification.SUPPORTED
 
 
 def test_api_idempotency_remains_an_inferred_objective() -> None:
@@ -947,7 +1129,6 @@ def test_api_idempotency_remains_an_inferred_objective() -> None:
     assert gap.transfer_scope is None
     assert gap.recommendation.kind is RecommendationKind.OBJECTIVE
     assert "inferred objective" in gap.recommendation.text
-    assert "unknown" in gap.rationale
 
 
 def test_an_explicit_requirement_nothing_mentions_is_unknown_and_not_a_gap() -> None:
@@ -959,7 +1140,10 @@ def test_an_explicit_requirement_nothing_mentions_is_unknown_and_not_a_gap() -> 
         quote=RUNBOOK_ADVERT_QUOTE,
     )
     candidate = _inputs(resolutions=(*_resolutions(), requirement.resolution), transfers=())
-    gap = _gap_for_skill(_analyse((requirement,), candidate), RUNBOOK_SKILL)
+    proposal = _proposal(
+        _proposal_finding("r1", basis=GapBasis.UNKNOWN, classification=GapClassification.UNKNOWN)
+    )
+    gap = _gap_for_skill(_analyse((requirement,), candidate, proposal=proposal), RUNBOOK_SKILL)
     assert gap.basis is GapBasis.UNKNOWN
     assert gap.classification.value == GapClassification.UNKNOWN.value
     assert gap.recommendation.kind is RecommendationKind.DIAGNOSTIC
@@ -967,7 +1151,697 @@ def test_an_explicit_requirement_nothing_mentions_is_unknown_and_not_a_gap() -> 
     assert gap.spans == ()
 
 
-# --- Retained detail --------------------------------------------------------------------------
+# --- Coverage, references and truthfulness are refused when they do not hold -------------------
+
+
+def test_a_proposal_that_omits_a_requirement_is_refused() -> None:
+    """Every pinned requirement is classified exactly once, so an omission is refused."""
+    truthful = _truthful_proposal()
+    message = _refusal(proposal=_proposal(*truthful.findings[:3]))
+    assert "unclassified" in message and "r4" in message
+
+
+def test_a_proposal_that_duplicates_a_requirement_is_refused() -> None:
+    """Two findings for one requirement would weight it twice, so the schema refuses them."""
+    truthful = _truthful_proposal()
+    with pytest.raises(ValueError, match="exactly once"):
+        _proposal(truthful.findings[0], truthful.findings[0])
+
+
+def test_a_proposal_naming_an_unpinned_requirement_is_refused() -> None:
+    """A finding for a requirement the attempt never pinned is refused, never composed."""
+    extra = _proposal_finding(
+        "r5", basis=GapBasis.UNKNOWN, classification=GapClassification.UNKNOWN
+    )
+    message = _refusal(proposal=_proposal(*_truthful_proposal().findings, extra))
+    assert "did not pin" in message
+
+
+def test_a_requirement_pinned_twice_is_refused_even_when_the_proposal_covers_it() -> None:
+    """A repeated requirement and skill pair is refused before any proposal is read."""
+    reliability = _requirements()[1]
+    assert "analysed twice" in _refusal((*_requirements(), reliability))
+
+
+def test_a_documented_finding_with_no_source_backed_claim_is_refused() -> None:
+    """`documented` needs a source-backed claim about the requirement's own skill."""
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r2",
+            basis=GapBasis.DOCUMENTED,
+            classification=GapClassification.SUPPORTED,
+            claim_refs=("c3",),
+        ),
+    )
+    assert "self_reported" in _refusal(proposal=proposal)
+
+
+def test_a_documented_finding_citing_no_claim_is_refused() -> None:
+    """A documented basis with no claim would assert something no record states."""
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r2", basis=GapBasis.DOCUMENTED, classification=GapClassification.SUPPORTED
+        ),
+    )
+    assert "at least one pinned claim" in _refusal(proposal=proposal)
+
+
+def test_a_documented_finding_mixing_a_self_report_into_its_lineage_is_refused() -> None:
+    """A documented finding cites only source-backed claims; a mixed citation is refused."""
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r2",
+            basis=GapBasis.DOCUMENTED,
+            classification=GapClassification.SUPPORTED,
+            claim_refs=("c1", "c3"),
+        ),
+    )
+    assert "self_reported" in _refusal(proposal=proposal)
+
+
+def test_a_transfer_without_scope_is_refused() -> None:
+    """An inferred transfer states the conditions it holds at, or it reads as proof."""
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r3",
+            basis=GapBasis.INFERRED_TRANSFER,
+            classification=GapClassification.TRANSFERABLE_NEEDS_VALIDATION,
+            claim_refs=("c2",),
+        ),
+    )
+    assert "scope at which it holds" in _refusal(proposal=proposal)
+
+
+def test_a_transfer_needs_a_pinned_hypothesis() -> None:
+    """A transfer the candidate analysis never proposed has no edge to cite, so it is refused."""
+    candidate = _inputs(transfers=())
+    message = _refusal(candidate=candidate)
+    assert "pinned transfer hypothesis" in message
+
+
+def test_a_transfer_citing_the_analysed_skill_is_refused() -> None:
+    """A transfer rests on the related ability, never on a claim about the target skill."""
+    direct = _pinned(
+        _claim(
+            OTHER_CSHARP_CLAIM_ID,
+            DISTRIBUTED_SKILL,
+            ClaimBasis.SOURCE_BACKED,
+            scope="Synthetic target ability",
+            asserted_level="Working knowledge",
+            source_ids=(CV_SOURCE_ID,),
+        ),
+        surface="Distributed systems",
+        uncertainty=Uncertainty.STATED,
+        span=_verified(_scenario_text("candidate_text"), PACKET_LOSS_QUOTE, CV_SOURCE_ID),
+    )
+    candidate = _inputs(
+        claims=(*_claims(), direct),
+        resolutions=(*_resolutions(), _resolution("Distributed systems", DISTRIBUTED_SKILL)),
+    )
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r3",
+            basis=GapBasis.INFERRED_TRANSFER,
+            classification=GapClassification.TRANSFERABLE_NEEDS_VALIDATION,
+            claim_refs=("c5",),
+            transfer_scope=TRANSFER_CONDITION,
+        ),
+    )
+    assert "never a transfer" in _refusal(candidate=candidate, proposal=proposal)
+
+
+def test_a_finding_naming_an_unpinned_claim_reference_is_refused() -> None:
+    """A claim reference the attempt never pinned names an unseen record."""
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r2",
+            basis=GapBasis.DOCUMENTED,
+            classification=GapClassification.SUPPORTED,
+            claim_refs=("c9",),
+        ),
+    )
+    assert "did not pin" in _refusal(proposal=proposal)
+
+
+def test_a_finding_naming_an_unpinned_evidence_reference_is_refused() -> None:
+    """An evidence reference the attempt never pinned is refused, not dropped."""
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r2",
+            basis=GapBasis.DOCUMENTED,
+            classification=GapClassification.SUPPORTED,
+            claim_refs=("c1",),
+            evidence_refs=("e1",),
+        ),
+    )
+    assert "did not pin" in _refusal(proposal=proposal)
+
+
+def test_a_finding_supplying_an_identifier_version_or_offset_is_refused() -> None:
+    """The proposal schema has no field for an identifier, a version, an offset or an excerpt."""
+    for extra in (
+        {"skill_id": CSHARP_SKILL},
+        {"requirement_id": CSHARP_REQUIREMENT_ID},
+        {"version": 2},
+        {"spans": [{"snapshot_id": CV_SOURCE_ID, "start": 0, "end": 1, "excerpt": "x"}]},
+        {"owner_id": "owner-a"},
+        {"mastery": "expert"},
+        {"classification_score": 0.9},
+    ):
+        with pytest.raises(ValueError):
+            ProposedGapFinding.model_validate(
+                {
+                    **_proposal_finding(
+                        "r2",
+                        basis=GapBasis.DOCUMENTED,
+                        classification=GapClassification.SUPPORTED,
+                        claim_refs=("c1",),
+                    ).model_dump(),
+                    **extra,
+                }
+            )
+
+
+def test_a_finding_naming_an_identifier_as_a_reference_is_refused() -> None:
+    """A reference is call-local: a `claim:` or `r-1` value is refused rather than resolved."""
+    with pytest.raises(ValueError):
+        _proposal_finding(
+            "r2",
+            basis=GapBasis.DOCUMENTED,
+            classification=GapClassification.SUPPORTED,
+            claim_refs=(CSHARP_CLAIM_ID,),
+        )
+    with pytest.raises(ValueError):
+        _proposal_finding(
+            "requirement-1", basis=GapBasis.UNKNOWN, classification=GapClassification.UNKNOWN
+        )
+
+
+def test_a_depth_the_record_does_not_state_is_refused() -> None:
+    """The C# requirement states no depth, so the proposal may not give it one."""
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r2",
+            basis=GapBasis.DOCUMENTED,
+            classification=GapClassification.SUPPORTED,
+            claim_refs=("c1",),
+            depth="Expert depth",
+        ),
+    )
+    assert "expected depth" in _refusal(proposal=proposal)
+
+
+def test_a_depth_the_record_states_is_stored_from_the_record() -> None:
+    """A stated depth is stored as the record states it, and the composition still succeeds."""
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r1",
+            basis=GapBasis.SELF_REPORTED,
+            classification=GapClassification.CONFIRMED_LEARNING_GAP,
+            claim_refs=("c3",),
+            depth=RELIABILITY_DEPTH,
+        ),
+    )
+    gap = _gap_for_skill(_analyse(proposal=proposal), RELIABILITY_SKILL)
+    assert gap.depth == RELIABILITY_DEPTH
+
+
+def test_an_unknown_finding_citing_support_is_refused() -> None:
+    """An unknown finding cites nothing: a claim, an evidence record or a scope is refused."""
+    for support in (
+        _proposal_finding(
+            "r4",
+            basis=GapBasis.UNKNOWN,
+            classification=GapClassification.UNKNOWN,
+            claim_refs=("c1",),
+            depth=IDEMPOTENCY_DEPTH,
+        ),
+        _proposal_finding(
+            "r4",
+            basis=GapBasis.UNKNOWN,
+            classification=GapClassification.UNKNOWN,
+            evidence_refs=("e1",),
+            depth=IDEMPOTENCY_DEPTH,
+        ),
+        _proposal_finding(
+            "r4",
+            basis=GapBasis.UNKNOWN,
+            classification=GapClassification.UNKNOWN,
+            transfer_scope="Synthetic scope",
+            depth=IDEMPOTENCY_DEPTH,
+        ),
+    ):
+        message = _refusal(proposal=_with_finding(_truthful_proposal(), support))
+        assert "cites no claim" in message
+
+
+def test_a_classification_the_basis_cannot_support_is_refused() -> None:
+    """A pair outside the contract's matrix is refused, never narrowed to a supported one."""
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r2",
+            basis=GapBasis.DOCUMENTED,
+            classification=GapClassification.CONFIRMED_LEARNING_GAP,
+            claim_refs=("c1",),
+        ),
+    )
+    assert "cannot rest on the documented basis" in _refusal(proposal=proposal)
+    transfer = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r3",
+            basis=GapBasis.INFERRED_TRANSFER,
+            classification=GapClassification.SUPPORTED,
+            claim_refs=("c2",),
+            transfer_scope=TRANSFER_CONDITION,
+        ),
+    )
+    assert "inferred_transfer" in _refusal(proposal=transfer)
+
+
+def test_a_transfer_endpoint_the_pinned_catalog_did_not_review_is_refused() -> None:
+    """The edge endpoints must be reviewed entries of the pinned catalog version."""
+    attempt = GapAttempt(
+        findings=_requirements(),
+        candidate=_inputs(),
+        catalog_version=load_committed_seed().version,
+        reviewed_skills=(NETWORKING_SKILL,),
+    )
+    with pytest.raises(ContractValidationError) as refused:
+        analyse_gaps(attempt, _truthful_proposal())
+    assert refused.value.code is ErrorCode.INVALID_DOCUMENT
+    assert "not a reviewed entry" in str(refused.value)
+
+
+def test_a_reviewed_catalog_at_another_version_is_refused() -> None:
+    """The committed reviewed vocabulary must be the version the attempt pinned."""
+    attempt = GapAttempt(
+        findings=_requirements(),
+        candidate=_inputs(),
+        catalog_version=load_committed_seed().version + 1,
+        reviewed_skills=(),
+    )
+    with pytest.raises(ContractValidationError) as refused:
+        gap_analysis_context(attempt)
+    assert "another version" in str(refused.value)
+
+
+# --- Accepted evidence ------------------------------------------------------------------------
+
+
+def _evidence(
+    skill_id: str,
+    *,
+    direction: EvidenceClaimDirection = EvidenceClaimDirection.SUPPORTS,
+    method: EvidenceMethod = EvidenceMethod.OBJECTIVE_TEST_OR_HUMAN_REVIEW,
+) -> Evidence:
+    """Build one synthetic evidence record the caller has already accepted.
+
+    Args:
+        skill_id: Canonical skill the record is about.
+        direction: Whether the record argues for or against the claim.
+        method: How the evidence was obtained.
+
+    Returns:
+        A validated evidence record with synthetic provenance and no real content.
+    """
+    return Evidence(
+        id=EVIDENCE_ID,
+        skill_id=skill_id,
+        scope="Synthetic scope at the required depth",
+        method=method,
+        claim_direction=direction,
+        assistance_level=AssistanceLevel.UNASSISTED,
+        attempt_id=ATTEMPT_ID,
+        rubric_version="rubric/synthetic-depth-check/v1",
+        observed_at=OBSERVED_AT,
+    )
+
+
+def test_accepted_evidence_is_only_additional_documentation() -> None:
+    """A cited accepted record adds documentary references beside a documented basis."""
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r2",
+            basis=GapBasis.DOCUMENTED,
+            classification=GapClassification.SUPPORTED,
+            claim_refs=("c1",),
+            evidence_refs=("e1",),
+        ),
+    )
+    gap = _gap_for_skill(
+        _analyse(evidence=(_evidence(CSHARP_SKILL),), proposal=proposal), CSHARP_SKILL
+    )
+    assert gap.evidence_refs == (EVIDENCE_ID,)
+    assert gap.basis is GapBasis.DOCUMENTED
+    assert gap.classification is GapClassification.SUPPORTED
+
+
+def test_accepted_evidence_alone_does_not_create_a_documented_gap() -> None:
+    """Evidence for a skill no claim mentions leaves the finding unknown, never documented."""
+    evidence = _evidence(IDEMPOTENCY_SKILL, method=EvidenceMethod.WRITTEN_EXPLANATION)
+    gap = _gap_for_skill(_analyse(evidence=(evidence,)), IDEMPOTENCY_SKILL)
+    assert gap.basis is GapBasis.UNKNOWN
+    assert gap.classification is GapClassification.UNKNOWN
+    assert gap.evidence_refs == ()
+
+
+def test_contradicting_evidence_cited_as_documentation_is_refused() -> None:
+    """A contradicting record documents nothing, so citing it is refused rather than dropped."""
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r2",
+            basis=GapBasis.DOCUMENTED,
+            classification=GapClassification.SUPPORTED,
+            claim_refs=("c1",),
+            evidence_refs=("e1",),
+        ),
+    )
+    evidence = _evidence(CSHARP_SKILL, direction=EvidenceClaimDirection.CONTRADICTS)
+    assert "does not document" in _refusal(evidence=(evidence,), proposal=proposal)
+
+
+def test_an_assessed_evidence_record_never_promotes_a_transfer() -> None:
+    """Evidence about the target skill leaves a transfer a hypothesis and cites nothing."""
+    gap = _gap_for_skill(_analyse(evidence=(_evidence(DISTRIBUTED_SKILL),)), DISTRIBUTED_SKILL)
+    assert gap.basis is GapBasis.INFERRED_TRANSFER
+    assert gap.classification is GapClassification.TRANSFERABLE_NEEDS_VALIDATION
+    assert gap.evidence_refs == ()
+    assert gap.transfer_scope is not None
+
+
+def test_a_transfer_citing_accepted_evidence_is_refused() -> None:
+    """A transfer is a hypothesis; citing evidence would read as proof of the target ability."""
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r3",
+            basis=GapBasis.INFERRED_TRANSFER,
+            classification=GapClassification.TRANSFERABLE_NEEDS_VALIDATION,
+            claim_refs=("c2",),
+            evidence_refs=("e1",),
+            transfer_scope=TRANSFER_CONDITION,
+        ),
+    )
+    message = _refusal(evidence=(_evidence(DISTRIBUTED_SKILL),), proposal=proposal)
+    assert "cites no accepted evidence" in message
+
+
+def test_an_evidence_record_is_never_required_for_a_documented_finding() -> None:
+    """No attempt, rubric or evidence record is needed: a claim and its source are enough."""
+    documented = _gap_for_skill(_analyse(), CSHARP_SKILL)
+    assert documented.basis is GapBasis.DOCUMENTED
+    assert documented.evidence_refs == ()
+    assert documented.claim_refs and documented.source_refs and documented.spans
+
+
+def test_a_repeated_evidence_record_is_refused() -> None:
+    """One accepted evidence record supplied twice would be weighted twice."""
+    evidence = _evidence(CSHARP_SKILL)
+    with pytest.raises(ContractValidationError) as refused:
+        _analyse(evidence=(evidence, evidence))
+    assert refused.value.code is ErrorCode.INVALID_DOCUMENT
+    assert "share one identifier" in str(refused.value)
+
+
+# --- The bound rule, the context block and purity ---------------------------------------------
+
+
+def test_the_gap_rule_refuses_a_false_proposal_only_while_an_attempt_is_bound() -> None:
+    """The gateway's rule validates against the bound attempt, and fails closed when unbound."""
+    attempt = _attempt()
+    false = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r2",
+            basis=GapBasis.DOCUMENTED,
+            classification=GapClassification.SUPPORTED,
+        ),
+    )
+    with pytest.raises(ContractValidationError):
+        gap_proposal_rule(_truthful_proposal())
+    with bound_attempt(attempt):
+        with pytest.raises(ContractValidationError):
+            gap_proposal_rule(false)
+        gap_proposal_rule(_truthful_proposal())
+    with pytest.raises(ContractValidationError):
+        gap_proposal_rule(_truthful_proposal())
+
+
+def test_the_gap_rule_refuses_a_document_from_another_task() -> None:
+    """The rule is registered for the gap task, so it refuses another task's document."""
+    with bound_attempt(_attempt()):
+        with pytest.raises(ContractValidationError):
+            gap_proposal_rule(NotAGapProposal())
+
+
+def test_the_context_block_numbers_the_pinned_records_and_marks_them_as_data() -> None:
+    """The block numbers requirements, claims and evidence, and says its content is data."""
+    context = gap_analysis_context(_attempt(evidence=(_evidence(CSHARP_SKILL),)))
+    lines = context.splitlines()
+    assert lines[0] == f"catalog_version: {load_committed_seed().version}"
+    assert any(line.startswith("- r1 | requirement=") for line in lines)
+    assert any(line.startswith("- r4 | requirement=") for line in lines)
+    assert any(line.startswith("- c1 | claim=") for line in lines)
+    assert any(line.startswith(f"- e1 | evidence={EVIDENCE_ID}") for line in lines)
+    assert any(line.startswith(f"- {CSHARP_SKILL} |") for line in lines)
+    assert lines[-1] == CONTEXT_DATA_SENTENCE
+    assert "skill:http-api-reliability" in context
+
+
+def test_the_rule_names_the_pinned_attempt_and_never_the_model_text() -> None:
+    """A refusal names a reference, an invariant or a record identifier, never response prose."""
+    prose = "A rationale that must never reach an error or a log record."
+    proposal = _with_finding(
+        _truthful_proposal(),
+        _proposal_finding(
+            "r2",
+            basis=GapBasis.DOCUMENTED,
+            classification=GapClassification.SUPPORTED,
+            rationale=prose,
+            uncertainty=prose,
+        ),
+    )
+    message = _refusal(proposal=proposal)
+    assert prose not in message
+
+
+def test_the_same_attempt_and_proposal_compose_equal_results() -> None:
+    """The composition is a pure function of the pinned attempt and the proposal."""
+    first = _analyse()
+    assert _analyse() == first
+    shuffled = _inputs(
+        claims=tuple(reversed(_claims())),
+        resolutions=tuple(reversed(_resolutions())),
+        sources=tuple(reversed(_sources())),
+    )
+    assert _analyse(tuple(reversed(_requirements())), shuffled) == first
+
+
+def test_the_composition_reads_no_clock_opens_nothing_and_uses_no_socket() -> None:
+    """Composing an analysis produces no file, socket or process effect at all."""
+    attempt = _attempt()
+    proposal = _truthful_proposal()
+    with _effect_recorder() as events:
+        analyse_gaps(attempt, proposal)
+        require_gap_attempt(attempt)
+    assert events == [], f"the composition produced effects: {events}"
+    # The context renderer is the one step that reads an asset: the reviewed seed document the
+    # pinned catalog version names, so the identifiers it lists are the reviewed ones.
+    with _effect_recorder() as rendering:
+        gap_analysis_context(attempt)
+    assert set(rendering) == {"open"}, f"the renderer produced other effects: {rendering}"
+
+
+def test_the_composition_holds_no_mutable_state_between_calls() -> None:
+    """Successive compositions of the same attempt stay independent of each other."""
+    first = _analyse()
+    _analyse(evidence=(_evidence(CSHARP_SKILL),))
+    assert _analyse() == first
+    assert isinstance(first.gaps, tuple)
+
+
+# --- Refusals of the pinned inputs ------------------------------------------------------------
+
+
+def test_a_claim_resting_on_an_unseen_source_is_refused() -> None:
+    """A claim whose stored source the caller did not supply is refused like a foreign one."""
+    orphan = _pinned(
+        _claim(
+            ORPHAN_CLAIM_ID,
+            CSHARP_SKILL,
+            ClaimBasis.SOURCE_BACKED,
+            scope="Synthetic scope",
+            asserted_level="Working knowledge",
+            source_ids=("source:0190f3a0-9999-7000-8000-000000000009",),
+        ),
+        surface="C#",
+        uncertainty=Uncertainty.STATED,
+        span=_verified(_scenario_text("candidate_text"), CSHARP_QUOTE, CV_SOURCE_ID),
+    )
+    assert "did not supply" in _refusal(candidate=_inputs(claims=(*_claims(), orphan)))
+
+
+def test_a_claim_whose_surface_has_no_supplied_decision_is_refused() -> None:
+    """A claim whose skill no supplied decision pins names an unseen mapping."""
+    remaining = tuple(
+        decision for decision in _resolutions() if decision.canonical_id != CSHARP_SKILL
+    )
+    assert "resolver decision" in _refusal(candidate=_inputs(resolutions=remaining))
+
+
+def test_a_claim_presented_with_another_basis_is_refused() -> None:
+    """A claim re-labelled against its own validated finding is refused as an invented basis."""
+    original = _claims()[0]
+    relabelled = PinnedClaim(
+        claim=original.claim.model_copy(
+            update={"basis": ClaimBasis.SELF_REPORTED, "source_ids": ()}
+        ),
+        version=original.version,
+        finding=original.finding,
+    )
+    assert "finding states" in _refusal(candidate=_inputs(claims=(relabelled, *_claims()[1:])))
+
+
+def test_a_basis_outside_the_closed_vocabulary_is_refused() -> None:
+    """A finding carrying a basis such as `assessed` is refused before it can classify anything."""
+    original = _claims()[0]
+    tampered = replace(
+        original, finding=replace(original.finding, basis=cast(ClaimBasis, "assessed"))
+    )
+    assert "closed claim basis" in _refusal(candidate=_inputs(claims=(tampered, *_claims()[1:])))
+
+
+def test_an_unknown_uncertainty_value_is_refused() -> None:
+    """A finding whose uncertainty is outside the closed vocabulary is refused, not guessed at."""
+    original = _claims()[0]
+    tampered = replace(
+        original,
+        finding=replace(original.finding, uncertainty=cast(Uncertainty, "unknown-ish")),
+    )
+    assert "closed uncertainty" in _refusal(candidate=_inputs(claims=(tampered, *_claims()[1:])))
+
+
+def test_a_source_backed_claim_marked_unknown_is_refused() -> None:
+    """A source-backed claim marked unknown contradicts its own basis and is refused."""
+    original = _claims()[0]
+    tampered = replace(original, finding=replace(original.finding, uncertainty=Uncertainty.UNKNOWN))
+    assert "source-backed yet unknown" in _refusal(
+        candidate=_inputs(claims=(tampered, *_claims()[1:]))
+    )
+
+
+def test_one_requirement_pinned_at_two_versions_is_refused() -> None:
+    """Two findings pinning one requirement at different versions could resolve to either."""
+    reliability = _requirements()[1]
+    message = _refusal((*_requirements(), replace(reliability, version=OTHER_REQUIREMENT_VERSION)))
+    assert "versions" in message
+
+
+def test_one_source_supplied_at_two_versions_is_refused() -> None:
+    """Two snapshots of one identifier at different versions make every source pin ambiguous."""
+    duplicate = _source(
+        CV_SOURCE_ID, kind="cv", title="Synthetic candidate CV", version=SOURCE_VERSION + 1
+    )
+    assert "two versions" in _refusal(candidate=_inputs(sources=(*_sources(), duplicate)))
+
+
+def test_one_claim_supplied_at_two_versions_is_refused() -> None:
+    """Two versions of one claim would make its pinned version ambiguous."""
+    original = _claims()[0]
+    message = _refusal(
+        candidate=_inputs(claims=(*_claims(), replace(original, version=CLAIM_VERSION + 1)))
+    )
+    assert "two versions" in message
+
+
+def test_a_requirement_mapping_the_requirement_does_not_carry_is_refused() -> None:
+    """A decision that pins a skill the requirement does not map is refused, never adopted."""
+    reliability = _requirements()[1]
+    wrong = RequirementFinding(
+        requirement=reliability.requirement,
+        version=reliability.version,
+        resolution=_resolution(UNMAPPED_SURFACE, DISTRIBUTED_SKILL),
+    )
+    message = _refusal(
+        (wrong, *_requirements()[1:]),
+        _inputs(resolutions=(*_resolutions(), wrong.resolution)),
+    )
+    assert "does not map the skill" in message
+
+
+def test_a_deferred_requirement_mapping_is_refused() -> None:
+    """An ambiguous mapping is a review decision, so the composer never picks an owner itself."""
+    reliability = _requirements()[1]
+    deferred = RequirementFinding(
+        requirement=reliability.requirement,
+        version=reliability.version,
+        resolution=_resolution(RELIABILITY_TEXT, outcome=ResolutionOutcome.AMBIGUOUS),
+    )
+    others = tuple(
+        decision
+        for decision in _resolutions()
+        if decision.surface_key != deferred.resolution.surface_key
+    )
+    message = _refusal(
+        (deferred, *_requirements()[1:]),
+        _inputs(resolutions=(*others, deferred.resolution)),
+    )
+    assert "ambiguous" in message
+
+
+def test_a_requirement_citing_an_unsupplied_decision_is_refused() -> None:
+    """A requirement citing a decision the caller did not supply names an unseen input."""
+    reliability = _requirements()[1]
+    remaining = tuple(
+        decision
+        for decision in _resolutions()
+        if decision.surface_key != reliability.resolution.surface_key
+    )
+    assert "did not supply" in _refusal(candidate=_inputs(resolutions=remaining))
+
+
+def test_two_decisions_for_one_surface_are_refused() -> None:
+    """The caller's own decision set cannot make a mapping ambiguous."""
+    message = _refusal(
+        candidate=_inputs(resolutions=(*_resolutions(), _resolution("C#", CSHARP_SKILL)))
+    )
+    assert "answer one surface" in message
+
+
+def test_a_transfer_quoting_an_unseen_snapshot_is_refused() -> None:
+    """A transfer hypothesis quoting a snapshot the caller did not supply is refused."""
+    unseen = "source:0190f3a0-9999-7000-8000-00000000000a"
+    hypothesis = replace(_transfer(), span=replace(_transfer().span, snapshot_id=unseen))
+    assert "did not supply" in _refusal(candidate=_inputs(transfers=(hypothesis,)))
+
+
+def test_a_transfer_with_another_status_is_refused() -> None:
+    """A transfer that claims to be more than a hypothesis is refused before it composes a gap."""
+    hypothesis = replace(_transfer(), status=cast('Literal["hypothesis"]', "supported"))
+    assert "status hypothesis" in _refusal(candidate=_inputs(transfers=(hypothesis,)))
+
+
+def test_an_input_collection_beyond_the_bound_is_refused_whole() -> None:
+    """A set larger than the documented bound is refused rather than analysed in part."""
+    original = _claims()[0]
+    oversized = tuple(replace(original, version=index + 1) for index in range(MAX_INPUT_ITEMS + 1))
+    assert "at most" in _refusal(candidate=_inputs(claims=oversized))
+
+
+# --- Retained detail and the projection's own invariants --------------------------------------
 
 
 def test_every_finding_retains_versions_depth_rationale_uncertainty_and_spans() -> None:
@@ -1032,6 +1906,18 @@ def test_the_projection_has_no_mastery_or_assessment_field() -> None:
         "hiring_probability",
     ):
         assert forbidden not in GapFinding.__dataclass_fields__
+    assert set(ProposedGapFinding.model_fields) == {
+        "schema_version",
+        "requirement",
+        "basis",
+        "classification",
+        "depth",
+        "uncertainty",
+        "rationale",
+        "claim_refs",
+        "evidence_refs",
+        "transfer_scope",
+    }
 
 
 def test_the_contract_claim_reference_is_recoverable_from_the_projection() -> None:
@@ -1074,357 +1960,8 @@ def test_documented_self_reported_and_unknown_findings_mint_as_version_two_recor
         )
 
 
-def test_a_transfer_cites_the_related_ability_and_never_the_analysed_skill() -> None:
-    """A transfer's claim pins name the ability it starts from, so no direct claim is implied."""
-    gap = _gap_for_skill(_analyse(), DISTRIBUTED_SKILL)
-    assert gap.claim_refs
-    assert {ref.skill_id for ref in gap.claim_refs} == {gap.mapping.from_id}
-    assert gap.skill_id not in {ref.skill_id for ref in gap.claim_refs}
-    assert gap.basis is GapBasis.INFERRED_TRANSFER
-    assert gap.classification is not GapClassification.SUPPORTED
-
-
-# --- Accepted evidence ------------------------------------------------------------------------
-
-
-def _evidence(
-    skill_id: str,
-    *,
-    direction: EvidenceClaimDirection = EvidenceClaimDirection.SUPPORTS,
-    method: EvidenceMethod = EvidenceMethod.OBJECTIVE_TEST_OR_HUMAN_REVIEW,
-) -> Evidence:
-    """Build one synthetic evidence record the caller has already accepted.
-
-    Args:
-        skill_id: Canonical skill the record is about.
-        direction: Whether the record argues for or against the claim.
-        method: How the evidence was obtained.
-
-    Returns:
-        A validated evidence record with synthetic provenance and no real content.
-    """
-    return Evidence(
-        id=EVIDENCE_ID,
-        skill_id=skill_id,
-        scope="Synthetic scope at the required depth",
-        method=method,
-        claim_direction=direction,
-        assistance_level=AssistanceLevel.UNASSISTED,
-        attempt_id=ATTEMPT_ID,
-        rubric_version="rubric/synthetic-depth-check/v1",
-        observed_at=OBSERVED_AT,
-    )
-
-
-def test_accepted_evidence_is_only_additional_documentation() -> None:
-    """Accepted evidence adds documentary references beside a documented basis and nothing else."""
-    gap = _gap_for_skill(_analyse(evidence=(_evidence(CSHARP_SKILL),)), CSHARP_SKILL)
-    assert gap.evidence_refs == (EVIDENCE_ID,)
-    assert gap.basis is GapBasis.DOCUMENTED
-    assert gap.classification is GapClassification.SUPPORTED
-    assert gap.claim_refs[0].id == CSHARP_CLAIM_ID
-    assert gap.source_refs
-
-
-def test_accepted_evidence_alone_does_not_create_a_documented_gap() -> None:
-    """Evidence for a skill no claim mentions leaves the finding unknown, never documented."""
-    evidence = _evidence(IDEMPOTENCY_SKILL, method=EvidenceMethod.WRITTEN_EXPLANATION)
-    gap = _gap_for_skill(_analyse(evidence=(evidence,)), IDEMPOTENCY_SKILL)
-    assert gap.basis is GapBasis.UNKNOWN
-    assert gap.classification is GapClassification.UNKNOWN
-    assert gap.evidence_refs == ()
-
-
-def test_contradicting_evidence_is_not_retained_as_documentation() -> None:
-    """A contradicting record documents nothing, so it never joins a documented finding."""
-    evidence = _evidence(CSHARP_SKILL, direction=EvidenceClaimDirection.CONTRADICTS)
-    gap = _gap_for_skill(_analyse(evidence=(evidence,)), CSHARP_SKILL)
-    assert gap.basis is GapBasis.DOCUMENTED
-    assert gap.evidence_refs == ()
-
-
-def test_an_assessed_evidence_record_never_promotes_a_transfer() -> None:
-    """Evidence about the target skill leaves a transfer a hypothesis and cites nothing."""
-    gap = _gap_for_skill(_analyse(evidence=(_evidence(DISTRIBUTED_SKILL),)), DISTRIBUTED_SKILL)
-    assert gap.basis is GapBasis.INFERRED_TRANSFER
-    assert gap.classification is GapClassification.TRANSFERABLE_NEEDS_VALIDATION
-    assert gap.evidence_refs == ()
-    assert gap.transfer_scope is not None
-
-
-def test_an_evidence_record_is_never_required_for_a_documented_finding() -> None:
-    """No attempt, rubric or evidence record is needed: a claim and its source are enough."""
-    documented = _gap_for_skill(_analyse(), CSHARP_SKILL)
-    assert documented.basis is GapBasis.DOCUMENTED
-    assert documented.evidence_refs == ()
-    assert documented.claim_refs and documented.source_refs and documented.spans
-
-
-# --- Determinism and purity -------------------------------------------------------------------
-
-
-def test_the_same_inputs_produce_equal_results_and_input_order_does_not_matter() -> None:
-    """The policy is a pure function of its inputs, whatever order the collections arrive in."""
-    first = _analyse()
-    assert _analyse() == first
-    shuffled = _inputs(
-        claims=tuple(reversed(_claims())),
-        resolutions=tuple(reversed(_resolutions())),
-        sources=tuple(reversed(_sources())),
-    )
-    assert _analyse(tuple(reversed(_requirements())), shuffled) == first
-
-
-def test_the_policy_reads_no_clock_opens_nothing_and_uses_no_socket() -> None:
-    """Running the policy produces no file, socket or process effect at all."""
-    findings = _requirements()
-    candidate = _inputs()
-    with _effect_recorder() as events:
-        analyse_gaps(findings, candidate)
-    assert events == [], f"the policy produced effects: {events}"
-
-
-def test_the_analysis_holds_no_mutable_state_between_calls() -> None:
-    """Successive analyses of the same inputs stay independent of each other."""
-    first = _analyse()
-    _analyse(evidence=(_evidence(CSHARP_SKILL),))
-    assert _analyse() == first
-    assert isinstance(first.gaps, tuple)
-
-
-# --- Refusals ---------------------------------------------------------------------------------
-
-
-def test_a_refused_analysis_writes_nothing_and_returns_no_result() -> None:
-    """A refusal ends in the typed error with no finding and no effect on the inputs."""
-    claims = _claims()
-    findings = _requirements()
-    candidate = _inputs(claims=(*claims, claims[0]))
-    with _effect_recorder() as events:
-        with pytest.raises(ContractValidationError) as refused:
-            _analyse(findings, candidate)
-    assert refused.value.code is ErrorCode.INVALID_DOCUMENT
-    assert events == []
-    assert _claims() == claims, "a refused analysis must not mutate its inputs"
-    assert _requirements() == findings
-
-
-def test_a_claim_resting_on_an_unseen_source_is_refused() -> None:
-    """A claim whose stored source the caller did not supply is refused like a foreign one."""
-    orphan = _pinned(
-        _claim(
-            ORPHAN_CLAIM_ID,
-            CSHARP_SKILL,
-            ClaimBasis.SOURCE_BACKED,
-            scope="Synthetic scope",
-            asserted_level="Working knowledge",
-            source_ids=("source:0190f3a0-9999-7000-8000-000000000009",),
-        ),
-        surface="C#",
-        uncertainty=Uncertainty.STATED,
-        span=_verified(_scenario_text("candidate_text"), CSHARP_QUOTE, CV_SOURCE_ID),
-    )
-    assert "did not supply" in _refusal(_requirements(), _inputs(claims=(*_claims(), orphan)))
-
-
-def test_a_claim_whose_surface_has_no_supplied_decision_is_refused() -> None:
-    """A claim whose skill no supplied decision pins names an unseen mapping."""
-    remaining = tuple(
-        decision for decision in _resolutions() if decision.canonical_id != CSHARP_SKILL
-    )
-    message = _refusal(_requirements(), _inputs(resolutions=remaining))
-    assert "resolver decision" in message
-
-
-def test_a_claim_presented_with_another_basis_is_refused() -> None:
-    """A claim re-labelled against its own validated finding is refused as an invented basis."""
-    original = _claims()[0]
-    relabelled = PinnedClaim(
-        claim=original.claim.model_copy(
-            update={"basis": ClaimBasis.SELF_REPORTED, "source_ids": ()}
-        ),
-        version=original.version,
-        finding=original.finding,
-    )
-    message = _refusal(_requirements(), _inputs(claims=(relabelled, *_claims()[1:])))
-    assert "finding states" in message
-
-
-def test_a_basis_outside_the_closed_vocabulary_is_refused() -> None:
-    """A finding carrying a basis such as `assessed` is refused before it can classify anything."""
-    original = _claims()[0]
-    tampered = replace(
-        original, finding=replace(original.finding, basis=cast(ClaimBasis, "assessed"))
-    )
-    message = _refusal(_requirements(), _inputs(claims=(tampered, *_claims()[1:])))
-    assert "closed claim basis" in message
-
-
-def test_an_unknown_uncertainty_value_is_refused() -> None:
-    """A finding whose uncertainty is outside the closed vocabulary is refused, not guessed at."""
-    original = _claims()[0]
-    tampered = replace(
-        original,
-        finding=replace(original.finding, uncertainty=cast(Uncertainty, "unknown-ish")),
-    )
-    message = _refusal(_requirements(), _inputs(claims=(tampered, *_claims()[1:])))
-    assert "closed uncertainty" in message
-
-
-def test_a_source_backed_claim_marked_unknown_is_refused() -> None:
-    """A source-backed claim marked unknown contradicts its own basis and is refused."""
-    original = _claims()[0]
-    tampered = replace(original, finding=replace(original.finding, uncertainty=Uncertainty.UNKNOWN))
-    message = _refusal(_requirements(), _inputs(claims=(tampered, *_claims()[1:])))
-    assert "source-backed yet unknown" in message
-
-
-def test_one_requirement_pinned_at_two_versions_is_refused() -> None:
-    """Two findings pinning one requirement at different versions could resolve to either."""
-    reliability = _requirements()[1]
-    message = _refusal(
-        (*_requirements(), replace(reliability, version=OTHER_REQUIREMENT_VERSION)), _inputs()
-    )
-    assert "versions" in message
-
-
-def test_one_source_supplied_at_two_versions_is_refused() -> None:
-    """Two snapshots of one identifier at different versions make every source pin ambiguous."""
-    duplicate = _source(
-        CV_SOURCE_ID, kind="cv", title="Synthetic candidate CV", version=SOURCE_VERSION + 1
-    )
-    assert "two versions" in _refusal(_requirements(), _inputs(sources=(*_sources(), duplicate)))
-
-
-def test_one_claim_supplied_at_two_versions_is_refused() -> None:
-    """Two versions of one claim would make its pinned version ambiguous."""
-    original = _claims()[0]
-    message = _refusal(
-        _requirements(), _inputs(claims=(*_claims(), replace(original, version=CLAIM_VERSION + 1)))
-    )
-    assert "two versions" in message
-
-
-def test_a_requirement_mapping_the_requirement_does_not_carry_is_refused() -> None:
-    """A decision that pins a skill the requirement does not map is refused, never adopted."""
-    reliability = _requirements()[1]
-    wrong = RequirementFinding(
-        requirement=reliability.requirement,
-        version=reliability.version,
-        resolution=_resolution(UNMAPPED_SURFACE, DISTRIBUTED_SKILL),
-    )
-    message = _refusal(
-        (wrong, *_requirements()[1:]),
-        _inputs(resolutions=(*_resolutions(), wrong.resolution)),
-    )
-    assert "does not map the skill" in message
-
-
-def test_a_deferred_requirement_mapping_is_refused() -> None:
-    """An ambiguous mapping is a review decision, so the policy never picks an owner itself."""
-    reliability = _requirements()[1]
-    deferred = RequirementFinding(
-        requirement=reliability.requirement,
-        version=reliability.version,
-        resolution=_resolution(RELIABILITY_TEXT, outcome=ResolutionOutcome.AMBIGUOUS),
-    )
-    others = tuple(
-        decision
-        for decision in _resolutions()
-        if decision.surface_key != deferred.resolution.surface_key
-    )
-    message = _refusal(
-        (deferred, *_requirements()[1:]),
-        _inputs(resolutions=(*others, deferred.resolution)),
-    )
-    assert "ambiguous" in message
-
-
-def test_a_requirement_citing_an_unsupplied_decision_is_refused() -> None:
-    """A requirement citing a decision the caller did not supply names an unseen input."""
-    reliability = _requirements()[1]
-    remaining = tuple(
-        decision
-        for decision in _resolutions()
-        if decision.surface_key != reliability.resolution.surface_key
-    )
-    message = _refusal(_requirements(), _inputs(resolutions=remaining))
-    assert "did not supply" in message
-
-
-def test_one_requirement_and_skill_analysed_twice_is_refused() -> None:
-    """A repeated requirement and skill pair would weight one requirement twice."""
-    reliability = _requirements()[1]
-    message = _refusal((*_requirements(), reliability), _inputs())
-    assert "analysed twice" in message
-
-
-def test_two_decisions_for_one_surface_are_refused() -> None:
-    """The caller's own decision set cannot make a mapping ambiguous."""
-    message = _refusal(
-        _requirements(), _inputs(resolutions=(*_resolutions(), _resolution("C#", CSHARP_SKILL)))
-    )
-    assert "answer one surface" in message
-
-
-def test_a_transfer_quoting_an_unseen_snapshot_is_refused() -> None:
-    """A transfer hypothesis quoting a snapshot the caller did not supply is refused."""
-    unseen = "source:0190f3a0-9999-7000-8000-00000000000a"
-    hypothesis = replace(_transfer(), span=replace(_transfer().span, snapshot_id=unseen))
-    message = _refusal(_requirements(), _inputs(transfers=(hypothesis,)))
-    assert "did not supply" in message
-
-
-def test_a_transfer_with_another_status_is_refused() -> None:
-    """A transfer that claims to be more than a hypothesis is refused before it classifies a gap."""
-    hypothesis = replace(_transfer(), status=cast('Literal["hypothesis"]', "supported"))
-    message = _refusal(_requirements(), _inputs(transfers=(hypothesis,)))
-    assert "status hypothesis" in message
-
-
-def test_a_transfer_whose_target_mapping_is_deferred_contributes_nothing() -> None:
-    """An unreviewed transfer target leaves the requirement unknown, never an invented edge."""
-    target_key = normalise_alias_key(TRANSFER_TARGET_SURFACE)
-    deferred = _resolution(TRANSFER_TARGET_SURFACE, outcome=ResolutionOutcome.AMBIGUOUS)
-    remaining = tuple(decision for decision in _resolutions() if decision.surface_key != target_key)
-    candidate = _inputs(resolutions=(*remaining, deferred))
-    gap = _gap_for_skill(_analyse(candidate=candidate), DISTRIBUTED_SKILL)
-    assert gap.basis is GapBasis.UNKNOWN
-    assert gap.classification is GapClassification.UNKNOWN
-    assert gap.spans == ()
-
-
-def test_a_transfer_without_documented_related_experience_contributes_nothing() -> None:
-    """A transfer from an ability that is only self-reported supports no finding."""
-    without_networking = tuple(
-        pinned for pinned in _claims() if pinned.claim.id != NETWORKING_CLAIM_ID
-    )
-    candidate = _inputs(claims=without_networking)
-    gap = _gap_for_skill(_analyse(candidate=candidate), DISTRIBUTED_SKILL)
-    assert gap.basis is GapBasis.UNKNOWN
-
-
-def test_an_input_collection_beyond_the_bound_is_refused_whole() -> None:
-    """A set larger than the documented bound is refused rather than analysed in part."""
-    original = _claims()[0]
-    oversized = tuple(replace(original, version=index + 1) for index in range(MAX_INPUT_ITEMS + 1))
-    assert "at most" in _refusal(_requirements(), _inputs(claims=oversized))
-
-
-def test_a_repeated_evidence_record_is_refused() -> None:
-    """One accepted evidence record supplied twice would be weighted twice."""
-    evidence = _evidence(CSHARP_SKILL)
-    with pytest.raises(ContractValidationError) as refused:
-        analyse_gaps(tuple(_requirements()), _inputs(), accepted_evidence=(evidence, evidence))
-    assert refused.value.code is ErrorCode.INVALID_DOCUMENT
-    assert "share one identifier" in str(refused.value)
-
-
-# --- The projection's own invariants ----------------------------------------------------------
-
-
 def test_a_finding_refuses_a_repeated_reference() -> None:
-    """The finding's own invariants refuse a repeated claim, source or evidence reference."""
+    """The finding's own invariants refuse a repeated claim or source reference."""
     gap = _gap_for_skill(_analyse(), CSHARP_SKILL)
     with pytest.raises(ValueError, match="lists each claim once"):
         dataclasses.replace(gap, claim_refs=(*gap.claim_refs, *gap.claim_refs))
@@ -1496,7 +2033,5 @@ def test_a_recommendation_states_a_kind_and_a_non_empty_step() -> None:
 
 def test_a_claim_reference_refuses_a_non_positive_version() -> None:
     """A claim pin is a positive record version, exactly like the contract's own reference."""
-    from roleward.engine.runtime.gap_analysis import GapClaimRef
-
     with pytest.raises(ValueError, match="positive record version"):
         GapClaimRef(id=CSHARP_CLAIM_ID, version=0, skill_id=CSHARP_SKILL)
