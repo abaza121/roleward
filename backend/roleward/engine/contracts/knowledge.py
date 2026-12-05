@@ -1,8 +1,17 @@
 """Shared-knowledge entity and relation contracts for the canonical graph.
 
-Three things live here: the IDD §3.2 shared metadata (`SharedEntity`) and its three concrete types
-(`Skill`, `Concept`, `Technology`), one typed IDD §3.3 edge (`Relation`), and the pure validator the
-application calls before it accepts a graph change set (`validate_relation_graph`).
+Five things live here: the IDD §3.2 shared metadata (`SharedEntity`) and its three concrete types
+(`Skill`, `Concept`, `Technology`), the two typed IDD §3.3 edges (`Relation` at contract version 1
+and `RelationV2` at version 2), and the pure validator the application calls before it accepts a
+graph change set (`validate_relation_graph`), which checks either edge version.
+
+Version 2 exists because of one grammar gap. IDD §3.3 makes `CompetencyClaim` an endpoint of four
+rows, but D-04 named no prefix for that record, so B2 refused all four and escalated the gap as
+F-03 (plan §5). The owner resolved it with option A at CP7: `claim:<uuid7>` is a contract-version-2
+event, and `RelationV2` is the edge that can carry it. The v1 table, the v1 `Relation` and the
+committed `schema/v1/` bytes stay exactly as they were, so a v1 document decodes as before and
+`PersistedId` still refuses a claim identifier; `PREFIX_ENDPOINT_KINDS_V2` and `GraphEndpointId`
+are how a version-2 consumer opts in by name.
 
 Shared knowledge is not scoped to a person. No contract in this module has an owner or journey
 field, and that is what T08 leans on: a private record cannot be written as a shared one, because an
@@ -17,13 +26,23 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from enum import StrEnum
-from typing import Annotated, Final, Self
+from types import MappingProxyType
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import StringConstraints, model_validator
 
 from .base import StrictModel
 from .enums import ErrorCode, RelationType
-from .ids import CanonicalId, ConceptId, PersistedId, SkillId, SourceId, TechnologyId
+from .ids import (
+    CLAIM_ID_PREFIX,
+    CanonicalId,
+    ClaimId,
+    ConceptId,
+    PersistedId,
+    SkillId,
+    SourceId,
+    TechnologyId,
+)
 
 #: Human-readable label of a shared entity, for example `API idempotency` (IDD §3.2).
 EntityLabel = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
@@ -41,6 +60,49 @@ EntityAlias = Annotated[str, StringConstraints(min_length=1, strip_whitespace=Tr
 #: Optional condition that narrows when a relation applies, for example
 #: "For implementation involving concurrent requests" (IDD §3.4).
 RelationCondition = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
+
+#: Wire contract version of the version-2 relation edge (plan §5 F-03 option A; I1.14).
+#:
+#: `Relation` keeps `CONTRACT_SCHEMA_VERSION` at 1 and stays byte-stable in `schema/v1/`; the v2
+#: edge is a separate published document, exactly as `CompetencyClaim` is, because it carries the
+#: one grammar v1 does not have. Two edge versions never share a value or a file name.
+RELATION_V2_SCHEMA_VERSION: Final[Literal[2]] = 2
+
+
+def _require_condition_matches_the_type(
+    relation_type: RelationType, condition: RelationCondition | None
+) -> None:
+    """Require or refuse `condition` according to the relation type's specification.
+
+    One implementation for both edge versions: the rule is IDD §3.3's, not the edge model's, so a
+    v1 and a v2 edge cannot drift apart on which rows may carry a condition.
+
+    Args:
+        relation_type: Closed relation vocabulary member.
+        condition: Qualifier the edge states, or `None` when it states none.
+
+    Raises:
+        ValueError: If a `TRANSFERABLE_TO` edge states no condition, or if an edge of another type
+            carries one where IDD §3.3 gives it no meaning.
+    """
+    if relation_type is RelationType.TRANSFERABLE_TO:
+        if condition is None:
+            raise ValueError(
+                "TRANSFERABLE_TO requires a condition: IDD §3.3 makes it 'Not proof of "
+                "competence; conditions required', so the plausible transfer must say when it "
+                "applies."
+            )
+        return
+    # `HAS_PREREQUISITE` explicitly carries a condition in the IDD §3.4 edge example, and the
+    # IDD §18 open question resolves hard-versus-recommended prerequisites through it.
+    if relation_type is RelationType.HAS_PREREQUISITE:
+        return
+    if condition is not None:
+        raise ValueError(
+            f"{relation_type.value} carries no condition: IDD §3.3 gives a condition meaning only "
+            "for TRANSFERABLE_TO and HAS_PREREQUISITE."
+        )
+
 
 # Source refs (Engine Spec §3.1 "source refs"; IDD §3.4 node and edge examples) are
 # `source:<uuid7>` snapshot identifiers. D-04 defines that prefix, while IDD §3.4's illustrative
@@ -224,24 +286,73 @@ class Relation(StrictModel):
             ValueError: If a `TRANSFERABLE_TO` edge states no condition, or if an edge of another
                 type carries one where IDD §3.3 gives it no meaning.
         """
-        if self.type is RelationType.TRANSFERABLE_TO:
-            if self.condition is None:
-                raise ValueError(
-                    "TRANSFERABLE_TO requires a condition: IDD §3.3 makes it 'Not proof of "
-                    "competence; conditions required', so the plausible transfer must say when it "
-                    "applies."
-                )
-            return self
-        # `HAS_PREREQUISITE` explicitly carries a condition in the IDD §3.4 edge example, and the
-        # IDD §18 open question resolves hard-versus-recommended prerequisites through it.
-        if self.type is RelationType.HAS_PREREQUISITE:
-            return self
-        if self.condition is not None:
-            raise ValueError(
-                f"{self.type.value} carries no condition: IDD §3.3 gives a condition meaning only "
-                "for TRANSFERABLE_TO and HAS_PREREQUISITE."
-            )
+        _require_condition_matches_the_type(self.type, self.condition)
         return self
+
+
+#: Endpoint identifier a contract-version-2 relation may carry: one of D-04's two grammars, or the
+#: version-2 `claim:<uuid7>` identifier of a private competency claim (plan §5 F-03 option A).
+#:
+#: Deliberately a new union rather than a widened `PersistedId`. `PersistedId`, `InstanceId` and the
+#: committed `schema/v1/` files embed the v1 instance grammar byte-for-byte, so reaching a claim
+#: identifier requires naming this alias — there is no permissive fallback from a v1 field.
+GraphEndpointId = PersistedId | ClaimId
+
+
+class RelationV2(StrictModel):
+    """One typed, directed IDD §3.3 edge whose endpoint may be a version-2 competency claim.
+
+    Inherits the closed field set, immutability and condition rule of the v1 edge and changes
+    exactly two things: it redeclares the contract version as 2, and it types both endpoints as
+    `GraphEndpointId`, which is the only type in the package that admits a `claim:<uuid7>` value.
+    Every other row is representable here as well, so a change set is never split between two edge
+    versions; a v1 edge and its v2 equivalent validate identically unless one end is a claim.
+
+    Direction, endpoint kinds and the strict-subgraph rule are IDD §3.3's and are enforced by
+    `validate_relation_graph`, not by the field types: `from_id` and `to_id` are both
+    `GraphEndpointId`, so the model alone cannot say which end a claim belongs on.
+
+    Attributes:
+        schema_version: Wire contract version; always 2 for this edge.
+        type: Closed relation vocabulary member (B1 `RelationType`); it fixes direction and meaning.
+        from_id: Identifier of the node the relation is stated about, in IDD §3.3 direction.
+        to_id: Identifier of the node the relation points at.
+        basis: Whether a source states the edge or the engine inferred it.
+        condition: Optional qualifier with the same v1 rule: required for `TRANSFERABLE_TO`, allowed
+            for `HAS_PREREQUISITE`, refused everywhere else (IDD §3.3).
+        status: Review lifecycle of this edge.
+        source_refs: Source snapshots that state the edge, each once (Engine Spec §3.1).
+    """
+
+    # The frozen base declares `Literal[1]`; see `CompetencyClaim.schema_version` for why narrowing
+    # it is the version event itself and the single assignment check is suppressed rather than
+    # giving the edge a second base model that would stop it being a `StrictModel`.
+    schema_version: Literal[2] = RELATION_V2_SCHEMA_VERSION  # type: ignore[assignment]
+    type: RelationType
+    from_id: GraphEndpointId
+    to_id: GraphEndpointId
+    basis: RelationBasis
+    condition: RelationCondition | None = None
+    status: KnowledgeStatus
+    source_refs: tuple[SourceId, ...] = ()
+
+    @model_validator(mode="after")
+    def _condition_matches_the_relation(self) -> Self:
+        """Require or refuse `condition` according to the relation type's specification.
+
+        Returns:
+            The validated edge unchanged.
+
+        Raises:
+            ValueError: If a `TRANSFERABLE_TO` edge states no condition, or if an edge of another
+                type carries one where IDD §3.3 gives it no meaning.
+        """
+        _require_condition_matches_the_type(self.type, self.condition)
+        return self
+
+
+#: Either edge version, for the validator that checks both: a stored v1 edge and a proposed v2 one.
+type GraphRelation = Relation | RelationV2
 
 
 class EndpointKind(StrEnum):
@@ -410,6 +521,45 @@ UNREPRESENTABLE_RELATIONS: Final[Mapping[RelationType, tuple[EndpointKind, ...]]
     if (undefined_kinds := _undefined_kinds(relation_type))
 }
 
+
+def _prefix_endpoint_kinds_v2() -> dict[str, EndpointKind]:
+    """Build the inverse version-2 endpoint prefix table from the frozen v1 one.
+
+    The v2 table is the v1 table plus the `claim` prefix the F-03 event added (plan §5). Deriving it
+    keeps one statement of the v1 prefixes, so a v1 prefix cannot be renamed in one table and left
+    alone in the other: the claim grammar is the only difference between the two versions.
+
+    Returns:
+        D-04 prefix to endpoint kind for every endpoint kind, including `claim`. The caller wraps it
+        in a read-only mapping, so it is a plain dictionary here.
+    """
+    prefixes: dict[str, EndpointKind] = {
+        prefix: kind for kind, prefix in ENDPOINT_KIND_PREFIXES.items() if prefix is not None
+    }
+    prefixes[CLAIM_ID_PREFIX] = EndpointKind.COMPETENCY_CLAIM
+    return prefixes
+
+
+#: Inverse version-2 prefix table: every IDD §3.2 endpoint kind has an identifier grammar here.
+#:
+#: A version-2 edge resolves its endpoints through this table, and a version-1 edge through the
+#: frozen `PREFIX_ENDPOINT_KINDS`. Keeping them apart is what lets the claim grammar exist without
+#: widening `PersistedId` or restating a committed v1 schema (ADR-004, ADR-005).
+PREFIX_ENDPOINT_KINDS_V2: Final[Mapping[str, EndpointKind]] = MappingProxyType(
+    _prefix_endpoint_kinds_v2()
+)
+
+#: Version-2 endpoint kind to its identifier prefix, the inverse of `PREFIX_ENDPOINT_KINDS_V2`.
+ENDPOINT_KIND_PREFIXES_V2: Final[Mapping[EndpointKind, str]] = MappingProxyType(
+    {kind: prefix for prefix, kind in PREFIX_ENDPOINT_KINDS_V2.items()}
+)
+
+#: Endpoint kinds a version-2 edge still cannot identify. Empty by construction, and stated as a
+#: value so a test can prove the claim grammar closed the gap rather than the row being forgotten.
+UNDEFINED_ENDPOINT_KINDS_V2: Final[frozenset[EndpointKind]] = frozenset(
+    kind for kind in EndpointKind if kind not in ENDPOINT_KIND_PREFIXES_V2
+)
+
 #: Relation types whose stored subgraph must stay acyclic (IDD §3.3 constraint column).
 #:
 #: `RELATED_TO` and `TRANSFERABLE_TO` are excluded on purpose: IDD §3.3 states that "Relatedness and
@@ -426,22 +576,25 @@ STRICT_RELATION_TYPES: Final[frozenset[RelationType]] = frozenset(
 COMPETENCY_EVIDENCE_RELATIONS: Final[frozenset[RelationType]] = frozenset({RelationType.SUPPORTS})
 
 
-def _endpoint_kind(field_name: str, identifier: str) -> EndpointKind:
-    """Resolve the IDD §3.2 endpoint kind of one D-04 identifier.
+def _endpoint_kind(
+    field_name: str, identifier: str, prefix_kinds: Mapping[str, EndpointKind]
+) -> EndpointKind:
+    """Resolve the IDD §3.2 endpoint kind of one identifier through a prefix table.
 
     Args:
         field_name: Relation field the identifier came from, so a rejection names it.
-        identifier: Already-validated D-04 identifier, canonical or instance.
+        identifier: Already-validated identifier, canonical, instance or version-2 claim.
+        prefix_kinds: Inverse prefix table of the edge's contract version.
 
     Returns:
-        The endpoint kind whose D-04 prefix the identifier uses.
+        The endpoint kind whose prefix the identifier uses.
 
     Raises:
         ContractValidationError: If the identifier's prefix belongs to a record type that can never
             stand at an IDD §3.3 endpoint, such as a journey, a plan or a run.
     """
     prefix, _, _ = identifier.partition(":")
-    kind = PREFIX_ENDPOINT_KINDS.get(prefix)
+    kind = prefix_kinds.get(prefix)
     if kind is None:
         raise ContractValidationError(
             ErrorCode.INVALID_DOCUMENT,
@@ -451,17 +604,36 @@ def _endpoint_kind(field_name: str, identifier: str) -> EndpointKind:
     return kind
 
 
-def supports_competency_claim(relation: Relation) -> bool:
+def graph_endpoint_kind(identifier: str, field_name: str = "id") -> EndpointKind:
+    """Resolve the version-2 endpoint kind of one identifier handed in by the application.
+
+    A graph change names its endpoints by identifier only, so both the validator and the request
+    record derive the endpoint kind here instead of accepting a caller-supplied label that could
+    disagree with the identifier it describes.
+
+    Args:
+        identifier: Identifier the application supplied for a graph endpoint.
+        field_name: Field the identifier came from, so a rejection names it.
+
+    Returns:
+        The IDD §3.2 kind the identifier's prefix identifies.
+
+    Raises:
+        ContractValidationError: If the prefix is not an IDD §3.2 endpoint kind at version 2.
+    """
+    return _endpoint_kind(field_name, identifier, PREFIX_ENDPOINT_KINDS_V2)
+
+
+def supports_competency_claim(relation: GraphRelation) -> bool:
     """Report whether one relation may be used as evidence for a competency claim.
 
     This is the representability guard only: deciding whether evidence is strong enough to change a
     skill state is I4 policy, and I0 fixes which relations can even reach that decision. It answers
-    for the relation *type*, so it is true for `SUPPORTS` even while `validate_relation_graph` still
-    rejects a `SUPPORTS` edge: that rejection is the missing `CompetencyClaim` identifier grammar,
-    not a statement about evidence.
+    for the relation *type*, so it read `SUPPORTS` the same way while v1 still refused the row for
+    the missing `CompetencyClaim` grammar; the version-2 edge can now state that row.
 
     Args:
-        relation: Edge to test.
+        relation: Edge to test, at either contract version.
 
     Returns:
         True only for `SUPPORTS`. False for `TRANSFERABLE_TO` and `RELATED_TO`, which IDD §3.3 makes
@@ -470,30 +642,30 @@ def supports_competency_claim(relation: Relation) -> bool:
     return relation.type in COMPETENCY_EVIDENCE_RELATIONS
 
 
-def _check_endpoint_kinds(relation: Relation) -> None:
+def _check_endpoint_kinds(relation: GraphRelation) -> None:
     """Require both endpoints to carry the IDD §3.3 endpoint kinds of the relation.
+
+    One rule for both edge versions. The prefix table is the only difference: a version-1 edge
+    resolves D-04 and still refuses a row whose kind has no grammar, while a version-2 edge resolves
+    the `claim:` prefix the F-03 event added and therefore represents every row of the table.
 
     Args:
         relation: Edge whose endpoint kinds are compared with `RELATION_ENDPOINT_KINDS`.
 
     Raises:
-        ContractValidationError: If the row needs a record type D-04 cannot identify yet, if an
-            endpoint is not an IDD §3.2 endpoint kind at all, if the kinds contradict the IDD table,
-            or if an `IS_SPECIALISATION_OF` edge crosses entity types where IDD §3.3 requires the
-            "corresponding broader type".
+        ContractValidationError: If a version-1 row needs a record type D-04 cannot identify yet,
+            if an endpoint is not an IDD §3.2 endpoint kind at all, if the kinds contradict the IDD
+            table, or if an `IS_SPECIALISATION_OF` edge crosses entity types where IDD §3.3 requires
+            the "corresponding broader type".
     """
-    undefined_kinds = UNREPRESENTABLE_RELATIONS.get(relation.type, ())
-    if undefined_kinds:
-        missing = " and ".join(kind.value for kind in undefined_kinds)
-        raise ContractValidationError(
-            ErrorCode.INVALID_DOCUMENT,
-            f"{relation.type.value} cannot be validated yet: IDD §3.3 needs a {missing} endpoint "
-            "and D-04 defines no identifier prefix for that record type, so no valid identifier "
-            "exists for it. This is a grammar gap, not a caller error.",
-        )
+    if isinstance(relation, RelationV2):
+        prefix_kinds = PREFIX_ENDPOINT_KINDS_V2
+    else:
+        _require_representable(relation.type)
+        prefix_kinds = PREFIX_ENDPOINT_KINDS
     allowed_from, allowed_to = RELATION_ENDPOINT_KINDS[relation.type]
-    from_kind = _endpoint_kind("from_id", relation.from_id)
-    to_kind = _endpoint_kind("to_id", relation.to_id)
+    from_kind = _endpoint_kind("from_id", relation.from_id, prefix_kinds)
+    to_kind = _endpoint_kind("to_id", relation.to_id, prefix_kinds)
     if from_kind not in allowed_from or to_kind not in allowed_to:
         raise ContractValidationError(
             ErrorCode.INVALID_DOCUMENT,
@@ -508,6 +680,27 @@ def _check_endpoint_kinds(relation: Relation) -> None:
             f"IS_SPECIALISATION_OF must stay inside one entity type: {from_kind.value} -> "
             f"{to_kind.value} crosses types, but IDD §3.3 requires the corresponding broader type.",
         )
+
+
+def _require_representable(relation_type: RelationType) -> None:
+    """Refuse an IDD §3.3 row whose endpoint kind has no D-04 identifier grammar.
+
+    Args:
+        relation_type: Row of the relation table to test.
+
+    Raises:
+        ContractValidationError: If the row needs a record type D-04 cannot identify.
+    """
+    undefined_kinds = UNREPRESENTABLE_RELATIONS.get(relation_type, ())
+    if not undefined_kinds:
+        return
+    missing = " and ".join(kind.value for kind in undefined_kinds)
+    raise ContractValidationError(
+        ErrorCode.INVALID_DOCUMENT,
+        f"{relation_type.value} cannot be validated yet: IDD §3.3 needs a {missing} endpoint "
+        "and D-04 defines no identifier prefix for that record type, so no valid identifier "
+        "exists for it. This is a grammar gap, not a caller error.",
+    )
 
 
 def _kind_names(kinds: frozenset[EndpointKind]) -> str:
@@ -563,7 +756,7 @@ def _first_cycle(adjacency: Mapping[str, set[str]]) -> tuple[str, ...]:
     return ()
 
 
-def validate_relation_graph(relations: Sequence[Relation], node_ids: Collection[str]) -> None:
+def validate_relation_graph(relations: Sequence[GraphRelation], node_ids: Collection[str]) -> None:
     """Reject a relation change set that breaks the IDD §3.3 graph invariants.
 
     Pure: no I/O, no storage, no graph version counter and no mutation of the change set. A graph
@@ -573,6 +766,8 @@ def validate_relation_graph(relations: Sequence[Relation], node_ids: Collection[
     Checks in order, so the first failure is the most actionable: duplicate canonical edges,
     dangling endpoints, endpoint kinds, then cycles in each strict subgraph (prerequisite and
     specialisation are checked separately, because IDD §3.3 restricts each subgraph on its own).
+    Each edge keeps its own contract version: a v1 edge resolves D-04 prefixes only, a v2 edge also
+    resolves `claim:`, and a mixed sequence is valid because the IDD table is one table.
 
     Args:
         relations: Every edge of the proposed change set, in submission order.
@@ -582,7 +777,7 @@ def validate_relation_graph(relations: Sequence[Relation], node_ids: Collection[
     Raises:
         ContractValidationError: With `UNKNOWN_REFERENCE` when an endpoint is not a known node, and
             with `INVALID_DOCUMENT` for a duplicate edge, an endpoint kind that is incompatible with
-            the relation or is not an IDD §3.2 entity type, a row whose endpoint kind D-04 cannot
+            the relation or is not an IDD §3.2 entity type, a v1 row whose endpoint kind D-04 cannot
             identify yet, or a cycle in the `HAS_PREREQUISITE`/`IS_SPECIALISATION_OF` subgraph.
     """
     known_nodes = set(node_ids)
