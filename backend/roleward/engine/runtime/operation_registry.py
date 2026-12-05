@@ -18,6 +18,14 @@ and gives that instance to its own `OperationFacade`. `INTERNAL_OPERATIONS` ther
 what an import of this module provides, which is what keeps the probe usable from a test with no
 database and no adapter.
 
+The analysis surface the I1 application composition registers is named here, once, even though the
+catalogue above does not hold it. A name is the one thing a handler module, a registry, a route and
+a status document all have to agree on, and five of the seven handlers already spell theirs in their
+own module. Stating the closed tuple here gives the composition one import to register from and the
+tests one place to compare against, so a handler renamed in its own module cannot silently leave an
+operation unreachable: `tests/api/test_i1_analysis_service.py` pins each name to the handler's own
+constant.
+
 `describe_contracts` is the probe operation that proves the seam: it takes no input, reads the
 versioned contract manifest and returns the schema version with the exported contract names. It
 performs no I/O, opens no connection, reads no file and calls no gateway; it is pure data read from
@@ -42,6 +50,43 @@ from roleward.engine.runtime.errors import PermissionFailure
 
 #: Registered name of the read-only contract description operation.
 DESCRIBE_CONTRACTS: Final[str] = "describe_contracts"
+
+#: Registered name of the job-requirement extraction operation (Engine Spec §4.2 `analyse_job`).
+ANALYSE_JOB: Final[str] = "analyse_job"
+
+#: Registered name of the candidate claim and experience extraction operation.
+ANALYSE_CANDIDATE: Final[str] = "analyse_candidate"
+
+#: Registered name of the reviewed-catalog mention resolution operation.
+RESOLVE_ENTITY: Final[str] = "resolve_entity"
+
+#: Registered name of the proposed graph-change validation operation.
+VALIDATE_GRAPH_CHANGES: Final[str] = "validate_graph_changes"
+
+#: Registered name of the bounded public-topic research operation.
+RESEARCH_TOPIC: Final[str] = "research_topic"
+
+#: Registered name of the review-only knowledge extraction operation.
+EXTRACT_KNOWLEDGE: Final[str] = "extract_knowledge"
+
+#: Registered name of the deterministic requirement-to-candidate gap operation.
+ANALYSE_GAPS: Final[str] = "analyse_gaps"
+
+#: The closed analysis surface an I1 application composition registers, in registration order.
+#:
+#: The tuple is the analysis half of the catalogue and deliberately excludes `describe_contracts`,
+#: which the instance registry already carries from `INTERNAL_OPERATIONS`. It is data, not a second
+#: registry: the composition still registers each triple with `Operation`, so the facade stays the
+#: only dispatch path and an unregistered name stays a policy rejection.
+ANALYSIS_OPERATIONS: Final[tuple[str, ...]] = (
+    ANALYSE_JOB,
+    ANALYSE_CANDIDATE,
+    RESOLVE_ENTITY,
+    VALIDATE_GRAPH_CHANGES,
+    RESEARCH_TOPIC,
+    EXTRACT_KNOWLEDGE,
+    ANALYSE_GAPS,
+)
 
 #: Safe text an unregistered operation reports. It names no caller-supplied text and no server
 #: state: the name the caller asked for travels separately in the allowlisted `operation` detail.
