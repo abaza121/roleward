@@ -159,6 +159,8 @@ class Sense(StrEnum):
         MECHANISM: A provided facility named as a mechanism, for example CUDA graphs.
         PRACTICE: A working habit judged by its outcome, for example kernel profiling.
         TOOL: A named tool rather than an ability, for example a profiler's own name.
+        LANGUAGE: A programming language named as a language, for example C#, where a technique
+            or tool sense would misdescribe what a requirement is asking for.
     """
 
     TECHNIQUE = "technique"
@@ -167,6 +169,7 @@ class Sense(StrEnum):
     MECHANISM = "mechanism"
     PRACTICE = "practice"
     TOOL = "tool"
+    LANGUAGE = "language"
 
 
 class PermissionBasis(StrEnum):
