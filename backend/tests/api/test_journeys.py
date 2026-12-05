@@ -40,8 +40,10 @@ from typing import Final, cast
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Connection, Engine, func, select
 
+from roleward.adapters.persistence.sqlite import store as sqlite_store
+from roleward.adapters.persistence.sqlite.commit import CommitReceipt
 from roleward.adapters.persistence.sqlite.engine import connection_scope, create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import (
     EVENTS,
@@ -50,6 +52,7 @@ from roleward.adapters.persistence.sqlite.metadata import (
     OPERATION_RUNS,
     RECORDS,
 )
+from roleward.api import journeys as journey_service
 from roleward.api.app import create_app
 from roleward.api.auth import SESSION_COOKIE_NAME
 from roleward.api.settings import Settings, TelemetryMode
@@ -408,6 +411,7 @@ def test_the_detail_read_reports_the_record_constraints_and_projection_status(
                 "starts_on": "2026-02-02",
                 "target_date": "2026-02-24",
                 "hours_per_week": 5,
+                "final_week_capacity_minutes": 95,
                 "total_cap_minutes": 9000,
             },
         )
@@ -420,11 +424,154 @@ def test_the_detail_read_reports_the_record_constraints_and_projection_status(
     assert result["constraints"]["mode"] == "career_transition"
     assert result["constraints"]["target_date"] == "2026-02-24"
     assert result["constraints"]["duration_weeks"] is None
-    # 22 days from 2 February to 24 February is four calendar weeks, so the deadline form records
-    # four capacities of 5 * 60 minutes and the contract's partial-final-week rule accepts it.
-    assert result["constraints"]["week_capacity_minutes"] == [300, 300, 300, 300]
+    assert result["hours_per_week"] == 5
+    assert result["final_week_capacity_minutes"] == 95
+    assert result["constraints"]["week_capacity_minutes"] == [300, 300, 300, 95]
     assert result["constraints"]["total_cap_minutes"] == 9000
     assert _stored_journey(migrated_db_path)["target_date"] == "2026-02-24"
+
+
+def test_a_detail_read_cannot_hide_a_concurrent_journey_edit(
+    migrated_db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the returned constraints and version coherent across a concurrent commit.
+
+    A save based on the older response must conflict, preserving the other request's edit.
+    """
+    with _client(migrated_db_path) as reader, _client(migrated_db_path) as writer:
+        csrf = _csrf(_register(reader))
+        writer.cookies.update(reader.cookies)
+        created = _create(reader, csrf).json()["result"]
+        journey_id = created["journey_id"]
+        replacement = {
+            **FORM,
+            "title": "Extended sprint",
+            "duration_weeks": 6,
+            "expected_version": 1,
+        }
+        read_transaction = sqlite_store.read_transaction
+        concurrent_edit: httpx.Response | None = None
+
+        @contextmanager
+        def commit_after_first_read(engine: Engine) -> Generator[Connection]:
+            """Yield a real reader connection and commit an edit after it closes.
+
+            Args:
+                engine: Engine used by the journey detail request.
+
+            Yields:
+                The reader's SQLite connection for its normal query.
+            """
+            nonlocal concurrent_edit
+            with read_transaction(engine) as connection:
+                yield connection
+            # Scope the interleaving to the first read, so the writer can use the normal store.
+            monkeypatch.setattr(sqlite_store, "read_transaction", read_transaction)
+            concurrent_edit = _replace(writer, csrf, journey_id, replacement)
+
+        monkeypatch.setattr(sqlite_store, "read_transaction", commit_after_first_read)
+        response = reader.get(f"/api/v1/journeys/{journey_id}")
+        resumed = response.json()["result"]
+
+        assert concurrent_edit is not None and concurrent_edit.status_code == 200
+        assert response.status_code == 200
+        assert resumed == created
+
+        stale_body = {**FORM, "hours_per_week": 8, "expected_version": resumed["version"]}
+        stale = _replace(reader, csrf, journey_id, stale_body, key=STALE_UPDATE_KEY)
+        assert stale.status_code == 409
+        assert _failure(stale)["code"] == "STALE_VERSION"
+        assert (
+            reader.get(f"/api/v1/journeys/{journey_id}").json()["result"]
+            == (concurrent_edit.json()["result"])
+        )
+
+
+def test_a_short_deadline_preserves_declared_hours_and_explicit_zero_capacity(
+    migrated_db_path: Path,
+) -> None:
+    """A learner can choose zero minutes for their only, partial study week."""
+    with _client(migrated_db_path) as client:
+        csrf = _csrf(_register(client))
+        body = {
+            **FORM,
+            "duration_weeks": None,
+            "target_date": "2026-01-06",
+            "final_week_capacity_minutes": 0,
+        }
+
+        created = _create(client, csrf, body=body)
+        assert created.status_code == 201, created.text
+        result = created.json()["result"]
+        summary = client.get("/api/v1/journeys").json()["result"]["journeys"][0]
+
+    assert result["constraints"]["week_capacity_minutes"] == [0]
+    assert result["hours_per_week"] == summary["hours_per_week"] == 10
+    assert result["final_week_capacity_minutes"] == 0
+    assert summary["capacity_minutes"] == [0]
+
+
+def test_legacy_partial_capacity_reads_and_replays_until_the_learner_edits_it(
+    migrated_db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep an older full-week default and its receipt readable until an explicit edit."""
+    body = {**FORM, "duration_weeks": None, "target_date": "2026-01-06"}
+
+    def legacy_capacity(
+        _form: journey_service.JourneyForm,
+        weekly_minutes: int,
+        _prior_receipt: CommitReceipt | None,
+    ) -> int:
+        """Seed the original capacity calculation while using real records and receipts.
+
+        Args:
+            _form: Form accepted by the old duration calculation.
+            weekly_minutes: Original full-week allocation.
+            _prior_receipt: Receipt ignored by the original calculation.
+
+        Returns:
+            The full-week allocation that older journey writes used.
+        """
+        return weekly_minutes
+
+    with _client(migrated_db_path) as client:
+        csrf = _csrf(_register(client))
+        with monkeypatch.context() as fixture:
+            fixture.setattr(journey_service, "_final_week_capacity", legacy_capacity)
+            original = _create(client, csrf, body=body)
+        assert original.status_code == 201, original.text
+        journey_id = original.json()["result"]["journey_id"]
+
+        read = client.get(f"/api/v1/journeys/{journey_id}")
+        replay = _create(client, csrf, body=body)
+        refused = _replace(client, csrf, journey_id, {**body, "expected_version": 1})
+        updated = _replace(
+            client,
+            csrf,
+            journey_id,
+            {**body, "expected_version": 1, "final_week_capacity_minutes": 45},
+        )
+
+    assert read.json() == replay.json() == original.json()
+    assert read.json()["result"]["final_week_capacity_minutes"] is None
+    assert refused.status_code == 422
+    assert updated.status_code == 200
+    assert updated.json()["result"]["constraints"]["week_capacity_minutes"] == [45]
+
+
+@pytest.mark.parametrize(
+    "horizon", [{"duration_weeks": 104}, {"duration_weeks": None, "target_date": "2028-01-03"}]
+)
+def test_a_journey_can_use_the_full_supported_horizon(
+    migrated_db_path: Path, horizon: Mapping[str, object]
+) -> None:
+    """Allow exactly 104 full weeks for either form of the horizon."""
+    with _client(migrated_db_path) as client:
+        csrf = _csrf(_register(client))
+        created = _create(client, csrf, body={**FORM, **horizon})
+
+    assert created.status_code == 201, created.text
+    assert len(created.json()["result"]["constraints"]["week_capacity_minutes"]) == 104
 
 
 def test_a_second_create_is_refused_with_the_fixed_policy_message(migrated_db_path: Path) -> None:
@@ -730,6 +877,29 @@ def test_an_identical_replay_returns_the_same_body_without_writing(migrated_db_p
     assert _counts(migrated_db_path) == after_first
 
 
+def test_replays_return_the_original_revision_after_later_edits(migrated_db_path: Path) -> None:
+    """A delayed retry acknowledges only the revision written under its own key."""
+    with _client(migrated_db_path) as client:
+        csrf = _csrf(_register(client))
+        created = _create(client, csrf)
+        journey_id = created.json()["result"]["journey_id"]
+        first_edit = {**FORM, "expected_version": 1, "hours_per_week": 8, "title": "First edit"}
+        first = _replace(client, csrf, journey_id, first_edit)
+        second_edit = {**FORM, "expected_version": 2, "hours_per_week": 6, "title": "Second edit"}
+        second = _replace(client, csrf, journey_id, second_edit, key=STALE_UPDATE_KEY)
+        assert second.status_code == 200, second.text
+        counts = _counts(migrated_db_path)
+
+        create_replay = _create(client, csrf)
+        update_replay = _replace(client, csrf, journey_id, first_edit)
+        latest = client.get(f"/api/v1/journeys/{journey_id}")
+
+    assert create_replay.json() == created.json()
+    assert update_replay.json() == first.json()
+    assert latest.json() == second.json()
+    assert _counts(migrated_db_path) == counts
+
+
 def test_the_same_key_with_a_different_form_conflicts(migrated_db_path: Path) -> None:
     """A reused key whose form differs is `IDEMPOTENCY_CONFLICT` and writes nothing."""
     with _client(migrated_db_path) as client:
@@ -847,6 +1017,22 @@ def test_two_concurrent_creates_with_one_key_emit_one_domain_event(
         ),
         ("body.mode", {key: value for key, value in FORM.items() if key != "mode"}),
         ("body.starts_on", {key: value for key, value in FORM.items() if key != "starts_on"}),
+        ("body.duration_weeks", {**FORM, "duration_weeks": 105}),
+        ("body.target_date", {**FORM, "duration_weeks": None, "target_date": "2028-01-10"}),
+        (
+            "body.final_week_capacity_minutes",
+            {**FORM, "duration_weeks": None, "target_date": "2026-01-06"},
+        ),
+        ("body.final_week_capacity_minutes", {**FORM, "final_week_capacity_minutes": 10}),
+        (
+            "body.final_week_capacity_minutes",
+            {
+                **FORM,
+                "duration_weeks": None,
+                "target_date": "2026-01-06",
+                "final_week_capacity_minutes": 601,
+            },
+        ),
         ("body.hours_per_week", {**FORM, "hours_per_week": 0}),
         ("body.hours_per_week", {**FORM, "hours_per_week": 81}),
         ("body.hours_per_week", {**FORM, "hours_per_week": -4}),

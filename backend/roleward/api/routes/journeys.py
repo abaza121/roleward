@@ -139,6 +139,8 @@ class JourneyDetailResult(StrictModel):
         status: Stored journey status; `active` for every journey H2 writes.
         constraints: The authoritative record's frozen constraints — mode, start, horizon, explicit
             weekly minutes and the optional total cap — so a resumed form can be rebuilt exactly.
+        hours_per_week: The declared full-week study hours.
+        final_week_capacity_minutes: Explicit capacity of the partial final week, if supplied.
         updated_at: ISO-8601 UTC instant of the last change, with a `Z` suffix.
         version: Record and projection version of this view; a replacement sends it back as
             `expected_version`.
@@ -148,6 +150,8 @@ class JourneyDetailResult(StrictModel):
     title: NonBlankText
     status: NonBlankText
     constraints: JourneyConstraints
+    hours_per_week: Annotated[int, Field(ge=1)]
+    final_week_capacity_minutes: Annotated[int, Field(ge=0)] | None
     updated_at: NonBlankText
     version: Annotated[int, Field(ge=1)]
 
@@ -173,7 +177,7 @@ class JourneySummaryResult(StrictModel):
     mode: JourneyMode
     target_date: date | None
     hours_per_week: Annotated[int, Field(ge=1)]
-    capacity_minutes: tuple[Annotated[int, Field(ge=1)], ...]
+    capacity_minutes: tuple[Annotated[int, Field(ge=0)], ...]
     updated_at: NonBlankText
     version: Annotated[int, Field(ge=1)]
 
@@ -227,6 +231,8 @@ def _detail_result(detail: JourneyDetail) -> JourneyDetailResult:
         title=detail.title,
         status=detail.status,
         constraints=detail.constraints,
+        hours_per_week=detail.hours_per_week,
+        final_week_capacity_minutes=detail.final_week_capacity_minutes,
         updated_at=utc_text(detail.updated_at),
         version=detail.version,
     )

@@ -784,7 +784,7 @@ def _parse_capacity(value: object, journey_id: str) -> tuple[int, ...]:
         The capacities in stored week order.
 
     Raises:
-        InvalidDocumentFailure: If the value is not an array of positive integers. A fractional
+        InvalidDocumentFailure: If the value is not an array of nonnegative integers. A fractional
             entry means the integer-minutes rule was broken at write time (Engine Spec section 5.2).
     """
     if not isinstance(value, (list, tuple)):
@@ -796,10 +796,9 @@ def _parse_capacity(value: object, journey_id: str) -> tuple[int, ...]:
     entries = cast(Sequence[object], value)
     minutes: list[int] = []
     for entry in entries:
-        if isinstance(entry, bool) or not isinstance(entry, int) or entry < 1:
+        if isinstance(entry, bool) or not isinstance(entry, int) or entry < 0:
             raise InvalidDocumentFailure(
-                "the stored capacity_minutes holds something other than a positive integer count "
-                "of minutes",
+                "the stored capacity_minutes contains an invalid count of minutes",
                 record_id=journey_id,
                 field="capacity_minutes",
             )

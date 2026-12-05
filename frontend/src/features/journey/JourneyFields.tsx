@@ -4,6 +4,7 @@ import {
   MAX_HOURS_PER_WEEK,
   MIN_DURATION_WEEKS,
   MIN_HOURS_PER_WEEK,
+  requiresFinalWeekCapacity,
 } from "./journeyConstraints";
 import type { JourneyErrors, JourneyField, JourneyFormValues } from "./journeyConstraints";
 import styles from "./JourneyForm.module.css";
@@ -76,11 +77,13 @@ export function JourneyFields({
   const startErrorId = `${ids.startsOn}-error`;
   const durationErrorId = `${ids.durationWeeks}-error`;
   const targetErrorId = `${ids.targetDate}-error`;
+  const finalWeekErrorId = `${ids.finalWeekCapacityMinutes}-error`;
   const hoursErrorId = `${ids.hoursPerWeek}-error`;
   const capErrorId = `${ids.totalCapHours}-error`;
   const modeHintId = `${ids.mode}-hint`;
   const startsOnHintId = `${ids.startsOn}-hint`;
   const horizonHintId = `${ids.horizon}-hint`;
+  const finalWeekHintId = `${ids.finalWeekCapacityMinutes}-hint`;
   const durationHintId = `${ids.durationWeeks}-hint`;
   const hoursHintId = `${ids.hoursPerWeek}-hint`;
   const capHintId = `${ids.totalCapHours}-hint`;
@@ -223,6 +226,36 @@ export function JourneyFields({
             {errorText(targetErrorId, visible.targetDate)}
           </div>
         )}
+        {requiresFinalWeekCapacity(values) ? (
+          <div className={styles.field}>
+            <label className={styles.label} htmlFor={ids.finalWeekCapacityMinutes}>
+              Final week capacity (minutes)
+            </label>
+            <input
+              aria-describedby={describedBy([
+                finalWeekHintId,
+                visible.finalWeekCapacityMinutes === undefined ? undefined : finalWeekErrorId,
+              ])}
+              aria-invalid={visible.finalWeekCapacityMinutes !== undefined}
+              className={styles.input}
+              id={ids.finalWeekCapacityMinutes}
+              inputMode="numeric"
+              min={0}
+              name="finalWeekCapacityMinutes"
+              onChange={(event) => {
+                onValueChange({ finalWeekCapacityMinutes: event.target.value });
+              }}
+              step={1}
+              type="number"
+              value={values.finalWeekCapacityMinutes}
+            />
+            <p className={styles.hint} id={finalWeekHintId}>
+              Enter the minutes you can study before your deadline in the final week. Enter 0 if
+              you cannot study that week.
+            </p>
+            {errorText(finalWeekErrorId, visible.finalWeekCapacityMinutes)}
+          </div>
+        ) : null}
       </fieldset>
 
       <div className={styles.field}>

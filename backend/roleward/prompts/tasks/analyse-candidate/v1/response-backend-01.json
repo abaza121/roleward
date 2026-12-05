@@ -1,0 +1,157 @@
+{
+  "experiences": [
+    {
+      "reference": "e1",
+      "role": "Senior Unity and C# engineer",
+      "context": "Squad-based shooter at a small independent studio (Lantern Field Interactive)",
+      "responsibilities": [
+        {
+          "text": "Owned the netcode for a squad-based shooter",
+          "quote": {
+            "start": 357,
+            "end": 400,
+            "excerpt": "Owned the netcode for a squad-based shooter"
+          }
+        },
+        {
+          "text": "Wrote the match-session allocator in C#, with tests around reconnect handling.",
+          "quote": {
+            "start": 529,
+            "end": 607,
+            "excerpt": "Wrote the match-session allocator in C#, with tests around reconnect handling."
+          }
+        },
+        {
+          "text": "Profiled and fixed a desynchronisation fault that only appeared under packet loss.",
+          "quote": {
+            "start": 610,
+            "end": 692,
+            "excerpt": "Profiled and fixed a desynchronisation fault that only appeared under packet loss."
+          }
+        },
+        {
+          "text": "Reviewed peers' changes to the tick loop and wrote the notes the team used for release checks.",
+          "quote": {
+            "start": 695,
+            "end": 789,
+            "excerpt": "Reviewed peers' changes to the tick loop and wrote the notes the team used for release checks."
+          }
+        }
+      ],
+      "period": null,
+      "uncertainty": "stated",
+      "quote": {
+        "start": 106,
+        "end": 171,
+        "excerpt": "Senior Unity and C# engineer moving toward backend platform work."
+      }
+    }
+  ],
+  "claims": [
+    {
+      "reference": "c1",
+      "skill": "C#",
+      "basis": "source_backed",
+      "uncertainty": "stated",
+      "asserted_level": null,
+      "experience_reference": "e1",
+      "quote": {
+        "start": 529,
+        "end": 607,
+        "excerpt": "Wrote the match-session allocator in C#, with tests around reconnect handling."
+      }
+    },
+    {
+      "reference": "c2",
+      "skill": "Unity multiplayer state synchronisation",
+      "basis": "source_backed",
+      "uncertainty": "stated",
+      "asserted_level": null,
+      "experience_reference": "e1",
+      "quote": {
+        "start": 357,
+        "end": 400,
+        "excerpt": "Owned the netcode for a squad-based shooter"
+      }
+    },
+    {
+      "reference": "c3",
+      "skill": "Profiling and performance diagnosis",
+      "basis": "source_backed",
+      "uncertainty": "partial",
+      "asserted_level": null,
+      "experience_reference": "e1",
+      "quote": {
+        "start": 610,
+        "end": 692,
+        "excerpt": "Profiled and fixed a desynchronisation fault that only appeared under packet loss."
+      }
+    },
+    {
+      "reference": "c4",
+      "skill": "Concurrency in C#",
+      "basis": "self_reported",
+      "uncertainty": "stated",
+      "asserted_level": "comfortable",
+      "experience_reference": null,
+      "quote": {
+        "start": 1160,
+        "end": 1254,
+        "excerpt": "I am comfortable with C#, concurrency and profiling, and less comfortable with HTTP semantics."
+      }
+    },
+    {
+      "reference": "c5",
+      "skill": "HTTP semantics",
+      "basis": "self_reported",
+      "uncertainty": "stated",
+      "asserted_level": "less comfortable",
+      "experience_reference": null,
+      "quote": {
+        "start": 1160,
+        "end": 1254,
+        "excerpt": "I am comfortable with C#, concurrency and profiling, and less comfortable with HTTP semantics."
+      }
+    },
+    {
+      "reference": "c6",
+      "skill": "HTTP API design and delivery",
+      "basis": "self_reported",
+      "uncertainty": "unknown",
+      "asserted_level": null,
+      "experience_reference": null,
+      "quote": {
+        "start": 806,
+        "end": 891,
+        "excerpt": "I have not designed or delivered an HTTP API that other teams depend on in production"
+      }
+    },
+    {
+      "reference": "c7",
+      "skill": "Public endpoint operations (retry, rate limits, on-call)",
+      "basis": "self_reported",
+      "uncertainty": "unknown",
+      "asserted_level": null,
+      "experience_reference": null,
+      "quote": {
+        "start": 970,
+        "end": 1060,
+        "excerpt": "I have not operated a public endpoint with retry handling, rate limits or an on-call rota."
+      }
+    }
+  ],
+  "transfers": [
+    {
+      "reference": "h1",
+      "status": "hypothesis",
+      "from_skill": "Unity multiplayer state synchronisation",
+      "to_skill": "Backend concurrency and distributed state",
+      "condition": "A hypothesis only: debugging packet-loss desynchronisation may reduce the effort of learning backend reconciliation, and it does not establish HTTP API or production-operations ability.",
+      "quote": {
+        "start": 610,
+        "end": 692,
+        "excerpt": "Profiled and fixed a desynchronisation fault that only appeared under packet loss."
+      }
+    }
+  ]
+}
