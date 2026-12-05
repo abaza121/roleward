@@ -84,7 +84,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Annotated, ClassVar, Final, Protocol, cast
 
-from pydantic import StringConstraints
+from pydantic import Field, StringConstraints
 
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode
@@ -95,7 +95,7 @@ from roleward.engine.contracts.planning import Activity, LearningObjective, Plan
 from roleward.engine.contracts.profile import CandidateProfileVersion, Experience
 from roleward.engine.contracts.requirements import GapRecord, Requirement
 from roleward.engine.contracts.scope import OwnerId, Scope
-from roleward.engine.contracts.sources import SourceSnapshot
+from roleward.engine.contracts.sources import CapturedPreviewLineage, SourceSnapshot
 from roleward.engine.runtime import errors as runtime_errors
 from roleward.engine.runtime.errors import (
     NOT_FOUND_MESSAGE as NOT_FOUND_MESSAGE,
@@ -381,6 +381,20 @@ def require_single_version(record_type: str, record_id: str, *, stored_version: 
         raise InvalidDocumentFailure(SINGLE_VERSION_MESSAGE, record_id=record_id, field="version")
 
 
+def _lineage_is_absent(lineage: CapturedPreviewLineage | None) -> bool:
+    """Tell Pydantic whether a captured lineage must be left out of the stored payload.
+
+    Args:
+        lineage: Lineage carried by a captured source, or `None` when none was recorded.
+
+    Returns:
+        True only when there is no lineage. An absent lineage is omitted from the canonical payload
+        so a source captured before lineage existed still decodes to the same bytes and content
+        hash; a present lineage is always serialised.
+    """
+    return lineage is None
+
+
 class CapturedSourceRecord(StrictModel):
     """The persisted document of one captured private source: snapshot metadata and exact text.
 
@@ -400,10 +414,14 @@ class CapturedSourceRecord(StrictModel):
         snapshot: The `SourceSnapshot` contract record: identifier, version, kind, locator, access
             and reuse state, text hash, retrieval time, applicability and visibility.
         text: The exact stored text: LF line endings, untrimmed and Unicode-composed as submitted.
+        lineage: How the text relates to the preview it was confirmed from, or `None` for a pasted
+            text and for every row written before the field existed. It is omitted from the
+            canonical payload while absent, so an older row keeps its stored content hash.
     """
 
     snapshot: SourceSnapshot
     text: Annotated[str, StringConstraints(min_length=1)]
+    lineage: CapturedPreviewLineage | None = Field(default=None, exclude_if=_lineage_is_absent)
 
 
 #: The explicit record-type-to-model mapping. A stored type that is not a key here is refused on
