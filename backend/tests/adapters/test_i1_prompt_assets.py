@@ -71,8 +71,17 @@ JOB_SCHEMA: Final[str] = job_analysis.JobAnalystProposal.__name__
 CANDIDATE_TASK: Final[str] = candidate_analysis.CANDIDATE_TASK
 CANDIDATE_SCHEMA: Final[str] = candidate_analysis.CandidateAnalystProposal.__name__
 
-#: Prompt version the manifest binds to both analyst entries.
-PROMPT_VERSION: Final[str] = "v1"
+#: Prompt version the manifest binds to both analyst entries: `v2` is the current binding, and the
+#: `v1` entries stay registered and readable beside it.
+PROMPT_VERSION: Final[str] = "v2"
+
+#: Reviewed catalog version the committed seed document and the stored catalog both carry. The
+#: analyst attempts here prove manifest registration and resolution, so they pin the version without
+#: attaching the gateway's membership rule.
+CATALOG_VERSION: Final[int] = 1
+
+#: The earlier analyst prompt version, kept registered so `v1` assets stay readable.
+EARLIER_PROMPT_VERSION: Final[str] = "v1"
 
 #: Response path the manifest registers for the job analyst, relative to the prompt tree.
 JOB_RESPONSE: Final[str] = f"tasks/{JOB_TASK}/{PROMPT_VERSION}/response-backend-01.json"
@@ -139,11 +148,14 @@ def _entry(task: str, output_schema: str) -> ManifestEntry:
     matches = [
         entry
         for entry in load_prompt_manifest().entries
-        if entry.task == task and entry.output_schema == output_schema
+        if entry.task == task
+        and entry.output_schema == output_schema
+        and entry.prompt_version == PROMPT_VERSION
     ]
     if len(matches) != 1:
         raise AssertionError(
-            f"expected one manifest entry for {task}/{output_schema}, found {len(matches)}"
+            f"expected one manifest entry for {task}/{PROMPT_VERSION}/{output_schema}, "
+            f"found {len(matches)}"
         )
     return matches[0]
 
@@ -361,12 +373,40 @@ def test_the_default_manifest_registers_both_analyst_responses() -> None:
         assert entry.usage is None
 
 
+def test_the_earlier_analyst_entries_stay_registered_and_readable() -> None:
+    """Both `v1` entries keep their assets beside the current binding, unchanged by this card."""
+    earlier = [
+        entry
+        for entry in load_prompt_manifest().entries
+        if entry.task in {JOB_TASK, CANDIDATE_TASK}
+        and entry.prompt_version == EARLIER_PROMPT_VERSION
+    ]
+
+    assert {entry.key for entry in earlier} == {
+        (JOB_TASK, EARLIER_PROMPT_VERSION, JOB_SCHEMA, 0),
+        (CANDIDATE_TASK, EARLIER_PROMPT_VERSION, CANDIDATE_SCHEMA, 0),
+    }
+    for entry in earlier:
+        response_path = PROMPTS_ROOT / entry.response_file
+        prompt_path = PROMPTS_ROOT / "tasks" / entry.task / entry.prompt_version / "prompt.md"
+        assert response_path.is_file(), response_path
+        assert prompt_path.is_file(), prompt_path
+        # The earlier responses are still the documents the earlier proposal model accepted: the
+        # job response carries no skill field at all, and the candidate response carries the free
+        # skill label the earlier contract asked for rather than a canonical identifier.
+        document = json.dumps(_response_document(entry.response_file))
+        assert "skill:" not in document
+        if entry.task == JOB_TASK:
+            assert "skill" not in document
+
+
 def test_the_manifest_metadata_binds_the_prompt_schema_policy_and_scenario() -> None:
     """The shared metadata states the version binding the two analyst entries rely on."""
     description = load_prompt_manifest().description
 
     for required in (
-        "prompt version v1",
+        "Prompt version v2 is the current binding",
+        "stay registered and readable",
         "backend-01",
         JOB_SCHEMA,
         CANDIDATE_SCHEMA,
@@ -404,7 +444,7 @@ def test_the_shared_manifest_shape_stays_closed() -> None:
 
 def test_the_default_gateway_resolves_the_registered_job_response() -> None:
     """The job task resolves by task, prompt version, schema and call index with no override."""
-    gateway = ScriptedGateway()
+    gateway = ScriptedGateway(prompt_version=PROMPT_VERSION)
 
     result = gateway.generate(
         JOB_TASK, _job_text(), job_analysis.JobAnalystProposal, GATEWAY_LIMITS
@@ -421,7 +461,7 @@ def test_the_default_gateway_resolves_the_registered_job_response() -> None:
 
 def test_the_default_gateway_resolves_the_registered_candidate_response() -> None:
     """The candidate task resolves through the same default manifest and pinned version."""
-    gateway = ScriptedGateway()
+    gateway = ScriptedGateway(prompt_version=PROMPT_VERSION)
 
     result = gateway.generate(
         CANDIDATE_TASK,
@@ -442,10 +482,14 @@ def test_the_default_gateway_resolves_the_registered_candidate_response() -> Non
 def test_the_registered_job_response_commits_a_reviewable_analysis() -> None:
     """The committed job response reaches the runner through the default manifest and commits."""
     captured = _captured_job()
-    runner, committer = _runner(ScriptedGateway())
+    runner, committer = _runner(ScriptedGateway(prompt_version=PROMPT_VERSION))
 
     analysis = job_analysis.analyse_job(
-        runner, SCOPE, job=captured, idempotency_key="synthetic-i1-15-job"
+        runner,
+        SCOPE,
+        job=captured,
+        catalog_version=CATALOG_VERSION,
+        idempotency_key="synthetic-i1-15-job",
     )
 
     assert [requirement.text for requirement in analysis.requirements] == [
@@ -468,10 +512,14 @@ def test_the_registered_job_response_commits_a_reviewable_analysis() -> None:
 def test_the_registered_candidate_response_commits_a_reviewable_analysis() -> None:
     """The committed candidate response reaches the runner through the default manifest."""
     captured = _captured_candidate()
-    runner, committer = _runner(ScriptedGateway())
+    runner, committer = _runner(ScriptedGateway(prompt_version=PROMPT_VERSION))
 
     analysis = candidate_analysis.analyse_candidate(
-        runner, SCOPE, captured, idempotency_key="synthetic-i1-15-candidate"
+        runner,
+        SCOPE,
+        captured,
+        catalog_version=CATALOG_VERSION,
+        idempotency_key="synthetic-i1-15-candidate",
     )
 
     assert len(analysis.findings) == 9
@@ -491,8 +539,8 @@ def test_the_registered_candidate_response_commits_a_reviewable_analysis() -> No
         ("analyse-cover-letter", job_analysis.JobAnalystProposal, PROMPT_VERSION),
         (JOB_TASK, candidate_analysis.CandidateAnalystProposal, PROMPT_VERSION),
         (CANDIDATE_TASK, job_analysis.JobAnalystProposal, PROMPT_VERSION),
-        (JOB_TASK, job_analysis.JobAnalystProposal, "v2"),
-        (CANDIDATE_TASK, candidate_analysis.CandidateAnalystProposal, "v2"),
+        (JOB_TASK, job_analysis.JobAnalystProposal, "v3"),
+        (CANDIDATE_TASK, candidate_analysis.CandidateAnalystProposal, "v3"),
     ],
 )
 def test_an_unregistered_key_raises_the_explicit_missing_fixture_error(
@@ -517,7 +565,7 @@ def test_a_registered_entry_without_its_response_file_fails_explicitly(tmp_path:
     shutil.copytree(PROMPTS_ROOT, root)
     (root / JOB_RESPONSE).unlink()
 
-    gateway = ScriptedGateway(prompts_root=root)
+    gateway = ScriptedGateway(prompts_root=root, prompt_version=PROMPT_VERSION)
     with pytest.raises(MissingFixtureError) as caught:
         gateway.generate(JOB_TASK, _job_text(), job_analysis.JobAnalystProposal, GATEWAY_LIMITS)
 
@@ -569,7 +617,7 @@ def test_the_repair_index_is_deliberately_unregistered_and_never_borrowed(
     }
     (root / "manifest.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
-    gateway = ScriptedGateway(prompts_root=root)
+    gateway = ScriptedGateway(prompts_root=root, prompt_version=PROMPT_VERSION)
     with pytest.raises(MissingFixtureError) as caught:
         gateway.generate(JOB_TASK, _job_text(), job_analysis.JobAnalystProposal, GATEWAY_LIMITS)
 
@@ -580,11 +628,15 @@ def test_an_unsupported_job_advert_fails_recoverably_and_keeps_the_source() -> N
     """An advert with no recorded response is refused, and its saved text is never rewritten."""
     captured = _captured_job(ARBITRARY_JOB_TEXT, source_id=UNREGISTERED_JOB_SNAPSHOT_ID)
     saved_hash = captured.content_hash
-    runner, committer = _runner(ScriptedGateway())
+    runner, committer = _runner(ScriptedGateway(prompt_version=PROMPT_VERSION))
 
     with pytest.raises(ModelGatewayError) as caught:
         job_analysis.analyse_job(
-            runner, SCOPE, job=captured, idempotency_key="synthetic-i1-15-unsupported-job"
+            runner,
+            SCOPE,
+            job=captured,
+            catalog_version=CATALOG_VERSION,
+            idempotency_key="synthetic-i1-15-unsupported-job",
         )
 
     assert caught.value.code is ErrorCode.INVALID_MODEL_OUTPUT
@@ -603,11 +655,15 @@ def test_an_unsupported_cv_fails_recoverably_and_keeps_the_source() -> None:
     """A CV with no recorded response is refused, and its saved text is never rewritten."""
     captured = _captured_candidate(ARBITRARY_CV_TEXT, source_id=UNREGISTERED_CV_SNAPSHOT_ID)
     saved_hash = captured.content_hash
-    runner, committer = _runner(ScriptedGateway())
+    runner, committer = _runner(ScriptedGateway(prompt_version=PROMPT_VERSION))
 
     with pytest.raises(ModelGatewayError) as caught:
         candidate_analysis.analyse_candidate(
-            runner, SCOPE, captured, idempotency_key="synthetic-i1-15-unsupported-candidate"
+            runner,
+            SCOPE,
+            captured,
+            catalog_version=CATALOG_VERSION,
+            idempotency_key="synthetic-i1-15-unsupported-candidate",
         )
 
     assert caught.value.code is ErrorCode.INVALID_MODEL_OUTPUT

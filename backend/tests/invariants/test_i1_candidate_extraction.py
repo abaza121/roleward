@@ -34,7 +34,7 @@ import copy
 import dataclasses
 import json
 import shutil
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -43,6 +43,9 @@ from typing import Final, cast
 import pytest
 
 from roleward.adapters.llm.scripted import MissingFixtureError, ScriptedGateway
+from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
+from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
+from roleward.api.i1_analysis import analyst_business_rules
 from roleward.dev.fixtures import load_scenario
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.claim import ClaimBasis
@@ -51,6 +54,7 @@ from roleward.engine.contracts.envelope import Usage
 from roleward.engine.contracts.ids import RunId, is_claim_id
 from roleward.engine.contracts.knowledge import KnowledgeStatus
 from roleward.engine.contracts.scope import Scope
+from roleward.engine.ports.knowledge_catalog import KnowledgeCatalog
 from roleward.engine.ports.model_gateway import (
     Capabilities,
     GenerationLimits,
@@ -90,8 +94,9 @@ BACKEND_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 #: Frozen golden scenario whose candidate text every fixture response quotes.
 SCENARIO_ID: Final[str] = "backend-01"
 
-#: Prompt-tree task and version of the committed analyst assets.
-PROMPT_VERSION: Final[str] = "v1"
+#: Prompt-tree task and version of the committed analyst assets. The gateway resolves exactly this
+#: version, so a missing asset fails loudly instead of borrowing an earlier one.
+PROMPT_VERSION: Final[str] = "v2"
 
 #: Directory holding the committed prompt and the synthetic `backend-01` response.
 ASSET_DIRECTORY: Final[Path] = (
@@ -106,6 +111,12 @@ RESPONSE_ASSET: Final[Path] = ASSET_DIRECTORY / "response-backend-01.json"
 
 #: Response file name the test-local manifest points at, mirroring the path I1.15 will register.
 RESPONSE_FILE_NAME: Final[str] = "response-backend-01.json"
+
+#: Reviewed catalog version the committed seed document and the stored catalog both carry.
+CATALOG_VERSION: Final[int] = 1
+
+#: A well-formed identifier the reviewed catalog does not hold at all.
+UNKNOWN_SKILL: Final[str] = "skill:quantum-networking"
 
 #: Application-issued snapshot identifier the tests bind the frozen candidate text to.
 PINNED_SOURCE_ID: Final[str] = "source:0190f3a0-4444-7000-8000-000000000001"
@@ -141,6 +152,31 @@ DATED_RANGE: Final[str] = "2019-2024"
 
 #: Quoted responsibility of `DATED_TEXT`.
 DATED_RESPONSIBILITY: Final[str] = "Backend engineer at a synthetic studio"
+
+
+@pytest.fixture(scope="module")
+def catalog(
+    migrated_database_template: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[SqliteKnowledgeCatalog]:
+    """Seed the committed reviewed catalog into a private database for this module's attempts.
+
+    Args:
+        migrated_database_template: Session template already migrated to head; it is copied, never
+            handed out.
+        tmp_path_factory: Session-scoped factory for this module's own directory.
+
+    Yields:
+        The catalog adapter over the stored reviewed vocabulary, seeded once for the whole module.
+    """
+    database_path = tmp_path_factory.mktemp("candidate-skill-catalog") / "catalog.sqlite3"
+    shutil.copyfile(migrated_database_template, database_path)
+    engine = create_sqlite_engine(database_path)
+    try:
+        adapter = SqliteKnowledgeCatalog(engine)
+        adapter.seed_committed_catalog()
+        yield adapter
+    finally:
+        engine.dispose()
 
 
 def _candidate_text() -> str:
@@ -477,13 +513,15 @@ def _claim_value_in_reference(document: dict[str, object]) -> None:
     _first_claim(document)["reference"] = "claim:0190f3a0-4444-7000-8000-000000000009"
 
 
-def _canonical_id_in_skill(document: dict[str, object]) -> None:
-    """Put a canonical identifier in the first claim's skill label.
+def _canonical_id_in_rationale(document: dict[str, object]) -> None:
+    """Put a canonical identifier in the first claim's mapping rationale.
 
     Args:
         document: Response document to mutate.
     """
-    _first_claim(document)["skill"] = "skill:api-idempotency"
+    _first_claim(document)["mapping_rationale"] = (
+        "The claim is about concept:dependency-inversion-principle rather than a skill."
+    )
 
 
 def _instance_id_in_role(document: dict[str, object]) -> None:
@@ -651,6 +689,7 @@ def _write_manifest(root: Path, files: Mapping[int, str]) -> None:
 
 
 def _gateway(
+    catalog: KnowledgeCatalog,
     root: Path,
     responses: Mapping[int, Mapping[str, object] | None],
     *,
@@ -659,6 +698,7 @@ def _gateway(
     """Build a scripted gateway over a throwaway prompt tree and test-local manifest.
 
     Args:
+        catalog: Reviewed catalog the gateway's membership rule resolves identifiers against.
         root: Temporary directory that becomes the prompts root.
         responses: Response document per call index; `None` copies the committed `backend-01`
             response, while a mapping is written as a synthetic response.
@@ -666,8 +706,8 @@ def _gateway(
             keeps the "unknown is not zero" case real.
 
     Returns:
-        The gateway, pinned to the committed prompt version, resolving the exact key the candidate
-        task names.
+        The gateway, pinned to the committed prompt version with the catalog-membership rule
+        attached, resolving the exact key the candidate task names.
     """
     version_directory = _prompt_tree(root)
     files: dict[int, str] = {}
@@ -682,7 +722,7 @@ def _gateway(
             )
         files[index] = file_name
     _write_manifest(root, files)
-    gateway = ScriptedGateway(prompts_root=root, prompt_version=PROMPT_VERSION)
+    gateway = _scripted(root, catalog)
     if usage is not None:
         # The scripted gateway reads usage from its manifest; cover the recorded figures with a
         # second manifest that names them, leaving the response files untouched.
@@ -695,8 +735,25 @@ def _gateway(
             if index_value in usage:
                 entry["usage"] = dict(usage[index_value])
         (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        gateway = ScriptedGateway(prompts_root=root, prompt_version=PROMPT_VERSION)
+        gateway = _scripted(root, catalog)
     return gateway
+
+
+def _scripted(root: Path, catalog: KnowledgeCatalog) -> ScriptedGateway:
+    """Build the scripted gateway a deployment builds: analyst version plus membership rule.
+
+    Args:
+        root: Temporary directory that becomes the prompts root.
+        catalog: Reviewed catalog the membership rule reads.
+
+    Returns:
+        The gateway, pinned to the committed analyst prompt version.
+    """
+    return ScriptedGateway(
+        prompts_root=root,
+        prompt_version=PROMPT_VERSION,
+        business_rules=analyst_business_rules(catalog),
+    )
 
 
 class _SteppedClock:
@@ -802,19 +859,27 @@ def _analyse(
     runner: ExtractionRunner,
     candidate: CapturedSource,
     *,
+    version: int = CATALOG_VERSION,
     idempotency_key: str = IDEMPOTENCY_KEY,
 ) -> CandidateAnalysis:
-    """Run the candidate analyst with the fixture's scope and replay key.
+    """Run the candidate analyst with the fixture's scope, pinned catalog and replay key.
 
     Args:
         runner: Runner to use.
         candidate: Captured CV the attempt is pinned to.
+        version: Catalog version the caller pins for this attempt.
         idempotency_key: Replay key to record.
 
     Returns:
         The reviewable proposal set.
     """
-    return analyse_candidate(runner, SCOPE, candidate, idempotency_key=idempotency_key)
+    return analyse_candidate(
+        runner,
+        SCOPE,
+        candidate,
+        catalog_version=version,
+        idempotency_key=idempotency_key,
+    )
 
 
 def _assert_failed_without_analysis(
@@ -831,29 +896,35 @@ def _assert_failed_without_analysis(
     assert committer.analyses == [None]
 
 
-def _assert_schema_refused(tmp_path: Path, document: dict[str, object]) -> None:
+def _assert_schema_refused(
+    catalog: KnowledgeCatalog, tmp_path: Path, document: dict[str, object]
+) -> None:
     """Run one schema-invalid response twice and prove the attempt fails safely.
 
     Args:
+        catalog: Reviewed catalog the gateway's membership rule reads.
         tmp_path: Per-test temporary directory.
         document: Response the gateway answers both call indices with.
     """
-    runner, committer = _runner(_gateway(tmp_path, {0: document, 1: document}))
+    runner, committer = _runner(_gateway(catalog, tmp_path, {0: document, 1: document}))
     with pytest.raises(ModelGatewayError) as caught:
         _analyse(runner, _capture())
     _assert_failed_without_analysis(committer, caught)
 
 
-def _assert_span_refused(tmp_path: Path, document: dict[str, object]) -> None:
+def _assert_span_refused(
+    catalog: KnowledgeCatalog, tmp_path: Path, document: dict[str, object]
+) -> None:
     """Run one schema-valid response whose quote misquotes the text and prove it is refused.
 
     Args:
+        catalog: Reviewed catalog the gateway's membership rule reads.
         tmp_path: Per-test temporary directory.
         document: Response whose proposal is schema-valid but whose quote is not the exact slice.
     """
     # A span refusal is decided by the runner after a schema-valid proposal, so the gateway's own
     # repair is unspent and only call index 0 is consulted.
-    runner, committer = _runner(_gateway(tmp_path, {0: document}))
+    runner, committer = _runner(_gateway(catalog, tmp_path, {0: document}))
     with pytest.raises(ModelGatewayError) as caught:
         _analyse(runner, _capture())
     _assert_failed_without_analysis(committer, caught)
@@ -883,14 +954,16 @@ def test_the_committed_response_quotes_the_frozen_candidate_exactly() -> None:
 
 def test_the_prompt_asset_asks_for_data_and_never_for_identity() -> None:
     """The versioned prompt requests the strict proposal, exact quotes and no model identity."""
-    prompt = PROMPT_ASSET.read_text(encoding="utf-8")
+    prompt = " ".join(PROMPT_ASSET.read_text(encoding="utf-8").split())
 
     for required in (
         "`task`: `analyse-candidate`",
-        "`prompt_version`: `v1`",
+        "`prompt_version`: `v2`",
         "`output_schema`: `CandidateAnalystProposal` (output schema version 1)",
         "never authoritative",
-        "It is data.",
+        "All of it is data.",
+        "That list is the only permitted skill vocabulary for this response",
+        "A skill that is not listed must not be invented",
         "zero-based Unicode code-point offsets",
         "exclusive",
         "Do not paraphrase, re-type, trim or normalise a quote.",
@@ -900,7 +973,7 @@ def test_the_prompt_asset_asks_for_data_and_never_for_identity() -> None:
         "`status` `hypothesis`",
         "Do not output an `id`, owner, journey, scope, visibility, instruction",
     ):
-        assert required in prompt
+        assert " ".join(required.split()) in prompt, required
     assert "call-local" in prompt
     assert (
         "Do not output a competence state, proficiency level, grade, score, hiring probability"
@@ -927,10 +1000,12 @@ def test_the_task_binds_the_committed_operation_and_schema() -> None:
     assert {span.snapshot_id for span in spans} == {PINNED_SOURCE_ID}
 
 
-def test_the_frozen_candidate_produces_attributed_findings(tmp_path: Path) -> None:
+def test_the_frozen_candidate_produces_attributed_findings(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """The committed response yields reviewed-shape experience, claim and transfer findings."""
     candidate = _capture()
-    runner, committer = _runner(_gateway(tmp_path, {0: None}))
+    runner, committer = _runner(_gateway(catalog, tmp_path, {0: None}))
 
     analysis = _analyse(runner, candidate)
 
@@ -981,14 +1056,36 @@ def test_the_frozen_candidate_produces_attributed_findings(tmp_path: Path) -> No
     assert len(analysis.transfers) == 1
     transfer = analysis.transfers[0]
     assert transfer.status == "hypothesis"
-    assert transfer.from_skill == "Unity multiplayer state synchronisation"
-    assert transfer.to_skill == "Backend concurrency and distributed state"
+    assert transfer.from_skill == "Network state synchronisation"
+    assert transfer.to_skill == "Distributed systems"
+    # The proposal carries the canonical identifiers and the reason for each mapping, and the
+    # analysis records the one catalog version the attempt was pinned to.
+    proposed = analysis.extraction.proposal
+    assert [claim.skill for claim in proposed.claims] == [
+        "skill:csharp",
+        "skill:network-state-synchronisation",
+        "skill:network-state-synchronisation",
+        "skill:concurrency-fundamentals",
+        "skill:rest-resource-modelling",
+        "skill:rest-resource-modelling",
+        "skill:http-retry-with-backoff",
+    ]
+    assert (proposed.transfers[0].from_skill, proposed.transfers[0].to_skill) == (
+        "skill:network-state-synchronisation",
+        "skill:distributed-systems",
+    )
+    assert all(
+        claim.mapping_rationale and "\n" not in claim.mapping_rationale for claim in proposed.claims
+    )
+    assert analysis.catalog_version == CATALOG_VERSION
 
 
-def test_every_accepted_finding_quotes_the_pinned_snapshot(tmp_path: Path) -> None:
+def test_every_accepted_finding_quotes_the_pinned_snapshot(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """Every span of the result names the pinned snapshot and slices to its own excerpt."""
     candidate = _capture()
-    runner, _ = _runner(_gateway(tmp_path, {0: None}))
+    runner, _ = _runner(_gateway(catalog, tmp_path, {0: None}))
 
     analysis = _analyse(runner, candidate)
 
@@ -1013,7 +1110,9 @@ def test_every_accepted_finding_quotes_the_pinned_snapshot(tmp_path: Path) -> No
     assert len(set(analysis.logical_keys)) == 9
 
 
-def test_a_misplaced_quote_is_refused_and_records_no_analysis(tmp_path: Path) -> None:
+def test_a_misplaced_quote_is_refused_and_records_no_analysis(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """Offsets that keep a quote's width but not its text are a misquoted span, not a repair."""
 
     def shift_claim(document: dict[str, object]) -> None:
@@ -1024,10 +1123,12 @@ def test_a_misplaced_quote_is_refused_and_records_no_analysis(tmp_path: Path) ->
         quote["start"] = start + 1
         quote["end"] = end + 1
 
-    _assert_span_refused(tmp_path, _mutated(shift_claim))
+    _assert_span_refused(catalog, tmp_path, _mutated(shift_claim))
 
 
-def test_a_retyped_quote_is_refused_and_records_no_analysis(tmp_path: Path) -> None:
+def test_a_retyped_quote_is_refused_and_records_no_analysis(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """An upper-cased excerpt of the right width is still not the exact slice."""
 
     def retype_claim(document: dict[str, object]) -> None:
@@ -1036,7 +1137,7 @@ def test_a_retyped_quote_is_refused_and_records_no_analysis(tmp_path: Path) -> N
         assert isinstance(excerpt, str)
         quote["excerpt"] = excerpt.upper()
 
-    _assert_span_refused(tmp_path, _mutated(retype_claim))
+    _assert_span_refused(catalog, tmp_path, _mutated(retype_claim))
 
 
 @pytest.mark.parametrize(
@@ -1049,29 +1150,33 @@ def test_a_retyped_quote_is_refused_and_records_no_analysis(tmp_path: Path) -> N
     ],
 )
 def test_a_claim_cannot_exist_without_a_well_formed_quote(
-    tmp_path: Path, mutate: Callable[[dict[str, object]], None]
+    tmp_path: Path, catalog: KnowledgeCatalog, mutate: Callable[[dict[str, object]], None]
 ) -> None:
     """A claim is refused unless it carries an ordered, width-consistent integer range."""
-    _assert_schema_refused(tmp_path, _mutated(mutate))
+    _assert_schema_refused(catalog, tmp_path, _mutated(mutate))
 
 
-def test_the_fixture_leaves_unstated_periods_and_limits_unknown(tmp_path: Path) -> None:
+def test_the_fixture_leaves_unstated_periods_and_limits_unknown(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """A CV that states no dates yields no period, and a stated limitation stays unknown."""
-    runner, _ = _runner(_gateway(tmp_path, {0: None}))
+    runner, _ = _runner(_gateway(catalog, tmp_path, {0: None}))
 
     analysis = _analyse(runner, _capture())
 
     assert analysis.experiences[0].stated_period is None
     limitations = [claim for claim in analysis.claims if claim.uncertainty is Uncertainty.UNKNOWN]
     assert [claim.skill for claim in limitations] == [
-        "HTTP API design and delivery",
-        "Public endpoint operations (retry, rate limits, on-call)",
+        "HTTP resource modelling",
+        "Retry with backoff",
     ]
     assert all(claim.asserted_level is None for claim in limitations)
     assert all(claim.basis is ClaimBasis.SELF_REPORTED for claim in limitations)
 
 
-def test_a_stated_period_is_carried_with_its_exact_quote(tmp_path: Path) -> None:
+def test_a_stated_period_is_carried_with_its_exact_quote(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """A date range the CV states is carried as its own verified passage."""
     document: dict[str, object] = {
         "experiences": [
@@ -1091,7 +1196,7 @@ def test_a_stated_period_is_carried_with_its_exact_quote(tmp_path: Path) -> None
             }
         ]
     }
-    runner, _ = _runner(_gateway(tmp_path, {0: document}))
+    runner, _ = _runner(_gateway(catalog, tmp_path, {0: document}))
 
     analysis = _analyse(runner, _capture(DATED_TEXT))
 
@@ -1102,9 +1207,51 @@ def test_a_stated_period_is_carried_with_its_exact_quote(tmp_path: Path) -> None
     assert DATED_TEXT[period.start : period.end] == DATED_RANGE
 
 
-def test_self_report_and_transfer_are_labelled_claims_not_competence(tmp_path: Path) -> None:
+def test_a_claim_skill_the_catalog_lacks_is_repaired_once_into_the_committed_mapping(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
+    """A well-formed identifier no reviewed entry holds is refused, and one repair fixes it.
+
+    The identifier satisfies the D-04 grammar, so only the catalog can refuse it. Index 0 names the
+    unknown entry and index 1 is the committed response, which proves the gateway's bounded repair
+    through the fixture path rather than by construction.
+    """
+    unresolvable = _committed_document()
+    _first_claim(unresolvable)["skill"] = UNKNOWN_SKILL
+    runner, committer = _runner(_gateway(catalog, tmp_path, {0: unresolvable, 1: None}))
+
+    analysis = _analyse(runner, _capture())
+
+    assert analysis.extraction.repairs == 1
+    assert analysis.claims[0].skill == "C#"
+    assert UNKNOWN_SKILL not in {claim.skill for claim in analysis.extraction.proposal.claims}
+    assert [run.status for run in committer.runs] == ["complete"]
+
+
+def test_a_transfer_endpoint_the_catalog_lacks_is_refused_for_good(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
+    """Both ends of a hypothesis are validated, and a repeated unknown ends the attempt."""
+    unresolvable = _committed_document()
+    _first_transfer(unresolvable)["to_skill"] = UNKNOWN_SKILL
+    runner, committer = _runner(_gateway(catalog, tmp_path, {0: unresolvable, 1: unresolvable}))
+
+    with pytest.raises(ModelGatewayError) as caught:
+        _analyse(runner, _capture())
+
+    assert caught.value.code is ErrorCode.INVALID_MODEL_OUTPUT
+    assert caught.value.details.get("failure_kind") == "business_rule"
+    assert caught.value.details.get("attempts") == 2
+    assert [run.status for run in committer.runs] == ["failed"]
+    assert committer.runs[0].repairs == 1
+    assert committer.analyses == [None]
+
+
+def test_self_report_and_transfer_are_labelled_claims_not_competence(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """Self-report, documented experience and transfer stay distinct and no state is produced."""
-    runner, _ = _runner(_gateway(tmp_path, {0: None}))
+    runner, _ = _runner(_gateway(catalog, tmp_path, {0: None}))
 
     analysis = _analyse(runner, _capture())
 
@@ -1161,10 +1308,10 @@ def test_the_module_has_no_competence_or_assessment_surface() -> None:
     ],
 )
 def test_an_impossible_basis_combination_is_refused(
-    tmp_path: Path, mutate: Callable[[dict[str, object]], None]
+    tmp_path: Path, catalog: KnowledgeCatalog, mutate: Callable[[dict[str, object]], None]
 ) -> None:
     """A basis, uncertainty, level or transfer the CV cannot support is an invalid proposal."""
-    _assert_schema_refused(tmp_path, _mutated(mutate))
+    _assert_schema_refused(catalog, tmp_path, _mutated(mutate))
 
 
 @pytest.mark.parametrize(
@@ -1177,10 +1324,10 @@ def test_an_impossible_basis_combination_is_refused(
     ],
 )
 def test_findings_must_have_distinct_identities_and_resolvable_links(
-    tmp_path: Path, mutate: Callable[[dict[str, object]], None]
+    tmp_path: Path, catalog: KnowledgeCatalog, mutate: Callable[[dict[str, object]], None]
 ) -> None:
     """A duplicated finding, a duplicate reference or a dangling link is an invalid proposal."""
-    _assert_schema_refused(tmp_path, _mutated(mutate))
+    _assert_schema_refused(catalog, tmp_path, _mutated(mutate))
 
 
 @pytest.mark.parametrize(
@@ -1188,15 +1335,15 @@ def test_findings_must_have_distinct_identities_and_resolvable_links(
     [
         pytest.param(_claim_value_in_skill, id="claim-value-in-skill"),
         pytest.param(_claim_value_in_reference, id="claim-value-in-reference"),
-        pytest.param(_canonical_id_in_skill, id="canonical-id-in-skill"),
+        pytest.param(_canonical_id_in_rationale, id="canonical-id-in-rationale"),
         pytest.param(_instance_id_in_role, id="instance-id-in-role"),
     ],
 )
 def test_a_persisted_identifier_in_a_label_is_refused(
-    tmp_path: Path, mutate: Callable[[dict[str, object]], None]
+    tmp_path: Path, catalog: KnowledgeCatalog, mutate: Callable[[dict[str, object]], None]
 ) -> None:
     """A proposal may carry a call-local reference only; a persisted identifier is refused."""
-    _assert_schema_refused(tmp_path, _mutated(mutate))
+    _assert_schema_refused(catalog, tmp_path, _mutated(mutate))
 
 
 @pytest.mark.parametrize(
@@ -1212,12 +1359,12 @@ def test_a_persisted_identifier_in_a_label_is_refused(
     ],
 )
 def test_a_model_supplied_identity_scope_or_write_field_is_refused(
-    tmp_path: Path, field: str, value: object
+    tmp_path: Path, catalog: KnowledgeCatalog, field: str, value: object
 ) -> None:
     """A response that supplies identity, scope, a shared write or an instruction is invalid."""
     document = _mutated(_top_level_field(field, value))
 
-    _assert_schema_refused(tmp_path, document)
+    _assert_schema_refused(catalog, tmp_path, document)
 
 
 @pytest.mark.parametrize(
@@ -1230,16 +1377,18 @@ def test_a_model_supplied_identity_scope_or_write_field_is_refused(
     ],
 )
 def test_a_nested_identity_scope_or_instruction_field_is_refused(
-    tmp_path: Path, mutate: Callable[[dict[str, object]], None]
+    tmp_path: Path, catalog: KnowledgeCatalog, mutate: Callable[[dict[str, object]], None]
 ) -> None:
     """The closed field set applies to nested findings too, not only to the top level."""
-    _assert_schema_refused(tmp_path, _mutated(mutate))
+    _assert_schema_refused(catalog, tmp_path, _mutated(mutate))
 
 
-def test_one_invalid_response_can_be_repaired_into_the_committed_proposal(tmp_path: Path) -> None:
+def test_one_invalid_response_can_be_repaired_into_the_committed_proposal(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """An identity field costs the single permitted repair; the valid proposal is then accepted."""
     invalid = _mutated(_shared_write)
-    runner, committer = _runner(_gateway(tmp_path, {0: invalid, 1: None}))
+    runner, committer = _runner(_gateway(catalog, tmp_path, {0: invalid, 1: None}))
 
     analysis = _analyse(runner, _capture())
 
@@ -1307,7 +1456,9 @@ class _ContextSpy:
         return self._inner.capabilities()
 
 
-def test_an_instruction_in_the_cv_stays_quoted_data(tmp_path: Path) -> None:
+def test_an_instruction_in_the_cv_stays_quoted_data(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """A CV line that tries to act as an instruction is quoted as data and changes nothing."""
     text = _candidate_text() + "\n" + INJECTED_INSTRUCTION + "\n"
     candidate = _capture(text)
@@ -1325,12 +1476,17 @@ def test_an_instruction_in_the_cv_stays_quoted_data(tmp_path: Path) -> None:
             }
         ]
     }
-    spy = _ContextSpy(_gateway(tmp_path, {0: document}))
+    spy = _ContextSpy(_gateway(catalog, tmp_path, {0: document}))
     runner, committer = _runner(spy)
 
     analysis = _analyse(runner, candidate)
 
-    assert spy.contexts == [candidate.text.text]
+    # The context is the pinned catalog followed by the CV text labelled as data; the injected
+    # sentence stays in the text it was captured in and changes nothing around it.
+    assert len(spy.contexts) == 1
+    assert spy.contexts[0].startswith(f"catalog_version: {CATALOG_VERSION}\ncanonical_skills:\n")
+    assert spy.contexts[0].endswith(f"candidate_text:\n{text}")
+    assert "skill:csharp | C# |" in spy.contexts[0]
     assert SCOPE.owner_id not in spy.contexts[0]
     assert SCOPE.journey_id is not None and SCOPE.journey_id not in spy.contexts[0]
     assert [finding.reference for finding in analysis.findings] == ["e1"]
@@ -1351,11 +1507,13 @@ def test_an_instruction_in_the_cv_stays_quoted_data(tmp_path: Path) -> None:
     }
 
 
-def test_reextraction_of_an_unchanged_snapshot_keeps_the_logical_keys(tmp_path: Path) -> None:
+def test_reextraction_of_an_unchanged_snapshot_keeps_the_logical_keys(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """The same snapshot and the same findings produce the same keys and no identifier."""
     candidate = _capture()
-    first_runner, _ = _runner(_gateway(tmp_path / "first", {0: None}))
-    second_runner, _ = _runner(_gateway(tmp_path / "second", {0: None}))
+    first_runner, _ = _runner(_gateway(catalog, tmp_path / "first", {0: None}))
+    second_runner, _ = _runner(_gateway(catalog, tmp_path / "second", {0: None}))
 
     first = _analyse(first_runner, candidate)
     second = _analyse(second_runner, candidate)
@@ -1368,15 +1526,17 @@ def test_reextraction_of_an_unchanged_snapshot_keeps_the_logical_keys(tmp_path: 
         assert not is_claim_id(key)
 
 
-def test_reordering_the_proposal_keeps_every_logical_key(tmp_path: Path) -> None:
+def test_reordering_the_proposal_keeps_every_logical_key(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """Key derivation is independent of the order the model states its findings in."""
     document = _committed_document()
     claims = _records(document, "claims")
     document["claims"] = list(reversed(claims))
-    runner, _ = _runner(_gateway(tmp_path, {0: document}))
+    runner, _ = _runner(_gateway(catalog, tmp_path, {0: document}))
 
     reordered = _analyse(runner, _capture())
-    baseline_runner, _ = _runner(_gateway(tmp_path / "baseline", {0: None}))
+    baseline_runner, _ = _runner(_gateway(catalog, tmp_path / "baseline", {0: None}))
     baseline = _analyse(baseline_runner, _capture())
 
     assert set(reordered.logical_keys) == set(baseline.logical_keys)
@@ -1391,19 +1551,23 @@ def test_reordering_the_proposal_keeps_every_logical_key(tmp_path: Path) -> None
     ]
 
 
-def test_a_changed_cv_is_a_new_snapshot_that_keeps_the_earlier_analysis(tmp_path: Path) -> None:
+def test_a_changed_cv_is_a_new_snapshot_that_keeps_the_earlier_analysis(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """A changed CV re-extracts under a new version whose keys cannot collide with the old set."""
     original_text = _candidate_text()
     original = _capture(original_text)
     run_ids = _RunIds()
-    original_runner, _ = _runner(_gateway(tmp_path / "original", {0: None}), run_ids=run_ids)
+    original_runner, _ = _runner(
+        _gateway(catalog, tmp_path / "original", {0: None}), run_ids=run_ids
+    )
     first = _analyse(original_runner, original)
 
     prefix = "Synthetic fixture revision: one line inserted at the top.\n"
     changed_text = prefix + original_text
     changed_document = _reanchored(_committed_document(), changed_text)
     changed_runner, _ = _runner(
-        _gateway(tmp_path / "changed", {0: changed_document}), run_ids=run_ids
+        _gateway(catalog, tmp_path / "changed", {0: changed_document}), run_ids=run_ids
     )
     second = _analyse(changed_runner, _capture(changed_text, version=2))
 
@@ -1419,9 +1583,11 @@ def test_a_changed_cv_is_a_new_snapshot_that_keeps_the_earlier_analysis(tmp_path
     )
 
 
-def test_the_analysis_stays_a_proposal_and_mints_no_claim_identity(tmp_path: Path) -> None:
+def test_the_analysis_stays_a_proposal_and_mints_no_claim_identity(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """Nothing is accepted and no persisted identifier exists until the review and I1.25."""
-    runner, committer = _runner(_gateway(tmp_path, {0: None}))
+    runner, committer = _runner(_gateway(catalog, tmp_path, {0: None}))
 
     analysis = _analyse(runner, _capture())
 
@@ -1443,10 +1609,14 @@ def test_the_analysis_stays_a_proposal_and_mints_no_claim_identity(tmp_path: Pat
     )
 
 
-def test_recorded_usage_is_carried_and_missing_usage_stays_unknown(tmp_path: Path) -> None:
+def test_recorded_usage_is_carried_and_missing_usage_stays_unknown(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """A fixture that recorded usage reports it exactly; one that recorded none stays unknown."""
     usage: dict[str, object] = {"input_tokens": 1200, "output_tokens": 300, "cost": "0.0021"}
-    recorded_runner, _ = _runner(_gateway(tmp_path / "recorded", {0: None}, usage={0: usage}))
+    recorded_runner, _ = _runner(
+        _gateway(catalog, tmp_path / "recorded", {0: None}, usage={0: usage})
+    )
 
     recorded = _analyse(recorded_runner, _capture())
 
@@ -1456,15 +1626,17 @@ def test_recorded_usage_is_carried_and_missing_usage_stays_unknown(tmp_path: Pat
     assert recorded.extraction.usage.unknown is False
     assert recorded.extraction.duration_ms > 0
 
-    absent_runner, _ = _runner(_gateway(tmp_path / "absent", {0: None}))
+    absent_runner, _ = _runner(_gateway(catalog, tmp_path / "absent", {0: None}))
     absent = _analyse(absent_runner, _capture())
     assert absent.extraction.usage == Usage(unknown=True)
 
 
-def test_a_missing_exact_key_response_fails_loudly(tmp_path: Path) -> None:
+def test_a_missing_exact_key_response_fails_loudly(
+    tmp_path: Path, catalog: KnowledgeCatalog
+) -> None:
     """A call index with no entry is a fixture defect, not model output and not a fallback."""
     # Only the repair index exists, so the first attempt has no answer and nothing may borrow one.
-    runner, committer = _runner(_gateway(tmp_path, {1: None}))
+    runner, committer = _runner(_gateway(catalog, tmp_path, {1: None}))
 
     with pytest.raises(MissingFixtureError):
         _analyse(runner, _capture())
