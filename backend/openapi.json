@@ -145,10 +145,11 @@
         "type": "object"
       },
       "AnalysisKind": {
-        "description": "Which analyst extraction one start request asks for, in transport vocabulary.\n\nThe values are the client-facing choice, not the engine's operation names: the route owns the\none mapping onto the two registered operations, so a client is not required to know the facade\ncatalogue and a renamed operation would not silently change the wire contract.\n\nAttributes:\n    JOB: Requirements extraction over a saved job snapshot.\n    CANDIDATE: Claim and experience extraction over a saved CV snapshot.",
+        "description": "Which analysis one start request asks for, in transport vocabulary.\n\nThe values are the client-facing choice, not the engine's operation names: the route owns the\none mapping onto the registered operations, so a client is not required to know the facade\ncatalogue and a renamed operation would not silently change the wire contract.\n\nAttributes:\n    JOB: Requirements extraction over a saved job snapshot.\n    CANDIDATE: Claim and experience extraction over a saved CV snapshot.\n    GAPS: Gap classification over one completed job and one completed candidate analysis.",
         "enum": [
           "job",
-          "candidate"
+          "candidate",
+          "gaps"
         ],
         "title": "AnalysisKind",
         "type": "string"
@@ -393,8 +394,32 @@
       },
       "AnalysisStartReceipt": {
         "additionalProperties": false,
-        "description": "What one successful start committed, without the analysis document itself.\n\nAttributes:\n    source_id: Snapshot the run pinned.\n    source_version: Exact snapshot version the run read and recorded.\n    replayed: True when the response is the stored receipt of an earlier attempt with the same\n        key and request rather than a newly computed analysis.",
+        "description": "What one successful start committed, without the analysis document itself.\n\nA job or candidate start pins one snapshot and reports it; a gap start pins the two completed\nruns it read and reports those identifiers instead, because it pins no snapshot of its own.\nExactly one of the two shapes is filled, and a member that does not apply is absent rather than\ninvented.\n\nAttributes:\n    source_id: Snapshot a job or candidate run pinned, or `None` for a gap start.\n    source_version: Exact snapshot version such a run read and recorded, or `None` for a gap\n        start.\n    job_run_id: Completed job analysis a gap start read, or `None` for a snapshot start.\n    candidate_run_id: Completed candidate analysis a gap start read, or `None` for a snapshot\n        start.\n    replayed: True when the response is the stored receipt of an earlier attempt with the same\n        key and request rather than a newly computed analysis.",
         "properties": {
+          "candidate_run_id": {
+            "anyOf": [
+              {
+                "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Run Id"
+          },
+          "job_run_id": {
+            "anyOf": [
+              {
+                "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Run Id"
+          },
           "replayed": {
             "title": "Replayed",
             "type": "boolean"
@@ -406,19 +431,31 @@
             "type": "integer"
           },
           "source_id": {
-            "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-            "title": "Source Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
           },
           "source_version": {
-            "minimum": 1.0,
-            "title": "Source Version",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Version"
           }
         },
         "required": [
-          "source_id",
-          "source_version",
           "replayed"
         ],
         "title": "AnalysisStartReceipt",
@@ -4135,7 +4172,7 @@
     },
     "/api/v1/journeys/{journey_id}/analyses": {
       "post": {
-        "description": "Start one bounded fixture analysis over a saved input: requirements extraction for a job snapshot, or claim extraction for a CV snapshot. The request must carry an Idempotency-Key; a repeat with the same key and request returns the first attempt's receipt without running the analysis again, and the same key with a different request under the same operation is a 409. The answer names the durable run and the exact input version it pinned; the analysis itself is read from the detail route and its progress from the status route.",
+        "description": "Start one bounded fixture analysis over a saved input: requirements extraction for a job snapshot, claim extraction for a CV snapshot, or gap classification over one completed job analysis and one completed candidate analysis. The request must carry an Idempotency-Key; a repeat with the same key and request returns the first attempt's receipt without running the analysis again, and the same key with a different request under the same operation is a 409. The answer names the durable run and the exact input it pinned — the snapshot version for a job or candidate start, the two completed runs for a gap start; the analysis itself is read from the detail route and its progress from the status route.",
         "operationId": "startJourneyAnalysis",
         "parameters": [
           {
@@ -4166,8 +4203,32 @@
             "application/json": {
               "schema": {
                 "additionalProperties": false,
-                "description": "One analysis start: what to extract and the saved snapshot it reads.\n\nThe model carries no owner, journey, text or replay-key field. The scope is resolved from the\nsession and the path, the text is read from the store inside that scope, and the key comes from\nthe `Idempotency-Key` header, so a body cannot choose whose document is analysed or supply a\ndocument the store does not hold. `StrictModel` refuses every unknown key, including one that\ntries to carry source text.\n\nAttributes:\n    kind: Analysis the caller asks for, `job` or `candidate`.\n    source_id: Saved snapshot to analyse, which must be visible in the caller's scope.",
+                "description": "One analysis start: what to extract and the saved input it reads.\n\nThe model carries no owner, journey, text or replay-key field. The scope is resolved from the\nsession and the path, the text is read from the store inside that scope, and the key comes from\nthe `Idempotency-Key` header, so a body cannot choose whose document is analysed or supply a\ndocument the store does not hold. `StrictModel` refuses every unknown key, including one that\ntries to carry source text.\n\nThe kind selects which input members a start states, and the model refuses a mixture: a\nsnapshot start names the snapshot it analyses, while a gap start names the two completed runs\nit reads, so a run identifier is never guessed from a snapshot or the other way round.\n\nAttributes:\n    kind: Analysis the caller asks for, `job`, `candidate` or `gaps`.\n    source_id: Saved snapshot to analyse, for `job` and `candidate`.\n    job_run_id: Completed job analysis whose requirement records a gap analysis pins, for\n        `gaps`.\n    candidate_run_id: Completed candidate analysis whose claim records a gap analysis pins, for\n        `gaps`.",
                 "properties": {
+                  "candidate_run_id": {
+                    "anyOf": [
+                      {
+                        "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Candidate Run Id"
+                  },
+                  "job_run_id": {
+                    "anyOf": [
+                      {
+                        "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Job Run Id"
+                  },
                   "kind": {
                     "$ref": "#/components/schemas/AnalysisKind"
                   },
@@ -4178,21 +4239,27 @@
                     "type": "integer"
                   },
                   "source_id": {
-                    "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                    "title": "Source Id",
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Source Id"
                   }
                 },
                 "required": [
-                  "kind",
-                  "source_id"
+                  "kind"
                 ],
                 "title": "AnalysisStartRequest",
                 "type": "object"
               }
             }
           },
-          "description": "Which analysis to start and the saved input it reads. The replay key travels in the `Idempotency-Key` header, and no member names an owner, a journey, a run or source text.",
+          "description": "Which analysis to start and the saved input it reads: the snapshot for a `job` or `candidate` start, or the completed job and candidate runs for a `gaps` start. The replay key travels in the `Idempotency-Key` header, and no member names an owner, a journey or source text.",
           "required": true
         },
         "responses": {
@@ -4307,7 +4374,7 @@
             "description": "The fixture gateway could not answer within the pinned attempt. The failed run keeps its pinned inputs and a retry can start again."
           }
         },
-        "summary": "Start one requirements or candidate analysis",
+        "summary": "Start one requirements, candidate or gap analysis",
         "tags": [
           "analysis"
         ]

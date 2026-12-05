@@ -54,6 +54,8 @@ from roleward.adapters.llm.capabilities import SCRIPTED_CAPABILITIES
 from roleward.adapters.llm.scripted import ScriptedGateway
 from roleward.adapters.persistence.sqlite.analysis_runs import (
     ANALYSIS_KEY,
+    REQUEST_KEY,
+    AnalysisRunPhase,
     AnalysisRunPin,
     AnalysisRunStage,
     SqliteAnalysisRuns,
@@ -77,7 +79,10 @@ from roleward.adapters.persistence.sqlite.store import (
 from roleward.adapters.topic_fixtures import FixtureTopicAcquisition
 from roleward.api.i1_analysis import (
     ANALYST_PROMPT_VERSION,
+    GAP_MAPPING_MESSAGE,
     GAP_PROMPT_VERSION,
+    GAP_RECORD_MESSAGE,
+    GAP_SOURCE_KIND_MESSAGE,
     NO_RESULT_MESSAGE,
     UNSEEDED_CATALOG_MESSAGE,
     UNSTATED_ASSERTED_LEVEL,
@@ -242,6 +247,7 @@ AMBIGUOUS_SURFACE: Final[str] = "DI"
 JOB_KEY: Final[str] = "synthetic-analysis-job-1"
 CANDIDATE_KEY: Final[str] = "synthetic-analysis-cv-1"
 RESEARCH_KEY: Final[str] = "synthetic-research-run-1"
+GAP_START_KEY: Final[str] = "synthetic-gap-start-1"
 
 #: Instants the injected clock hands out; one second per read keeps durations exact.
 START: Final[datetime] = datetime(2026, 12, 6, 9, 0, tzinfo=UTC)
@@ -1000,6 +1006,53 @@ def _prepare_candidate(engine: Engine, scope: Scope) -> None:
         title="Synthetic candidate CV",
         text=_scenario_text("candidate_text"),
     )
+
+
+def _prepare_pair(engine: Engine, scope: Scope) -> None:
+    """Seed one owner and journey with both frozen inputs a gap start reads.
+
+    Args:
+        engine: This test's engine.
+        scope: Owner and journey to seed.
+    """
+    owner = scope.owner_id
+    journey = scope.journey_id
+    assert journey is not None
+    _seed_owner(engine, owner)
+    _seed_journey(engine, owner, journey)
+    _store_source(
+        engine,
+        scope,
+        source_id=JOB_SOURCE_ID,
+        kind="job_text",
+        title="Synthetic backend advert",
+        text=_scenario_text("job_text"),
+    )
+    _store_source(
+        engine,
+        scope,
+        source_id=CV_SOURCE_ID,
+        kind="candidate_text",
+        title="Synthetic candidate CV",
+        text=_scenario_text("candidate_text"),
+    )
+
+
+def _started_pair(harness: _Harness, scope: Scope) -> tuple[str, str]:
+    """Run one job analysis and one candidate analysis through the service.
+
+    Args:
+        harness: Composed service under test.
+        scope: Owner and journey both analyses belong to.
+
+    Returns:
+        The two committed run identifiers, job first.
+    """
+    job_run = harness.service.analyse_job(scope, _job_payload()).document.analysis_run_id
+    candidate_run = harness.service.analyse_candidate(
+        scope, _candidate_payload()
+    ).document.analysis_run_id
+    return job_run, candidate_run
 
 
 def test_the_registry_is_the_closed_analysis_surface_plus_the_probe(
@@ -2802,6 +2855,281 @@ def test_a_refused_gap_proposal_costs_one_repair_and_then_composes(
     findings = {finding.skill_id: finding.basis for finding in served.document.findings}
     assert findings["skill:csharp"] is GapBasis.DOCUMENTED
     assert findings["skill:api-idempotency"] is GapBasis.UNKNOWN
+
+
+def test_a_gap_start_pins_the_records_two_completed_runs_minted(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """The payload names each stored record and version, and the runs it was read from."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_pair(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+    job_run, candidate_run = _started_pair(harness, scope)
+    calls_before = list(harness.gateway.calls)
+
+    payload = harness.service.gap_inputs(
+        scope,
+        idempotency_key=GAP_START_KEY,
+        job_run_id=job_run,
+        candidate_run_id=candidate_run,
+    )
+
+    # Composition reads the records and the catalog only: neither analyst is asked again.
+    assert harness.gateway.calls == calls_before
+    store = SqliteRecordStore(engine)
+    requirements = store.list(scope, RecordType.REQUIREMENT)
+    claims = store.list(scope, RecordType.CLAIM)
+    assert {(item.requirement_id, item.version) for item in payload.findings} == {
+        (record.record_id, record.version) for record in requirements
+    }
+    # Every mapping decision is the resolver's own reuse of the entry the record validated, at the
+    # one catalog version the run pins.
+    catalog_version = seeded.current_version()
+    assert catalog_version is not None
+    for item in payload.findings:
+        record = next(record for record in requirements if record.record_id == item.requirement_id)
+        assert isinstance(record.payload, Requirement)
+        assert item.resolution.outcome is ResolutionOutcome.REUSE
+        assert item.resolution.canonical_id in record.payload.mapped_skill_ids
+        assert item.resolution.catalog_version == catalog_version
+
+    assert {(item.claim.id, item.version) for item in payload.candidate.claims} == {
+        (record.record_id, record.version) for record in claims
+    }
+    assert all(item.finding.skill for item in payload.candidate.claims)
+    assert {item.finding.basis for item in payload.candidate.claims} == {
+        ClaimBasis.SOURCE_BACKED,
+        ClaimBasis.SELF_REPORTED,
+    }
+    # The CV snapshot is pinned as the candidate source, and the transfers travel as findings.
+    stored_cv = store.read(scope, CV_SOURCE_ID).payload
+    assert isinstance(stored_cv, CapturedSourceRecord)
+    assert payload.candidate.sources == (stored_cv.snapshot,)
+    assert [item.logical_key for item in payload.candidate.transfers] == [
+        document.logical_key
+        for document in harness.service.candidate_result(scope, candidate_run).transfers
+    ]
+    # One decision per surface, covering every requirement, claim and transfer endpoint.
+    surfaces = {decision.surface_key for decision in payload.candidate.resolutions}
+    assert len(surfaces) == len(payload.candidate.resolutions)
+    assert all(item.resolution.surface_key in surfaces for item in payload.findings)
+    assert all(
+        normalise_alias_key(item.finding.skill) in surfaces for item in payload.candidate.claims
+    )
+    for transfer in payload.candidate.transfers:
+        assert normalise_alias_key(transfer.from_skill) in surfaces
+        assert normalise_alias_key(transfer.to_skill) in surfaces
+    assert payload.evidence_ids == ()
+    assert (payload.job_run_id, payload.candidate_run_id) == (job_run, candidate_run)
+
+    served = harness.service.start_gaps(
+        scope,
+        idempotency_key=GAP_START_KEY,
+        job_run_id=job_run,
+        candidate_run_id=candidate_run,
+    )
+
+    # The run row records both input runs, the catalog version and every pinned record version, so
+    # a replay after a restart compares the same request and cannot answer for another pair.
+    run = harness.runs.stored_run(scope, served.document.analysis_run_id)
+    assert run.operation == ANALYSE_GAPS
+    assert run.policy_version == gap_analysis.POLICY_VERSION
+    pinned = run.checkpoint_at(AnalysisRunStage.INPUTS_PINNED)
+    assert pinned is not None
+    pinned_request = cast("Mapping[str, object]", pinned.payload[REQUEST_KEY])
+    assert pinned_request["catalog_version"] == catalog_version
+    request = cast("Mapping[str, object]", pinned_request["request"])
+    assert (request["job_run_id"], request["candidate_run_id"]) == (job_run, candidate_run)
+    assert {
+        (item["requirement_id"], item["version"])
+        for item in cast("list[Mapping[str, object]]", request["findings"])
+    } == {(record.record_id, record.version) for record in requirements}
+
+
+def test_a_gap_start_refuses_a_mapping_the_reviewed_catalog_does_not_answer(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """A requirement the catalog never mapped is refused rather than given an invented decision."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_pair(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+    job_run, candidate_run = _started_pair(harness, scope)
+    invented_id = "requirement:0190f3a0-0000-7000-8000-0000000000ab"
+    SqliteRecordStore(engine).put(
+        scope,
+        invented_id,
+        Requirement(
+            id=invented_id,
+            snapshot_id=JOB_SOURCE_ID,
+            text="Operate a quarterly capacity review across two teams.",
+            priority=RequirementPriority.UNCERTAIN,
+            basis=RequirementBasis.INFERRED,
+            span=None,
+            target_depth=None,
+            mapped_skill_ids=("skill:invented-mapping",),
+            review_status=KnowledgeStatus.PENDING_REVIEW,
+        ),
+        created_at=START,
+        expected_version=None,
+    )
+
+    with pytest.raises(ValidationFailure) as refused:
+        harness.service.gap_inputs(
+            scope,
+            idempotency_key=GAP_START_KEY,
+            job_run_id=job_run,
+            candidate_run_id=candidate_run,
+        )
+
+    assert refused.value.code is ErrorCode.INVALID_DOCUMENT
+    assert str(refused.value) == GAP_MAPPING_MESSAGE
+    assert _gap_run_ids(engine) == [], "a refused pair starts nothing"
+
+
+def test_a_gap_start_refuses_a_claim_identity_two_records_answer(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """One logical claim held twice has no single record to pin, so the start refuses it."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_pair(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+    job_run, candidate_run = _started_pair(harness, scope)
+    store = SqliteRecordStore(engine)
+    minted = store.list(scope, RecordType.CLAIM)[0].payload
+    assert isinstance(minted, CompetencyClaim)
+    second_id = "claim:0190f3a0-0000-7000-8000-0000000000ac"
+    store.put(
+        scope,
+        second_id,
+        minted.model_copy(update={"id": second_id}),
+        created_at=START,
+        expected_version=None,
+    )
+
+    with pytest.raises(ValidationFailure) as refused:
+        harness.service.start_gaps(
+            scope,
+            idempotency_key=GAP_START_KEY,
+            job_run_id=job_run,
+            candidate_run_id=candidate_run,
+        )
+
+    assert refused.value.code is ErrorCode.INVALID_DOCUMENT
+    assert str(refused.value) == GAP_RECORD_MESSAGE
+    assert _gap_run_ids(engine) == [], "a refused pair starts nothing"
+
+
+def test_a_gap_start_refuses_a_run_pinned_to_another_input_kind(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """A job run over a candidate snapshot is a mismatched pair, and the kinds are proved."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_pair(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+    job_run, candidate_run = _started_pair(harness, scope)
+    job_document = harness.service.job_result(scope, job_run)
+    mismatched_id = "run:0190f3a0-0000-7000-8000-0000000000d1"
+    runs = SqliteAnalysisRuns(engine)
+    opened = runs.open_run(
+        scope,
+        AnalysisRunPin(
+            run_id=mismatched_id,
+            operation=ANALYSE_JOB,
+            idempotency_key="seeded-mismatched-job-run",
+            request={"source_id": CV_SOURCE_ID},
+            inputs=(InputPin(source_id=CV_SOURCE_ID, version=1),),
+            policy_version=job_analysis.POLICY_VERSION,
+            prompt_version=ANALYST_PROMPT_VERSION,
+            output_schema_name=job_analysis.OUTPUT_SCHEMA_NAME,
+            output_schema_version=job_analysis.OUTPUT_SCHEMA_VERSION,
+            budget={"max_calls": 0},
+            started_at=START,
+        ),
+    )
+    assert opened.phase is AnalysisRunPhase.START
+    runs.commit_result(
+        scope,
+        mismatched_id,
+        stage=AnalysisRunStage.RESULT_READY,
+        payload=job_document.model_copy(
+            update={
+                "analysis_run_id": mismatched_id,
+                "source_id": CV_SOURCE_ID,
+                "source_version": 1,
+                "replayed": False,
+            }
+        ).model_dump(mode="json"),
+        finished_at=START,
+    )
+
+    with pytest.raises(ValidationFailure) as refused:
+        harness.service.start_gaps(
+            scope,
+            idempotency_key=GAP_START_KEY,
+            job_run_id=mismatched_id,
+            candidate_run_id=candidate_run,
+        )
+
+    assert refused.value.code is ErrorCode.INVALID_DOCUMENT
+    assert str(refused.value) == GAP_SOURCE_KIND_MESSAGE
+    assert _gap_run_ids(engine) == [], "a mismatched pair starts nothing"
+
+
+def test_a_gap_start_persists_its_run_and_result_across_a_restart(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """A second service over the same file serves the status and the gaps read, then replays."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_pair(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+    job_run, candidate_run = _started_pair(harness, scope)
+    served = harness.service.start_gaps(
+        scope,
+        idempotency_key=GAP_START_KEY,
+        job_run_id=job_run,
+        candidate_run_id=candidate_run,
+    )
+
+    restarted = _harness(engine, catalog=seeded)
+    status = restarted.service.run_status(scope, served.document.analysis_run_id)
+
+    assert status.status is OperationStatus.COMPLETE
+    assert status.operation == ANALYSE_GAPS
+    assert status.result_available is True
+    assert status.policy_version == gap_analysis.POLICY_VERSION
+    assert status.error_code is None
+    assert restarted.service.gap_result(scope, served.document.analysis_run_id) == served.document
+
+    replayed = restarted.service.start_gaps(
+        scope,
+        idempotency_key=GAP_START_KEY,
+        job_run_id=job_run,
+        candidate_run_id=candidate_run,
+    )
+
+    assert replayed.document == served.document
+    # A replay mints a fresh call identifier and returns the first attempt's stored document; that
+    # difference is what the start route's receipt reports as `replayed`.
+    assert replayed.envelope.run_id != served.envelope.run_id
+    assert restarted.gateway.calls == [], "a replay re-asks the model nothing"
+
+
+def _gap_run_ids(engine: Engine) -> list[str]:
+    """Return every run identifier one gap analysis recorded.
+
+    Args:
+        engine: This test's engine.
+
+    Returns:
+        The gap runs' identifiers in start order, empty when nothing was composed.
+    """
+    with read_transaction(engine) as connection:
+        rows = connection.execute(
+            select(OPERATION_RUNS.c.run_id)
+            .where(OPERATION_RUNS.c.operation == ANALYSE_GAPS)
+            .order_by(OPERATION_RUNS.c.started_at)
+        ).all()
+    return [str(row[0]) for row in rows]
 
 
 def _requirement_records(engine: Engine, scope: Scope) -> tuple[Requirement, ...]:
