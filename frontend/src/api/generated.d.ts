@@ -221,7 +221,7 @@ export interface paths {
         };
         /**
          * Read one analysis run's persisted status
-         * @description Read the persisted operation status of one analysis run: its identifier, operation, status, pinned input versions, budget, last committed stage, checkpoint count, resumability and, when the run completed, the result document it stored. A run whose work is still in flight or was interrupted at its pins is reported as needs_input with resumable true, which is the engine's closed vocabulary for it. No job text, CV text, prompt or provider message is ever reported.
+         * @description Read the persisted operation status of one analysis run: its identifier, operation, status, pinned input versions, budget, last committed stage, checkpoint count, resumability and whether its result document is available. The status never carries that document, an excerpt, a prompt or a provider message: a completed run reports result_available true and the text-bearing result is read from the requirements detail route. A run whose work is still in flight or was interrupted at its pins is reported as needs_input with resumable true, which is the engine's closed vocabulary for it.
          */
         get: operations["readJourneyAnalysisStatus"];
         put?: never;
@@ -458,13 +458,15 @@ export interface components {
         AnalysisRunStage: "inputs_pinned" | "analysis_committed" | "result_ready";
         /**
          * AnalysisRunStatusDocument
-         * @description One durable analysis run as a status read reports it, with no text and no failure message.
+         * @description One durable analysis run as a status read reports it: metadata only, with no text.
          *
          *     The document is what a route renders for "in progress", "needs input", "failed" and "complete":
          *     it states the run's identity, its pinned inputs and budget, the last committed stage, whether
-         *     the run can still resume, and — for a completed run — the result it stored. Every field is an
-         *     identifier, a version, a count, a closed code or the operation's own result document, so the
-         *     read can never echo private text or provider detail.
+         *     the run can still resume and whether its result document is available to read. Every field is
+         *     an identifier, a version, a count, a boolean or a closed code, so the read cannot echo private
+         *     text, a prompt or provider detail. The result document itself is deliberately absent: it is
+         *     the one text-bearing document of an analysis, and it is read from the operation's own detail
+         *     route, while `result_available` only says whether that read can succeed.
          *
          *     Attributes:
          *         run_id: Durable run identifier.
@@ -485,7 +487,8 @@ export interface components {
          *         stage: Last committed checkpoint stage, or `None`.
          *         checkpoints: How many checkpoints the run holds.
          *         resumable: True when the pinned inputs can still be resumed.
-         *         result: The stored result document of a completed run, or `None`.
+         *         result_available: True when the run committed its result document at `result_ready`, so a
+         *             detail read can return it; the status read never carries that document itself.
          */
         AnalysisRunStatusDocument: {
             /** Budget */
@@ -513,7 +516,8 @@ export interface components {
             policy_version?: string | null;
             /** Prompt Version */
             prompt_version?: string | null;
-            result?: components["schemas"]["OperationPayload"] | null;
+            /** Result Available */
+            result_available: boolean;
             /** Resumable */
             resumable: boolean;
             /** Run Id */
@@ -2013,9 +2017,6 @@ export interface components {
              * @constant
              */
             schema_version: 1;
-        };
-        OperationPayload: {
-            [key: string]: components["schemas"]["JsonValue"];
         };
         /**
          * OperationStatus

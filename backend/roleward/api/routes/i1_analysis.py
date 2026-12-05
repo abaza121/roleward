@@ -48,8 +48,10 @@ and no provider call.
 
 The status document is the persisted one
 ----------------------------------------
-`AnalysisRunStatusDocument` carries identifiers, versions, counts, a closed error code and the run's
-own stored result document — never job or CV text, a prompt or a provider message. A run whose work
+`AnalysisRunStatusDocument` carries identifiers, versions, counts, a closed error code and a
+`result_available` flag — never job or CV text, a prompt, a provider message or the result
+document itself. The result is the one text-bearing document of an analysis, so it is read only
+from the requirements detail route; the flag says whether that read can succeed. A run whose work
 has not committed a result is stored as `needs_input`: the row states that the attempt is not
 finished, and its stage, checkpoint count and `resumable` flag say what remains. The closed engine
 vocabulary has no `running` member, so this route reports the persisted status rather than
@@ -521,10 +523,11 @@ async def start_journey_analysis(
     description=(
         "Read the persisted operation status of one analysis run: its identifier, operation, "
         "status, pinned input versions, budget, last committed stage, checkpoint count, "
-        "resumability and, when the run completed, the result document it stored. A run whose work "
-        "is still in flight or was interrupted at its pins is reported as needs_input with "
-        "resumable true, which is the engine's closed vocabulary for it. No job text, CV text, "
-        "prompt or provider message is ever reported."
+        "resumability and whether its result document is available. The status never carries that "
+        "document, an excerpt, a prompt or a provider message: a completed run reports "
+        "result_available true and the text-bearing result is read from the requirements detail "
+        "route. A run whose work is still in flight or was interrupted at its pins is reported as "
+        "needs_input with resumable true, which is the engine's closed vocabulary for it."
     ),
     responses={
         401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},

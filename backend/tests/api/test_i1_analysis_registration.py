@@ -770,8 +770,9 @@ def test_the_real_app_analyses_and_reviews_one_journey_for_its_owner(
         assert (document["run_id"], document["operation"]) == (run_id, "analyse_job")
         assert document["status"] == "complete"
         assert document["resumable"] is False
-        # The status read carries the committed result document and no private text beside it.
-        assert _text(_object(document["result"])["source_id"]) == JOB_SOURCE_ID
+        # The status read says only that a result exists; the document stays on the detail read.
+        assert document["result_available"] is True
+        assert "result" not in document
 
         requirements = harness.client.get(_requirements_path(journey_id, run_id))
         assert requirements.status_code == 200, requirements.text
