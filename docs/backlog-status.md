@@ -240,6 +240,8 @@ keep the effort they started with, so I1.40 finished its dispatch at `high`; eve
 after this note runs at `max`. The setting is recorded in `.orca/state.json` under
 `i1.workerSettings`, with the three changes of the day in `i1.workerEffortHistory`.
 
+**Defect found by the golden card, 2026-12-05.** The golden journey could not analyse a job it had just ingested: the `analyse-job/v2` proposal required `snapshot_id` in every span, so the scripted response named one literal `source:<uuid7>` and the span audit refused any other capture. That contradicts ADR-008's rule that the model neither receives nor emits an identifier, and the candidate analyst already quoted offsets only. **I1.43** makes the job proposal match: offsets and exact text only, with the task naming the pinned snapshot, and the fixture verifies against two different snapshot identifiers. The golden card was stopped with no commit and restarts on the fixed fixture.
+
 ## Evidence log
 
 | Date | Event | Commit | Command / artefact |
