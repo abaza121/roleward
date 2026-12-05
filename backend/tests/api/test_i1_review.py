@@ -1,11 +1,10 @@
-"""I1.27 acceptance tests for the unmounted gap review router and its composition.
+"""I1.27 acceptance tests for the mounted gap review router and its composition.
 
 These tests build a minimal authenticated application around
 `roleward.api.routes.i1_review.router` and seed two synthetic principals, their sessions, their
 journeys and the records a review reads, so nothing here needs the real factory or a sign-in. The
-real application is deliberately untouched: one test proves it publishes no review path, which is
-what keeps the contract, the generated client and the deployed surface unchanged until I1.30 mounts
-the router.
+real factory mounts the router in every environment: one test proves it publishes both review paths,
+which is why the committed document and the generated client carry them.
 
 Each test proves one acceptance item of the card:
 
@@ -310,8 +309,9 @@ def _build_app(engine: Engine, settings: Settings) -> FastAPI:
 
     The application carries exactly what the router depends on — the engine, the sign-in throttle
     the session dependency requires, a request-ID/logging/telemetry stack and the failure-envelope
-    handlers — and the review router alone. The real factory is deliberately not used, so the
-    router stays unmounted there.
+    handlers — and the review router alone. The real factory is deliberately not used: it mounts the
+    router in every environment, and this minimal application exercises the acceptance without the
+    sign-in flow.
 
     Args:
         engine: Engine over this test's migrated database.

@@ -19,6 +19,11 @@ reviewable and the loader has to be boring. These tests are the gate for both:
 * `DI` is the worked example: dependency injection and constructor injection are techniques,
   ASP.NET Core dependency injection is a framework implementation and dependency inversion is a
   principle in its own `concept:` entry, so no two senses share one canonical skill;
+* the addendum ADR-008 decision 5 directs is reachable: `skill:csharp` and
+  `skill:distributed-systems` are reviewed backend entries, C# claims the `language` sense rather
+  than `tool`, and each surface the frozen scenario states resolves to exactly one owner;
+* the change note's addendum sentence states the entry, skill and concept counts the data holds,
+  so a count claim cannot survive the next entry that quietly changes it;
 * provenance is a citation a reviewer can open, written in this repository's own words, with a
   licence basis and no retrieval claim that nothing was fetched to support.
 
@@ -87,6 +92,21 @@ DI_ENTRIES: Final[Mapping[str, frozenset[str]]] = {
 BARE_DI_OWNERS: Final[frozenset[str]] = frozenset(
     {"skill:dependency-injection", "skill:aspnet-core-dependency-injection"}
 )
+
+#: The addendum's two entries (ADR-008 decision 5) and the alias sense each one claims.
+#:
+#: C# is a `language`: a requirement naming it asks for a programming language, not a technique, a
+#: mechanism or a named tool, so `tool` would misdescribe what the entry covers.
+ADDENDUM_ENTRIES: Final[Mapping[str, frozenset[Sense]]] = {
+    "skill:csharp": frozenset({Sense.LANGUAGE}),
+    "skill:distributed-systems": frozenset({Sense.TECHNIQUE}),
+}
+
+#: Surface forms the frozen `backend-01` requirements state, and the one entry each must resolve to.
+ADDENDUM_SURFACES: Final[Mapping[str, str]] = {
+    "C#": "skill:csharp",
+    "distributed systems": "skill:distributed-systems",
+}
 
 #: Directories whose names must not appear in the committed seed data: reviewer-only trees.
 REVIEWER_ONLY_MARKERS: Final[tuple[str, ...]] = ("evaluations", "annotations", "heldout")
@@ -448,6 +468,46 @@ def test_provenance_states_a_citation_without_claiming_a_fetch(catalog: SeedCata
         assert provenance.permission_basis in PermissionBasis
         # This milestone is offline: a retrieval date would be evidence nothing supports.
         assert provenance.retrieved_on is None
+
+
+def test_the_addendum_entries_are_reviewed_backend_skills(catalog: SeedCatalog) -> None:
+    """The two entries ADR-008 decision 5 adds are backend skills with their own alias senses."""
+    for identifier, expected_senses in ADDENDUM_ENTRIES.items():
+        entry = catalog.by_id[identifier]
+        assert entry.id.startswith("skill:")
+        assert entry.domain == "backend-engineering"
+        assert {alias.sense for alias in entry.alias_contexts} == expected_senses
+        # Nothing was fetched for the addendum either, so the citation claims no retrieval date.
+        assert entry.provenance.retrieved_on is None
+
+    assert catalog.by_id["skill:csharp"].label == "C#"
+    assert catalog.by_id["skill:distributed-systems"].label == "Distributed systems"
+
+
+def test_the_frozen_scenario_surfaces_resolve_to_exactly_one_entry(
+    catalog: SeedCatalog,
+) -> None:
+    """`C#` and `distributed systems` are each owned once, so the resolver need not defer them."""
+    ambiguous = {surface.surface for surface in catalog.ambiguous_surfaces}
+    for surface, identifier in ADDENDUM_SURFACES.items():
+        key = normalise_surface(surface)
+        assert catalog.alias_index[key] == (identifier,)
+        assert key not in ambiguous
+
+
+def test_the_change_note_claims_the_count_the_document_carries(catalog: SeedCatalog) -> None:
+    """The addendum sentence states the entry, skill and concept counts the data actually holds."""
+    skills = [entry for entry in catalog.entries if entry.id.startswith("skill:")]
+    concepts = [entry for entry in catalog.entries if entry.id.startswith("concept:")]
+    note = catalog.change_note
+
+    assert f"{len(catalog.entries)} entries" in note
+    assert f"{len(skills)} skill:" in note
+    assert len(concepts) == 1, "the note names one concept, so the data must carry exactly one"
+    assert "one concept:" in note
+    # The addendum sentence names the entries it introduced, so a reader can find them.
+    for identifier in ADDENDUM_ENTRIES:
+        assert identifier in note
 
 
 def test_a_duplicate_canonical_identifier_fails_loudly() -> None:

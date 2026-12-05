@@ -409,10 +409,15 @@ class ExtractionCommitRequest:
         run: Provenance of the attempt, recorded either way.
         analysis: The validated proposal to store on success, or `None` on failure. A failed attempt
             stores its run without an analysis, so no partial findings become authoritative.
+        derived_records: Records the operation derived from this validated proposal, written in the
+            same transaction as the run row and the analysis. They are already minted contract
+            models with application-issued identifiers, so the commit path never names one; an
+            identical version already stored is reused, and a failed attempt carries none.
     """
 
     run: ExtractionRun
     analysis: StrictModel | None
+    derived_records: tuple[StrictModel, ...] = ()
 
 
 class ExtractionCommitter(Protocol):

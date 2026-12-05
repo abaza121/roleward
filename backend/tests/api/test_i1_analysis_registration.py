@@ -43,6 +43,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
+from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
 from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
 from roleward.api.app import create_app
 from roleward.api.auth import CSRF_HEADER_NAME
@@ -276,9 +277,17 @@ def _serve(database_path: Path, *, environment: str = TEST_ENVIRONMENT) -> Gener
     """
     application = create_app(_settings(database_path, environment=environment))
     with TestClient(application, base_url=BASE_URL) as raw_client:
+        engine = cast("Engine", application.state.engine)
+        # The analyst operations map every requirement to a reviewed skill, so this harness stores
+        # the committed reviewed catalog the way a seeded deployment has it. Application start-up
+        # seeding is its own card; until it lands, an unseeded catalog refuses every analysis. A
+        # harness pointed at a database that must not exist is left alone, because that probe proves
+        # a refused request writes nothing at all.
+        if database_path.is_file():
+            SqliteKnowledgeCatalog(engine).seed_committed_catalog()
         yield _Harness(
             client=cast("httpx.Client", raw_client),
-            engine=cast("Engine", application.state.engine),
+            engine=engine,
             app=application,
         )
 

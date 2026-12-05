@@ -12,10 +12,11 @@ technical design propose for the review (`PUT /api/v1/journeys/{id}/gap-review`)
   reports the superseded history that the review left untouched. An optional `version` query selects
   that exact record version; without it the current one is read.
 
-This router is deliberately **unmounted**. `create_app` does not include it and does not mention it,
-so the published contract, the generated client and the deployed surface are unchanged until I1.30
-mounts the analysis and review routers together. `tests/api/test_i1_review.py` mounts it on a
-minimal authenticated application, which is also how the card's acceptance is exercised.
+This router is **mounted**. `create_app` includes it in every environment, beside the analysis
+router it was mounted with, so the committed OpenAPI document and the generated client carry both
+of its paths and the deployed surface serves them. `tests/api/test_i1_review.py` still mounts it on
+a minimal authenticated application, which is also how the card's acceptance is exercised without
+the sign-in flow the full application requires.
 
 Scope and CSRF come from the session, never the body
 ---------------------------------------------------

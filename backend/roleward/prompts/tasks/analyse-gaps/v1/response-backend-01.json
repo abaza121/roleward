@@ -1,0 +1,48 @@
+{
+  "findings": [
+    {
+      "requirement": "r1",
+      "basis": "self_reported",
+      "classification": "confirmed_learning_gap",
+      "depth": null,
+      "uncertainty": "The limitation is the learner's own statement about production API delivery; nothing in the CV was checked against a delivered service, so how far the design work goes is unestablished.",
+      "rationale": "The only claims about rest-resource-modelling are the learner's own: c5 states less comfort with HTTP semantics and c6 states they have not designed or delivered an HTTP API other teams depend on in production. No stored source documents either statement, so the basis is a self-report and the learner's own words establish the gap.",
+      "claim_refs": ["c5", "c6"],
+      "evidence_refs": [],
+      "transfer_scope": null
+    },
+    {
+      "requirement": "r2",
+      "basis": "documented",
+      "classification": "supported",
+      "depth": null,
+      "uncertainty": "The documented claim shows C# code the learner wrote with tests around reconnect handling, not how much of the requirement's service work it covers, and it is not independently verified.",
+      "rationale": "Claim c1 is source-backed and about csharp: it quotes the saved CV line about writing the match-session allocator in C#, with tests around reconnect handling. That passage documents C# experience for the requirement's own skill, so the basis is documented rather than self-reported.",
+      "claim_refs": ["c1"],
+      "evidence_refs": [],
+      "transfer_scope": null
+    },
+    {
+      "requirement": "r3",
+      "basis": "inferred_transfer",
+      "classification": "transferable_needs_validation",
+      "depth": null,
+      "uncertainty": "A transfer is a hypothesis and nothing here demonstrates distributed-systems ability; the CV never names replicated state, partitioning, consensus or failure handling across machines.",
+      "rationale": "Claims c2 and c3 are source-backed and about network-state-synchronisation: the CV documents owning the netcode for a squad-based shooter and diagnosing a desynchronisation fault that appeared only under packet loss. The pinned hypothesis connects that ability to distributed systems, so the requirement rests on a scoped transfer of documented related experience.",
+      "claim_refs": ["c2", "c3"],
+      "evidence_refs": [],
+      "transfer_scope": "A hypothesis only, scoped to state consistency: diagnosing packet-loss desynchronisation may reduce the effort of learning how replicated state stays consistent across machines. It establishes nothing about partitioning, consensus, distributed transactions or operating such a system, so it never counts as demonstrated distributed-systems ability."
+    },
+    {
+      "requirement": "r4",
+      "basis": "unknown",
+      "classification": "unknown",
+      "depth": null,
+      "uncertainty": "Nothing in the pinned claims, hypotheses or accepted evidence mentions idempotency, retried writes or duplicate-write handling, so this analysis asserts nothing about the candidate either way.",
+      "rationale": "No pinned claim is about api-idempotency: the C# and state-synchronisation claims are about other skills, and the retry claim is about http-retry-with-backoff. An omitted mention is unknown and is never read as a positive match or as a confirmed gap.",
+      "claim_refs": [],
+      "evidence_refs": [],
+      "transfer_scope": null
+    }
+  ]
+}
