@@ -40,6 +40,22 @@ cannot change it and two processes agree on the same record. C4 reuses these two
 request hash instead of defining a second canonical encoder; the algorithm and encoding are stated
 here once, and this module is the place to change them.
 
+Captured sources and the single-version rule
+-------------------------------------------
+Engine Spec section 3.1 keeps the exact normalised text with the snapshot version, while
+`SourceSnapshot` carries the metadata and an opaque content hash. `CapturedSourceRecord` is the
+stored document that holds both halves, and it is registered as `RecordType.SOURCE` so the existing
+scoped `put`, `read` and commit path persist and return a captured source without a second storage
+path. `require_single_version` states the one rule every write path shares: a captured source has
+exactly one immutable version, and changed content is a new `source:<uuid7>` identifier rather than
+version 2. The partial unique index `uq_records_source_single_version` remains the backstop, so a
+second version is refused as a typed document failure instead of surfacing as a driver error.
+
+`CapturedSourceCommitter` is the commit half ingestion needs: an attempt that mints a run identity
+and writes one immutable snapshot, plus a receipt lookup so a retry replays the first attempt
+instead of writing a second row. Both methods take the caller's `Scope` first and apply it inside
+the statement they run, exactly like every read on `RecordStore`.
+
 Errors
 ------
 The D-06 families live in `roleward.engine.runtime.errors` (B5): that module owns `RolewardError`,
@@ -66,17 +82,20 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
 from types import MappingProxyType
-from typing import ClassVar, Final, Protocol, cast
+from typing import Annotated, ClassVar, Final, Protocol, cast
+
+from pydantic import StringConstraints
 
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.evidence import Evidence
-from roleward.engine.contracts.ids import JourneyId, PersistedId
+from roleward.engine.contracts.ids import JourneyId, PersistedId, RunId
 from roleward.engine.contracts.journey import Journey, JourneyMode
 from roleward.engine.contracts.planning import Activity, LearningObjective, PlanVersion
 from roleward.engine.contracts.profile import CandidateProfileVersion, Experience
 from roleward.engine.contracts.requirements import GapRecord, Requirement
 from roleward.engine.contracts.scope import OwnerId, Scope
+from roleward.engine.contracts.sources import SourceSnapshot
 from roleward.engine.runtime import errors as runtime_errors
 from roleward.engine.runtime.errors import (
     NOT_FOUND_MESSAGE as NOT_FOUND_MESSAGE,
@@ -288,9 +307,10 @@ class RecordType(StrEnum):
     therefore versioned like any other record here.
 
     `JobSnapshot` is deliberately absent: D-04 gives the posting no prefix and B2 identifies it by
-    its `source:<uuid7>` snapshot, whose identifier space belongs to the source records E1 adds.
-    Two record types sharing one identifier space would collide on the `(record_id, version)` key,
-    so the job snapshot is attached through its source record rather than stored as a second type.
+    its `source:<uuid7>` snapshot, whose identifier space belongs to the captured source record
+    this store supports. Two record types sharing one identifier space would collide on the
+    `(record_id, version)` key, so the job snapshot is attached through its source record rather
+    than stored as a second type.
 
     Attributes:
         JOURNEY: A `Journey` contract record; the authoritative journey, beside the `journeys` read
@@ -303,6 +323,8 @@ class RecordType(StrEnum):
         PLAN: One immutable `PlanVersion`.
         ACTIVITY: One scheduled `Activity`.
         EVIDENCE: One `Evidence` record with its provenance.
+        SOURCE: One immutable `CapturedSourceRecord`: a captured private text with its snapshot
+            metadata. It is stored under D-04's `source` prefix and never gains a second version.
     """
 
     JOURNEY = "journey"
@@ -314,6 +336,74 @@ class RecordType(StrEnum):
     PLAN = "plan"
     ACTIVITY = "activity"
     EVIDENCE = "evidence"
+    SOURCE = "source"
+
+
+#: Stored record types that carry exactly one immutable version (D-04 `source` prefix).
+#:
+#: A captured source is read once and then fixed: its `records` row is the snapshot, and changing
+#: the content is a *new* `source:<uuid7>` identifier rather than version 2 of the same one (Engine
+#: Spec section 3.1, "immutable version"). The set is expressed in stored record-type strings
+#: because that is what `records.record_type` holds and what `uq_records_source_single_version` is
+#: predicated on; `RecordType.SOURCE` names the same value one indirection away.
+SINGLE_VERSION_RECORD_TYPES: Final[frozenset[str]] = frozenset({RecordType.SOURCE.value})
+
+#: Safe text an attempt to append a second version of a captured source carries.
+SINGLE_VERSION_MESSAGE: Final[str] = (
+    "a captured source has exactly one immutable version; changed content is recorded as a new "
+    "snapshot with its own source:<uuid7> identifier, never as a second version of this one"
+)
+
+
+def require_single_version(record_type: str, record_id: str, *, stored_version: int) -> None:
+    """Refuse a second version of a record type that is captured once and never superseded.
+
+    Args:
+        record_type: Stored record type of the payload about to be written.
+        record_id: Record the caller wants to version again; an allowlisted detail value the caller
+            already holds, so it never reveals another actor's identifier.
+        stored_version: Version already stored for that identifier.
+
+    Raises:
+        InvalidDocumentFailure: If `record_type` is in `SINGLE_VERSION_RECORD_TYPES` and a version
+            already exists. The partial unique index `uq_records_source_single_version` would refuse
+            the insert anyway, but as a driver error no caller may see (D-06 rule 3); refusing here
+            writes nothing and states the rule the index enforces.
+
+    Notes:
+        The check belongs to the write path rather than to a caller: every write path runs it after
+        its expected-version checks, so a stale attempt on an immutable record still receives the
+        retryable `STALE_VERSION` it can act on, and only a well-formed attempt to append version 2
+        is refused as the document defect it is. `stored_version` is a version `records` already
+        holds, so it is positive by construction and is not re-validated here.
+    """
+    if record_type in SINGLE_VERSION_RECORD_TYPES:
+        raise InvalidDocumentFailure(SINGLE_VERSION_MESSAGE, record_id=record_id, field="version")
+
+
+class CapturedSourceRecord(StrictModel):
+    """The persisted document of one captured private source: snapshot metadata and exact text.
+
+    `SourceSnapshot` deliberately carries no text (Engine Spec section 3.1 keeps the text with the
+    snapshot version; `roleward.engine.runtime.input_text.CapturedSource` is that text half). A
+    stored source therefore needs one document that holds both, and this is it: the contract's
+    metadata nested unchanged beside the exact stored text. It is a persisted shape, not a wire
+    contract, so it is not exported to the schema set and no transport sends it.
+
+    The two hashes are distinct on purpose. `snapshot.content_hash` is the SHA-256 of `text`'s
+    stored UTF-8 bytes, computed by `NormalisedText`; `records.content_hash` is the SHA-256 of this
+    document's canonical JSON, which is what proves the row was not changed outside the store. The
+    text hash is re-verified through `verify_text_hash` on every scoped read, so no duplicated
+    hashing rule lives here.
+
+    Attributes:
+        snapshot: The `SourceSnapshot` contract record: identifier, version, kind, locator, access
+            and reuse state, text hash, retrieval time, applicability and visibility.
+        text: The exact stored text: LF line endings, untrimmed and Unicode-composed as submitted.
+    """
+
+    snapshot: SourceSnapshot
+    text: Annotated[str, StringConstraints(min_length=1)]
 
 
 #: The explicit record-type-to-model mapping. A stored type that is not a key here is refused on
@@ -330,6 +420,7 @@ RECORD_MODELS: Final[Mapping[RecordType, type[StrictModel]]] = MappingProxyType(
         RecordType.PLAN: PlanVersion,
         RecordType.ACTIVITY: Activity,
         RecordType.EVIDENCE: Evidence,
+        RecordType.SOURCE: CapturedSourceRecord,
     }
 )
 
@@ -350,9 +441,9 @@ def record_type_of(payload: StrictModel) -> RecordType:
         The `RecordType` whose registered model is exactly this payload's class.
 
     Raises:
-        InvalidDocumentFailure: If the class is not registered, for example a B2 source record
-            whose type E1 adds. Guessing a type would store a record under a contract it does not
-            satisfy.
+        InvalidDocumentFailure: If the class is not registered, for example a contract model this
+            store does not persist. Guessing a type would store a record under a contract it does
+            not satisfy.
     """
     try:
         return _RECORD_TYPES_BY_MODEL[type(payload)]
@@ -425,6 +516,115 @@ class JourneyRecord:
     capacity_minutes: tuple[int, ...]
     updated_at: datetime
     version: int
+
+
+@dataclass(frozen=True, slots=True)
+class SourceCommitRequest:
+    """One captured source snapshot the commit path should write under its idempotency key.
+
+    A plain value prepared before the transaction opens, exactly like the adapter's `ChangeSet`: it
+    holds validated values and no connection, timestamp source or callback. The ingestion service
+    builds it after normalising the text, so the write transaction contains only the version check,
+    the single insert, the receipt and the operation-run row.
+
+    Attributes:
+        operation: Registered operation name the commit is made under; part of the idempotency
+            key's uniqueness and of the run row's provenance.
+        idempotency_key: Caller-supplied replay key, unique per owner and operation.
+        record: The captured source document to persist: snapshot metadata plus exact text.
+        run_id: `run:<uuid7>` identifier minted for this attempt. A replay returns the first
+            attempt's identifier instead of writing this one.
+        started_at: When the operation started, timezone-aware.
+        finished_at: When the operation produced its request, timezone-aware. It becomes the
+            stored record's creation time and the snapshot's retrieval time on a first attempt.
+    """
+
+    operation: str
+    idempotency_key: str
+    record: CapturedSourceRecord
+    run_id: RunId
+    started_at: datetime
+    finished_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class CommittedSource:
+    """The stored result of one captured-source commit or replay.
+
+    A replay returns the first attempt's values, so two calls a caller cannot tell apart produce an
+    equal result. `snapshot.id` is the application-issued identity: a changed text is a *new*
+    snapshot with a new identifier, never a second version of this one.
+
+    Attributes:
+        run_id: Run identifier of the attempt that committed the snapshot; on a replay, the
+            original attempt's identifier rather than the retry's.
+        snapshot: The stored snapshot metadata. Its `content_hash` is the hash of the exact stored
+            text and `version` is the immutable snapshot version, always `1`.
+        version: Record version the commit assigned; a captured source is always version `1`.
+        created_at: Commit time the stored row carries, timezone-aware.
+        replayed: True when this result came from a stored receipt instead of a new write.
+    """
+
+    run_id: RunId
+    snapshot: SourceSnapshot
+    version: int
+    created_at: datetime
+    replayed: bool
+
+
+class CapturedSourceCommitter(Protocol):
+    """The commit boundary a captured-source write needs, implemented by the SQLite adapter.
+
+    Two methods, deliberately narrow: read the receipt a key already stored, and commit one
+    immutable snapshot. Both take the caller's `Scope` first and apply it inside the statement, so a
+    foreign owner or journey is the same `NOT_FOUND` an equivalent read raises, and neither method
+    can be called without the authorisation scope the runtime derived.
+    """
+
+    def stored_source_commit(
+        self, scope: Scope, operation: str, idempotency_key: str
+    ) -> CommittedSource | None:
+        """Read the snapshot one idempotency key already committed, if any.
+
+        Args:
+            scope: Owner and optional journey the key belongs to; the lookup is filtered on it.
+            operation: Registered operation name the key was used with.
+            idempotency_key: Caller-supplied replay key.
+
+        Returns:
+            The committed snapshot and the original receipt's values, or `None` when this key has
+            not committed in the scope yet. Reading changes nothing.
+
+        Raises:
+            NotFoundFailure: If the stored receipt names a snapshot that is no longer visible in
+                the scope, which is the same failure a read of that identifier raises.
+            InvalidDocumentFailure: If the stored receipt or the stored source document no longer
+                decodes; either row was changed outside the commit path.
+        """
+        ...
+
+    def commit_source(self, scope: Scope, request: SourceCommitRequest) -> CommittedSource:
+        """Commit one captured source snapshot idempotently.
+
+        Args:
+            scope: Owner and optional journey the snapshot is scoped to; the row's scope columns
+                are written from here and never from the document.
+            request: Prepared operation metadata and the captured source document.
+
+        Returns:
+            The committed snapshot, or the identical stored result when this key and request
+            already committed. Nothing is written on a replay.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` if the identifier already carries a version;
+                `IDEMPOTENCY_CONFLICT` if the key already committed a different request. Nothing is
+                written either way.
+            NotFoundFailure: If the scope names a journey this owner does not have, or the snapshot
+                identifier belongs to another owner. Identical to what a read raises (D-06).
+            InvalidDocumentFailure: If a second version of the snapshot would be written, or a
+                stored receipt no longer matches its response hash.
+        """
+        ...
 
 
 class RecordStore(Protocol):
@@ -503,9 +703,11 @@ class RecordStore(Protocol):
                 the same failure a read would.
             ConflictFailure: If the stored version differs from `expected_version`, including a
                 create request for a record that already exists. Nothing is written.
-            InvalidDocumentFailure: If the payload's model has no registered record type, or if
-                the record's committed versions already use a different type: a record keeps one
-                contract for its whole life. Nothing is written.
+            InvalidDocumentFailure: If the payload's model has no registered record type, if the
+                record's committed versions already use a different type, or if the record type has
+                exactly one immutable version and a version already exists (see
+                `require_single_version`): a record keeps one contract for its whole life and a
+                captured source is never superseded. Nothing is written.
             ValueError: If `created_at` is naive or `expected_version` is not positive. Those are
                 caller defects, not domain outcomes (D-06).
         """

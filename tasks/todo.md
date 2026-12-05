@@ -24,19 +24,19 @@
 
 ### Wave 2
 
-- [ ] **I1.04 · Persist immutable scoped text inputs** · 5 h · deps: I1.01, I1.02\
+- [x] **I1.04 · Persist immutable scoped text inputs** · 5 h · deps: I1.01, I1.02 · **done** `fe94a93`\
   Use `ingest_source` to save job or CV text through the scoped store and commit boundary, then read its exact snapshot.\
   From `backend/` run `uv run pytest tests/persistence/test_i1_sources.py -q`.
 
-- [ ] **I1.05 · Add the fixture job-URL boundary** · 3 h · deps: I1.02\
+- [x] **I1.05 · Add the fixture job-URL boundary** · 3 h · deps: I1.02 · **done** `966a680`\
   Implement an independent fetch port and a frozen URL adapter with an honest paste fallback.\
   From `backend/` run `uv run pytest tests/adapters/test_i1_job_url.py -q`.
 
-- [ ] **I1.06 · Pin the approved PDF parser** · 3 h · deps: I0/S1 baseline\
+- [x] **I1.06 · Pin the approved PDF parser** · 3 h · deps: I0/S1 baseline · **done** `11feea0`\
   Pin the owner-approved local PDF parser against the current interpreter and existing lockfile gate.\
   From `backend/` run `uv sync --frozen && uv run pytest tests/adapters/test_i1_pdf_runtime.py -q`.
 
-- [ ] **Wave 2 checkpoint · Internal** — Immutable scoped text round-trip and replay, simulated URL fallback and parser lock/import receipt.
+- [x] **Wave 2 checkpoint · Internal** — **passed 2026-12-05**: replay returns the stored receipt and snapshot, changed content mints a new source, stale versions reject and a second source version is a typed refusal; 52 URL-boundary tests refuse schemes, private redirects and overflow with no sockets; `pypdf 7.2.0` installs frozen and parses a synthetic PDF.
 
 ### Wave 3
 
