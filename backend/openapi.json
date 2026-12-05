@@ -38,6 +38,7 @@
           "duration_weeks": {
             "anyOf": [
               {
+                "maximum": 104.0,
                 "minimum": 1.0,
                 "type": "integer"
               },
@@ -46,6 +47,18 @@
               }
             ],
             "title": "Duration Weeks"
+          },
+          "final_week_capacity_minutes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Week Capacity Minutes"
           },
           "hours_per_week": {
             "maximum": 80.0,
@@ -561,7 +574,7 @@
           },
           "week_capacity_minutes": {
             "items": {
-              "minimum": 1.0,
+              "minimum": 0.0,
               "type": "integer"
             },
             "minItems": 1,
@@ -579,10 +592,27 @@
       },
       "JourneyDetailResult": {
         "additionalProperties": false,
-        "description": "The journey document a create, read or update returns.\n\nAttributes:\n    journey_id: Journey identifier (`journey:<uuid7>`) the client uses to resume it.\n    title: Display title, trimmed and never blank.\n    status: Stored journey status; `active` for every journey H2 writes.\n    constraints: The authoritative record's frozen constraints — mode, start, horizon, explicit\n        weekly minutes and the optional total cap — so a resumed form can be rebuilt exactly.\n    updated_at: ISO-8601 UTC instant of the last change, with a `Z` suffix.\n    version: Record and projection version of this view; a replacement sends it back as\n        `expected_version`.",
+        "description": "The journey document a create, read or update returns.\n\nAttributes:\n    journey_id: Journey identifier (`journey:<uuid7>`) the client uses to resume it.\n    title: Display title, trimmed and never blank.\n    status: Stored journey status; `active` for every journey H2 writes.\n    constraints: The authoritative record's frozen constraints — mode, start, horizon, explicit\n        weekly minutes and the optional total cap — so a resumed form can be rebuilt exactly.\n    hours_per_week: The declared full-week study hours.\n    final_week_capacity_minutes: Explicit capacity of the partial final week, if supplied.\n    updated_at: ISO-8601 UTC instant of the last change, with a `Z` suffix.\n    version: Record and projection version of this view; a replacement sends it back as\n        `expected_version`.",
         "properties": {
           "constraints": {
             "$ref": "#/components/schemas/JourneyConstraints"
+          },
+          "final_week_capacity_minutes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Week Capacity Minutes"
+          },
+          "hours_per_week": {
+            "minimum": 1.0,
+            "title": "Hours Per Week",
+            "type": "integer"
           },
           "journey_id": {
             "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -621,6 +651,8 @@
           "title",
           "status",
           "constraints",
+          "hours_per_week",
+          "final_week_capacity_minutes",
           "updated_at",
           "version"
         ],
@@ -718,7 +750,7 @@
         "properties": {
           "capacity_minutes": {
             "items": {
-              "minimum": 1.0,
+              "minimum": 0.0,
               "type": "integer"
             },
             "title": "Capacity Minutes",
@@ -1098,6 +1130,7 @@
           "duration_weeks": {
             "anyOf": [
               {
+                "maximum": 104.0,
                 "minimum": 1.0,
                 "type": "integer"
               },
@@ -1111,6 +1144,18 @@
             "minimum": 1.0,
             "title": "Expected Version",
             "type": "integer"
+          },
+          "final_week_capacity_minutes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Week Capacity Minutes"
           },
           "hours_per_week": {
             "maximum": 80.0,

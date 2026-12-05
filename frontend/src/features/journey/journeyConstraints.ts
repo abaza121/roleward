@@ -35,6 +35,8 @@ export type JourneyFormValues = {
   durationWeeks: string;
   /** Deadline, as `YYYY-MM-DD`; read only while the horizon is `target_date`. */
   targetDate: string;
+  /** Exact study minutes the learner can spend in a partial final week. */
+  finalWeekCapacityMinutes: string;
   /** Weekly study hours, as text. */
   hoursPerWeek: string;
   /** Optional hard ceiling on total study hours, as text in hours; converted to minutes when sent. */
@@ -48,6 +50,7 @@ export type JourneyField =
   | "startsOn"
   | "durationWeeks"
   | "targetDate"
+  | "finalWeekCapacityMinutes"
   | "hoursPerWeek"
   | "totalCapHours";
 
@@ -61,6 +64,7 @@ export const JOURNEY_FIELDS: readonly JourneyField[] = [
   "horizon",
   "durationWeeks",
   "targetDate",
+  "finalWeekCapacityMinutes",
   "hoursPerWeek",
   "totalCapHours",
 ];
@@ -72,6 +76,7 @@ export const JOURNEY_FIELD_LABELS: Readonly<Record<JourneyField, string>> = {
   horizon: "Horizon",
   durationWeeks: "Duration in weeks",
   targetDate: "Target date",
+  finalWeekCapacityMinutes: "Final week capacity",
   hoursPerWeek: "Hours per week",
   totalCapHours: "Total study cap",
 };
@@ -90,6 +95,10 @@ export const MAX_HOURS_PER_WEEK = 80;
 
 /** Minutes in one hour. The cap is entered in hours and stored in minutes. */
 const MINUTES_PER_HOUR = 60;
+/** Milliseconds in a UTC calendar day, independent of daylight saving. */
+const MILLISECONDS_PER_DAY = 86_400_000;
+/** Days in a full study week. */
+const DAYS_PER_WEEK = 7;
 
 /** Shape of a `YYYY-MM-DD` date, the only form a date control submits. */
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -140,6 +149,30 @@ function parseIsoDate(value: string): Date | null {
 }
 
 /**
+ * Measures a deadline in calendar days using UTC midnights.
+ * @param start Start date from the form or the saved constraints.
+ * @param target Deadline from the form or the saved constraints.
+ * @returns Elapsed days, or zero if either date is missing or invalid.
+ */
+function studyDays(start: string, target: string): number {
+  const first = parseIsoDate(start);
+  const last = parseIsoDate(target);
+  return first === null || last === null
+    ? 0
+    : (last.getTime() - first.getTime()) / MILLISECONDS_PER_DAY;
+}
+
+/**
+ * Determines whether the form needs an explicit partial-week capacity.
+ * @param values The current horizon and dates.
+ * @returns True for a valid target date that falls between study-week boundaries.
+ */
+export function requiresFinalWeekCapacity(values: JourneyFormValues): boolean {
+  const days = studyDays(values.startsOn, values.targetDate);
+  return values.horizon === "target_date" && days > 0 && days % DAYS_PER_WEEK !== 0;
+}
+
+/**
  * Reads a control's text as a whole number.
  * @param value Text of the control.
  * @returns The integer, or `null` when the text is empty, fractional or not a plain number.
@@ -182,6 +215,7 @@ export function defaultJourneyForm(today: string): JourneyFormValues {
     startsOn: today,
     durationWeeks: "",
     targetDate: "",
+    finalWeekCapacityMinutes: "",
     hoursPerWeek: "",
     totalCapHours: "",
   };
@@ -190,20 +224,11 @@ export function defaultJourneyForm(today: string): JourneyFormValues {
 /**
  * Rebuilds the form from a saved journey.
  *
- * Every value comes from the record's frozen constraints, not from a summary or a guess: the mode,
- * the start date, which horizon is bound, the deadline or the week count, and the optional cap
- * divided back from minutes into hours. A deadline-bound journey has no duration field of its own,
- * because the server derives its study weeks — including the partial final week — from the deadline;
- * the editor shows that derived count separately rather than pretending it was typed.
+ * All fields come from the same saved revision, including the declared full-week hours.
  * @param journey Journey document returned by the detail route.
- * @param hoursPerWeek Weekly hours the list summary reports for the same journey; the detail's
- * constraints store exact minutes instead, so the declared hours come from the summary.
  * @returns Form values that reproduce the stored constraints.
  */
-export function formFromJourney(
-  journey: JourneyDetail,
-  hoursPerWeek: number,
-): JourneyFormValues {
+export function formFromJourney(journey: JourneyDetail): JourneyFormValues {
   const constraints = journey.constraints;
   const targetDate = constraints.target_date ?? null;
   const durationWeeks = constraints.duration_weeks ?? null;
@@ -214,7 +239,8 @@ export function formFromJourney(
     startsOn: constraints.starts_on,
     durationWeeks: durationWeeks === null ? "" : String(durationWeeks),
     targetDate: targetDate ?? "",
-    hoursPerWeek: String(hoursPerWeek),
+    finalWeekCapacityMinutes: String(journey.final_week_capacity_minutes ?? ""),
+    hoursPerWeek: String(journey.hours_per_week),
     totalCapHours:
       totalCapMinutes === null ? "" : String(totalCapMinutes / MINUTES_PER_HOUR),
   };
@@ -271,6 +297,8 @@ export function validateJourneyForm(
     errors.targetDate = "The target date must be after today.";
   } else if (startsOnKnown && values.targetDate <= values.startsOn) {
     errors.targetDate = "The target date must be after the start date.";
+  } else if (studyDays(values.startsOn, values.targetDate) > MAX_DURATION_WEEKS * DAYS_PER_WEEK) {
+    errors.targetDate = `The target date must be within ${String(MAX_DURATION_WEEKS)} study weeks.`;
   }
 
   const hours = integerOf(values.hoursPerWeek);
@@ -282,6 +310,15 @@ export function validateJourneyForm(
     errors.hoursPerWeek =
       `Enter between ${String(MIN_HOURS_PER_WEEK)} and ` +
       `${String(MAX_HOURS_PER_WEEK)} hours a week.`;
+  }
+
+  if (requiresFinalWeekCapacity(values) && errors.targetDate === undefined) {
+    const minutes = integerOf(values.finalWeekCapacityMinutes);
+    if (minutes === null || minutes < 0) {
+      errors.finalWeekCapacityMinutes = "Enter the final week's study time in whole minutes.";
+    } else if (hours !== null && hours >= MIN_HOURS_PER_WEEK && minutes > hours * MINUTES_PER_HOUR) {
+      errors.finalWeekCapacityMinutes = "The final week cannot exceed your full-week study time.";
+    }
   }
 
   if (values.totalCapHours.trim() !== "") {
@@ -324,9 +361,8 @@ function horizonPayload(values: JourneyFormValues): {
 /**
  * Converts validated form values into the create body.
  *
- * The body carries only the five US-04 answers. `title` is omitted so the server applies the mode's
- * default, and owner, journey identifier, status and version are never sent: the route refuses
- * those fields, and the scope comes from the session.
+ * The body carries the learner's US-04 answers and explicit capacity for any partial final week.
+ * The server applies the mode's default title and resolves the owner from the session.
  * @param values Form values that passed `validateJourneyForm`.
  * @returns The create payload.
  */
@@ -337,6 +373,9 @@ export function toCreatePayload(values: JourneyFormValues): JourneyCreatePayload
     starts_on: values.startsOn,
     duration_weeks: horizon.duration_weeks,
     target_date: horizon.target_date,
+    final_week_capacity_minutes: requiresFinalWeekCapacity(values)
+      ? requiredInteger(values.finalWeekCapacityMinutes)
+      : null,
     hours_per_week: requiredInteger(values.hoursPerWeek),
     total_cap_minutes:
       values.totalCapHours.trim() === ""
@@ -373,6 +412,7 @@ export function journeySignature(values: JourneyFormValues): string {
     values.startsOn,
     values.durationWeeks.trim(),
     values.targetDate,
+    requiresFinalWeekCapacity(values) ? values.finalWeekCapacityMinutes.trim() : "",
     values.hoursPerWeek.trim(),
     values.totalCapHours.trim(),
   ]);
@@ -395,7 +435,7 @@ export function clockTime(instant: string): string | null {
 export type SavedHorizon = {
   /** Number of entries in the stored per-week capacity. */
   weeks: number;
-  /** True when the final week has less capacity than the first, as a deadline can produce. */
+  /** True when the deadline ends between study-week boundaries. */
   partialFinalWeek: boolean;
 };
 
@@ -409,13 +449,10 @@ export type SavedHorizon = {
  * @returns The week count and whether the final week is partial.
  */
 export function savedHorizon(journey: JourneyDetail): SavedHorizon {
-  const capacities = journey.constraints.week_capacity_minutes;
-  const weeks = capacities.length;
-  const first = capacities[0];
-  const last = capacities[weeks - 1];
+  const constraints = journey.constraints;
+  const days = studyDays(constraints.starts_on, constraints.target_date ?? "");
   return {
-    weeks,
-    partialFinalWeek:
-      weeks > 1 && first !== undefined && last !== undefined && last < first,
+    weeks: constraints.week_capacity_minutes.length,
+    partialFinalWeek: days > 0 && days % DAYS_PER_WEEK !== 0,
   };
 }

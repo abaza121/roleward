@@ -7,28 +7,21 @@ authorisation scope. The transport routes live in `roleward.api.routes.journeys`
 `roleward.adapters.persistence.sqlite`; nothing here imports FastAPI.
 
 **The form is not the contract.** PRD US-04 asks the learner for the mode, the start date, exactly
-one horizon (`duration_weeks` or `target_date`), weekly hours and an optional total cap. The wire
-request carries exactly those fields — never a precomputed `JourneyConstraints` — and this service
-derives the contract from them:
+one horizon (`duration_weeks` or `target_date`), weekly hours and an optional total cap. A deadline
+within a study week also requires the learner's available minutes for that partial week.
 
-* `week_capacity_minutes` is `hours_per_week * 60` repeated once per study week, so PRD US-04's
-  "positive weekly hours" and Engine Spec section 5.2's integer minutes are one value;
-* a deadline becomes `ceil((target_date - starts_on).days / 7)` weeks, which is the number of
-  calendar weeks the deadline spans and therefore the number of capacities Engine Spec section 5.2
-  requires ("including partial final week"). A deadline on or before `starts_on` is refused here
-  because there is no study week to fill.
+The service limits both horizons before allocating the capacity array. Each full week gets
+`hours_per_week * 60` minutes, and the final partial week gets the learner's explicit budget.
+A deadline on or before `starts_on` is refused because there is no study week to fill.
 
-`JourneyConstraints` then validates the horizon and the capacity count itself, so a derivation bug
-cannot produce a record the contract refuses. The one rule this service deliberately does not apply
-is PRD US-04's "dates in the past cannot be selected": that check needs a wall clock and belongs to
-the H3 form, as the `journey.py` contract states.
+`JourneyConstraints` validates the derived horizon and capacity count. The H3 form applies
+PRD US-04's local-calendar rule for selecting dates.
 
 **Owner scope comes from the session, never from a body.** Every method takes the `Scope` the H1
 dependency derived from the session cookie. The authoritative journey record is owner-scoped: it is
-written with `journey_id=None` and read with the same scope, which is what proves ownership before
-any journey-bound scope exists. The projection read then uses
-`Scope(owner_id, journey_id=<id>)`, built only after that read proved the journey belongs to the
-caller, so a foreign identifier and an unknown one raise the identical `NOT_FOUND` failure.
+written with `journey_id=None` and read with the same scope. The projection lookup also filters
+by owner and supplies the immutable record version for a detail read. A foreign identifier and an
+unknown one raise the identical `NOT_FOUND` failure.
 
 **One active journey.** H2 stores journeys with the literal status `active` and the commit path
 refuses a second active one for the same account inside its own write transaction. The projection
@@ -60,7 +53,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from types import MappingProxyType
 from typing import Annotated, Final
@@ -81,7 +74,14 @@ from roleward.adapters.persistence.sqlite.commit import (
 from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.ids import JourneyId, RunId
-from roleward.engine.contracts.journey import Journey, JourneyConstraints, JourneyMode
+from roleward.engine.contracts.journey import (
+    DAYS_PER_WEEK,
+    MINUTES_PER_HOUR,
+    Journey,
+    JourneyConstraints,
+    JourneyMode,
+    has_partial_final_week,
+)
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import InvalidDocumentFailure, JourneyRecord, StoredRecord
 
@@ -95,11 +95,8 @@ TITLE_MAX_LENGTH: Final[int] = 120
 #: 80 hours leaves no room in a week for sleep or anything else, so no honest journey can exceed it.
 HOURS_PER_WEEK_MAX: Final[int] = 80
 
-#: Minutes in one hour: the one conversion between the form's hours and the record's minutes.
-MINUTES_PER_HOUR: Final[int] = 60
-
-#: Days in one nominal study week, used only to turn a deadline into study weeks.
-DAYS_PER_WEEK: Final[int] = 7
+#: Maximum number of weekly capacity entries a journey write may allocate.
+MAX_DURATION_WEEKS: Final[int] = 104
 
 #: Default title per mode, used when the form supplies none (PRD US-04 leaves the title optional).
 DEFAULT_TITLES: Final[Mapping[JourneyMode, str]] = MappingProxyType(
@@ -195,6 +192,7 @@ class JourneyForm(BaseModel):
         duration_weeks: Number of study weeks, for a duration-bound journey.
         target_date: Deadline for a deadline-bound journey. Exactly one of this and
             `duration_weeks` is set.
+        final_week_capacity_minutes: Explicit study minutes for a partial final week, if any.
         hours_per_week: Positive weekly study hours, at most `HOURS_PER_WEEK_MAX`.
         total_cap_minutes: Optional hard ceiling on total scheduled minutes, positive when present.
     """
@@ -204,8 +202,9 @@ class JourneyForm(BaseModel):
     title: Annotated[str, Field(max_length=TITLE_MAX_LENGTH)] | None = None
     mode: JourneyMode
     starts_on: date
-    duration_weeks: Annotated[int, Field(ge=1, strict=True)] | None = None
+    duration_weeks: Annotated[int, Field(ge=1, le=MAX_DURATION_WEEKS, strict=True)] | None = None
     target_date: date | None = None
+    final_week_capacity_minutes: Annotated[int, Field(ge=0, strict=True)] | None = None
     hours_per_week: Annotated[int, Field(ge=1, le=HOURS_PER_WEEK_MAX, strict=True)]
     total_cap_minutes: Annotated[int, Field(ge=1, strict=True)] | None = None
 
@@ -258,12 +257,14 @@ class JourneyDetail:
 
     Attributes:
         journey_id: Journey identifier.
-        title: Display title from the projection.
+        title: Display title for this version.
         status: Stored journey status; `active` for every journey H2 creates.
         constraints: The authoritative record's frozen constraints, including the full per-week
             capacity and the horizon.
-        updated_at: Last change time from the projection, timezone-aware.
-        version: Record and projection version of the current view.
+        hours_per_week: Declared whole-week hours, even for a journey shorter than one week.
+        final_week_capacity_minutes: Explicit partial-week capacity, or None if absent.
+        updated_at: Commit time of this version, timezone-aware.
+        version: Record version of this view.
         replayed: True when this view is the receipt of a request that already committed, replayed
             instead of written, so the caller can tell a retry from a new action. A read, a list
             and a first write all report False.
@@ -273,6 +274,8 @@ class JourneyDetail:
     title: str
     status: str
     constraints: JourneyConstraints
+    hours_per_week: int
+    final_week_capacity_minutes: int | None
     updated_at: datetime
     version: int
     replayed: bool
@@ -367,13 +370,11 @@ class JourneyService:
             IdempotencyConflictFailure: If the key already committed a different form.
             NotFoundFailure: If the identifier a replay names is no longer visible in this scope.
         """
-        # Three steps, in this order: derive the request, find whether this key already committed
-        # it (the identifier and creation instant come from there when it did), then commit and
-        # replay the winner's receipt if a concurrent attempt got in between.
-        constraints = _derive_constraints(form)
-        title = _title(form)
+        # An existing receipt supplies the identifier and allows reconstruction of old requests.
+        # Fall back to the winning receipt if a concurrent create commits between lookup and write.
         now = self._clock()
         stored = self._committer.stored_receipt(scope, CREATE_JOURNEY_OPERATION, idempotency_key)
+        constraints = _derive_constraints(form, stored)
         if stored is None:
             journey_id = self._new_journey_id()
             created_at = now
@@ -391,7 +392,7 @@ class JourneyService:
                     journey_id=journey_id,
                     created_at=created_at,
                     constraints=constraints,
-                    title=title,
+                    form=form,
                     now=now,
                     new_run_id=self._new_run_id,
                 ),
@@ -418,7 +419,7 @@ class JourneyService:
                     journey_id=journey_id,
                     created_at=created_at,
                     constraints=constraints,
-                    title=title,
+                    form=form,
                     now=now,
                     new_run_id=self._new_run_id,
                 ),
@@ -442,17 +443,14 @@ class JourneyService:
                 cases raise the identical failure and are decided inside the statements.
             InvalidDocumentFailure: If the stored record no longer decodes as a journey.
         """
-        record = self._store.read(scope, journey_id)
-        journey = _journey_of(record)
-        projection = self._store.read_journey(_journey_scope(scope, journey_id), journey_id)
-        return JourneyDetail(
-            journey_id=journey_id,
+        projection = self._store.read_journey(scope, journey_id)
+        # A newer commit may advance the projection while this immutable version is being read.
+        record = self._store.read(scope, journey_id, version=projection.version)
+        return _detail(
+            record,
             title=projection.title,
             status=projection.status,
-            constraints=journey.constraints,
             updated_at=projection.updated_at,
-            version=projection.version,
-            replayed=False,
         )
 
     def list(self, scope: Scope) -> tuple[JourneySummary, ...]:
@@ -486,8 +484,8 @@ class JourneyService:
             idempotency_key: Caller-supplied replay key.
 
         Returns:
-            The journey at its new version, or the current view when this key and form already
-            committed. A replay writes nothing, reports no new version and sets `replayed`.
+            The journey at the version committed under this key. A replay writes nothing and
+            sets `replayed`.
 
         Raises:
             NotFoundFailure: If the journey does not exist or belongs to another owner.
@@ -497,9 +495,15 @@ class JourneyService:
                 record no longer decodes as a journey.
             IdempotencyConflictFailure: If the key already committed a different form.
         """
-        constraints = _derive_constraints(form)
-        title = _title(form)
         current = _journey_of(self._store.read(scope, journey_id))
+        stored = None
+        if form.final_week_capacity_minutes is None and has_partial_final_week(
+            form.starts_on, form.target_date
+        ):
+            stored = self._committer.stored_receipt(
+                scope, UPDATE_JOURNEY_OPERATION, idempotency_key
+            )
+        constraints = _derive_constraints(form, stored)
         now = self._clock()
         return self._commit_and_read(
             scope,
@@ -509,7 +513,7 @@ class JourneyService:
                 journey_id=journey_id,
                 created_at=current.created_at,
                 constraints=constraints,
-                title=title,
+                form=form,
                 now=now,
                 new_run_id=self._new_run_id,
             ),
@@ -535,14 +539,24 @@ class JourneyService:
             idempotency_key: Caller-supplied replay key.
 
         Returns:
-            The journey as it stands after the commit. `replayed` is true when the commit path
+            The journey at the committed revision. `replayed` is true when the commit path
             returned an earlier attempt's receipt instead of writing: the receipt names the run
             that actually committed, so a receipt naming any other run is the replay the commit
             path reports when this key and request already committed.
         """
+        projection = change_set.journey_projection
+        if projection is None:
+            raise ValueError("a journey write needs its projection metadata")
         receipt = self._committer.commit(scope, change_set, expected_versions, idempotency_key)
-        return replace(
-            self.read(scope, journey_id), replayed=receipt.run_id != change_set.run.run_id
+        # The hash verified by commit covers status and title. The immutable row supplies the
+        # original constraints and timestamp even after a later write advances the projection.
+        record = self._store.read(scope, journey_id, version=receipt.record_versions[journey_id])
+        return _detail(
+            record,
+            title=projection.title,
+            status=projection.status,
+            updated_at=record.created_at,
+            replayed=receipt.run_id != change_set.run.run_id,
         )
 
     def _replay_identity(self, scope: Scope, receipt: CommitReceipt) -> tuple[JourneyId, datetime]:
@@ -568,13 +582,49 @@ class JourneyService:
         return journey_id, _recorded_creation_time(self._store.read(scope, journey_id))
 
 
+def _detail(
+    record: StoredRecord[StrictModel],
+    *,
+    title: str,
+    status: str,
+    updated_at: datetime,
+    replayed: bool = False,
+) -> JourneyDetail:
+    """Build a detail response from one immutable revision and its display metadata.
+
+    Args:
+        record: Versioned record read in the authenticated owner's scope.
+        title: Display title for that revision.
+        status: Journey lifecycle status for that revision.
+        updated_at: Time that revision committed.
+        replayed: Whether an existing receipt supplied the revision.
+
+    Returns:
+        Journey detail with the declared full-week and explicit final-week budgets.
+    """
+    journey = _journey_of(record)
+    declared = journey.declared_hours_per_week
+    capacities = journey.constraints.week_capacity_minutes
+    return JourneyDetail(
+        journey_id=journey.id,
+        title=title,
+        status=status,
+        constraints=journey.constraints,
+        hours_per_week=capacities[0] // MINUTES_PER_HOUR if declared is None else declared,
+        final_week_capacity_minutes=None if declared is None else capacities[-1],
+        updated_at=updated_at,
+        version=record.version,
+        replayed=replayed,
+    )
+
+
 def _journey_change_set(
     *,
     operation: str,
     journey_id: JourneyId,
     created_at: datetime,
     constraints: JourneyConstraints,
-    title: str,
+    form: JourneyForm,
     now: datetime,
     new_run_id: Callable[[], RunId],
 ) -> ChangeSet:
@@ -587,7 +637,7 @@ def _journey_change_set(
             replace keeps the instant version 1 recorded, because it stays in the payload the
             request hash covers.
         constraints: Validated constraints derived from the form.
-        title: Trimmed title, or the mode's default.
+        form: Submitted title and declared hours.
         now: Instant of this change, read before the commit opened; it becomes the projection's
             `updated_at` and the run's two timestamps.
         new_run_id: Source of the run identifier.
@@ -602,28 +652,41 @@ def _journey_change_set(
         records=(
             RecordChange(
                 record_id=journey_id,
-                payload=Journey(id=journey_id, constraints=constraints, created_at=created_at),
+                payload=Journey(
+                    id=journey_id,
+                    constraints=constraints,
+                    created_at=created_at,
+                    declared_hours_per_week=(
+                        form.hours_per_week
+                        if form.final_week_capacity_minutes is not None
+                        else None
+                    ),
+                ),
             ),
         ),
         journey_projection=JourneyProjectionWrite(
-            status=ACTIVE_JOURNEY_STATUS, title=title, updated_at=now
+            status=ACTIVE_JOURNEY_STATUS, title=_title(form), updated_at=now
         ),
     )
 
 
-def _derive_constraints(form: JourneyForm) -> JourneyConstraints:
+def _derive_constraints(
+    form: JourneyForm, prior_receipt: CommitReceipt | None
+) -> JourneyConstraints:
     """Derive the journey contract from the form the learner submitted.
 
     Args:
         form: Validated US-04 form.
+        prior_receipt: Existing receipt that can authorize reconstructing a legacy retry once
+            the committer verifies the original request hash.
 
     Returns:
         The constraints every plan version of this journey will be validated against, with one
         capacity entry per study week and the form's hours converted to exact minutes.
 
     Raises:
-        InvalidDocumentFailure: If the form names both horizons or neither, or if a deadline is not
-            later than the start date. The failure names the field and never repeats the value.
+        InvalidDocumentFailure: If the horizon or partial-week capacity is invalid. The failure
+            names the field and never repeats the submitted value.
 
     Notes:
         The horizon rules live here rather than in a Pydantic model validator because a model-level
@@ -632,6 +695,7 @@ def _derive_constraints(form: JourneyForm) -> JourneyConstraints:
         unrepresentable horizon (rounding the day count up covers the partial final week by
         construction), so a raise out of this function after the checks would be a defect.
     """
+    # Require a single ordered horizon before computing weeks, then bound the allocation.
     duration_weeks = form.duration_weeks
     target_date = form.target_date
     if int(duration_weeks is not None) + int(target_date is not None) != 1:
@@ -650,14 +714,60 @@ def _derive_constraints(form: JourneyForm) -> JourneyConstraints:
         if duration_weeks is not None
         else _weeks_until(form.starts_on, _required_date(target_date))
     )
+    if weeks > MAX_DURATION_WEEKS:
+        raise InvalidDocumentFailure(
+            f"a journey may span at most {MAX_DURATION_WEEKS} study weeks",
+            field="body.target_date",
+        )
+    # The final partial week has its own budget. Full weeks all use the declared weekly hours.
+    weekly_minutes = form.hours_per_week * MINUTES_PER_HOUR
+    final_minutes = _final_week_capacity(form, weekly_minutes, prior_receipt)
+    capacities = (weekly_minutes,) * (weeks - 1) + (final_minutes,)
     return JourneyConstraints(
         mode=form.mode,
         starts_on=form.starts_on,
         duration_weeks=duration_weeks,
         target_date=target_date,
-        week_capacity_minutes=(form.hours_per_week * MINUTES_PER_HOUR,) * weeks,
+        week_capacity_minutes=capacities,
         total_cap_minutes=form.total_cap_minutes,
     )
+
+
+def _final_week_capacity(
+    form: JourneyForm, weekly_minutes: int, prior_receipt: CommitReceipt | None
+) -> int:
+    """Resolve the final allocation from the explicit study budget or a full week.
+
+    Args:
+        form: Submitted horizon and optional partial-week minutes.
+        weekly_minutes: Declared minutes in a full week.
+        prior_receipt: Existing receipt for a possible legacy replay.
+
+    Returns:
+        Exact capacity in the last study week.
+
+    Raises:
+        InvalidDocumentFailure: If the submitted partial-week budget is missing or inconsistent.
+    """
+    field = "body.final_week_capacity_minutes"
+    final_minutes = form.final_week_capacity_minutes
+    if not has_partial_final_week(form.starts_on, form.target_date):
+        if final_minutes is not None:
+            raise InvalidDocumentFailure("the journey has no partial final week", field=field)
+        return weekly_minutes
+    if final_minutes is None:
+        # Older requests used the full-week allocation. An existing key can replay it only if
+        # commit verifies that the resulting request matches the receipt.
+        if prior_receipt is not None:
+            return weekly_minutes
+        raise InvalidDocumentFailure(
+            "enter the study minutes for the partial final week", field=field
+        )
+    if final_minutes > weekly_minutes:
+        raise InvalidDocumentFailure(
+            "the final week exceeds the full-week study budget", field=field
+        )
+    return final_minutes
 
 
 def _required_date(value: date | None) -> date:
@@ -723,20 +833,6 @@ def _run(operation: str, now: datetime, new_run_id: Callable[[], RunId]) -> Oper
     return OperationRun(run_id=new_run_id(), operation=operation, started_at=now, finished_at=now)
 
 
-def _journey_scope(scope: Scope, journey_id: JourneyId) -> Scope:
-    """Build the journey-bound scope of a journey the owner-scoped read has proved the caller owns.
-
-    Args:
-        scope: Owner-scoped authorisation scope from the session.
-        journey_id: Journey the scope should name.
-
-    Returns:
-        `Scope(owner_id=<session owner>, journey_id=<journey>)`. It is built only after that read
-        returned, so a foreign identifier never reaches this function.
-    """
-    return Scope(owner_id=scope.owner_id, journey_id=journey_id)
-
-
 def _journey_of(record: StoredRecord[StrictModel]) -> Journey:
     """Require one stored record to be the authoritative journey its identifier names.
 
@@ -800,8 +896,7 @@ def _summary(record: JourneyRecord) -> JourneySummary:
         record: `JourneyRecord` the owner-scoped list returned.
 
     Returns:
-        The summary the list response reports. Every field is copied rather than recomputed, so the
-        list and the detail can never disagree about a journey's version or title.
+        The summary the list response reports for the projection version read by that request.
     """
     return JourneySummary(
         journey_id=record.journey_id,

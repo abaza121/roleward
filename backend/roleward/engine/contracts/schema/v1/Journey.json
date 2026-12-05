@@ -59,7 +59,7 @@
         },
         "week_capacity_minutes": {
           "items": {
-            "minimum": 1,
+            "minimum": 0,
             "type": "integer"
           },
           "minItems": 1,
@@ -87,7 +87,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "One learner's preparation run and the constraints it was created with.\n\nThe record carries no owner field: authorisation scope comes from the authenticated invocation\nand never from payload JSON (plan §5, Engine Spec §3.1), so `Scope` names the owner separately\nand a payload cannot promote itself into another owner's journey.\n\nAttributes:\n    id: `journey:<uuid7>` instance identifier, minted by the `IdFactory` port (D-04).\n    constraints: Frozen planning constraints; a regenerated plan version must reuse them or\n        declare a new journey configuration rather than drifting mid-plan.\n    created_at: Creation time with a timezone. IDD §3.2 requires every entity to carry\n        created/updated timestamps; the mutable `updated_at` and record version arrive with\n        persistence (C2) so this record stays immutable here.",
+  "description": "One learner's preparation run and the constraints it was created with.\n\nThe record carries no owner field: authorisation scope comes from the authenticated invocation\nand never from payload JSON (plan §5, Engine Spec §3.1), so `Scope` names the owner separately\nand a payload cannot promote itself into another owner's journey.\n\nAttributes:\n    id: `journey:<uuid7>` instance identifier, minted by the `IdFactory` port (D-04).\n    constraints: Frozen planning constraints; a regenerated plan version must reuse them or\n        declare a new journey configuration rather than drifting mid-plan.\n    created_at: Creation time with a timezone. IDD §3.2 requires every entity to carry\n        created/updated timestamps; the mutable `updated_at` and record version arrive with\n        persistence (C2) so this record stays immutable here.\n    declared_hours_per_week: The learner's full-week hours when the final partial week has an\n        explicit capacity. Older records and full-week journeys derive hours from capacity.",
   "properties": {
     "constraints": {
       "$ref": "#/$defs/JourneyConstraints"
@@ -96,6 +96,19 @@
       "format": "date-time",
       "title": "Created At",
       "type": "string"
+    },
+    "declared_hours_per_week": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Declared Hours Per Week"
     },
     "id": {
       "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",

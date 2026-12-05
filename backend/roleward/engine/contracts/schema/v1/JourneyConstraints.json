@@ -69,7 +69,7 @@
     },
     "week_capacity_minutes": {
       "items": {
-        "minimum": 1,
+        "minimum": 0,
         "type": "integer"
       },
       "minItems": 1,

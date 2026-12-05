@@ -4,7 +4,7 @@
   "description": "Scheduled minutes against capacity for one plan week.\n\nAttributes:\n    week: One-based week index.\n    capacity_minutes: Effective capacity the plan declared for that week.\n    scheduled_minutes: Exact sum of the minutes of the week's activities.\n    over_by_minutes: Minutes the week schedules beyond its capacity, zero when it fits.",
   "properties": {
     "capacity_minutes": {
-      "minimum": 1,
+      "minimum": 0,
       "title": "Capacity Minutes",
       "type": "integer"
     },

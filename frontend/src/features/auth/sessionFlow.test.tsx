@@ -2,6 +2,9 @@ import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   failureBody,
+  JOURNEY_ID,
+  journeyDetail,
+  journeySummary,
   jsonResponse,
   metaResponse,
   SESSION_VIEW,
@@ -138,6 +141,79 @@ describe("session flow", () => {
     // Assert: the cleared session sends them back to sign in.
     expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Create journey" })).toBeNull();
+  });
+
+  it("loads each account's journey after an account switch in the same tab", async () => {
+    // Arrange: the first account has a saved journey and the second account's list is delayed.
+    const secondSession = {
+      ...SESSION_VIEW,
+      owner_id: "owner:01a24276-7600-71e9-a083-f932b7e2d624",
+      email: "second-learner@example.test",
+    };
+    let currentSession = SESSION_VIEW;
+    let firstJourneyVersion = 1;
+    let releaseSecondList: (() => void) | undefined;
+    const secondList = new Promise<Response>((resolve) => {
+      releaseSecondList = () => resolve(jsonResponse(200, NO_JOURNEYS));
+    });
+    vi.stubGlobal(
+      "fetch",
+      stubFetch([
+        { path: "/api/v1/meta", respond: metaResponse },
+        { path: "/api/v1/auth/session", respond: () => jsonResponse(200, successBody(SESSION_VIEW)) },
+        {
+          path: "/api/v1/auth/logout",
+          method: "POST",
+          respond: () => jsonResponse(200, successBody({ schema_version: 1, logged_out: true })),
+        },
+        {
+          path: "/api/v1/auth/login",
+          method: "POST",
+          respond: () => {
+            currentSession = currentSession === SESSION_VIEW ? secondSession : SESSION_VIEW;
+            return jsonResponse(200, successBody(currentSession));
+          },
+        },
+        {
+          path: "/api/v1/journeys",
+          respond: () =>
+            currentSession === secondSession
+              ? secondList
+              : jsonResponse(200, successBody({
+                  schema_version: 1,
+                  journeys: [journeySummary({ version: firstJourneyVersion })],
+                })),
+        },
+        {
+          path: `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}`,
+          respond: () =>
+            currentSession === secondSession
+              ? jsonResponse(404, failureBody("NOT_FOUND", "The requested record is not available."))
+              : jsonResponse(200, successBody(journeyDetail({ version: firstJourneyVersion }))),
+        },
+      ]),
+    );
+    renderRoute("/journey");
+    expect(await screen.findByText(/saved at .*\(version 1\)/i)).toBeDefined();
+
+    // Act: switch accounts without remounting the providers or waiting for the cache to go stale.
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await screen.findByRole("heading", { name: "Sign in", level: 1 });
+    submitSignIn(secondSession.email, "synthetic passphrase 12");
+
+    // Assert: the second account sees a loading state, then only its empty journey form.
+    expect(await screen.findByText("Loading your journey")).toBeDefined();
+    expect(screen.queryByLabelText("Hours per week")).toBeNull();
+    releaseSecondList?.();
+    expect(await screen.findByRole("button", { name: "Create journey" })).toBeDefined();
+    expect(screen.queryByText(/saved at .*\(version 1\)/i)).toBeNull();
+
+    // A newer version saved elsewhere while signed out must appear when the first owner returns.
+    firstJourneyVersion = 2;
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await screen.findByRole("heading", { name: "Sign in", level: 1 });
+    submitSignIn(SESSION_VIEW.email, "synthetic passphrase 12");
+    expect(await screen.findByText(/saved at .*\(version 2\)/i)).toBeDefined();
   });
 
   it("keeps a public page usable when the session check fails, and retries it", async () => {

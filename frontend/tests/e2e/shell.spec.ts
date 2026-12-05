@@ -119,6 +119,8 @@ type StubJourney = {
   title: string;
   status: string;
   constraints: StubConstraints;
+  hours_per_week: number;
+  final_week_capacity_minutes: number | null;
   updated_at: string;
   version: number;
 };
@@ -161,6 +163,8 @@ const STUB_SAVED_JOURNEY: StubJourney = {
   journey_id: STUB_JOURNEY_ID,
   title: "Career transition",
   status: "active",
+  hours_per_week: 4,
+  final_week_capacity_minutes: null,
   constraints: {
     schema_version: 1,
     mode: "career_transition",
@@ -247,6 +251,8 @@ function journeyFrom(write: StubWrite, version: number): StubJourney {
     journey_id: STUB_JOURNEY_ID,
     title: "Career transition",
     status: "active",
+    hours_per_week: write.hours_per_week,
+    final_week_capacity_minutes: null,
     constraints: {
       schema_version: 1,
       mode: write.mode,
@@ -623,7 +629,7 @@ for (const route of AUDITED_ROUTES) {
   });
 }
 
-test("a learner signs in, creates a journey and resumes it after a reload", async ({ page }) => {
+test("a learner creates, autosaves and resumes a journey across navigation", async ({ page }) => {
   // Arrange: the session is anonymous until the sign-in request succeeds, and the journey server
   // keeps what a write committed so a reload can resume it.
   let signedIn = false;
@@ -715,6 +721,7 @@ test("a learner signs in, creates a journey and resumes it after a reload", asyn
     starts_on: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
     duration_weeks: 6,
     target_date: null,
+    final_week_capacity_minutes: null,
     hours_per_week: 4,
     total_cap_minutes: null,
   });
@@ -722,6 +729,12 @@ test("a learner signs in, creates a journey and resumes it after a reload", asyn
   expect(create?.headers["idempotency-key"]).toMatch(
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
   );
+
+  // Assert: in-app navigation resumes the created journey while the same cache is still mounted.
+  await page.getByRole("link", { name: "Start", exact: true }).click();
+  await page.getByRole("link", { name: "Journey", exact: true }).click();
+  await expect(page.getByText(/Resuming your journey/)).toBeVisible();
+  await expect(page.getByLabel("Hours per week")).toHaveValue("4");
 
   // Act: a reload restores the session through the session route and resumes the saved journey.
   await page.reload();
@@ -746,6 +759,12 @@ test("a learner signs in, creates a journey and resumes it after a reload", asyn
   expect(patch.headers["idempotency-key"]).toMatch(
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
   );
+
+  // Assert: returning to the page uses the autosaved hours and version.
+  await page.getByRole("link", { name: "Start", exact: true }).click();
+  await page.getByRole("link", { name: "Journey", exact: true }).click();
+  await expect(page.getByLabel("Hours per week")).toHaveValue("5");
+  await expect(page.getByText(/Saved at \d{2}:\d{2} \(version 2\)/)).toBeVisible();
 });
 
 test("signing out clears the session and protects the journey page again", async ({ page }) => {
