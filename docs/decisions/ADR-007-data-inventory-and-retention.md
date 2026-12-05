@@ -1,6 +1,7 @@
 # ADR-007 — Data inventory and retention defaults
 
-- **Status:** proposed (awaiting owner review; recorded by H4, not yet accepted)
+- **Status:** accepted (owner decision, 2026-12-05; D-1 confirmed, D-2…D-7 still open in the
+  [sign-off checklist](../privacy/sign-off-checklist.md))
 - **Decisions:** D-09 (retention defaults, completed; not re-decided here)
 - **Source:** [plan §12 H4](../../tasks/plan.md), [ADR-004](ADR-004-identity-scope-versioning-errors.md), [backlog S1-04](../backlog-status.md), [data inventory](../privacy/data-inventory.md), [sign-off checklist](../privacy/sign-off-checklist.md)
 

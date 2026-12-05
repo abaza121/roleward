@@ -1,8 +1,9 @@
 # Privacy sign-off checklist
 
 Purpose: collect the owner decisions that must be answered before this system may hold real personal
-data. It is a list of questions still to be answered, not a record that a review happened. No line is
-checked, no decision has been taken, and the empty sign-off block at the end is empty on purpose.
+data. It is a list of questions, not a placeholder for a review. One decision (D-1) has been taken and
+is recorded below with its evidence; the remaining rows stay `open`, and the sign-off block is filled
+only for the decisions actually answered.
 
 Read it with the [data inventory](data-inventory.md), which states what this build stores and which
 controls do not exist yet.
@@ -19,7 +20,7 @@ controls do not exist yet.
 
 | # | Decision to take | Evidence to attach | Status |
 |---|---|---|---|
-| D-1 | Legal review of the provisional retention values: journey content 90 days after last activity, telemetry 30 days, backups 14 days. Confirm, replace or reject each value, and record it as approved policy rather than a provisional default | Written review or the reviewed replacement values, referenced from ADR-007 | open |
+| D-1 | Legal review of the provisional retention values: journey content 90 days after last activity, telemetry 30 days, backups 14 days. Confirm, replace or reject each value, and record it as approved policy rather than a provisional default | Written review or the reviewed replacement values, referenced from ADR-007 | **answered 2026-12-05** — all three values confirmed by the owner and promoted from provisional defaults to approved policy in ADR-007 |
 | D-2 | Review the terms of the configured OpenAI-compatible provider: what the provider does with submitted content, where it processes it and under which terms | The provider's terms or data-processing document and the reviewed position | open |
 | D-3 | Confirm that no provider retention is assumed. The build must not depend on a provider deleting what it receives | A statement of the assumption and the provider evidence behind it | open |
 | D-4 | Verify deletion controls: account, journey and content deletion, the cascade from a journey to its scoped rows, and the documented backup expiry and purge (S6/I4, S6-03) | A recorded verification run against a real database, not only a design note | open |
@@ -28,28 +29,30 @@ controls do not exist yet.
 | D-7 | Set a retention value for the operational request log and for account rows. Neither is named in D-09, and the inventory records both as gaps rather than inventing a number | The chosen values, or an explicit decision that each stays until manual removal | open |
 
 The values and the schema the decisions refer to are in the [data inventory](data-inventory.md). The
-provisional numbers come from
-[ADR-004](../decisions/ADR-004-identity-scope-versioning-errors.md) (D-09); ADR-007 is the record that
-will replace them once D-1 is answered.
+numbers originated as provisional defaults in
+[ADR-004](../decisions/ADR-004-identity-scope-versioning-errors.md) (D-09); [ADR-007](../decisions/ADR-007-data-inventory-and-retention.md)
+now records them as approved policy after D-1 was answered.
 
 ## The rule until sign-off
 
-**No real CVs or learner data until every line is checked.** While any row above is `open`, this
-build may hold only synthetic fixtures and the data a developer or reviewer creates for a test. A real
+**No real CVs or learner data until every line is checked.** D-1 is answered; D-2 to D-7 are not, and
+D-4 (deletion) and D-5 (export) cannot be answered from this build because the controls do not exist
+yet. While any row above is `open`, this build may hold only synthetic fixtures and the data a
+developer or reviewer creates for a test. A real
 CV, a real job advert, real assessment answers or any other personal data about a real person must
 not be uploaded, pasted or registered.
 
 ## Sign-off record
 
-Nothing below has been filled in. It stays empty until the decisions above are answered.
+One decision has been taken; the record below covers exactly that decision and claims nothing more.
 
 | Field | Value |
 |---|---|
-| Signed off by | — |
-| Date | — |
-| Commit or tag the sign-off applies to | — |
-| Decisions accepted, replaced or still open | — |
-| Evidence location | — |
+| Signed off by | Owner (abaza121) |
+| Date | 2026-12-05 |
+| Commit or tag the sign-off applies to | The commit that adds this record on `milestone-I0` |
+| Decisions accepted, replaced or still open | **D-1 accepted** — journey content 90 days after last activity, telemetry 30 days, backups 14 days, all three confirmed as approved policy. D-2, D-3, D-4, D-5, D-6 and D-7 remain **open** |
+| Evidence location | ADR-007 (status `accepted`) and this row; the no-real-data rule below stays in force |
 
 A completed record here is the only thing that may be cited as a sign-off in
 [backlog status](../backlog-status.md) or in ADR-007. A design note, a green test run or this
