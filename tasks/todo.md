@@ -103,7 +103,7 @@ and its evidence is recorded in the ledger.
   requires an explicit endpoint and model. Deferred to their owning cards: X.10 mounts the surface,
   handlers emit the new events, X.11 enforces the per-owner ceilings, LIVE.02 enforces the ledger.
 
-- [ ] **LIVE.01 · Implement the Deploy live gateway** · lane D · est 1.5 · deps: X.03, X.05
+- [x] **LIVE.01 · Implement the Deploy live gateway** · lane D · est 1.5 · deps: X.03, X.05
   Add `adapters/llm/live.py` behind the existing `ModelGateway` port: OpenAI-compatible Chat
   Completions over the already-pinned `httpx` (moved from the dev group to runtime), Deploy base URL
   and `zai-org/glm-5.3-flash`, `SecretStr` key from `ROLEWARD_LLM_API_KEY`, bounded timeout/retry,
@@ -116,6 +116,14 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/adapters/llm/live.py`, `backend/roleward/adapters/llm/__init__.py`,
   `backend/roleward/adapters/llm/capabilities.py`, `backend/pyproject.toml`, `backend/uv.lock`,
   `backend/tests/adapters/test_live_gateway.py`, `backend/tests/live/test_deploy_gateway.py`.
+  **Done 2026-12-05:** `133de2f` (merge `594e1af`). Chat Completions gateway over `httpx` (moved to
+  the runtime group), measured capability probe, typed redacted provider errors, bounded one-retry
+  transport, usage extraction with cached tokens, 24 mocked cases, and an opt-in live suite the
+  default run does not collect. **Finding:** the live probe ran before the ledger existed (see
+  `docs/evidence/i2/cp11/` notes and the LIVE.02 opening balance). **D-19 correction:** the endpoint
+  accepted the developer role, the reasoning-effort field and `max_tokens`, and streaming reported
+  usage — the compatibility note was pessimistic, so it is recorded as measured acceptance rather
+  than assumed support.
 
 - [ ] **LIVE.02 · Enforce the $30 spend ledger** · lane D · est 1.2 · deps: LIVE.01, X.04, X.09
   Add the typed `SpendRecord`/`BudgetState`, the `spend_ledger` adapter and integer micro-USD cost
