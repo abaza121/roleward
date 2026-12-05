@@ -256,7 +256,7 @@ def test_the_committed_seed_is_versioned_and_explains_itself() -> None:
     assert isinstance(comment, str) and isinstance(change_note, str)
     assert f"version {SEED_VERSION}" in comment.casefold()
     assert len(comment) >= 120 and len(change_note) >= 120
-    assert document["review_status"] == KnowledgeStatus.PENDING_REVIEW.value
+    assert document["review_status"] == KnowledgeStatus.ACCEPTED.value
 
 
 def test_the_seed_covers_the_three_fixture_domains_within_the_scope_target(
@@ -286,7 +286,7 @@ def test_every_entry_projects_into_a_valid_contract_entity(catalog: SeedCatalog)
     domain_labels = {domain.slug: domain.label for domain in catalog.domains}
     for entity, entry in zip(entities, catalog.entries, strict=True):
         assert entity.id == entry.id
-        assert entity.status is KnowledgeStatus.PENDING_REVIEW
+        assert entity.status is KnowledgeStatus.ACCEPTED
         assert entity.label == entry.label and entity.definition == entry.definition
         assert entity.aliases == tuple(alias.text for alias in entry.alias_contexts)
         # Nothing was fetched for this seed, so no entry may claim a source snapshot.
@@ -525,7 +525,7 @@ def test_an_unknown_field_or_unsupported_version_fails_loudly() -> None:
 
 
 def test_the_contract_status_is_the_documents_review_status(catalog: SeedCatalog) -> None:
-    """A CP8 review flips one document value, and every projected entity follows it."""
+    """The document value and these three assertions flip together; entities follow the data."""
     assert isinstance(catalog.entries[0], SeedEntry)
-    assert catalog.review_status is KnowledgeStatus.PENDING_REVIEW
+    assert catalog.review_status is KnowledgeStatus.ACCEPTED
     assert {entity.status for entity in catalog.shared_entities()} == {catalog.review_status}
