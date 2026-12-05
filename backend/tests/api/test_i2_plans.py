@@ -1,0 +1,1720 @@
+"""I2.06 acceptance tests for the unmounted plan router and its transport contract.
+
+These tests build a minimal authenticated application around `roleward.api.routes.plans.router` and
+a `PlanSurface` implementation that answers from synthetic records, so nothing here needs the mount
+card's SQLite adapters, the real factory or a sign-in. Each test proves one item of the card:
+
+* **Unmounted but complete.** The router serves all five paths on a locally constructed application,
+  every route publishes its own response model, and importing the real factory exposes no plan path
+  in its routes or in the committed OpenAPI document — mounting stays the mount card's single
+  decision.
+* **Scope and CSRF before body.** A foreign journey, a missing session and a missing CSRF token are
+  each refused for a body that is not even JSON, and the surface records no call. The same bytes on
+  the caller's own journey are `INVALID_DOCUMENT`, which is the positive control proving the body
+  gate exists and runs *after* scope.
+* **Expected versions.** A generation whose stated journey version moved on is `STALE_VERSION` with
+  both versions, and the surface is never called, so no run is pinned and no row is written. An
+  approval goes through the real `approve_plan`: a commit that finds the draft moved on is the
+  engine's own `STALE_VERSION` with both versions and no write, and a path and body that disagree
+  are refused before any read.
+* **Typed errors.** `STALE_VERSION`, `INVALID_MODEL_OUTPUT`, `BUDGET_EXCEEDED`, `POLICY_REJECTED`,
+  `NOT_FOUND` and `IDEMPOTENCY_CONFLICT` reach the client with the statuses the central mapper
+  assigns, in the shared failure envelope, with no route-local body and no second copy of the shape.
+* **Operation status.** The status read reports a run's state in an allowlisted document: no plan
+  text, no checkpoint payload, no lease holder. Another actor's run and an unknown one are the
+  identical `NOT_FOUND`, status and headers.
+* **No transport drift.** The committed `openapi.json` still renders byte-exactly and carries no
+  plan path, which is what makes the mount card's regeneration mechanical.
+
+Every fixture is synthetic: the database is a copy of the migrated template from
+`tests/conftest.py`, the identifiers, journeys and plan records are invented, and no test opens a
+socket, calls a provider or touches a real CV. The suite's autouse network guard stays in force.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Generator, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Final, cast
+
+import httpx
+import pytest
+import sqlalchemy as sa
+from fastapi import FastAPI
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine, Table, func, select
+
+from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
+from roleward.adapters.persistence.sqlite.metadata import (
+    ACCOUNTS,
+    IDEMPOTENCY_KEYS,
+    JOURNEYS,
+    OPERATION_RUNS,
+    OWNERS,
+    RECORDS,
+    SESSIONS,
+)
+from roleward.adapters.persistence.sqlite.store import read_transaction, write_transaction
+from roleward.api.app import create_app
+from roleward.api.auth import (
+    CSRF_HEADER_NAME,
+    SESSION_COOKIE_NAME,
+    SignInThrottle,
+    hash_session_token,
+)
+from roleward.api.errors import CODE_TO_STATUS, register_error_handlers
+from roleward.api.middleware import add_http_middleware
+from roleward.api.plans import (
+    PLAN_SURFACE_ATTRIBUTE,
+    PlanApprovalDecision,
+    PlanGenerationRequest,
+    PlanRunStatusDocument,
+    PlanSurface,
+    StoredPlanVersion,
+)
+from roleward.api.routes import plans
+from roleward.api.settings import Settings, TelemetryMode
+from roleward.api.telemetry import build_sink
+from roleward.dev import cli
+from roleward.engine.contracts.base import content_hash_of
+from roleward.engine.contracts.enums import ErrorCode, OperationStatus
+from roleward.engine.contracts.ids import ActivityId, ObjectiveId, PlanId, RunId
+from roleward.engine.contracts.planning import (
+    Activity,
+    LearningObjective,
+    PlanApprovalState,
+    PlanInputKind,
+    PlanInputVersion,
+    PlanVersion,
+    PlanWeek,
+    UncoveredObjective,
+    validate_schedule,
+)
+from roleward.engine.contracts.scope import Scope
+from roleward.engine.runtime.errors import ConflictFailure, NotFoundFailure, RolewardError
+from roleward.engine.runtime.plan_projection import build_plan_document
+from roleward.engine.runtime.planning import (
+    APPROVE_PLAN_OPERATION,
+    PLAN_GENERATION_OPERATION,
+    CommittedPlanApproval,
+    CommittedPlanDraft,
+    PlanApproval,
+    PlanApprovalCommit,
+    PlanApprovalRequest,
+    PlanApprovalStore,
+    PlanDraft,
+    approve_plan,
+)
+from roleward.engine.runtime.runner import RunCheckpoint, RunSnapshot
+
+#: Environment the fixture application reports. `test` is not `dev`, so no dev route is mounted.
+TEST_ENVIRONMENT: Final[str] = "test"
+
+#: Base URL the clients use. `https` matters: the session cookie is `Secure` and `__Host-` scoped.
+BASE_URL: Final[str] = "https://testserver"
+
+#: One fixed instant for every seeded row, so a rerun cannot change a stored timestamp.
+SEEDED_AT: Final[datetime] = datetime(2026, 12, 6, 9, 30, tzinfo=UTC)
+
+#: Expiry of every seeded session: far enough out that the suite never races a clock.
+SEEDED_EXPIRY: Final[datetime] = SEEDED_AT + timedelta(hours=12)
+
+#: The instants the synthetic approval records; literal, so no test reads the wall clock.
+APPROVAL_STARTED: Final[datetime] = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
+APPROVAL_FINISHED: Final[datetime] = APPROVAL_STARTED + timedelta(seconds=1)
+
+#: Synthetic addresses; `example.test` is reserved, unroutable and never a real person's address.
+LEARNER_EMAIL: Final[str] = "planner@example.test"
+STRANGER_EMAIL: Final[str] = "outsider@example.test"
+
+#: Journey identifiers, each a D-04 prefix plus a lowercase UUIDv7.
+LEARNER_JOURNEY: Final[str] = "journey:0190f3a0-9000-7000-8000-000000000001"
+STRANGER_JOURNEY: Final[str] = "journey:0190f3a0-9000-7000-8000-000000000002"
+UNKNOWN_JOURNEY: Final[str] = "journey:0190f3a0-9000-7000-8000-0000000000ff"
+
+#: Owner and session identifiers of the two seeded principals.
+LEARNER_OWNER: Final[str] = "owner:0190f3a0-9000-7000-8000-000000000011"
+STRANGER_OWNER: Final[str] = "owner:0190f3a0-9000-7000-8000-000000000012"
+LEARNER_SESSION: Final[str] = "session:0190f3a0-9000-7000-8000-000000000021"
+STRANGER_SESSION: Final[str] = "session:0190f3a0-9000-7000-8000-000000000022"
+
+#: Opaque cookie tokens and CSRF tokens; synthetic, URL-safe and never a real credential.
+LEARNER_TOKEN: Final[str] = "synthetic-planner-session-token"
+STRANGER_TOKEN: Final[str] = "synthetic-outsider-session-token"
+LEARNER_CSRF: Final[str] = "synthetic-planner-csrf-token"
+STRANGER_CSRF: Final[str] = "synthetic-outsider-csrf-token"
+
+#: The plan, objective, activity and run identifiers these fixtures pin.
+PLAN: Final[PlanId] = "plan:0190f3a0-9000-7000-8000-000000000601"
+OBJECTIVE: Final[ObjectiveId] = "objective:api-idempotency"
+OPTIONAL_OBJECTIVE: Final[ObjectiveId] = "objective:distributed-coordination"
+ACTIVITY_ONE: Final[ActivityId] = "activity:0190f3a0-9000-7000-8000-000000000605"
+ACTIVITY_TWO: Final[ActivityId] = "activity:0190f3a0-9000-7000-8000-000000000606"
+RUN: Final[RunId] = "run:0190f3a0-9000-7000-8000-000000000611"
+APPROVAL_RUN: Final[RunId] = "run:0190f3a0-9000-7000-8000-000000000612"
+STRANGER_RUN: Final[RunId] = "run:0190f3a0-9000-7000-8000-000000000613"
+UNKNOWN_RUN: Final[RunId] = "run:0190f3a0-9000-7000-8000-0000000006ff"
+
+#: The pin the synthetic draft records: one analysis, one catalogue and one constraint version.
+PIN: Final[tuple[PlanInputVersion, ...]] = (
+    PlanInputVersion(kind=PlanInputKind.EVIDENCE, version=2),
+    PlanInputVersion(kind=PlanInputKind.ONTOLOGY, version=1),
+    PlanInputVersion(kind=PlanInputKind.CONSTRAINTS, version=1),
+)
+
+#: Replay keys inside the documented 8..128 character URL-safe set.
+GENERATE_KEY: Final[str] = "synthetic-plan.generate.1"
+APPROVE_KEY: Final[str] = "synthetic-plan.approve.1"
+
+#: Body the transport must not parse for a refused request: not JSON at all.
+MALFORMED_BODY: Final[bytes] = b'{"expected_journey_version": '
+
+#: A body member a request must never be able to set, used to prove the models refuse unknown keys.
+FORBIDDEN_MEMBER: Final[str] = "owner_id"
+
+#: Text that would appear in the response if a payload, prompt or lease holder leaked.
+SENTINEL: Final[str] = "synthetic-checkpoint-sentinel-never-returned"
+
+#: The exact field set the status read may publish, sorted.
+STATUS_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        "attempt_count",
+        "checkpoints",
+        "error_code",
+        "finished_at",
+        "operation",
+        "resumable",
+        "result_available",
+        "run_id",
+        "schema_version",
+        "stage",
+        "started_at",
+        "status",
+    }
+)
+
+#: Header a 401 carries, per the error mapper's one challenge.
+WWW_AUTHENTICATE_HEADER: Final[str] = "WWW-Authenticate"
+
+#: Correlation header the failure renderer always sets; it differs per request, so a comparison of
+#: two refusals excludes it while comparing every other header.
+REQUEST_ID_HEADER: Final[str] = "X-Request-Id"
+
+#: Every code the card names, with the status the one central mapping assigns it.
+MAPPED_CODES: Final[tuple[tuple[ErrorCode, int], ...]] = (
+    (ErrorCode.STALE_VERSION, 409),
+    (ErrorCode.IDEMPOTENCY_CONFLICT, 409),
+    (ErrorCode.INVALID_MODEL_OUTPUT, 502),
+    (ErrorCode.BUDGET_EXCEEDED, 429),
+    (ErrorCode.POLICY_REJECTED, 422),
+    (ErrorCode.NOT_FOUND, 404),
+)
+
+#: Codes a generation start may answer with, which is what the start route documents.
+GENERATION_CODES: Final[tuple[ErrorCode, ...]] = (
+    ErrorCode.INVALID_MODEL_OUTPUT,
+    ErrorCode.BUDGET_EXCEEDED,
+    ErrorCode.IDEMPOTENCY_CONFLICT,
+)
+
+#: Codes an approval may answer with, which is what the approve route documents.
+APPROVAL_CODES: Final[tuple[ErrorCode, ...]] = (
+    ErrorCode.STALE_VERSION,
+    ErrorCode.POLICY_REJECTED,
+    ErrorCode.IDEMPOTENCY_CONFLICT,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Account:
+    """One synthetic signed-in principal with the journey it owns.
+
+    Attributes:
+        email: Address the account was seeded with; never used to sign in.
+        owner_id: Principal identifier every scoped row hangs off.
+        session_id: Session row identifier.
+        token: Cookie token presented as `__Host-roleward_session`.
+        csrf: Token an unsafe request must echo in `X-CSRF-Token`.
+        journey: Journey the principal owns.
+    """
+
+    email: str
+    owner_id: str
+    session_id: str
+    token: str
+    csrf: str
+    journey: str
+
+    def headers(self, *, csrf: bool = True) -> dict[str, str]:
+        """Build the request headers this principal presents.
+
+        Args:
+            csrf: Whether to include the session's CSRF header. A test that omits it proves the
+                unsafe route's refusal.
+
+        Returns:
+            The `Cookie` header, plus `X-CSRF-Token` when asked for.
+        """
+        headers = {"Cookie": f"{SESSION_COOKIE_NAME}={self.token}"}
+        if csrf:
+            headers[CSRF_HEADER_NAME] = self.csrf
+        return headers
+
+    def write_headers(self, key: str, *, csrf: bool = True) -> dict[str, str]:
+        """Build the headers of one JSON write request.
+
+        Args:
+            key: `Idempotency-Key` value the request is committed under.
+            csrf: Whether to include the session's CSRF header.
+
+        Returns:
+            The request headers, including the declared JSON media type.
+        """
+        headers = {"Content-Type": "application/json", **self.headers(csrf=csrf)}
+        headers["Idempotency-Key"] = key
+        return headers
+
+
+LEARNER = _Account(
+    email=LEARNER_EMAIL,
+    owner_id=LEARNER_OWNER,
+    session_id=LEARNER_SESSION,
+    token=LEARNER_TOKEN,
+    csrf=LEARNER_CSRF,
+    journey=LEARNER_JOURNEY,
+)
+
+STRANGER = _Account(
+    email=STRANGER_EMAIL,
+    owner_id=STRANGER_OWNER,
+    session_id=STRANGER_SESSION,
+    token=STRANGER_TOKEN,
+    csrf=STRANGER_CSRF,
+    journey=STRANGER_JOURNEY,
+)
+
+
+def _activity(identifier: ActivityId, objective: ObjectiveId, minutes: int) -> Activity:
+    """Build one scheduled activity of the synthetic plan.
+
+    Args:
+        identifier: `activity:<uuid7>` identifier of the activity.
+        objective: The plan objective it advances.
+        minutes: Exact estimated effort.
+
+    Returns:
+        The activity, with the synthetic deliverable and rationale every test reuses.
+    """
+    return Activity(
+        id=identifier,
+        title="Write the replay-safe endpoint",
+        activity_type="project",
+        objective_ids=(objective,),
+        minutes=minutes,
+        deliverable="A handler that answers a repeated request without a second write.",
+        rationale="Idempotency is the largest documented gap in the reviewed analysis.",
+    )
+
+
+def _objective(identifier: ObjectiveId, *, essential: bool) -> LearningObjective:
+    """Build one stored objective record.
+
+    Args:
+        identifier: `objective:<slug>` identifier of the objective.
+        essential: Whether the plan must cover it.
+
+    Returns:
+        The objective at version 1 with one observable criterion.
+    """
+    return LearningObjective(
+        id=identifier,
+        target_id="skill:api-idempotency",
+        observable_action="Make a repeated request produce one effect.",
+        depth="apply",
+        essential=essential,
+        evidence_criteria=("The endpoint answers a replay without a second write.",),
+        version=1,
+    )
+
+
+def _plan(
+    version: int = 1,
+    *,
+    state: PlanApprovalState = PlanApprovalState.PROPOSED,
+    uncovered: Sequence[UncoveredObjective] = (),
+) -> PlanVersion:
+    """Build one version of the synthetic plan.
+
+    Args:
+        version: Record version of this plan version.
+        state: Approval state the version carries.
+        uncovered: Objectives the plan declares uncovered, each with a reason.
+
+    Returns:
+        A two-week plan with explicit capacities, two activities and the declared omissions.
+    """
+    return PlanVersion(
+        id=PLAN,
+        version=version,
+        approval_state=state,
+        input_versions=PIN,
+        objective_ids=(OBJECTIVE, OPTIONAL_OBJECTIVE),
+        weeks=(
+            PlanWeek(week=1, activities=(_activity(ACTIVITY_ONE, OBJECTIVE, 60),)),
+            PlanWeek(week=2, activities=(_activity(ACTIVITY_TWO, OPTIONAL_OBJECTIVE, 90),)),
+        ),
+        week_capacity_minutes=(600, 600),
+        total_cap_minutes=1200,
+        uncovered_objectives=tuple(uncovered),
+    )
+
+
+def _objectives() -> Mapping[ObjectiveId, LearningObjective]:
+    """Build the two objective records the synthetic plan targets.
+
+    Returns:
+        One essential and one optional objective, keyed by identifier.
+    """
+    return {
+        OBJECTIVE: _objective(OBJECTIVE, essential=True),
+        OPTIONAL_OBJECTIVE: _objective(OPTIONAL_OBJECTIVE, essential=False),
+    }
+
+
+class _Approvals:
+    """An in-memory `PlanApprovalStore` that refuses exactly what storage would refuse.
+
+    It exists so the approval route is proven through the real `approve_plan`: the expected-version
+    check runs inside `commit_approval`, against the version current in this store, and the writes
+    land on a working copy published only when the whole commit succeeds. That is what makes "a
+    stale approval names both versions and writes nothing" observable here while the SQLite
+    implementation stays the mount card's work.
+
+    Attributes:
+        plans: Committed plan versions per identifier, oldest first.
+        objectives: The objective records this store holds.
+        current_version: Version storage reports as current for the synthetic plan.
+        receipts: Stored approvals keyed by replay key.
+        writes: Writes a successful commit published.
+        commits: Commits attempted, including refused ones.
+    """
+
+    def __init__(self, *, current_version: int = 1) -> None:
+        """Seed the store with the synthetic plan's committed versions.
+
+        Args:
+            current_version: Version this store reports as current for the plan. A larger value
+                stands in for a revision that landed after the learner opened the draft: the
+                reviewed draft is still readable at its own version, and the commit's own check is
+                what refuses the activation.
+        """
+        self.plans: dict[PlanId, list[PlanVersion]] = {
+            PLAN: [
+                _plan(
+                    version,
+                    state=PlanApprovalState.PROPOSED
+                    if version == 1
+                    else PlanApprovalState.APPROVED,
+                )
+                for version in range(1, current_version + 1)
+            ]
+        }
+        self.objectives = dict(_objectives())
+        self.current_version = current_version
+        self.receipts: dict[str, CommittedPlanApproval] = {}
+        self.writes: list[str] = []
+        self.commits = 0
+
+    def stored_approval(
+        self, scope: Scope, operation: str, replay_key: str
+    ) -> CommittedPlanApproval | None:
+        """Read the approval this replay key already committed, if any.
+
+        Args:
+            scope: Owner and journey the key belongs to.
+            operation: Registered operation name the key was used with.
+            replay_key: Caller-supplied replay key.
+
+        Returns:
+            The stored receipt, or `None` for a key that has not committed.
+        """
+        del scope, operation
+        return self.receipts.get(replay_key)
+
+    def stored_plan(self, scope: Scope, plan_id: PlanId, version: int) -> PlanVersion:
+        """Read one exact plan version inside the scope.
+
+        Args:
+            scope: Owner and journey the plan belongs to.
+            plan_id: Plan identifier to read.
+            version: Exact version requested.
+
+        Returns:
+            The stored plan version.
+
+        Raises:
+            NotFoundFailure: If the identifier or the version is not visible in this scope.
+        """
+        del scope
+        versions = self.plans.get(plan_id)
+        if versions is None or not 1 <= version <= len(versions):
+            raise NotFoundFailure()
+        return versions[version - 1]
+
+    def stored_objectives(
+        self, scope: Scope, objective_ids: Sequence[ObjectiveId]
+    ) -> Mapping[ObjectiveId, LearningObjective]:
+        """Read the current version of each objective one plan version declares.
+
+        Args:
+            scope: Owner and journey the objectives belong to.
+            objective_ids: Canonical identifiers the plan declares.
+
+        Returns:
+            One entry per identifier this store holds.
+        """
+        del scope
+        return {
+            identifier: self.objectives[identifier]
+            for identifier in objective_ids
+            if identifier in self.objectives
+        }
+
+    def commit_approval(self, scope: Scope, request: PlanApprovalCommit) -> CommittedPlanApproval:
+        """Activate one plan version only if its expectations still hold.
+
+        Args:
+            scope: Journey the plan and its pointer belong to.
+            request: The approved version, its expectations and the receipt's provenance.
+
+        Returns:
+            The committed activation, or the identical stored receipt on a replay.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` when the draft is no longer current, with both
+                versions and nothing written.
+        """
+        self.commits += 1
+        stored = self.receipts.get(request.replay_key)
+        if stored is not None:
+            return stored
+        current = len(self.plans[request.plan.id])
+        if current != request.expected_plan_version:
+            # The commit's own check: the reader's expectation is compared with what storage holds
+            # inside the transaction, so a revision that landed after the read is refused here.
+            raise ConflictFailure(
+                ErrorCode.STALE_VERSION,
+                "the reviewed plan version is no longer current; nothing was written.",
+                details={
+                    "record_id": request.plan.id,
+                    "expected_version": request.expected_plan_version,
+                    "actual_version": current,
+                },
+                retryable=True,
+            )
+        self.plans[request.plan.id].append(request.plan)
+        self.writes.append("plan_version")
+        journey = scope.journey_id
+        if journey is None:
+            raise ValueError("an approval commit needs a journey-scoped scope")
+        receipt = CommittedPlanApproval(
+            run_id=request.run_id,
+            journey_id=journey,
+            plan_id=request.plan.id,
+            plan_version=request.plan.version,
+            previous_version=request.expected_plan_version,
+            acknowledge_uncovered=request.acknowledge_uncovered,
+        )
+        self.receipts[request.replay_key] = receipt
+        return receipt
+
+
+class _Surface:
+    """A `PlanSurface` over synthetic records that records what the transport asked for.
+
+    It applies the port's documented rule the transport depends on: every read is filtered on the
+    caller's scope, so a plan, a version or a run of another journey is the identical
+    `NotFoundFailure` an absent one raises. Approval is delegated to the real `approve_plan` and a
+    real `PlanApprovalStore`, so the engine's own stale and policy refusals are what the route
+    renders; the other operations answer from the fixtures or raise the error a test scripts.
+
+    Attributes:
+        journey: Journey that owns the synthetic plans and runs.
+        plans: Current plan versions per identifier.
+        runs: Stored run snapshots per run identifier.
+        approvals: Store the approval operation reads and commits through.
+        objectives: Objective records the synthetic plan targets.
+        calls: Port calls the transport made, in call order, with the scope it passed.
+        generation_error: Error `start_generation` raises instead of answering, when set.
+        document_filed: True while the version read has a document to answer with.
+        list_error: Error `plan_versions` raises instead of answering, when set.
+        read_error: Error `read_plan` raises instead of answering, when set.
+        status_error: Error `run_status` raises instead of answering, when set.
+    """
+
+    def __init__(self) -> None:
+        """Seed the surface with one draft plan and one stored generation run."""
+        self.journey: str = LEARNER_JOURNEY
+        self.plans: dict[PlanId, PlanVersion] = {PLAN: _plan()}
+        self.runs: dict[RunId, RunSnapshot] = {RUN: _snapshot(RUN)}
+        self.objectives = _objectives()
+        self.approvals: PlanApprovalStore = _Approvals()
+        self.calls: list[tuple[str, Scope | None]] = []
+        self.document_filed: bool = True
+        self.generation_error: RolewardError | None = None
+        self.list_error: RolewardError | None = None
+        self.read_error: RolewardError | None = None
+        self.status_error: RolewardError | None = None
+
+    def start_generation(self, scope: Scope, *, replay_key: str) -> PlanDraft:
+        """Answer one generation with the seeded draft, or the scripted error.
+
+        Args:
+            scope: Owner and journey the generation runs in.
+            replay_key: Caller-supplied replay key.
+
+        Returns:
+            The committed draft the fixtures describe.
+
+        Raises:
+            RolewardError: The error a test scripted, when one is set.
+        """
+        del replay_key
+        self.calls.append(("start_generation", scope))
+        self._require(scope)
+        if self.generation_error is not None:
+            raise self.generation_error
+        return _draft()
+
+    def plan_versions(self, scope: Scope) -> tuple[PlanVersion, ...]:
+        """Answer the collection read inside the caller's scope.
+
+        Args:
+            scope: Owner and journey to list inside.
+
+        Returns:
+            The current plan versions the fixtures hold.
+        """
+        self.calls.append(("plan_versions", scope))
+        self._require(scope)
+        if self.list_error is not None:
+            raise self.list_error
+        return tuple(self.plans.values())
+
+    def read_plan(self, scope: Scope, version: int) -> StoredPlanVersion:
+        """Answer one plan version read inside the caller's scope.
+
+        Args:
+            scope: Owner and journey the plan belongs to.
+            version: Exact version requested.
+
+        Returns:
+            The stored plan version with the document filed for it.
+
+        Raises:
+            RolewardError: The error a test scripted, or `NOT_FOUND` for an absent version.
+        """
+        self.calls.append(("read_plan", scope))
+        self._require(scope)
+        if self.read_error is not None:
+            raise self.read_error
+        plan = self.plans[PLAN]
+        if plan.version != version:
+            raise NotFoundFailure()
+        document = (
+            build_plan_document(plan, objectives=tuple(self.objectives.values()))
+            if self.document_filed
+            else None
+        )
+        return StoredPlanVersion(plan=plan, document=document)
+
+    def approve(
+        self,
+        scope: Scope,
+        *,
+        version: int,
+        acknowledge_uncovered: bool,
+        replay_key: str,
+    ) -> PlanApproval:
+        """Approve one draft version through the real operation.
+
+        Args:
+            scope: Owner and journey the plan belongs to.
+            version: Exact draft version the learner reviewed.
+            acknowledge_uncovered: Whether the learner accepted the plan's omissions.
+            replay_key: Caller-supplied replay key.
+
+        Returns:
+            The approved version with its receipt.
+        """
+        self.calls.append(("approve", scope))
+        self._require(scope)
+        return approve_plan(
+            scope,
+            PlanApprovalRequest(
+                plan_id=PLAN,
+                plan_version=version,
+                acknowledge_uncovered=acknowledge_uncovered,
+            ),
+            approvals=self.approvals,
+            idempotency_key=replay_key,
+            run_id=APPROVAL_RUN,
+            started_at=APPROVAL_STARTED,
+            finished_at=APPROVAL_FINISHED,
+        )
+
+    def run_status(self, scope: Scope, run_id: RunId) -> RunSnapshot:
+        """Answer one run status read inside the caller's scope.
+
+        Args:
+            scope: Owner and journey the run belongs to.
+            run_id: Run to read.
+
+        Returns:
+            The stored run snapshot.
+
+        Raises:
+            RolewardError: The error a test scripted, or `NOT_FOUND` for an absent run.
+        """
+        self.calls.append(("run_status", scope))
+        self._require(scope)
+        if self.status_error is not None:
+            raise self.status_error
+        snapshot = self.runs.get(run_id)
+        if snapshot is None:
+            raise NotFoundFailure()
+        return snapshot
+
+    def _require(self, scope: Scope) -> None:
+        """Require the caller's scope to be this surface's owner and journey.
+
+        Args:
+            scope: Authorisation value the transport passed.
+
+        Raises:
+            NotFoundFailure: If the owner or journey is another one, which is the identical failure
+                an absent identifier raises (D-06).
+        """
+        if scope.owner_id != LEARNER_OWNER or scope.journey_id != self.journey:
+            raise NotFoundFailure()
+
+
+def _draft() -> PlanDraft:
+    """Build the draft a generation answers with.
+
+    Returns:
+        The synthetic plan at version 1, its records, its schedule verdict and its receipt.
+    """
+    plan = _plan()
+    objectives = tuple(_objectives().values())
+    activities = tuple(activity for week in plan.weeks for activity in week.activities)
+    return PlanDraft(
+        plan=plan,
+        objectives=objectives,
+        activities=activities,
+        rubrics=(),
+        schedule=validate_schedule(plan, essential_objective_ids=(OBJECTIVE,)),
+        receipt=CommittedPlanDraft(
+            run_id=RUN,
+            plan_id=PLAN,
+            plan_version=1,
+            objective_versions={objective.id: objective.version for objective in objectives},
+            activity_versions={activity.id: 1 for activity in activities},
+            rubric_versions={},
+        ),
+        replayed=False,
+    )
+
+
+def _snapshot(run_id: RunId) -> RunSnapshot:
+    """Build one stored generation run for the status read.
+
+    Args:
+        run_id: Run identifier the snapshot reports.
+
+    Returns:
+        A complete run with two checkpoints, one of which carries a payload the status document must
+        never return.
+    """
+    return RunSnapshot(
+        run_id=run_id,
+        operation=PLAN_GENERATION_OPERATION,
+        status=OperationStatus.COMPLETE,
+        attempt_count=1,
+        lease_holder=SENTINEL,
+        lease_expires_at=None,
+        result_hash="0" * 64,
+        error_code=None,
+        started_at=SEEDED_AT,
+        finished_at=SEEDED_AT + timedelta(seconds=2),
+        checkpoints=(
+            RunCheckpoint(
+                stage="inputs_pinned",
+                sequence=1,
+                payload={"input_versions": SENTINEL},
+                created_at=SEEDED_AT,
+            ),
+            RunCheckpoint(
+                stage="plan_scheduled",
+                sequence=2,
+                payload={"document": SENTINEL},
+                created_at=SEEDED_AT + timedelta(seconds=1),
+            ),
+        ),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Counts:
+    """Row counts of the three tables a refused request must leave untouched."""
+
+    records: int
+    keys: int
+    runs: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Harness:
+    """One served application, its engine, its surface and the principals the tests act as.
+
+    Attributes:
+        client: Client whose requests the in-process application answers.
+        engine: This test's migrated database engine.
+        app: The application the client drives.
+        surface: The plan surface the application is bound to.
+        learner: The principal that owns the fixture journey.
+        stranger: A second principal owning the other journey.
+    """
+
+    client: httpx.Client
+    engine: Engine
+    app: FastAPI
+    surface: _Surface
+    learner: _Account
+    stranger: _Account
+
+
+def _settings(database_path: Path) -> Settings:
+    """Build fixture-mode settings that point at one test database.
+
+    Args:
+        database_path: SQLite file the application should use.
+
+    Returns:
+        Validated settings with telemetry off, so a test leaves no telemetry file behind.
+    """
+    # pydantic-settings accepts `_env_file` at runtime, but its 2.16 stub does not declare it.
+    return Settings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        env=TEST_ENVIRONMENT,
+        llm_mode="fixture",
+        db_path=database_path,
+        storage_path=database_path.parent / "private",
+        telemetry_mode=TelemetryMode.OFF,
+    )
+
+
+def _build_app(engine: Engine, settings: Settings, surface: PlanSurface) -> FastAPI:
+    """Build the minimal application these tests drive.
+
+    The application carries exactly what the router depends on — the engine, the sign-in throttle
+    the session dependency requires, a request-ID/logging/telemetry stack, the failure-envelope
+    handlers and one bound plan surface — and the plan router alone. The real factory is
+    deliberately not used: it does not mount the router, which is the property this suite also
+    proves.
+
+    Args:
+        engine: Engine over this test's migrated database.
+        settings: Validated settings the throttle is derived from.
+        surface: The plan surface the application serves.
+
+    Returns:
+        The configured application.
+    """
+    application = FastAPI(docs_url=None, redoc_url=None, debug=False)
+    application.state.engine = engine
+    application.state.sign_in_throttle = SignInThrottle.from_settings(settings)
+    application.state.telemetry_sink = build_sink(settings.telemetry_mode, settings.storage_path)
+    setattr(application.state, PLAN_SURFACE_ATTRIBUTE, surface)
+    add_http_middleware(application)
+    register_error_handlers(application)
+    application.include_router(plans.router)
+    return application
+
+
+def _seed_account(engine: Engine, account: _Account) -> None:
+    """Seed one owner, its credential, its live session and its journey.
+
+    Args:
+        engine: This test's engine.
+        account: Principal to insert, with the journey it owns.
+    """
+    issued_at = SEEDED_AT.isoformat()
+    with write_transaction(engine) as connection:
+        connection.execute(
+            sa.insert(OWNERS).values(owner_id=account.owner_id, created_at=issued_at)
+        )
+        connection.execute(
+            sa.insert(ACCOUNTS).values(
+                owner_id=account.owner_id,
+                email=account.email,
+                # No test signs in, so no password hash is needed and no Argon2 work is paid.
+                password_hash="synthetic-not-a-password-hash",
+                created_at=issued_at,
+            )
+        )
+        connection.execute(
+            sa.insert(SESSIONS).values(
+                session_id=account.session_id,
+                owner_id=account.owner_id,
+                token_hash=hash_session_token(account.token),
+                csrf_token=account.csrf,
+                issued_at=issued_at,
+                expires_at=SEEDED_EXPIRY.isoformat(),
+            )
+        )
+        connection.execute(
+            sa.insert(JOURNEYS).values(
+                journey_id=account.journey,
+                owner_id=account.owner_id,
+                mode="interview_sprint",
+                status="active",
+                title="Synthetic plan journey",
+                target_date=None,
+                hours_per_week=10,
+                capacity_minutes=[600],
+                updated_at=issued_at,
+                version=1,
+            )
+        )
+
+
+@contextmanager
+def _serve(database_path: Path) -> Generator[_Harness]:
+    """Serve one application over `database_path` and dispose it on exit.
+
+    Args:
+        database_path: Migrated SQLite file the application should use.
+
+    Yields:
+        The harness. The context manager is what releases the engine's file handle, so on Windows
+        the temporary directory can be removed when the block exits.
+    """
+    settings = _settings(database_path)
+    engine = create_sqlite_engine(database_path)
+    surface = _Surface()
+    application = _build_app(engine, settings, surface)
+    _seed_account(engine, LEARNER)
+    _seed_account(engine, STRANGER)
+    try:
+        with TestClient(application, base_url=BASE_URL) as client:
+            # Starlette types `TestClient` against `httpx2`, which this project does not install;
+            # the cast restores the base its response members come from, as the other API tests do.
+            yield _Harness(
+                client=cast("httpx.Client", client),
+                engine=engine,
+                app=application,
+                surface=surface,
+                learner=LEARNER,
+                stranger=STRANGER,
+            )
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture()
+def harness(migrated_db_path: Path) -> Iterator[_Harness]:
+    """Serve the plan routes over this test's private migrated database.
+
+    Args:
+        migrated_db_path: Copy of the session's upgraded template, built by `tests/conftest.py`.
+
+    Yields:
+        The harness the test drives.
+    """
+    with _serve(migrated_db_path) as served:
+        yield served
+
+
+def _collection_path(journey: str) -> str:
+    """Build the collection path of one journey.
+
+    Args:
+        journey: Journey whose plans are listed.
+
+    Returns:
+        The request path.
+    """
+    return f"/api/v1/journeys/{journey}/plans"
+
+
+def _version_path(journey: str, version: int) -> str:
+    """Build the path of one plan version.
+
+    Args:
+        journey: Journey the plan belongs to.
+        version: Record version to read.
+
+    Returns:
+        The request path.
+    """
+    return f"{_collection_path(journey)}/{version}"
+
+
+def _approve_path(journey: str, version: int) -> str:
+    """Build the path of one plan version's approval.
+
+    Args:
+        journey: Journey the plan belongs to.
+        version: Draft version to activate.
+
+    Returns:
+        The request path.
+    """
+    return f"{_version_path(journey, version)}/approve"
+
+
+def _status_path(journey: str, run_id: str) -> str:
+    """Build the path of one plan run's status read.
+
+    Args:
+        journey: Journey the run belongs to.
+        run_id: Run to read.
+
+    Returns:
+        The request path.
+    """
+    return f"{_collection_path(journey)}/runs/{run_id}/status"
+
+
+def _generation_body(expected_version: int = 1) -> dict[str, object]:
+    """Build one generation request body.
+
+    Args:
+        expected_version: Journey version the caller states it planned from.
+
+    Returns:
+        The request body as it is serialised onto the wire.
+    """
+    return {"expected_journey_version": expected_version}
+
+
+def _approval_body(expected_version: int = 1, *, acknowledge: bool = False) -> dict[str, object]:
+    """Build one approval request body.
+
+    Args:
+        expected_version: Draft version the learner reviewed.
+        acknowledge: Whether the learner accepted the plan's uncovered essential objectives.
+
+    Returns:
+        The request body as it is serialised onto the wire.
+    """
+    return {
+        "expected_version": expected_version,
+        "acknowledge_uncovered": acknowledge,
+    }
+
+
+def _start(
+    harness: _Harness,
+    *,
+    journey: str,
+    body: Mapping[str, object] | None = None,
+    raw: bytes | None = None,
+    account: _Account = LEARNER,
+    key: str = GENERATE_KEY,
+    csrf: bool = True,
+    session: bool = True,
+) -> httpx.Response:
+    """Submit one generation start.
+
+    Args:
+        harness: The served application.
+        journey: Journey the path names.
+        body: JSON body to send; the default one states the seeded journey version.
+        raw: Raw bytes to send instead of `body`, for the malformed-body proofs.
+        account: Principal that presents the request.
+        key: `Idempotency-Key` value.
+        csrf: Whether to present the session's CSRF header.
+        session: Whether to present the session cookie at all.
+
+    Returns:
+        The response.
+    """
+    payload = _generation_body() if body is None else body
+    headers = account.write_headers(key, csrf=csrf)
+    if not session:
+        headers.pop("Cookie")
+        headers.pop(CSRF_HEADER_NAME, None)
+    content = json.dumps(payload).encode("utf-8") if raw is None else raw
+    return harness.client.post(_collection_path(journey), content=content, headers=headers)
+
+
+def _approve(
+    harness: _Harness,
+    *,
+    journey: str,
+    version: int = 1,
+    body: Mapping[str, object] | None = None,
+    raw: bytes | None = None,
+    account: _Account = LEARNER,
+    key: str = APPROVE_KEY,
+    csrf: bool = True,
+    session: bool = True,
+) -> httpx.Response:
+    """Submit one approval.
+
+    Args:
+        harness: The served application.
+        journey: Journey the path names.
+        version: Draft version the path names.
+        body: JSON body to send; the default one names the same version.
+        raw: Raw bytes to send instead of `body`, for the malformed-body proofs.
+        account: Principal that presents the request.
+        key: `Idempotency-Key` value.
+        csrf: Whether to present the session's CSRF header.
+        session: Whether to present the session cookie at all.
+
+    Returns:
+        The response.
+    """
+    decision = _approval_body(version) if body is None else body
+    headers = account.write_headers(key, csrf=csrf)
+    if not session:
+        headers.pop("Cookie")
+        headers.pop(CSRF_HEADER_NAME, None)
+    content = json.dumps(decision).encode("utf-8") if raw is None else raw
+    return harness.client.post(_approve_path(journey, version), content=content, headers=headers)
+
+
+def _failure_code(response: httpx.Response) -> str:
+    """Return the typed failure code one response carries.
+
+    Args:
+        response: Response expected to be the shared failure envelope.
+
+    Returns:
+        The `result.code` text.
+    """
+    return cast("str", response.json()["result"]["code"])
+
+
+def _details(response: httpx.Response) -> Mapping[str, object]:
+    """Return the allowlisted details of one failure response.
+
+    Args:
+        response: Response expected to be the shared failure envelope.
+
+    Returns:
+        The `result.details` mapping.
+    """
+    return cast("Mapping[str, object]", response.json()["result"]["details"])
+
+
+def _count(table: Table, engine: Engine) -> int:
+    """Count the rows of one table.
+
+    Args:
+        table: Table to count.
+        engine: This test's engine.
+
+    Returns:
+        The row count.
+    """
+    with read_transaction(engine) as connection:
+        return int(connection.execute(select(func.count()).select_from(table)).scalar_one())
+
+
+def _counts(engine: Engine) -> _Counts:
+    """Count the tables a refused generation must leave untouched.
+
+    Args:
+        engine: This test's engine.
+
+    Returns:
+        Record, idempotency-key and operation-run row counts.
+    """
+    return _Counts(
+        records=_count(RECORDS, engine),
+        keys=_count(IDEMPOTENCY_KEYS, engine),
+        runs=_count(OPERATION_RUNS, engine),
+    )
+
+
+def _headers_without_request_id(response: httpx.Response) -> dict[str, str]:
+    """Return one response's headers without the per-request correlation header.
+
+    Args:
+        response: Response to read.
+
+    Returns:
+        The remaining headers, lowercased by the client, so two refusals are comparable.
+    """
+    return {
+        name: value
+        for name, value in response.headers.items()
+        if name.lower() != REQUEST_ID_HEADER.lower()
+    }
+
+
+# --- Unmounted but complete ----------------------------------------------------------------
+
+
+def test_the_router_serves_every_plan_path_on_a_minimal_application(harness: _Harness) -> None:
+    """All five paths answer 2xx: generation, list, one version, approval and run status."""
+    started = _start(harness, journey=LEARNER_JOURNEY)
+    collection = harness.client.get(
+        _collection_path(LEARNER_JOURNEY), headers=harness.learner.headers()
+    )
+    version = harness.client.get(
+        _version_path(LEARNER_JOURNEY, 1), headers=harness.learner.headers()
+    )
+    approved = _approve(harness, journey=LEARNER_JOURNEY)
+    run = harness.client.get(
+        _status_path(LEARNER_JOURNEY, str(RUN)), headers=harness.learner.headers()
+    )
+
+    assert started.status_code == 201, started.text
+    assert collection.status_code == 200, collection.text
+    assert version.status_code == 200, version.text
+    assert approved.status_code == 200, approved.text
+    assert run.status_code == 200, run.text
+    assert started.json()["operation"] == PLAN_GENERATION_OPERATION
+    assert approved.json()["operation"] == APPROVE_PLAN_OPERATION
+
+
+def test_the_real_factory_publishes_no_plan_route_or_path(tmp_path: Path) -> None:
+    """Importing and building the application exposes no plan path, so mounting stays X.10's."""
+    settings = _settings(tmp_path / "unmounted.sqlite3")
+    mounted = create_app(settings)
+    paths = {getattr(route, "path", "") for route in mounted.routes}
+    document = json.loads(json.dumps(mounted.openapi()))
+
+    assert not any("/plans" in path for path in paths)
+    assert not any("/plans" in path for path in document["paths"])
+    # The committed document is what the export renders today, so this card changed neither.
+    assert cli.openapi_drift() == ()
+
+
+def test_every_plan_route_publishes_its_own_response_model() -> None:
+    """Each route names a response model here, which is what makes regeneration mechanical."""
+    routes = [route for route in plans.router.routes if isinstance(route, APIRoute)]
+
+    assert len(routes) == 5
+    for route in routes:
+        assert route.response_model is not None, route.path
+        assert route.response_model.__module__ == "roleward.api.routes.plans", route.path
+
+
+def test_the_committed_document_carries_no_plan_path() -> None:
+    """The committed OpenAPI document still describes only the mounted surface."""
+    document = json.loads(cli.OPENAPI_PATH.read_text(encoding="utf-8"))
+
+    assert not any("/plans" in path for path in document["paths"])
+
+
+# --- Scope and CSRF before body ------------------------------------------------------------
+
+
+def test_a_foreign_journey_is_refused_before_the_body_is_read(harness: _Harness) -> None:
+    """A body that is not even JSON is answered with the identical 404 a missing journey gets."""
+    foreign = _start(harness, journey=STRANGER_JOURNEY, raw=MALFORMED_BODY)
+    unknown = _start(harness, journey=UNKNOWN_JOURNEY, raw=MALFORMED_BODY)
+
+    for response in (foreign, unknown):
+        assert response.status_code == 404
+        assert _failure_code(response) == ErrorCode.NOT_FOUND.value
+    assert foreign.content == unknown.content
+    assert _headers_without_request_id(foreign) == _headers_without_request_id(unknown)
+    # The body was never parsed and the surface was never called for either request.
+    assert harness.surface.calls == []
+
+
+def test_a_request_without_a_session_is_refused_before_the_body_is_read(harness: _Harness) -> None:
+    """No cookie is `UNAUTHENTICATED` with the challenge header, and no surface call."""
+    refused = _start(harness, journey=LEARNER_JOURNEY, raw=MALFORMED_BODY, session=False)
+
+    assert refused.status_code == 401
+    assert _failure_code(refused) == ErrorCode.UNAUTHENTICATED.value
+    assert refused.headers[WWW_AUTHENTICATE_HEADER] == "Session"
+    assert harness.surface.calls == []
+
+
+def test_an_unsafe_request_without_the_csrf_token_is_refused_before_the_body(
+    harness: _Harness,
+) -> None:
+    """A missing `X-CSRF-Token` is `ACCESS_DENIED` for the caller's own journey."""
+    before = _counts(harness.engine)
+
+    refused = _start(harness, journey=LEARNER_JOURNEY, raw=MALFORMED_BODY, csrf=False)
+
+    assert refused.status_code == 403
+    assert _failure_code(refused) == ErrorCode.ACCESS_DENIED.value
+    assert harness.surface.calls == []
+    assert _counts(harness.engine) == before
+
+
+def test_the_same_malformed_body_on_the_own_journey_is_a_document_refusal(
+    harness: _Harness,
+) -> None:
+    """The positive control: scope passed, so the body gate now answers `INVALID_DOCUMENT`."""
+    refused = _start(harness, journey=LEARNER_JOURNEY, raw=MALFORMED_BODY)
+
+    assert refused.status_code == 422
+    assert _failure_code(refused) == ErrorCode.INVALID_DOCUMENT.value
+    # A body that is not JSON names no field, and the rejected value is never echoed.
+    assert refused.json()["result"]["details"] == {}
+    assert MALFORMED_BODY not in refused.content
+    assert harness.surface.calls == []
+
+
+def test_a_foreign_journey_is_refused_for_an_approval_before_the_body_is_read(
+    harness: _Harness,
+) -> None:
+    """Approval follows the same order: ownership first, then media type, cap and body."""
+    foreign = _approve(harness, journey=STRANGER_JOURNEY, raw=MALFORMED_BODY)
+    unknown = _approve(harness, journey=UNKNOWN_JOURNEY, raw=MALFORMED_BODY)
+
+    for response in (foreign, unknown):
+        assert response.status_code == 404
+    assert foreign.content == unknown.content
+    assert harness.surface.calls == []
+
+
+def test_a_request_that_declares_another_media_type_is_refused_without_reading_it(
+    harness: _Harness,
+) -> None:
+    """`UNSUPPORTED_MEDIA_TYPE` is answered before a byte of the body is read."""
+    refused = harness.client.post(
+        _collection_path(LEARNER_JOURNEY),
+        content=MALFORMED_BODY,
+        headers={
+            "Content-Type": "text/plain",
+            "Idempotency-Key": GENERATE_KEY,
+            **harness.learner.headers(),
+        },
+    )
+
+    assert refused.status_code == 415
+    assert _failure_code(refused) == ErrorCode.UNSUPPORTED_MEDIA_TYPE.value
+    assert _details(refused) == {"field": "content_type"}
+    assert harness.surface.calls == []
+
+
+def test_a_generation_body_over_the_cap_is_refused_with_the_limit(
+    harness: _Harness,
+) -> None:
+    """`PAYLOAD_TOO_LARGE` names the ceiling and nothing is generated."""
+    oversized = b'{"expected_journey_version": 1, "padding": "' + b"x" * plans.MAX_PLAN_BODY_BYTES
+
+    refused = _start(harness, journey=LEARNER_JOURNEY, raw=oversized)
+
+    assert refused.status_code == 413
+    assert _failure_code(refused) == ErrorCode.PAYLOAD_TOO_LARGE.value
+    assert _details(refused) == {"field": "body", "limit": plans.MAX_PLAN_BODY_BYTES}
+    assert harness.surface.calls == []
+
+
+def test_a_generation_body_that_names_a_forbidden_member_is_refused(
+    harness: _Harness,
+) -> None:
+    """An unknown member is `INVALID_DOCUMENT` with the field name and no echoed value."""
+    body = {"expected_journey_version": 1, FORBIDDEN_MEMBER: LEARNER_OWNER}
+    refused = _start(harness, journey=LEARNER_JOURNEY, body=body)
+
+    assert refused.status_code == 422
+    assert _failure_code(refused) == ErrorCode.INVALID_DOCUMENT.value
+    assert _details(refused) == {"field": FORBIDDEN_MEMBER}
+    assert LEARNER_OWNER not in refused.text
+    assert harness.surface.calls == []
+
+
+# --- Expected versions ---------------------------------------------------------------------
+
+
+def test_a_stale_expected_journey_version_is_refused_with_both_versions_and_no_write(
+    harness: _Harness,
+) -> None:
+    """The stated journey version is compared before dispatch, so nothing is pinned or written."""
+    before = _counts(harness.engine)
+
+    refused = _start(harness, journey=LEARNER_JOURNEY, body=_generation_body(2))
+
+    assert refused.status_code == 409
+    assert _failure_code(refused) == ErrorCode.STALE_VERSION.value
+    assert _details(refused) == {
+        "record_id": LEARNER_JOURNEY,
+        "expected_version": 2,
+        "actual_version": 1,
+    }
+    assert refused.json()["result"]["retryable"] is True
+    # No run was pinned, no model was called and no row was written.
+    assert harness.surface.calls == []
+    assert _counts(harness.engine) == before
+
+
+def test_a_current_expected_journey_version_starts_one_generation(harness: _Harness) -> None:
+    """The same request with the stored version reaches the surface once, with the bound scope."""
+    started = _start(harness, journey=LEARNER_JOURNEY)
+
+    assert started.status_code == 201, started.text
+    receipt = started.json()["result"]
+    assert receipt["run_id"] == RUN
+    assert receipt["plan_id"] == PLAN
+    assert receipt["plan_version"] == 1
+    assert receipt["week_count"] == 2
+    assert receipt["activity_count"] == 2
+    assert receipt["scheduled_minutes"] == 150
+    assert receipt["replayed"] is False
+    assert harness.surface.calls == [
+        ("start_generation", Scope(owner_id=LEARNER_OWNER, journey_id=LEARNER_JOURNEY))
+    ]
+
+
+def test_a_plan_version_that_moved_on_is_a_stale_approval_with_both_versions_and_no_write(
+    harness: _Harness,
+) -> None:
+    """The real approval commits through the engine, whose own check names both versions."""
+    store = _Approvals(current_version=2)
+    harness.surface.approvals = store
+
+    refused = _approve(harness, journey=LEARNER_JOURNEY, version=1)
+
+    assert refused.status_code == 409
+    assert _failure_code(refused) == ErrorCode.STALE_VERSION.value
+    assert _details(refused) == {
+        "record_id": PLAN,
+        "expected_version": 1,
+        "actual_version": 2,
+    }
+    # One commit was attempted and it published no write.
+    assert store.commits == 1
+    assert store.writes == []
+
+
+def test_an_approval_of_the_reviewed_draft_activates_it(harness: _Harness) -> None:
+    """A current draft is approved at its successor version with the recorded acknowledgement."""
+    approved = _approve(harness, journey=LEARNER_JOURNEY, version=1)
+
+    assert approved.status_code == 200, approved.text
+    receipt = approved.json()["result"]
+    assert receipt["plan_id"] == PLAN
+    assert receipt["previous_version"] == 1
+    assert receipt["plan_version"] == 2
+    assert receipt["acknowledge_uncovered"] is False
+    assert receipt["replayed"] is False
+
+
+def test_an_approval_whose_path_and_body_disagree_is_refused_before_any_read(
+    harness: _Harness,
+) -> None:
+    """The version is stated twice on the wire, and the disagreement writes nothing."""
+    refused = _approve(
+        harness,
+        journey=LEARNER_JOURNEY,
+        version=1,
+        body=_approval_body(2),
+    )
+
+    assert refused.status_code == 422
+    assert _failure_code(refused) == ErrorCode.INVALID_DOCUMENT.value
+    assert _details(refused) == {"field": "expected_version"}
+    assert harness.surface.calls == []
+
+
+def test_a_path_version_that_is_not_positive_is_refused(harness: _Harness) -> None:
+    """A version outside the grammar is `INVALID_DOCUMENT` and reaches no surface."""
+    read = harness.client.get(_version_path(LEARNER_JOURNEY, 0), headers=harness.learner.headers())
+    approve = _approve(harness, journey=LEARNER_JOURNEY, version=0, body=_approval_body(0))
+
+    for response in (read, approve):
+        assert response.status_code == 422
+        assert _failure_code(response) == ErrorCode.INVALID_DOCUMENT.value
+    assert harness.surface.calls == []
+
+
+# --- Typed errors --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("code", "status_code"), MAPPED_CODES)
+def test_a_generation_failure_uses_the_central_mapping(
+    harness: _Harness, code: ErrorCode, status_code: int
+) -> None:
+    """Each engine code reaches the start route with the one table's status and envelope."""
+    harness.surface.generation_error = _error(code)
+
+    refused = _start(harness, journey=LEARNER_JOURNEY)
+
+    _assert_mapped_failure(refused, code, status_code)
+
+
+@pytest.mark.parametrize(("code", "status_code"), MAPPED_CODES)
+def test_an_approval_failure_uses_the_central_mapping(
+    harness: _Harness, code: ErrorCode, status_code: int
+) -> None:
+    """The same table renders an approval refusal, with no route-local body."""
+    harness.surface.approvals = _Unavailable(code)
+
+    refused = _approve(harness, journey=LEARNER_JOURNEY)
+
+    _assert_mapped_failure(refused, code, status_code)
+
+
+@pytest.mark.parametrize(("code", "status_code"), MAPPED_CODES)
+def test_every_read_route_renders_the_same_mapping(
+    harness: _Harness, code: ErrorCode, status_code: int
+) -> None:
+    """The three read routes answer an engine failure through the same renderer."""
+    harness.surface.list_error = _error(code)
+    harness.surface.read_error = _error(code)
+    harness.surface.status_error = _error(code)
+
+    responses = [
+        harness.client.get(_collection_path(LEARNER_JOURNEY), headers=harness.learner.headers()),
+        harness.client.get(_version_path(LEARNER_JOURNEY, 1), headers=harness.learner.headers()),
+        harness.client.get(
+            _status_path(LEARNER_JOURNEY, str(RUN)), headers=harness.learner.headers()
+        ),
+    ]
+
+    for response in responses:
+        _assert_mapped_failure(response, code, status_code)
+
+
+def _error(code: ErrorCode) -> RolewardError:
+    """Build one typed failure of a code, with the details that code needs on the wire.
+
+    Args:
+        code: Closed code to raise.
+
+    Returns:
+        The failure, carrying a wait for `BUDGET_EXCEEDED` and nothing else.
+    """
+    details = {"retry_after_seconds": 30} if code is ErrorCode.BUDGET_EXCEEDED else None
+    return RolewardError(code, "synthetic safe failure text", details=details)
+
+
+def _assert_mapped_failure(response: httpx.Response, code: ErrorCode, status_code: int) -> None:
+    """Assert one response is the shared envelope for a code, with the table's status.
+
+    Args:
+        response: Response to inspect.
+        code: Code the raising site used.
+        status_code: Status the central mapping assigns that code.
+    """
+    assert response.status_code == status_code, response.text
+    assert status_code == CODE_TO_STATUS[code].status_code
+    body = response.json()
+    assert set(body) == {"status", "result", "schema_version"}
+    assert body["status"] == OperationStatus.FAILED.value
+    assert set(body["result"]) == {"code", "message", "details", "retryable", "schema_version"}
+    assert body["result"]["code"] == code.value
+    assert body["result"]["retryable"] is CODE_TO_STATUS[code].retryable
+    if code is ErrorCode.BUDGET_EXCEEDED:
+        assert response.headers["Retry-After"] == "30"
+
+
+class _Unavailable(PlanApprovalStore):
+    """A store whose every method raises one scripted typed failure.
+
+    It exists so the approval route's rendering is proven for a code the real operation would only
+    raise from inside its storage adapter. The failure is raised from the operation's first read, so
+    no write is attempted and the route sees the same typed error the SQLite port raises.
+    """
+
+    def __init__(self, code: ErrorCode) -> None:
+        """Bind the store to the code it raises.
+
+        Args:
+            code: Closed code every method raises.
+        """
+        self._error = _error(code)
+
+    def stored_approval(
+        self, scope: Scope, operation: str, replay_key: str
+    ) -> CommittedPlanApproval | None:
+        """Raise the scripted failure instead of reading a receipt.
+
+        Args:
+            scope: Unused.
+            operation: Unused.
+            replay_key: Unused.
+
+        Raises:
+            RolewardError: The bound failure.
+        """
+        del scope, operation, replay_key
+        raise self._error
+
+    def stored_plan(self, scope: Scope, plan_id: PlanId, version: int) -> PlanVersion:
+        """Raise the scripted failure instead of reading a plan.
+
+        Args:
+            scope: Unused.
+            plan_id: Unused.
+            version: Unused.
+
+        Raises:
+            RolewardError: The bound failure.
+        """
+        del scope, plan_id, version
+        raise self._error
+
+    def stored_objectives(
+        self, scope: Scope, objective_ids: Sequence[ObjectiveId]
+    ) -> Mapping[ObjectiveId, LearningObjective]:
+        """Raise the scripted failure instead of reading objectives.
+
+        Args:
+            scope: Unused.
+            objective_ids: Unused.
+
+        Raises:
+            RolewardError: The bound failure.
+        """
+        del scope, objective_ids
+        raise self._error
+
+    def commit_approval(self, scope: Scope, request: PlanApprovalCommit) -> CommittedPlanApproval:
+        """Raise the scripted failure instead of committing an activation.
+
+        Args:
+            scope: Unused.
+            request: Unused.
+
+        Raises:
+            RolewardError: The bound failure.
+        """
+        del scope, request
+        raise self._error
+
+
+# --- Operation status ----------------------------------------------------------------------
+
+
+def test_the_status_read_reports_the_run_without_its_payload_or_lease(harness: _Harness) -> None:
+    """The status document is the allowlisted field set and nothing the run stores privately."""
+    read = harness.client.get(
+        _status_path(LEARNER_JOURNEY, str(RUN)), headers=harness.learner.headers()
+    )
+
+    assert read.status_code == 200, read.text
+    result = read.json()["result"]
+    assert set(result) == STATUS_FIELDS
+    assert result["run_id"] == RUN
+    assert result["operation"] == PLAN_GENERATION_OPERATION
+    assert result["status"] == OperationStatus.COMPLETE.value
+    assert result["stage"] == "plan_scheduled"
+    assert result["checkpoints"] == 2
+    assert result["attempt_count"] == 1
+    assert result["resumable"] is False
+    assert result["result_available"] is True
+    assert SENTINEL not in read.text
+
+
+def test_the_status_document_has_no_member_outside_its_allowlist() -> None:
+    """The model itself holds exactly the allowlisted fields, so no route can widen it."""
+    assert set(PlanRunStatusDocument.model_fields) | {"schema_version"} == STATUS_FIELDS
+
+
+def test_another_actors_run_is_indistinguishable_from_an_unknown_one(harness: _Harness) -> None:
+    """A run of another journey and an unknown run are one `NOT_FOUND`, byte for byte."""
+    unknown = harness.client.get(
+        _status_path(LEARNER_JOURNEY, str(UNKNOWN_RUN)), headers=harness.learner.headers()
+    )
+    foreign = harness.client.get(
+        _status_path(LEARNER_JOURNEY, str(STRANGER_RUN)), headers=harness.learner.headers()
+    )
+
+    for response in (unknown, foreign):
+        assert response.status_code == 404
+        assert _failure_code(response) == ErrorCode.NOT_FOUND.value
+        assert SENTINEL not in response.text
+    assert unknown.content == foreign.content
+    assert _headers_without_request_id(unknown) == _headers_without_request_id(foreign)
+
+
+# --- Reads answer the stored version ------------------------------------------------------
+
+
+def test_the_version_read_returns_the_stored_document_and_its_hash(harness: _Harness) -> None:
+    """A version read carries the summary and the document filed for that exact version."""
+    read = harness.client.get(_version_path(LEARNER_JOURNEY, 1), headers=harness.learner.headers())
+
+    assert read.status_code == 200, read.text
+    result = read.json()["result"]
+    assert result["plan"]["plan_id"] == PLAN
+    assert result["plan"]["version"] == 1
+    assert result["plan"]["approval_state"] == PlanApprovalState.PROPOSED.value
+    assert result["plan"]["scheduled_minutes"] == 150
+    assert result["document"]["plan_version"] == 1
+    assert result["document"]["content_hash"] == content_hash_of(result["document"]["markdown"])
+    assert result["document"]["markdown"].startswith("# Preparation plan")
+    assert len(result["document"]["sections"]) == 8
+
+
+def test_an_absent_version_is_not_found_and_the_collection_still_answers(
+    harness: _Harness,
+) -> None:
+    """A version the journey does not hold is `NOT_FOUND`; the list still reports the draft."""
+    absent = harness.client.get(
+        _version_path(LEARNER_JOURNEY, 7), headers=harness.learner.headers()
+    )
+    listed = harness.client.get(
+        _collection_path(LEARNER_JOURNEY), headers=harness.learner.headers()
+    )
+
+    assert absent.status_code == 404
+    assert _failure_code(absent) == ErrorCode.NOT_FOUND.value
+    assert listed.status_code == 200
+    summaries = listed.json()["result"]["plans"]
+    assert [summary["version"] for summary in summaries] == [1]
+    assert summaries[0]["plan_id"] == PLAN
+
+
+def test_neither_body_model_accepts_a_scope_member() -> None:
+    """A body cannot name an owner, a journey, a plan or a replay key in either request."""
+    for model in (PlanApprovalDecision, PlanGenerationRequest):
+        members = set(model.model_fields)
+        assert members.isdisjoint({"owner_id", "journey_id", "plan_id", "run_id", "replay_key"})
+    assert set(PlanGenerationRequest.model_fields) == {"expected_journey_version", "schema_version"}
+    assert set(PlanApprovalDecision.model_fields) == {
+        "acknowledge_uncovered",
+        "expected_version",
+        "schema_version",
+    }
+
+
+def test_a_response_carrying_a_plan_is_never_cached(harness: _Harness) -> None:
+    """Every success is `no-store`, because a plan is private preparation state."""
+    responses = [
+        _start(harness, journey=LEARNER_JOURNEY),
+        harness.client.get(_collection_path(LEARNER_JOURNEY), headers=harness.learner.headers()),
+        harness.client.get(_version_path(LEARNER_JOURNEY, 1), headers=harness.learner.headers()),
+        _approve(harness, journey=LEARNER_JOURNEY),
+        harness.client.get(
+            _status_path(LEARNER_JOURNEY, str(RUN)), headers=harness.learner.headers()
+        ),
+    ]
+
+    for response in responses:
+        assert response.status_code < 300, response.text
+        assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_a_document_is_absent_rather_than_invented_when_no_document_is_filed(
+    harness: _Harness,
+) -> None:
+    """A version with no filed document reports `null` instead of being re-rendered for the read."""
+    harness.surface.document_filed = False
+
+    read = harness.client.get(_version_path(LEARNER_JOURNEY, 1), headers=harness.learner.headers())
+
+    assert read.status_code == 200, read.text
+    assert read.json()["result"]["document"] is None
+    assert read.json()["result"]["plan"]["version"] == 1
