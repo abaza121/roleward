@@ -13,6 +13,8 @@ node_modules/
 dist/
 coverage/
 playwright-report/
+# Local Playwright MCP traces and page snapshots; tool output, not repository content.
+.playwright-mcp/
 test-results/
 
 # Orchestration state (coordinator only)
