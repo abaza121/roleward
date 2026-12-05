@@ -809,7 +809,7 @@ def test_two_concurrent_creates_with_one_key_emit_one_domain_event(
                     headers={
                         "Idempotency-Key": CREATE_KEY,
                         "X-CSRF-Token": csrf,
-                        "Cookie": f"roleward_session={token}",
+                        "Cookie": f"{SESSION_COOKIE_NAME}={token}",
                     },
                 )
             outcome: RacingOutcome = (response.status_code, response.content)
