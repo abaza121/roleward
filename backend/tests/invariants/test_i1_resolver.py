@@ -597,7 +597,7 @@ def test_the_adapter_stores_every_reviewed_entry_and_surface_claim(
             sa.select(CANONICAL_ENTRIES.c.kind, CANONICAL_ENTRIES.c.status)
         ).all()
     assert {str(row[0]) for row in rows} == {"skill", "concept"}
-    assert {str(row[1]) for row in rows} == {KnowledgeStatus.PENDING_REVIEW.value}
+    assert {str(row[1]) for row in rows} == {KnowledgeStatus.ACCEPTED.value}
 
 
 def test_seeding_the_same_document_twice_keeps_one_catalog_version(engine: Engine) -> None:
@@ -722,7 +722,7 @@ def test_a_stored_claim_keeps_its_key_its_display_text_and_its_explanation(
     for row, note in zip(rows, notes, strict=True):
         assert str(row["alias"]) == normalise_alias_key(str(note["text"]))
         assert str(row["alias"]) != str(note["text"])
-        assert str(row["status"]) == KnowledgeStatus.PENDING_REVIEW.value
+        assert str(row["status"]) == KnowledgeStatus.ACCEPTED.value
 
     label = _claims(engine, normalise_alias_key("Dependency injection"))
     assert len(label) == 1
@@ -759,7 +759,7 @@ def test_an_unambiguous_reviewed_surface_resolves_to_its_stable_identifier(
     assert resolution.outcome is ResolutionOutcome.REUSE
     assert resolution.canonical_id == canonical_id
     assert resolution.kind == kind
-    assert resolution.status is KnowledgeStatus.PENDING_REVIEW
+    assert resolution.status is KnowledgeStatus.ACCEPTED
     assert resolution.deferred is False
     assert resolution.catalog_version == 1
     assert resolution.shortlist
@@ -807,9 +807,7 @@ def test_a_shared_surface_reports_every_owner_and_defers(
     assert {candidate.claim for candidate in resolution.shortlist} == {AliasClaimKind.ALIAS}
     assert all(candidate.context for candidate in resolution.shortlist)
     assert {candidate.domain for candidate in resolution.shortlist} == {"backend-engineering"}
-    assert {candidate.status for candidate in resolution.shortlist} == {
-        KnowledgeStatus.PENDING_REVIEW
-    }
+    assert {candidate.status for candidate in resolution.shortlist} == {KnowledgeStatus.ACCEPTED}
     assert "'di'" in resolution.rationale
     assert "2 canonical entries" in resolution.rationale
     for candidate in resolution.shortlist:
@@ -954,17 +952,17 @@ def test_an_empty_catalog_resolves_everything_as_new(engine: Engine) -> None:
 def test_resolution_copies_kind_and_status_and_adds_nothing(
     seeded: SqliteKnowledgeCatalog,
 ) -> None:
-    """A concept stays a concept, a pending entry stays pending and no claim field exists."""
+    """A concept stays a concept, an accepted entry stays accepted and no claim field exists."""
     assert tuple(field.name for field in dataclasses.fields(EntityResolution)) == RESOLUTION_FIELDS
     assert tuple(field.name for field in dataclasses.fields(ResolutionCandidate)) == (
         CANDIDATE_FIELDS
     )
     concept = resolve_entity(seeded, surface="DIP")
     assert concept.kind == "concept"
-    assert concept.status is KnowledgeStatus.PENDING_REVIEW
+    assert concept.status is KnowledgeStatus.ACCEPTED
     skill = resolve_entity(seeded, surface="API idempotency")
     assert skill.kind == "skill"
-    assert skill.status is KnowledgeStatus.PENDING_REVIEW
+    assert skill.status is KnowledgeStatus.ACCEPTED
     for prohibited in ("level", "coverage", "maturity", "probability", "proficiency", "score"):
         assert prohibited not in RESOLUTION_FIELDS
         assert not hasattr(concept, prohibited)
