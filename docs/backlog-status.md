@@ -65,6 +65,8 @@ human-equivalent effort; the plan's estimates in
 | CP6 — Phase 1 exit | H | US-01/04/17 partial; secure journey shell; two-user denial | Yes: manual security walkthrough | **walkthrough closed 2026-12-05** — the owner reviewed the evidence and closed the synthetic-security criterion; the formal privacy sign-off stays open (D-3…D-7), so no real data is permitted |
 | CP7 — I1 entry | I1 plan | Plan, F-03/versioning, upload and parser policy, fixture acquisition, exit accounting, CP6 disposition | **Required go/no-go** | **passed 2026-12-05** — owner GO on the recorded recommendations; resolutions in [the decision log](decisions/index.md#i1-decisions-approved-at-cp7) |
 | CP8 — Claim and extraction seam | I1 plan (claim, extraction, seed) | v2 export with v1 retained, synthetic job/candidate outputs, technical seed review, F-03 receipt | **Required go/no-go** | **passed 2026-12-05** — owner is the seed reviewer and accepted the corrected seed; evidence in [the CP8 pack](evidence/i1/cp8/README.md) |
+| CP9 — Analysis and review | I1 plan (analysis, mapping, review) | Mounted analysis/review contracts, gap basis states, private provenance, ADR-008 mapping authority, operational limits | **Required sign-off** | **evidence assembled 2026-12-05, awaiting owner** — [gate record](evidence/i1/cp9/gate.md): six mounted paths drift-clean, the four bases proven on the golden journey, scoped/versioned provenance with 39 HTTP and 19 store denial comparisons, ADR-008 validation with one repair, and the seven operational limits for sign-off |
+
 
 ### CP6 evidence (assembled 2026-12-05; the owner gate is still open)
 
