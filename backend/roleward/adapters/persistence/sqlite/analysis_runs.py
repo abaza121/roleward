@@ -35,6 +35,18 @@ but whose result was not rendered is a `RENDER`, a run holding only its pins is 
 failed run is terminal for its idempotency key, so a retry opens a fresh row instead of erasing the
 failure record. Every decision is taken under the same write lock that would append the next row.
 
+Derived records travel with the analysis commit
+-----------------------------------------------
+A successful `commit_extraction` also writes the records the operation derived from that analysis
+(`ExtractionCommitRequest.derived_records`): the private `Requirement` and `CompetencyClaim` rows
+I1.39 mints. They are written on the same connection, after the analysis checkpoint, so one
+`BEGIN IMMEDIATE` writes the run row, the analysis and every derived record and any failure rolls
+all of them back — a reader can never see an analysis whose records were never written. The rows
+are already minted and validated, so this path never names an identifier; a version already stored
+with the same bytes is reused (`write_record_version(..., skip_identical=True)`), which makes a
+re-run write nothing, and a stored version that differs is the store's typed `ConflictFailure`
+rather than a silent overwrite. A failed attempt derives nothing and writes no record.
+
 Replay and conflict
 -------------------
 The request digest stored in the pinned checkpoint is the replay rule. A repeat with the same
@@ -93,8 +105,10 @@ from roleward.adapters.persistence.sqlite.store import (
     _journey_in_scope,  # pyright: ignore[reportPrivateUsage]
     _timestamp_text,  # pyright: ignore[reportPrivateUsage]
     read_transaction,
+    write_record_version,
     write_transaction,
 )
+from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.contracts.ids import PersistedId, RunId
 from roleward.engine.contracts.scope import Scope
@@ -104,6 +118,12 @@ from roleward.engine.runtime.extraction import (
     ExtractionCommitRequest,
     ExtractionRun,
     InputPin,
+)
+
+#: Safe text one derived record without an application-issued identifier reports.
+DERIVED_RECORD_ID_MESSAGE: Final[str] = (
+    "a record an analysis derived must carry the application-issued identifier its contract "
+    "states; the commit path never names one on the record's behalf."
 )
 
 #: Safe text one undecodable stored run row reports. It names the column rule, never a value.
@@ -557,6 +577,13 @@ class SqliteAnalysisRuns:
         the validated proposal at `analysis_committed`, leaving the row `complete`; the rendered
         result document is written separately by `commit_result`.
 
+        A successful attempt also writes `request.derived_records` — the `Requirement` and
+        `CompetencyClaim` rows the operation derived from that analysis — on the same connection,
+        after the analysis checkpoint, so one `BEGIN IMMEDIATE` writes the run row, the analysis and
+        every derived record, and any failure rolls all of them back. A record already stored with
+        the same bytes is reused rather than written again, which is what makes a re-run of one
+        unchanged analysis idempotent. A failed attempt derives nothing, so it writes no record.
+
         Args:
             scope: Authenticated owner and optional journey; every statement filters on it.
             request: Prepared run row and the validated proposal, or `None` for a failed attempt.
@@ -564,7 +591,9 @@ class SqliteAnalysisRuns:
         Raises:
             NotFoundFailure: If the run is not visible in this scope, identical to a read.
             InvalidDocumentFailure: If the attempt applies a different policy than the run pinned,
-                or a second, different analysis arrives for one run.
+                a second, different analysis arrives for one run, or a derived record carries no
+                application-issued identifier.
+            ConflictFailure: If a derived record's identifier already holds a different payload.
         """
         run = request.run
         with write_transaction(self._engine) as connection:
@@ -584,10 +613,13 @@ class SqliteAnalysisRuns:
             )
             # A run that already committed an analysis is a verified replay or a conflict, decided
             # before anything is written: re-committing must not replace the first attempt's
-            # timings, usage or prompt version with a later attempt's.
+            # timings, usage or prompt version with a later attempt's. The derived records are
+            # still reconciled, because a run committed before this path existed holds its analysis
+            # without them and the identical-payload skip writes nothing a second time.
             if existing is not None:
                 if document is None or existing.payload != document:
                     raise InvalidDocumentFailure(SECOND_ANALYSIS_MESSAGE, field="analysis")
+                _write_derived_records(connection, scope, request, created_at=run.finished_at)
                 return
             if stored.policy_version is not None and stored.policy_version != run.policy_version:
                 raise InvalidDocumentFailure(POLICY_MISMATCH_MESSAGE, field="policy_version")
@@ -606,6 +638,69 @@ class SqliteAnalysisRuns:
                 payload=document,
                 created_at=run.finished_at,
             )
+            # The derived records are written after the checkpoint they belong to and before the
+            # transaction commits, so a reader can never see the analysis without its records.
+            _write_derived_records(connection, scope, request, created_at=run.finished_at)
+
+
+def _write_derived_records(
+    connection: Connection,
+    scope: Scope,
+    request: ExtractionCommitRequest,
+    *,
+    created_at: datetime,
+) -> None:
+    """Write every record the validated analysis derived, inside the analysis commit.
+
+    The records arrive already minted and validated, so this path never names an identifier and
+    never invents a payload: it writes each one as the first version at its own identifier and
+    reuses a version that already stores the same bytes, which makes a re-run of one unchanged
+    analysis write nothing at all. A record identifier that already holds a different payload is
+    the store's typed `ConflictFailure`, never a silent overwrite.
+
+    Args:
+        connection: Connection inside `commit_extraction`'s write transaction, already past the
+            journey guard and the analysis checkpoint.
+        scope: Authenticated owner and optional journey every row is written with.
+        request: The prepared commit whose `derived_records` are the minted contract models.
+        created_at: Instant the attempt finished, timezone-aware and supplied by the caller's clock.
+
+    Raises:
+        InvalidDocumentFailure: If a derived record carries no application-issued identifier.
+        ConflictFailure: If a record identifier already holds a different payload.
+        RolewardError: Any other typed failure the record write raises.
+    """
+    for record in request.derived_records:
+        write_record_version(
+            connection,
+            scope,
+            _derived_record_id(record),
+            record,
+            created_at=created_at,
+            expected_version=None,
+            skip_identical=True,
+        )
+
+
+def _derived_record_id(record: StrictModel) -> PersistedId:
+    """Return the application-issued identifier one derived record carries.
+
+    Args:
+        record: Validated contract model the analysis derived, for example a `Requirement` or a
+            `CompetencyClaim`.
+
+    Returns:
+        The record's own `id` field, already proved against its contract grammar by the model.
+
+    Raises:
+        InvalidDocumentFailure: If the model carries no string `id`. Every record type this path
+            accepts states one, so a payload without it is a composition defect rather than model
+            output.
+    """
+    value = record.model_dump(mode="json").get("id")
+    if not isinstance(value, str):
+        raise InvalidDocumentFailure(DERIVED_RECORD_ID_MESSAGE, field="id")
+    return value
 
 
 def _pin_document(pin: AnalysisRunPin) -> dict[str, object]:

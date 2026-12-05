@@ -260,80 +260,15 @@ class SqliteRecordStore:
             ValueError: If `created_at` is naive or `expected_version` is not positive; both are
                 caller defects rather than domain outcomes (D-06).
         """
-        if expected_version is not None and expected_version < 1:
-            raise ValueError(
-                "expected_version must be a positive record version, or None to create"
-            )
-        created_at_text = _timestamp_text(created_at)
-        record_type = record_type_of(payload)
-        payload_value = payload.model_dump(mode="json")
-        content_hash = payload_content_hash(payload_value)
         with write_transaction(self._engine) as connection:
-            if scope.journey_id is not None and not _journey_in_scope(connection, scope):
-                # The foreign key would only prove the journey exists, not that it is this owner's:
-                # binding a row to someone else's journey is the same not-found as reading one.
-                raise NotFoundFailure()
-            # The version check runs under the write lock opened by `write_transaction`, so no
-            # other writer can insert between this read and the insert below.
-            current = _current_record(connection, scope, record_id)
-            current_version: int | None = None
-            if current is None:
-                if expected_version is not None:
-                    raise ConflictFailure(expected_version=expected_version, actual_version=0)
-                if _record_id_exists(connection, record_id):
-                    # The identifier belongs to a scope this caller cannot see: remember that
-                    # this is the same failure a foreign read raises, never a distinct one.
-                    raise NotFoundFailure()
-                new_version = 1
-            else:
-                current_version, current_type = current
-                if current_type != record_type.value:
-                    # A record is one thing for its whole life: letting version 2 claim another
-                    # contract would make read(version=1) and read(version=2) disagree about the
-                    # type D-04 derives from the identifier.
-                    raise InvalidDocumentFailure(
-                        "a record cannot change its record type between versions",
-                        record_id=record_id,
-                        field="record_type",
-                    )
-                if expected_version is None:
-                    raise ConflictFailure(expected_version=0, actual_version=current_version)
-                if expected_version != current_version:
-                    raise ConflictFailure(
-                        expected_version=expected_version, actual_version=current_version
-                    )
-                # Only now, with the caller's expectation matching what is stored, is a second
-                # version a statement about the record's kind rather than a stale read. A captured
-                # source has one immutable version; every other record type keeps its history. The
-                # partial unique index `uq_records_source_single_version` is the backstop, so this
-                # raises the typed refusal before any driver error can reach a caller.
-                require_single_version(record_type.value, record_id, stored_version=current_version)
-                new_version = current_version + 1
-            connection.execute(
-                insert(RECORDS).values(
-                    record_id=record_id,
-                    version=new_version,
-                    record_type=record_type.value,
-                    schema_version=_schema_version(payload),
-                    owner_id=scope.owner_id,
-                    journey_id=scope.journey_id,
-                    payload=payload_value,
-                    content_hash=content_hash,
-                    created_at=created_at_text,
-                    superseded_by=None,
-                )
+            return write_record_version(
+                connection,
+                scope,
+                record_id,
+                payload,
+                created_at=created_at,
+                expected_version=expected_version,
             )
-            if current_version is not None:
-                # New row first, then the previous row's forward pointer: the schema's check
-                # constraint requires `superseded_by` to be greater than the version it sits on.
-                _mark_superseded(
-                    connection,
-                    scope,
-                    record_id,
-                    previous_version=current_version,
-                    new_version=new_version,
-                )
-        return new_version
 
     def read_journey(self, scope: Scope, journey_id: JourneyId) -> JourneyRecord:
         """Read one journey through the typed `journeys` read model.
@@ -415,6 +350,167 @@ def _scope_filter(scope: Scope) -> tuple[ColumnElement[bool], ...]:
     if scope.journey_id is not None:
         predicates.append(RECORDS.c.journey_id == scope.journey_id)
     return tuple(predicates)
+
+
+def write_record_version(
+    connection: Connection,
+    scope: Scope,
+    record_id: PersistedId,
+    payload: StrictModel,
+    *,
+    created_at: datetime,
+    expected_version: int | None,
+    skip_identical: bool = False,
+) -> int:
+    """Write one record version on a connection the caller already holds open.
+
+    This is the row-writing body of `SqliteRecordStore.put`, lifted out so a second transaction
+    owner — the analysis-run committer, which writes a run, its analysis and the records that
+    analysis derived in one `BEGIN IMMEDIATE` — can write a record row without opening a second
+    transaction and without a second copy of the version, supersession or scope rules.
+
+    Args:
+        connection: Connection inside the caller's write transaction. The journey guard, the
+            version check, the insert and the supersession update all run on it, under the write
+            lock the caller took, so no other writer can insert between the read and the write.
+        scope: Owner and optional journey the row is scoped to; the scope columns are written from
+            here, never from the payload.
+        record_id: Record to create or supersede.
+        payload: Validated contract model; its class selects the stored record type.
+        created_at: Commit timestamp from the caller's clock; it must be timezone-aware.
+        expected_version: Current version the caller last read, or `None` when it asserts the
+            record does not exist yet.
+        skip_identical: When True, an already stored version of this identifier whose payload hash
+            equals this payload's is reused instead of refused: the current version is returned and
+            nothing is written. A stored version that differs still raises `ConflictFailure`, so an
+            identical write can be repeated and a changed one can never overwrite a record
+            silently. `put` leaves this False, which is the write it has always performed.
+
+    Returns:
+        The new, monotonically incremented version, or the current version when an identical
+        version was skipped.
+
+    Raises:
+        NotFoundFailure: If `expected_version` is given but no version is visible in the scope, if
+            `expected_version` is `None` and the identifier already exists outside the scope, or if
+            the scope names a journey this owner does not have.
+        ConflictFailure: If the stored version differs from `expected_version`, including a create
+            request for a record that already exists with another payload.
+        InvalidDocumentFailure: If the payload's model has no registered record type, if the
+            record's committed versions already use a different type, or if the record type has
+            exactly one immutable version and a version already exists.
+        ValueError: If `created_at` is naive or `expected_version` is not positive.
+    """
+    if expected_version is not None and expected_version < 1:
+        raise ValueError("expected_version must be a positive record version, or None to create")
+    created_at_text = _timestamp_text(created_at)
+    record_type = record_type_of(payload)
+    payload_value = payload.model_dump(mode="json")
+    content_hash = payload_content_hash(payload_value)
+    if scope.journey_id is not None and not _journey_in_scope(connection, scope):
+        # The foreign key would only prove the journey exists, not that it is this owner's:
+        # binding a row to someone else's journey is the same not-found as reading one.
+        raise NotFoundFailure()
+    # The version check runs under the write lock the caller opened, so no other writer can insert
+    # between this read and the insert below.
+    current = _current_record(connection, scope, record_id)
+    current_version: int | None = None
+    if current is None:
+        if expected_version is not None:
+            raise ConflictFailure(expected_version=expected_version, actual_version=0)
+        if _record_id_exists(connection, record_id):
+            # The identifier belongs to a scope this caller cannot see: remember that this is the
+            # same failure a foreign read raises, never a distinct one.
+            raise NotFoundFailure()
+        new_version = 1
+    else:
+        current_version, current_type = current
+        if current_type != record_type.value:
+            # A record is one thing for its whole life: letting version 2 claim another contract
+            # would make read(version=1) and read(version=2) disagree about the type D-04 derives
+            # from the identifier.
+            raise InvalidDocumentFailure(
+                "a record cannot change its record type between versions",
+                record_id=record_id,
+                field="record_type",
+            )
+        if expected_version is None:
+            if (
+                skip_identical
+                and _stored_content_hash(connection, scope, record_id, current_version)
+                == content_hash
+            ):
+                # The same bytes are already stored at this identifier, so the write is the
+                # repeat of a commit this scope already holds: nothing is written and no second
+                # version is invented.
+                return current_version
+            raise ConflictFailure(expected_version=0, actual_version=current_version)
+        if expected_version != current_version:
+            raise ConflictFailure(expected_version=expected_version, actual_version=current_version)
+        # Only now, with the caller's expectation matching what is stored, is a second version a
+        # statement about the record's kind rather than a stale read. A captured source has one
+        # immutable version; every other record type keeps its history. The partial unique index
+        # `uq_records_source_single_version` is the backstop, so this raises the typed refusal
+        # before any driver error can reach a caller.
+        require_single_version(record_type.value, record_id, stored_version=current_version)
+        new_version = current_version + 1
+    connection.execute(
+        insert(RECORDS).values(
+            record_id=record_id,
+            version=new_version,
+            record_type=record_type.value,
+            schema_version=_schema_version(payload),
+            owner_id=scope.owner_id,
+            journey_id=scope.journey_id,
+            payload=payload_value,
+            content_hash=content_hash,
+            created_at=created_at_text,
+            superseded_by=None,
+        )
+    )
+    if current_version is not None:
+        # New row first, then the previous row's forward pointer: the schema's check constraint
+        # requires `superseded_by` to be greater than the version it sits on.
+        _mark_superseded(
+            connection,
+            scope,
+            record_id,
+            previous_version=current_version,
+            new_version=new_version,
+        )
+    return new_version
+
+
+def _stored_content_hash(
+    connection: Connection, scope: Scope, record_id: PersistedId, version: int
+) -> str:
+    """Return the stored payload hash of one record version inside the caller's scope.
+
+    Args:
+        connection: Connection inside the write transaction that is deciding whether to write.
+        scope: Owner and optional journey the caller is authorised for; the statement filters on it.
+        record_id: Record whose stored hash is wanted.
+        version: Exact version to read the hash of.
+
+    Returns:
+        The `content_hash` the store wrote when that version was committed.
+
+    Raises:
+        RuntimeError: If no visible row carries that version. The caller read the version in the
+            same transaction, so a missing row is a defect rather than a domain outcome (D-06).
+    """
+    statement = select(RECORDS.c.content_hash).where(
+        *_scope_filter(scope),
+        RECORDS.c.record_id == record_id,
+        RECORDS.c.version == version,
+    )
+    stored = connection.execute(statement).scalar_one_or_none()
+    if stored is None:
+        raise RuntimeError(
+            "a record version the write transaction just read is not visible to it; the version "
+            "check and the supersession read must share one connection"
+        )
+    return str(stored)
 
 
 def _current_record(

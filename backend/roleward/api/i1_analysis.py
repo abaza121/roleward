@@ -66,6 +66,31 @@ another operation, and a run that has not committed a result, are the reader's t
 `INVALID_DOCUMENT`; a foreign, foreign-journey and unknown run are the one `NOT_FOUND` every scoped
 read answers.
 
+Requirements and claims are minted, never returned
+The analysis document is what a reviewer reads; the records are what the rest of the journey reads.
+A committed job analysis mints one private `Requirement` per logical requirement — its snapshot,
+wording, priority, basis, the earliest verified span and exactly the canonical slug the membership
+rule accepted — and a committed candidate analysis mints one private `CompetencyClaim` per claim
+finding, with the basis deciding its source links: the captured CV when a quoted statement documents
+the claim, none when the learner asserted it. Both are written by the analysis committer in the same
+short transaction that stores the run row and the analysis checkpoint (`AnalysisRecordCommitter`
+holds the accepted attempt for the one step the projection needs), so a refusal, a replay or a
+failed attempt writes no record at all. Identifiers are minted here from the application's UUIDv7
+source as `requirement:<uuid7>` and `claim:<uuid7>`; a proposal cannot supply one, and an item the
+analyst could not map keeps no invented skill and mints nothing, staying visible on the analysis
+document as the unknown it is. A re-analysis of one unchanged snapshot reuses the records it already
+minted, matched through the caller's scoped record list, so the record identifiers are stable and no
+duplicate reaches the gap matrix.
+
+`CompetencyClaim.asserted_level` is free text and required, while the analyst may only fill it from
+the learner's own words — and a source-backed claim can never carry one. Two decisions follow. The
+level is the learner's own words when the CV states one, and the fixed sentence
+`UNSTATED_ASSERTED_LEVEL` when it states none, because dropping such a claim would hide evidence
+the gap matrix needs and inventing a level would state ability the CV never did. The claim's `scope`
+names the setting the CV attributes the claim to (the role and context of the experience, when the
+analysis resolves one) followed by the exact passage that states it, which is a defensible
+statement of where the claim holds and keeps two findings about one skill as two distinct records.
+
 Fixture mode only
 -----------------
 `build_analysis_service` wires the committed scripted gateway, the frozen fixture passage corpus and
@@ -83,8 +108,9 @@ afterwards.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Annotated, Final, Literal, cast
 
@@ -140,7 +166,7 @@ from roleward.engine.contracts.requirements import (
     RequirementPriority,
 )
 from roleward.engine.contracts.scope import Scope
-from roleward.engine.contracts.sources import SourceAccessState, SourceSnapshot
+from roleward.engine.contracts.sources import SourceAccessState, SourceSnapshot, SourceSpan
 from roleward.engine.ports.knowledge_catalog import (
     AliasClaimKind,
     KnowledgeCatalog,
@@ -158,6 +184,7 @@ from roleward.engine.ports.store import (
     ConflictFailure,
     InvalidDocumentFailure,
     RecordStore,
+    RecordType,
     payload_content_hash,
 )
 from roleward.engine.ports.topic_research import (
@@ -193,6 +220,8 @@ from roleward.engine.runtime.errors import (
     ConflictFailure as StaleVersionConflict,
 )
 from roleward.engine.runtime.extraction import (
+    ExtractionCommitRequest,
+    ExtractionCommitter,
     ExtractionLimits,
     ExtractionRunner,
     InputPin,
@@ -304,6 +333,49 @@ UNSEEDED_CATALOG_MESSAGE: Final[str] = (
 
 #: Canonical kind a proposed skill identifier must claim in the pinned catalog.
 SKILL_KIND: Final[str] = "skill"
+
+#: Prefix of the private requirement record one job analysis mints (`requirement:<uuid7>`).
+REQUIREMENT_ID_PREFIX: Final[str] = "requirement"
+
+#: Prefix of the private competency claim one candidate analysis mints (`claim:<uuid7>`).
+CLAIM_ID_PREFIX: Final[str] = "claim"
+
+#: Fixed asserted level for a claim whose saved CV states none.
+#:
+#: `CompetencyClaim.asserted_level` is free text and required, and the analyst may only fill it from
+#: the learner's own words, so a source-backed claim and a self-reported limitation that states no
+#: level would have nowhere to say so and would lose the evidence the gap matrix needs. This one
+#: honest sentence says exactly that, is identical on every such record, and claims nothing about
+#: the learner's ability; a test pins it.
+UNSTATED_ASSERTED_LEVEL: Final[str] = (
+    "the saved CV states no level for this claim, so it is recorded as asserted without one"
+)
+
+#: Retrieval-index state a minted requirement span records.
+#:
+#: `SourceSpan.index_state` is a non-empty string because LKRES names the field without enumerating
+#: values (a closed vocabulary would be a contract version event). Every other caller in the
+#: repository writes `indexed`, and a requirement span is a citation into the snapshot text the
+#: fixture retrieval reads, so this states that one value rather than inventing a second.
+SPAN_INDEX_STATE: Final[str] = "indexed"
+
+
+def mint_record_id(prefix: str) -> str:
+    """Return one application-issued identifier for a record an analysis minted.
+
+    D-04 generates instance identifiers in the application and nowhere else, so a model can never
+    supply, predict or reuse one: the analyst proposal carries a call-local reference and a
+    canonical skill slug, and the identifier is stamped here from the application's own UUIDv7
+    source, exactly as `run:`, `journey:` and `source:` identifiers are minted elsewhere.
+
+    Args:
+        prefix: Type prefix the contract grammar requires, for example `requirement` or `claim`.
+
+    Returns:
+        One lowercase `"<prefix>:<uuid7>"` value the contract alias then validates like any other
+        submitted identifier.
+    """
+    return f"{prefix}:{uuid.uuid7()}"
 
 
 class SpanDocument(StrictModel):
@@ -1283,6 +1355,78 @@ class _CommittedGateway:
         raise NotImplementedError("a committed-analysis replay does not stream")
 
 
+class AnalysisRecordCommitter:
+    """The commit boundary one analyst run uses, which also writes the records it derived.
+
+    The extraction runner commits exactly one thing: the run row and the accepted analysis. The
+    records that analysis derives — a `Requirement` per logical job requirement, a
+    `CompetencyClaim` per candidate claim finding — must not be written in a second transaction, so
+    this committer holds the accepted attempt for the one step it takes the handler to project it,
+    and then commits the projection's records with the same call. The run store writes the run row,
+    the analysis checkpoint and every derived record inside one `BEGIN IMMEDIATE`, so a reader can
+    never see one without the other and a failure leaves none of them.
+
+    A failed attempt is written at once: it has no projection and no record, and losing the record
+    of the failure would be worse than the deferral it would need.
+
+    Attributes:
+        _runs: The analysis-run store, which is the one extraction committer.
+        _prepared_scope: Scope of the accepted attempt waiting for its projection, or `None`.
+        _prepared_request: The prepared commit waiting for its projection, or `None`.
+    """
+
+    def __init__(self, runs: SqliteAnalysisRuns) -> None:
+        """Bind the committer to the one run store this service already holds.
+
+        Args:
+            runs: Durable analysis-run store and extraction committer.
+        """
+        self._runs = runs
+        self._prepared_scope: Scope | None = None
+        self._prepared_request: ExtractionCommitRequest | None = None
+
+    def commit_extraction(self, scope: Scope, request: ExtractionCommitRequest) -> None:
+        """Record a failed attempt at once and hold a successful one for its derived records.
+
+        Args:
+            scope: Authenticated owner and optional journey the attempt belongs to.
+            request: The prepared commit; `None` analysis means the attempt failed.
+
+        Raises:
+            NotFoundFailure: If the run is not visible in this scope, identical to a read.
+            InvalidDocumentFailure: If the attempt applies a policy the pin did not state.
+        """
+        if request.analysis is None:
+            # A failed attempt has no projection and therefore derives nothing: the run row is the
+            # only thing to store, and it is stored now so the failure stays readable.
+            self._runs.commit_extraction(scope, request)
+            return
+        self._prepared_scope = scope
+        self._prepared_request = request
+
+    def commit_derived(self, records: tuple[StrictModel, ...]) -> None:
+        """Commit the held attempt together with the records its analysis derived.
+
+        Args:
+            records: Minted, validated records the projection derived, in deterministic order. An
+                empty tuple commits the analysis alone, which is what a re-run that reused every
+                record it already minted does.
+
+        Raises:
+            InvalidDocumentFailure: If no accepted attempt is waiting, which would mean the
+                handler projected an analysis the runner never prepared.
+            RolewardError: Any typed failure the run store's commit raises; the analysis and the
+                records are rolled back together.
+        """
+        scope = self._prepared_scope
+        request = self._prepared_request
+        if scope is None or request is None:
+            raise InvalidDocumentFailure(NO_RESULT_MESSAGE, field=ANALYSIS_KEY)
+        self._prepared_scope = None
+        self._prepared_request = None
+        self._runs.commit_extraction(scope, replace(request, derived_records=records))
+
+
 class AnalysisService:
     """The seven analysis operations over one facade, one store and one run store.
 
@@ -1297,6 +1441,7 @@ class AnalysisService:
         _acquisition: Replaceable public passage acquisition port.
         _gateway: Model gateway the analyst operations call.
         _new_run_id: Source of facade run identifiers.
+        _new_record_id: Source of the identifiers a minted requirement or claim carries.
         _clock: Source of every instant a run records.
         _registry: Instance registry: the internal catalogue plus the seven analysis operations.
         _facade: The one facade every operation is executed through.
@@ -1312,6 +1457,7 @@ class AnalysisService:
         gateway: ModelGateway,
         new_run_id: Callable[[], RunId],
         clock: Callable[[], datetime],
+        record_ids: Callable[[str], str] = mint_record_id,
     ) -> None:
         """Bind the analysis operations to their collaborators and register their handlers.
 
@@ -1323,6 +1469,9 @@ class AnalysisService:
             gateway: Model gateway; the scripted adapter in the application.
             new_run_id: Source of facade run identifiers.
             clock: Source of every instant a run records, never read inside a write transaction.
+            record_ids: Source of the identifiers a minted record carries; it receives the record's
+                type prefix and returns the application-issued value. The default mints a UUIDv7,
+                which is the same source the other application identifiers come from.
         """
         self._store = store
         self._runs = runs
@@ -1330,6 +1479,7 @@ class AnalysisService:
         self._acquisition = acquisition
         self._gateway = gateway
         self._new_run_id = new_run_id
+        self._new_record_id = record_ids
         self._clock = clock
         self._registry: OperationRegistry = INTERNAL_OPERATIONS.with_operations(
             (
@@ -1707,9 +1857,10 @@ class AnalysisService:
         )
         if opened.phase is AnalysisRunPhase.REPLAY:
             return _stored_result(opened.run, ANALYSE_JOB, AnalyseJobResult, replayed=True)
+        committer = AnalysisRecordCommitter(self._runs)
         if opened.phase is AnalysisRunPhase.RENDER:
             analysis = job_analysis.analyse_job(
-                self._replay_runner(opened.run),
+                self._replay_runner(opened.run, committer),
                 request.scope,
                 job=captured,
                 catalog_version=catalog_version,
@@ -1719,7 +1870,7 @@ class AnalysisService:
         else:
             try:
                 analysis = job_analysis.analyse_job(
-                    self._runner(run_id=opened.run.run_id),
+                    self._runner(run_id=opened.run.run_id, committer=committer),
                     request.scope,
                     job=captured,
                     catalog_version=catalog_version,
@@ -1734,6 +1885,12 @@ class AnalysisService:
                     finished_at=self._clock(),
                 )
                 raise
+        # The projection is the only place the stored slices and the validated slugs exist
+        # together, so the records are derived from it and committed with the analysis checkpoint
+        # that produced them, in one transaction rather than a second write.
+        committer.commit_derived(
+            _requirement_records(self._store, request.scope, analysis, self._new_record_id)
+        )
         return self._store_job_result(request.scope, opened.run.run_id, analysis)
 
     def _handle_analyse_candidate(self, request: OperationRequest) -> AnalyseCandidateResult:
@@ -1780,9 +1937,10 @@ class AnalysisService:
             return _stored_result(
                 opened.run, ANALYSE_CANDIDATE, AnalyseCandidateResult, replayed=True
             )
+        committer = AnalysisRecordCommitter(self._runs)
         if opened.phase is AnalysisRunPhase.RENDER:
             analysis = analyse_candidate(
-                self._replay_runner(opened.run),
+                self._replay_runner(opened.run, committer),
                 request.scope,
                 captured,
                 catalog_version=catalog_version,
@@ -1792,7 +1950,7 @@ class AnalysisService:
         else:
             try:
                 analysis = analyse_candidate(
-                    self._runner(run_id=opened.run.run_id),
+                    self._runner(run_id=opened.run.run_id, committer=committer),
                     request.scope,
                     captured,
                     catalog_version=catalog_version,
@@ -1807,6 +1965,18 @@ class AnalysisService:
                     finished_at=self._clock(),
                 )
                 raise
+        # The projection is the only place the stored slices and the validated slugs exist
+        # together, so the records are derived from it and committed with the analysis checkpoint
+        # that produced them, in one transaction rather than a second write.
+        committer.commit_derived(
+            _claim_records(
+                self._store,
+                request.scope,
+                analysis,
+                self._new_record_id,
+                asserted_at=self._clock(),
+            )
+        )
         return self._store_candidate_result(
             request.scope, opened.run.run_id, analysis, captured.content_hash
         )
@@ -2081,28 +2251,33 @@ class AnalysisService:
         )
         return document
 
-    def _runner(self, *, run_id: RunId) -> ExtractionRunner:
-        """Build one extraction runner bound to a run identifier.
+    def _runner(self, *, run_id: RunId, committer: ExtractionCommitter) -> ExtractionRunner:
+        """Build one extraction runner bound to a run identifier and a commit boundary.
 
         Args:
             run_id: Run identifier the attempt must reuse, so the pin and the commit address one
                 row and a resume continues the same attempt.
+            committer: Commit boundary the attempt stores its run and analysis through; the analyst
+                runs pass `AnalysisRecordCommitter`, which adds the records the analysis derives.
 
         Returns:
-            The runner, with the run store as its committer and this service's clock.
+            The runner, with the given committer and this service's clock.
         """
         return ExtractionRunner(
             gateway=self._gateway,
-            committer=self._runs,
+            committer=committer,
             new_run_id=lambda: run_id,
             clock=self._clock,
         )
 
-    def _replay_runner(self, run: StoredAnalysisRun) -> ExtractionRunner:
+    def _replay_runner(
+        self, run: StoredAnalysisRun, committer: ExtractionCommitter
+    ) -> ExtractionRunner:
         """Build a runner that replays one committed proposal instead of calling a provider.
 
         Args:
             run: Completed run whose committed analysis is re-projected.
+            committer: Commit boundary the re-projected analysis is stored through.
 
         Returns:
             The runner, with the replay gateway and the same run identifier and committer.
@@ -2119,7 +2294,7 @@ class AnalysisService:
                 usage=_usage(run),
                 repairs=_repairs(run),
             ),
-            committer=self._runs,
+            committer=committer,
             new_run_id=lambda: run.run_id,
             clock=self._clock,
         )
@@ -2198,6 +2373,7 @@ def build_analysis_service(
     clock: Callable[[], datetime],
     acquisition: TopicAcquisition | None = None,
     gateway: ModelGateway | None = None,
+    record_ids: Callable[[str], str] = mint_record_id,
 ) -> AnalysisService:
     """Build the analysis service with the fixture-backed collaborators.
 
@@ -2209,6 +2385,8 @@ def build_analysis_service(
         clock: Source of every instant a run records.
         acquisition: Passage acquisition port to use; `None` uses the frozen fixture corpus.
         gateway: Model gateway to use; `None` uses the committed scripted manifest.
+        record_ids: Source of the identifiers a minted requirement or claim carries; `None` is not
+            accepted because the application must never leave the choice to a caller payload.
 
     Returns:
         The composed service. It opens no connection, contacts no host and calls no model until an
@@ -2229,6 +2407,7 @@ def build_analysis_service(
         ),
         new_run_id=new_run_id,
         clock=clock,
+        record_ids=record_ids,
     )
 
 
@@ -2968,6 +3147,226 @@ def _transfer_document(finding: TransferHypothesis) -> TransferFindingDocument:
         condition=finding.condition,
         span=_span_document(finding.span),
     )
+
+
+def _requirement_records(
+    store: RecordStore,
+    scope: Scope,
+    analysis: job_analysis.JobAnalysis,
+    record_ids: Callable[[str], str],
+) -> tuple[Requirement, ...]:
+    """Mint one private `Requirement` per logical requirement the job analysis mapped.
+
+    The analysis is the source of every value: its wording, its priority and basis as the analyst
+    and the priority rule validated them, the canonical skill the membership rule accepted, and the
+    earliest verified passage as the record's one citation. A requirement the analysis could not
+    map to a reviewed skill mints nothing rather than an empty or guessed mapping, because an
+    unresolved item must stay visible on the analysis document instead of being invented away.
+
+    The reuse lookup runs before the mint, through the caller's scoped record list: a requirement
+    that shares this snapshot, wording and basis with a stored record is the same logical item, so
+    the stored identifier stays and no duplicate is minted. A changed snapshot or changed wording
+    is a different item and mints a new record.
+
+    Args:
+        store: Scope-filtered record store the existing records are listed through.
+        scope: Authenticated owner and journey; the statements filter on it.
+        analysis: The committed job analysis, whose spans are the stored text's own slices.
+        record_ids: Source of the application-issued identifier each new record carries.
+
+    Returns:
+        The records this attempt must write, in the analysis's deterministic order; empty when every
+        logical requirement already has a record in this scope.
+    """
+    existing = _stored_requirement_keys(store, scope)
+    minted: list[Requirement] = []
+    for requirement in analysis.requirements:
+        skill = requirement.skill
+        if not skill:
+            # An unresolved requirement keeps no invented mapping: it stays on the analysis document
+            # as the analysis states it and mints nothing (ADR-008 decision 1).
+            continue
+        key = (requirement.snapshot_id, requirement.text, requirement.basis)
+        if key in existing:
+            # The unchanged snapshot already holds this logical item: its identifier is stable and
+            # a second record for it would be a duplicate the gap analysis would count twice.
+            continue
+        existing.add(key)
+        minted.append(
+            Requirement(
+                id=record_ids(REQUIREMENT_ID_PREFIX),
+                snapshot_id=requirement.snapshot_id,
+                text=requirement.text,
+                priority=requirement.priority,
+                basis=requirement.basis,
+                span=None if not requirement.spans else _requirement_span(requirement.spans[0]),
+                target_depth=None,
+                mapped_skill_ids=(skill,),
+                review_status=KnowledgeStatus.PENDING_REVIEW,
+            )
+        )
+    return tuple(minted)
+
+
+def _claim_records(
+    store: RecordStore,
+    scope: Scope,
+    analysis: CandidateAnalysis,
+    record_ids: Callable[[str], str],
+    *,
+    asserted_at: datetime,
+) -> tuple[CompetencyClaim, ...]:
+    """Mint one private `CompetencyClaim` per claim finding the candidate analysis produced.
+
+    The finding supplies the basis and the learner's own level, the analysis supplies the stored
+    snapshot the source-backed basis names, and the validated canonical slug is paired back to the
+    finding through the call-local reference the proposal made unique: the projection shows the
+    reviewed label, so the identifier the membership rule accepted is read from the proposal the
+    same analysis carries. A finding whose slug cannot be recovered mints nothing rather than a
+    guessed skill.
+
+    `asserted_level` is the learner's own words when the CV states a level, and one fixed honest
+    sentence (`UNSTATED_ASSERTED_LEVEL`) when it states none, because dropping the claim would hide
+    evidence the gap matrix needs. The scope names the setting the CV attributes the claim to and
+    the exact passage that states it, so two findings about one skill stay two distinct records.
+
+    Args:
+        store: Scope-filtered record store the existing records are listed through.
+        scope: Authenticated owner and journey; the statements filter on it.
+        analysis: The committed candidate analysis, whose spans are the stored text's own slices.
+        record_ids: Source of the application-issued identifier each new record carries.
+        asserted_at: Instant the calling operation records the assertion at, from its clock.
+
+    Returns:
+        The records this attempt must write, in proposal order; empty when every claim already has
+        an identical record in this scope.
+    """
+    skills = {claim.reference: claim.skill for claim in analysis.extraction.proposal.claims}
+    experiences = {finding.reference: finding for finding in analysis.experiences}
+    existing = _stored_claim_keys(store, scope)
+    minted: list[CompetencyClaim] = []
+    for finding in analysis.findings:
+        if not isinstance(finding, ClaimFinding):
+            continue
+        skill = skills.get(finding.reference)
+        if skill is None:
+            # A claim whose reviewed skill cannot be recovered keeps no invented mapping and mints
+            # nothing; the finding stays on the analysis document as it was proposed.
+            continue
+        sources: tuple[str, ...] = (
+            (analysis.snapshot.source_id,) if finding.basis is ClaimBasis.SOURCE_BACKED else ()
+        )
+        level = finding.asserted_level or UNSTATED_ASSERTED_LEVEL
+        claimed_scope = _claim_scope(finding, experiences)
+        key = (skill, finding.basis, claimed_scope, level, sources)
+        if key in existing:
+            # The same claim over the same saved passage is one logical item: its record identifier
+            # stays stable and a re-run mints nothing.
+            continue
+        existing.add(key)
+        minted.append(
+            CompetencyClaim(
+                id=record_ids(CLAIM_ID_PREFIX),
+                skill_id=skill,
+                scope=claimed_scope,
+                asserted_level=level,
+                basis=finding.basis,
+                source_ids=sources,
+                asserted_at=asserted_at,
+            )
+        )
+    return tuple(minted)
+
+
+def _requirement_span(span: VerifiedSpan) -> SourceSpan:
+    """Render one verified passage as the exact citation a minted requirement records.
+
+    Args:
+        span: Passage the projection proved against the pinned job text.
+
+    Returns:
+        The `SourceSpan` the requirement contract stores, carrying the stored text's own offsets and
+        excerpt and the repository's one retrieval-index state.
+    """
+    return SourceSpan(
+        snapshot_id=span.snapshot_id,
+        start=span.start,
+        end=span.end,
+        excerpt=span.excerpt,
+        index_state=SPAN_INDEX_STATE,
+    )
+
+
+def _claim_scope(finding: ClaimFinding, experiences: Mapping[str, ExperienceFinding]) -> str:
+    """Describe where one claim holds: its setting in the CV and the passage that states it.
+
+    Args:
+        finding: Claim finding whose quote establishes the claim.
+        experiences: The analysis's experience findings, keyed by their call-local reference.
+
+    Returns:
+        The role and setting the CV attributes the claim to followed by the exact passage offsets,
+        or the saved CV as a whole followed by those offsets when the claim names no experience.
+        The passage keeps two findings about one skill in one setting as two distinct records, and
+        it is stable across a re-run of the same snapshot.
+    """
+    quoted = f"quoted at {finding.span.start}-{finding.span.end} of the saved CV"
+    experience = (
+        None
+        if finding.experience_reference is None
+        else experiences.get(finding.experience_reference)
+    )
+    if experience is None:
+        return f"The saved CV as a whole; {quoted}"
+    return f"{experience.role} in {experience.context}; {quoted}"
+
+
+def _stored_requirement_keys(
+    store: RecordStore, scope: Scope
+) -> set[tuple[str, str, RequirementBasis]]:
+    """Index the requirement records this scope holds by their logical identity.
+
+    Args:
+        store: Scope-filtered record store.
+        scope: Authenticated owner and journey; the list filters on it.
+
+    Returns:
+        One `(snapshot, wording, basis)` key per current `Requirement` record, which is the identity
+        a re-analysis of the same unchanged snapshot must reuse.
+    """
+    return {
+        (record.payload.snapshot_id, record.payload.text, record.payload.basis)
+        for record in store.list(scope, RecordType.REQUIREMENT)
+        if isinstance(record.payload, Requirement)
+    }
+
+
+def _stored_claim_keys(
+    store: RecordStore, scope: Scope
+) -> set[tuple[str, ClaimBasis, str, str, tuple[str, ...]]]:
+    """Index the claim records this scope holds by their logical identity.
+
+    Args:
+        store: Scope-filtered record store.
+        scope: Authenticated owner and journey; the list filters on it.
+
+    Returns:
+        One `(skill, basis, scope, asserted level, sources)` key per current `CompetencyClaim`
+        record. The claim contract carries no snapshot field, so the cited sources stand in for the
+        snapshot and the scope names the exact passage, which keeps two claims about one skill
+        distinct.
+    """
+    return {
+        (
+            record.payload.skill_id,
+            record.payload.basis,
+            record.payload.scope,
+            record.payload.asserted_level,
+            record.payload.source_ids,
+        )
+        for record in store.list(scope, RecordType.CLAIM)
+        if isinstance(record.payload, CompetencyClaim)
+    }
 
 
 def _requirement_finding(

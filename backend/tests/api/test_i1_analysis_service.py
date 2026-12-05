@@ -77,6 +77,7 @@ from roleward.api.i1_analysis import (
     ANALYST_PROMPT_VERSION,
     NO_RESULT_MESSAGE,
     UNSEEDED_CATALOG_MESSAGE,
+    UNSTATED_ASSERTED_LEVEL,
     WRONG_OPERATION_MESSAGE,
     AnalyseGapsPayload,
     AnalyseGapsResult,
@@ -250,6 +251,15 @@ RESEARCHED_TOPIC: Final[str] = "Python async tasks"
 #: Canonical skill the known research topic reuses.
 TIMING_SKILL: Final[str] = "skill:game-loop-timing"
 
+#: Canonical skill two candidate claim findings map to, so one skill stays two records.
+SKILL_NETWORK_STATE: Final[str] = "skill:network-state-synchronisation"
+
+#: A second job snapshot and a requirement record already minted against it, so the reuse lookup
+#: has to tell two postings apart.
+OTHER_JOB_SOURCE_ID: Final[str] = "source:0190f3a0-0000-7000-8000-000000000102"
+OTHER_SNAPSHOT_REQUIREMENT_ID: Final[str] = "requirement:0190f3a0-0000-7000-8000-000000000202"
+CSHARP_REQUIREMENT: Final[str] = "C# experience required: our services are written in C# on .NET."
+
 
 @pytest.fixture()
 def engine(migrated_db_path: Path) -> Iterator[Engine]:
@@ -311,6 +321,34 @@ class _SequenceIds:
         value = self._values[self.calls]
         self.calls += 1
         return value
+
+
+class _RecordIds:
+    """Callable identifier source that mints deterministic record identifiers.
+
+    The application mints the identifier of every record an analysis writes, so the service asks
+    this source for one per record; returning a sequence makes the minted identifier stable enough
+    for a test to name it, which the default UUIDv7 source deliberately is not.
+
+    Attributes:
+        calls: How many identifiers have been handed out.
+    """
+
+    def __init__(self) -> None:
+        """Start the sequence at its first identifier."""
+        self.calls = 0
+
+    def __call__(self, prefix: str) -> str:
+        """Return the next identifier for one record type and count the call.
+
+        Args:
+            prefix: Type prefix the contract grammar requires, for example `requirement`.
+
+        Returns:
+            One `<prefix>:<uuid7>` value the contract alias accepts.
+        """
+        self.calls += 1
+        return f"{prefix}:0190f3a0-0000-7000-8000-{self.calls:012d}"
 
 
 class _RecordingStore:
@@ -508,6 +546,7 @@ class _Harness:
         store: Recording store the handlers read through.
         gateway: Recording gateway the analyst operations call.
         facade_runs: Identifier source the facade mints run identifiers from.
+        record_ids: Identifier source the service mints requirement and claim identifiers from.
         log: Shared event log the doubles append to.
     """
 
@@ -516,6 +555,7 @@ class _Harness:
     store: _RecordingStore
     gateway: _RecordingGateway
     facade_runs: _SequenceIds
+    record_ids: _RecordIds
     log: list[str]
 
 
@@ -579,6 +619,7 @@ def _harness(
     log: list[str] | None = None,
     run_ids: Sequence[str] | None = None,
     clock: Callable[[], datetime] | None = None,
+    record_ids: _RecordIds | None = None,
 ) -> _Harness:
     """Compose the analysis service the way the application and a route caller both will.
 
@@ -590,6 +631,8 @@ def _harness(
         log: Shared event log the doubles append to; `None` starts an empty one.
         run_ids: Facade run identifiers to mint; `None` uses one increasing sequence.
         clock: Clock the service records instants from; `None` uses one fixed instant.
+        record_ids: Identifier source the minted records come from; `None` uses one deterministic
+            sequence.
 
     Returns:
         The service with its recording collaborators.
@@ -600,6 +643,7 @@ def _harness(
     facade_runs = _SequenceIds(
         tuple(run_ids) if run_ids is not None else _deterministic_run_ids(60)
     )
+    minted_ids = _RecordIds() if record_ids is None else record_ids
     recorder = _RecordingGateway(
         (
             ScriptedGateway(
@@ -619,6 +663,7 @@ def _harness(
         clock=_fixed_clock if clock is None else clock,
         acquisition=FixtureTopicAcquisition() if acquisition is None else acquisition,
         gateway=recorder,
+        record_ids=minted_ids,
     )
     return _Harness(
         service=service,
@@ -626,6 +671,7 @@ def _harness(
         store=store,
         gateway=recorder,
         facade_runs=facade_runs,
+        record_ids=minted_ids,
         log=log,
     )
 
@@ -2055,6 +2101,239 @@ def test_the_analysis_policy_literal_is_the_one_the_prompt_manifest_records(
     assert served.document.policy_version == POLICY_VERSION
 
 
+def test_a_job_analysis_mints_one_pending_requirement_per_logical_item(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """Every mapped requirement becomes a private record with its stored span and reviewed slug."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_job(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+
+    served = harness.service.analyse_job(scope, _job_payload())
+
+    records = _requirement_records(engine, scope)
+    assert len(records) == len(served.document.requirements) == 4
+    job_text = _scenario_text("job_text")
+    by_text = {record.text: record for record in records}
+    for document in served.document.requirements:
+        stored = by_text[document.text]
+        assert stored.id.startswith("requirement:")
+        assert _record_versions(engine, stored.id) == (1,)
+        assert stored.snapshot_id == JOB_SOURCE_ID
+        assert stored.priority is document.priority
+        assert stored.basis is document.basis
+        assert stored.review_status is KnowledgeStatus.PENDING_REVIEW
+        # One catalog-validated slug per record: the analyst's mapping is the record's mapping.
+        assert len(stored.mapped_skill_ids) == 1
+        if not document.spans:
+            # An inferred requirement cites nothing, exactly as the contract demands.
+            assert stored.basis is RequirementBasis.INFERRED
+            assert stored.span is None
+            continue
+        span = document.spans[0]
+        assert stored.span is not None
+        assert stored.span.snapshot_id == JOB_SOURCE_ID
+        assert (stored.span.start, stored.span.end) == (span.start, span.end)
+        assert stored.span.excerpt == span.excerpt
+        assert stored.span.excerpt == job_text[span.start : span.end]
+
+    assert {record.mapped_skill_ids[0] for record in records} == {
+        "skill:rest-resource-modelling",
+        "skill:csharp",
+        "skill:distributed-systems",
+        "skill:api-idempotency",
+    }
+
+
+def test_a_candidate_analysis_mints_claims_with_basis_sources_and_levels(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """Every claim finding becomes a private record, and an unstated level is named honestly."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_candidate(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+
+    served = harness.service.analyse_candidate(scope, _candidate_payload())
+
+    records = _claim_records(engine, scope)
+    assert len(records) == len(served.document.claims) == 7
+    assert all(record.id.startswith("claim:") for record in records)
+    assert all(_record_versions(engine, record.id) == (1,) for record in records)
+    assert all(record.skill_id.startswith("skill:") for record in records)
+    assert all(record.asserted_at == START for record in records)
+    source_backed = [record for record in records if record.basis is ClaimBasis.SOURCE_BACKED]
+    self_reported = [record for record in records if record.basis is ClaimBasis.SELF_REPORTED]
+    # The basis decides the source links: the saved CV snapshot, or nothing at all.
+    assert len(source_backed) == 3
+    assert all(claim.source_ids == (CV_SOURCE_ID,) for claim in source_backed)
+    assert len(self_reported) == 4
+    assert all(claim.source_ids == () for claim in self_reported)
+    # Two findings about one skill remain two claims, not one collapsed record.
+    assert len([claim for claim in source_backed if claim.skill_id == SKILL_NETWORK_STATE]) == 2
+    # The learner's own words where the CV states a level, the fixed sentence where it does not.
+    levels = {claim.asserted_level for claim in (*source_backed, *self_reported)}
+    assert "comfortable" in levels
+    assert "less comfortable" in levels
+    assert all(claim.asserted_level == UNSTATED_ASSERTED_LEVEL for claim in source_backed)
+
+
+def test_an_item_the_analyst_could_not_map_mints_no_record(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """An unresolved item stays on the analysis document and mints no invented skill."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_job(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+
+    served = harness.service.analyse_job(scope, _job_payload())
+
+    records = _requirement_records(engine, scope)
+    assert served.document.unknowns == (
+        "The advert does not state the interview format.",
+        "The advert names .NET but not the .NET version.",
+    )
+    # Nothing unmapped is minted away: no record states an empty or guessed mapping.
+    assert all(record.mapped_skill_ids for record in records)
+    assert all(len(record.mapped_skill_ids) == 1 for record in records)
+    # The unknowns are not requirements, so they wrote no requirement record of their own.
+    assert not {record.text for record in records} & set(served.document.unknowns)
+    assert len(records) == len(served.document.requirements)
+
+
+def test_a_requirement_minted_for_another_snapshot_is_not_reused(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """One wording over two postings is two logical items, so the mint does not reuse the other."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_job(engine, scope)
+    SqliteRecordStore(engine).put(
+        scope,
+        OTHER_SNAPSHOT_REQUIREMENT_ID,
+        Requirement(
+            id=OTHER_SNAPSHOT_REQUIREMENT_ID,
+            snapshot_id=OTHER_JOB_SOURCE_ID,
+            text=CSHARP_REQUIREMENT,
+            priority=RequirementPriority.UNCERTAIN,
+            basis=RequirementBasis.INFERRED,
+            span=None,
+            target_depth=None,
+            mapped_skill_ids=(IDEMPOTENCY_SKILL,),
+            review_status=KnowledgeStatus.ACCEPTED,
+        ),
+        created_at=START,
+        expected_version=None,
+    )
+    harness = _harness(engine, catalog=seeded)
+
+    harness.service.analyse_job(scope, _job_payload())
+
+    records = _requirement_records(engine, scope)
+    assert len(records) == 5
+    assert {record.snapshot_id for record in records} == {JOB_SOURCE_ID, OTHER_JOB_SOURCE_ID}
+    # The stored record for the other posting kept its identifier and its review state; the
+    # analysis minted its own record for the same wording over its own snapshot.
+    other = next(record for record in records if record.id == OTHER_SNAPSHOT_REQUIREMENT_ID)
+    assert other.review_status is KnowledgeStatus.ACCEPTED
+    same_wording = [record for record in records if record.text == CSHARP_REQUIREMENT]
+    assert len(same_wording) == 2
+    assert {record.snapshot_id for record in same_wording} == {JOB_SOURCE_ID, OTHER_JOB_SOURCE_ID}
+
+
+def test_a_second_analysis_of_one_snapshot_reuses_the_records_it_minted(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """A new key over the same snapshot keeps the identifiers and mints no duplicate."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_job(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+
+    first = harness.service.analyse_job(scope, _job_payload("synthetic-analysis-job-1"))
+    minted = {record.id for record in _requirement_records(engine, scope)}
+    record_rows = _row_count(engine, RECORDS)
+
+    second = harness.service.analyse_job(scope, _job_payload("synthetic-analysis-job-2"))
+
+    assert second.document.replayed is False
+    assert second.document.analysis_run_id != first.document.analysis_run_id
+    assert {record.id for record in _requirement_records(engine, scope)} == minted
+    assert _row_count(engine, RECORDS) == record_rows
+    assert all(_record_versions(engine, record_id) == (1,) for record_id in minted)
+
+
+def test_a_second_candidate_analysis_reuses_the_claims_it_minted(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """Re-analysing one CV with a new key keeps every claim identifier stable."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_candidate(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+
+    harness.service.analyse_candidate(scope, _candidate_payload("synthetic-analysis-cv-1"))
+    minted = {record.id for record in _claim_records(engine, scope)}
+    record_rows = _row_count(engine, RECORDS)
+
+    harness.service.analyse_candidate(scope, _candidate_payload("synthetic-analysis-cv-2"))
+
+    assert {record.id for record in _claim_records(engine, scope)} == minted
+    assert _row_count(engine, RECORDS) == record_rows
+
+
+def test_a_replay_and_a_refused_attempt_write_no_record_at_all(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """A stored receipt is returned unchanged and a refused attempt mints nothing."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_job(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+
+    harness.service.analyse_job(scope, _job_payload())
+    minted = {record.id for record in _requirement_records(engine, scope)}
+    counts = _counts(engine)
+
+    replay = harness.service.analyse_job(scope, _job_payload())
+
+    assert replay.document.replayed is True
+    assert _counts(engine) == counts
+    assert {record.id for record in _requirement_records(engine, scope)} == minted
+
+    harness.gateway.refusals = ModelGatewayError(
+        ErrorCode.INVALID_MODEL_OUTPUT, "the response failed validation."
+    )
+    with pytest.raises(ProviderFailure):
+        harness.service.analyse_job(scope, _job_payload("synthetic-analysis-job-3"))
+
+    # The failed attempt is recorded and derives nothing: the minted records are exactly as they
+    # were, with no second version and no record carrying the refused attempt.
+    assert {record.id for record in _requirement_records(engine, scope)} == minted
+    assert all(_record_versions(engine, record_id) == (1,) for record_id in minted)
+
+
+def test_a_minted_requirement_is_unreadable_in_another_actors_scope(
+    engine: Engine, seeded: SqliteKnowledgeCatalog
+) -> None:
+    """Two synthetic actors: the mint belongs to one owner and journey only."""
+    scope = _scope(OWNER_A, JOURNEY_A)
+    _prepare_job(engine, scope)
+    harness = _harness(engine, catalog=seeded)
+
+    harness.service.analyse_job(scope, _job_payload())
+    minted = _requirement_records(engine, scope)
+    assert minted
+
+    foreign_owner = _scope(OWNER_B, JOURNEY_A)
+    foreign_journey = _scope(OWNER_A, JOURNEY_B)
+    assert harness.store.list(foreign_owner, RecordType.REQUIREMENT) == ()
+    assert harness.store.list(foreign_journey, RecordType.REQUIREMENT) == ()
+
+    with pytest.raises(NotFoundFailure) as foreign:
+        harness.store.read(foreign_owner, minted[0].id)
+    with pytest.raises(NotFoundFailure) as unknown:
+        harness.store.read(scope, "requirement:0190f3a0-0000-7000-8000-0000000000ff")
+
+    assert _failure_shape(foreign.value) == NOT_FOUND_SHAPE
+    assert _failure_shape(unknown.value) == NOT_FOUND_SHAPE
+
+
 def _extraction_request(scope: Scope, run_id: RunId) -> ExtractionCommitRequest:
     """Build one commit request for a run whose pinned policy the caller has changed.
 
@@ -2086,6 +2365,64 @@ def _extraction_request(scope: Scope, run_id: RunId) -> ExtractionCommitRequest:
             duration_ms=1_000,
         ),
         analysis=_job_proposal(),
+    )
+
+
+def _record_versions(engine: Engine, record_id: str) -> tuple[int, ...]:
+    """Return the stored versions of one record identifier, ascending.
+
+    Args:
+        engine: This test's engine.
+        record_id: Record whose history is wanted.
+
+    Returns:
+        The stored versions; a single `(1,)` is a record written exactly once.
+    """
+    with read_transaction(engine) as connection:
+        rows = (
+            connection.execute(
+                select(RECORDS.c.version)
+                .where(RECORDS.c.record_id == record_id)
+                .order_by(RECORDS.c.version)
+            )
+            .scalars()
+            .all()
+        )
+    return tuple(int(row) for row in rows)
+
+
+def _requirement_records(engine: Engine, scope: Scope) -> tuple[Requirement, ...]:
+    """List the requirement record payloads one scope holds, through the scoped store.
+
+    Args:
+        engine: This test's engine.
+        scope: Authorisation scope to list in.
+
+    Returns:
+        The current requirement records, ordered by identifier. Listing is the scoped statement the
+        application's own reuse lookup reads, so a foreign scope comes back empty here too.
+    """
+    return tuple(
+        record.payload
+        for record in SqliteRecordStore(engine).list(scope, RecordType.REQUIREMENT)
+        if isinstance(record.payload, Requirement)
+    )
+
+
+def _claim_records(engine: Engine, scope: Scope) -> tuple[CompetencyClaim, ...]:
+    """List the competency claim payloads one scope holds, through the scoped store.
+
+    Args:
+        engine: This test's engine.
+        scope: Authorisation scope to list in.
+
+    Returns:
+        The current claim records, ordered by identifier.
+    """
+    return tuple(
+        record.payload
+        for record in SqliteRecordStore(engine).list(scope, RecordType.CLAIM)
+        if isinstance(record.payload, CompetencyClaim)
     )
 
 

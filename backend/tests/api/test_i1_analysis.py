@@ -108,6 +108,7 @@ from roleward.api.i1_analysis import (
     NO_RESULT_MESSAGE,
     WRONG_OPERATION_MESSAGE,
     AnalyseGapsResult,
+    AnalyseJobResult,
     GapClaimRefDocument,
     GapFindingDocument,
     GapRecommendationDocument,
@@ -130,6 +131,7 @@ from roleward.engine.contracts.gap_analysis import (
 )
 from roleward.engine.contracts.requirements import (
     GapClassification,
+    Requirement,
     RequirementPriority,
 )
 from roleward.engine.contracts.scope import Scope
@@ -147,7 +149,7 @@ from roleward.engine.ports.model_gateway import (
     ModelResult,
     TutorStream,
 )
-from roleward.engine.ports.store import CapturedSourceRecord
+from roleward.engine.ports.store import CapturedSourceRecord, RecordType
 from roleward.engine.runtime.errors import RolewardError
 from roleward.engine.runtime.extraction import InputPin
 from roleward.engine.runtime.gap_analysis import RecommendationKind
@@ -1657,6 +1659,52 @@ def test_the_requirements_detail_carries_exact_spans_priority_basis_and_uncertai
     status_document = _result(status)
     assert status_document["result_available"] is True
     assert "result" not in status_document
+
+
+def test_a_start_mints_private_records_and_leaves_the_detail_document_unchanged(
+    harness: _Harness,
+) -> None:
+    """The minted records are provenance; the published document keeps exactly its fields."""
+    started = _start(harness, _job_start(), key=JOB_KEY)
+    run_id = _started_run(started)
+
+    response = harness.client.get(
+        _requirements_path(harness.learner.journey, run_id), headers=harness.learner.headers()
+    )
+
+    assert response.status_code == 200
+    document = _result(response)
+    # The analysis document is not a second read model for the records: its published fields are
+    # exactly the ones the contract always had, and the mint added none of them.
+    assert set(document) == set(AnalyseJobResult.model_fields)
+    requirements = [_object(item) for item in _items(document["requirements"])]
+    assert len(requirements) == 4
+
+    store = SqliteRecordStore(harness.engine)
+    records = store.list(_scope(harness.learner), RecordType.REQUIREMENT)
+    minted = [record.payload for record in records if isinstance(record.payload, Requirement)]
+    assert len(minted) == len(requirements) == 4
+    # The document and the records state one analysis: same wording, same priority, same span.
+    by_text = {record.text: record for record in minted}
+    for requirement in requirements:
+        stored = by_text[_text(requirement["text"])]
+        assert stored.priority.value == _text(requirement["priority"])
+        assert stored.basis.value == _text(requirement["basis"])
+        assert stored.mapped_skill_ids
+        spans = [_object(item) for item in _items(requirement["spans"])]
+        if not spans:
+            assert stored.span is None
+            continue
+        assert stored.span is not None
+        assert (stored.span.start, stored.span.end) == (
+            _offset(spans[0], "start"),
+            _offset(spans[0], "end"),
+        )
+
+    # A journey the learner does not hold sees none of it, and the run itself stays readable only
+    # through the learner's own journey.
+    stranger_scope = Scope(owner_id=harness.stranger.owner_id, journey_id=harness.stranger.journey)
+    assert store.list(stranger_scope, RecordType.REQUIREMENT) == ()
 
 
 def test_the_requirements_detail_refuses_other_runs_without_returning_content(
