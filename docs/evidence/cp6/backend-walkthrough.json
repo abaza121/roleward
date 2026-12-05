@@ -1,0 +1,47 @@
+{
+  "checks": {
+    "create_and_read": true,
+    "empty_list": true,
+    "foreign_get_identical_404": "NOT_FOUND",
+    "foreign_patch_identical_404": "NOT_FOUND",
+    "logout_invalidates": true,
+    "no_cookie_401": true,
+    "register_201": true,
+    "restart_resume": true,
+    "sign_in_restores_access": true,
+    "telemetry_allowlist": 24,
+    "telemetry_clean": true,
+    "two_user_lists": true
+  },
+  "database": "<temporary directory>/cp6.sqlite3",
+  "journey_id": "journey:01a2437a-f12c-77e6-b5c0-9a26bd481809",
+  "server_log_tail": "INFO:     Started server process [26596]\nINFO:     Waiting for application startup.\nINFO:     Application startup complete.\nINFO:     Started server process [41216]\nINFO:     Waiting for application startup.\nINFO:     Application startup complete.",
+  "telemetry_mode": "local",
+  "telemetry_sample": [
+    {
+      "duration_ms": 47,
+      "event": "request_completed",
+      "method": "GET",
+      "occurred_at": "2026-12-04T23:54:20.125264Z",
+      "request_id": "f3f0d53af5ce4407a5c13b2b1d47ddd2",
+      "route": "/healthz",
+      "status_code": 200
+    },
+    {
+      "event": "account_registered",
+      "occurred_at": "2026-12-04T23:54:20.321015Z",
+      "request_id": "e5c7119bba6942d19c84ff9524055471",
+      "route": "/api/v1/auth/register",
+      "status_code": 201
+    },
+    {
+      "duration_ms": 38,
+      "event": "request_completed",
+      "method": "POST",
+      "occurred_at": "2026-12-04T23:54:20.322102Z",
+      "request_id": "e5c7119bba6942d19c84ff9524055471",
+      "route": "/api/v1/auth/register",
+      "status_code": 201
+    }
+  ]
+}
