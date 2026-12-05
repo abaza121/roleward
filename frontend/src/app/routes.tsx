@@ -7,6 +7,7 @@ import { RegisterPage } from "../features/auth/RegisterPage";
 import { RequireSession } from "../features/auth/RequireSession";
 import { SignInPage } from "../features/auth/SignInPage";
 import { ContractsPreviewPage } from "../features/contracts/ContractsPreviewPage";
+import { IntakePage } from "../features/intake/IntakePage";
 import { JourneyPage } from "../features/journey/JourneyPage";
 import { SettingsDataPage } from "../features/settings/SettingsDataPage";
 import styles from "./App.module.css";
@@ -95,6 +96,17 @@ export const APP_ROUTES: RouteObject[] = [
         element: (
           <RequireSession title="Journey">
             <JourneyPage />
+          </RequireSession>
+        ),
+        errorElement: <RouteErrorBoundary />,
+      },
+      {
+        // The intake page reads the journey from the account's own list, so the address carries no
+        // identifier a browser could substitute for one the server has not verified.
+        path: "journey/inputs",
+        element: (
+          <RequireSession title="Job and experience">
+            <IntakePage />
           </RequireSession>
         ),
         errorElement: <RouteErrorBoundary />,
