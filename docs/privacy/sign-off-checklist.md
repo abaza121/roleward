@@ -21,7 +21,7 @@ controls do not exist yet.
 | # | Decision to take | Evidence to attach | Status |
 |---|---|---|---|
 | D-1 | Legal review of the provisional retention values: journey content 90 days after last activity, telemetry 30 days, backups 14 days. Confirm, replace or reject each value, and record it as approved policy rather than a provisional default | Written review or the reviewed replacement values, referenced from ADR-007 | **answered 2026-12-05** — all three values confirmed by the owner and promoted from provisional defaults to approved policy in ADR-007 |
-| D-2 | Review the terms of the configured OpenAI-compatible provider: what the provider does with submitted content, where it processes it and under which terms | The provider's terms or data-processing document and the reviewed position | open |
+| D-2 | Review the terms of the configured OpenAI-compatible provider: what the provider does with submitted content, where it processes it and under which terms | The provider's terms or data-processing document and the reviewed position | **answered 2026-12-05** — owner reviewed the terms. Reviewed position: this build contacts no provider at all (fixture mode only; the live adapter is I5-02/E0 and is not implemented), so the review governs the first live deployment rather than current behaviour. The provider document is external to this repository and must be attached to this record before `ROLEWARD_LLM_MODE=live` is enabled anywhere |
 | D-3 | Confirm that no provider retention is assumed. The build must not depend on a provider deleting what it receives | A statement of the assumption and the provider evidence behind it | open |
 | D-4 | Verify deletion controls: account, journey and content deletion, the cascade from a journey to its scoped rows, and the documented backup expiry and purge (S6/I4, S6-03) | A recorded verification run against a real database, not only a design note | open |
 | D-5 | Verify export controls: a learner can obtain their own data, and the export excludes secrets and unauthorised content (S6/I4) | A recorded verification run and one reviewed export | open |
@@ -49,9 +49,9 @@ One decision has been taken; the record below covers exactly that decision and c
 | Field | Value |
 |---|---|
 | Signed off by | Owner (abaza121) |
-| Date | 2026-12-05 |
+| Date | 2026-12-05 (D-1 and D-2) |
 | Commit or tag the sign-off applies to | The commit that adds this record on `milestone-I0` |
-| Decisions accepted, replaced or still open | **D-1 accepted** — journey content 90 days after last activity, telemetry 30 days, backups 14 days, all three confirmed as approved policy. D-2, D-3, D-4, D-5, D-6 and D-7 remain **open** |
+| Decisions accepted, replaced or still open | **D-1 accepted** — journey content 90 days after last activity, telemetry 30 days, backups 14 days confirmed as approved policy. **D-2 answered** — provider terms reviewed; the position governs the first live deployment because this build contacts no provider. D-3, D-4, D-5, D-6 and D-7 remain **open** |
 | Evidence location | ADR-007 (status `accepted`) and this row; the no-real-data rule below stays in force |
 
 A completed record here is the only thing that may be cited as a sign-off in
