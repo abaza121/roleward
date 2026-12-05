@@ -121,7 +121,7 @@ and its evidence is recorded in the ledger.
   `backend/roleward/adapters/persistence/spend.py`, `backend/roleward/dev/live.py`,
   `backend/roleward/dev/cli.py`, `backend/tests/invariants/test_live_budget.py`.
 
-- [ ] **X.06 · Author the scripted prompts, responses and stream contract** · lane B · est 1.5 · deps: X.03
+- [x] **X.06 · Author the scripted prompts, responses and stream contract** · lane B · est 1.5 · deps: X.03
   Add `planner/v1`, `lesson-materialiser/v1`, `tutor/v1`, `assessor/v1`, `citation-support/v1` and
   `research-query/v1` assets with exact-key `backend-01` responses. Implement the `TutorStream` contract and a scripted
   stream that emits deltas and one terminal validated result. Keep v1 assets readable.
@@ -130,6 +130,13 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/prompts/tasks/**`, `backend/roleward/engine/ports/model_gateway.py`,
   `backend/roleward/adapters/llm/scripted.py`, `backend/tests/adapters/test_i2_i4_assets.py`,
   `backend/tests/fixtures/**`.
+  **Done 2026-12-05:** `d06509a` (merge `279ab01`). 22 asset files across six task families, 16 new
+  sorted manifest entries (16 existing entries byte-identical, no new repair index), the `TutorStream`
+  contract on the gateway port and a deterministic recorded-replay stream. 42 focused tests in the
+  integration tree, `check-fixtures` clean. Carried: the DI-lifetimes lesson has no permitted passage
+  in the `backend-01` pack, so it is delivered in limited mode with no citations; `citation-support`
+  and `research-query` have no production contract model yet and their shape is pinned by the asset
+  test until I3.07 and the query-planner card. Owner-authorised allowlist extension: `X.06-MANIFEST`.
 
 - [x] **X.07 · Seed the objective corpus and passage fixtures** · lane C · est 2.0 · deps: X.03
   Add four objective packs (API reliability, idempotency, DI lifetimes, distributed systems), at least
