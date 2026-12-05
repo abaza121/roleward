@@ -2,7 +2,7 @@
   "document": "roleward.knowledge-seed",
   "version": 1,
   "comment": "Version 1 of the reviewed canonical skill seed for the three fixture domains LKRES section 10 already uses. A canonical identifier is the D-04 slug itself, so it never changes when an entry moves, is renamed in prose or is reordered. Every definition is written in this repository's own words; each entry cites a public reference by publisher, edition and section and reproduces no text, which is why no entry claims a retrieval date. Alias contexts record where a surface form is used and what it means there, so distinct senses stay distinct instead of collapsing into one skill.",
-  "change_note": "First seed version: 42 skills and one concept across backend engineering, CUDA/GPU engineering and game engineering, including the four distinct DI senses - dependency injection as a technique, constructor injection as a technique, ASP.NET Core DI as a framework implementation and the dependency inversion principle as a related principle. Staged for technical review at CP8. Accepted by the owner as the named technical reviewer at CP8 on 2026-12-05, after the five pre-review corrections. Carries no relations, no fetched source snapshots and no evaluation gold labels.",
+  "change_note": "First seed version: 42 skills and one concept across backend engineering, CUDA/GPU engineering and game engineering, including the four distinct DI senses - dependency injection as a technique, constructor injection as a technique, ASP.NET Core DI as a framework implementation and the dependency inversion principle as a related principle. Staged for technical review at CP8. Accepted by the owner as the named technical reviewer at CP8 on 2026-12-05, after the five pre-review corrections. Carries no relations, no fetched source snapshots and no evaluation gold labels. Addendum: C# (skill:csharp) and distributed systems (skill:distributed-systems) are added to this version so the frozen scenario's documented and transfer cases are reachable, and the owner reviewed and accepted both entries on 2026-12-05 under ADR-008 decision 5. The document now carries 45 entries: 44 skill: and one concept:.",
   "review_status": "accepted",
   "domains": [
     {
@@ -480,6 +480,62 @@
         "version": "RabbitMQ 4.x documentation",
         "licence": "RabbitMQ documentation terms, citation only",
         "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:csharp",
+      "label": "C#",
+      "definition": "Reading, writing and debugging C# code on the language's own terms: a statically typed, garbage-collected language, where the type system and the async and await conventions decide how a service, library or test is expressed and reviewed.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "backend services and libraries that are written in C# and built on .NET"
+      },
+      "alias_contexts": [
+        {
+          "text": "CSharp",
+          "context": "how a CV, advert or keyword list writes the language without its hash character",
+          "sense": "language"
+        },
+        {
+          "text": "C sharp",
+          "context": "how a requirement or a colleague spells the name in prose or in speech",
+          "sense": "language"
+        }
+      ],
+      "provenance": {
+        "publisher": "Microsoft",
+        "reference": "C# language reference on Microsoft Learn, Types and Statements sections",
+        "version": "C# language reference as published on Microsoft Learn",
+        "licence": "Microsoft Learn documentation terms, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "id": "skill:distributed-systems",
+      "label": "Distributed systems",
+      "definition": "Reasoning about a program whose parts run on separate machines and communicate over a network: partial failure, message delay and reordering, and the consistency or availability a chosen replication and partitioning strategy can actually promise.",
+      "domain": "backend-engineering",
+      "applicability": {
+        "context": "a service split across several machines and processes that can fail independently"
+      },
+      "alias_contexts": [
+        {
+          "text": "distributed computing",
+          "context": "an advert that names the wider field the role's systems work belongs to",
+          "sense": "technique"
+        },
+        {
+          "text": "distributed system design",
+          "context": "design work that partitions a service or its data across several machines",
+          "sense": "technique"
+        }
+      ],
+      "provenance": {
+        "publisher": "Martin Kleppmann (O'Reilly Media)",
+        "reference": "Designing Data-Intensive Applications, Chapter 8 The Trouble with Distributed Systems",
+        "version": "2017 first edition",
+        "licence": "Publisher copyright, citation only",
+        "permission_basis": "book_reference"
       }
     },
     {

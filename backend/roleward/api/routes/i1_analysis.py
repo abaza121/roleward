@@ -1,9 +1,8 @@
-"""Unmounted analysis routes: start, persisted status and the requirements detail (I1.28).
+"""Mounted analysis routes: start, persisted status, the gaps and the requirements detail.
 
-Three journey-scoped paths under `/api/v1/journeys`, served by the composed analysis service
-I1.25 built. The router is deliberately **not** mounted: I1.30 owns registering it in the
-application factory and publishing the route document, so nothing here edits the factory or the
-router package. The test module mounts this router on a minimal authenticated application.
+The four journey-scoped paths under `/api/v1/journeys` are served by the composed analysis service
+I1.25 built and registered by I1.30. This module owns the transport only: no policy, no store call
+of its own and no second dispatch path.
 
 * **`POST /{journey_id}/analyses`** starts one analyst extraction over a saved input. It requires
   an `Idempotency-Key`, so a retried start replays the first attempt's receipt instead of running
@@ -13,6 +12,10 @@ router package. The test module mounts this router on a minimal authenticated ap
 * **`GET /{journey_id}/analyses/{run_id}/status`** reads the persisted operation status of one
   run. It is the "analysis progress" read a client polls after a start, after a restart or while
   another request is still working.
+* **`GET /{journey_id}/analyses/{run_id}/gaps`** reads the committed gap analysis of one run: every
+  finding with its priority, depth, basis, rationale, uncertainty, mapping edge, claim and source
+  refs, transfer scope and exact verified spans. It returns the document the run stored and never
+  recomputes the policy.
 * **`GET /{journey_id}/analyses/{run_id}/requirements`** reads the authorized job-analysis result:
   every requirement with its exact verified span, priority, explicit-or-inferred basis and the
   uncertainty the posting leaves open. A candidate run, a run that has not committed its result or
@@ -48,8 +51,10 @@ and no provider call.
 
 The status document is the persisted one
 ----------------------------------------
-`AnalysisRunStatusDocument` carries identifiers, versions, counts, a closed error code and the run's
-own stored result document — never job or CV text, a prompt or a provider message. A run whose work
+`AnalysisRunStatusDocument` carries identifiers, versions, counts, a closed error code and a
+`result_available` flag — never job or CV text, a prompt, a provider message or the result
+document itself. The result is the one text-bearing document of an analysis, so it is read only
+from the requirements detail route; the flag says whether that read can succeed. A run whose work
 has not committed a result is stored as `needs_input`: the row states that the attempt is not
 finished, and its stage, checkpoint count and `resumable` flag say what remains. The closed engine
 vocabulary has no `running` member, so this route reports the persisted status rather than
@@ -66,12 +71,13 @@ has to guess whether a claim was documented or inferred.
 
 Bounded bodies and typed refusals
 ---------------------------------
-The start body is a two-field JSON document, capped at a small byte ceiling and read after the
-session, the CSRF check and the journey's ownership are resolved. A body over the cap is
-`PAYLOAD_TOO_LARGE` (413), a wrong declared media type is `UNSUPPORTED_MEDIA_TYPE` (415) and a body
-that does not satisfy the model is `INVALID_DOCUMENT` (422), all rendered by the one central error
-mapper. A scope refusal runs before the media-type check and before a byte of the body is read,
-which is what makes a foreign journey answer `NOT_FOUND` for every body alike.
+The start body is a small JSON document naming one of the three analyses and the input it reads,
+capped at a small byte ceiling and read after the session, the CSRF check and the journey's
+ownership are resolved. A body over the cap is `PAYLOAD_TOO_LARGE` (413), a wrong declared media
+type is `UNSUPPORTED_MEDIA_TYPE` (415) and a body that does not satisfy the model is
+`INVALID_DOCUMENT` (422), all rendered by the one central error mapper. A scope refusal runs before
+the media-type check and before a byte of the body is read, which is what makes a foreign journey
+answer `NOT_FOUND` for every body alike.
 """
 
 from __future__ import annotations
@@ -80,14 +86,13 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import aclosing
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated, Final, Literal, cast
+from typing import Annotated, Final, Literal, Self, cast
 
 from fastapi import APIRouter, Depends, Request, Response, status
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_validator
 from sqlalchemy import Engine
 from starlette.concurrency import run_in_threadpool
 
-from roleward.adapters.llm.scripted import ScriptedGateway
 from roleward.adapters.persistence.sqlite.analysis_runs import SqliteAnalysisRuns
 from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
 from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
@@ -96,11 +101,13 @@ from roleward.api.auth import application_engine
 from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope
 from roleward.api.i1_analysis import (
     AnalyseCandidateResult,
+    AnalyseGapsResult,
     AnalyseJobResult,
     AnalyseSnapshotPayload,
     AnalysisRunStatusDocument,
     AnalysisService,
     build_analysis_service,
+    fixture_gateway,
 )
 from roleward.api.routes.auth import CACHE_CONTROL_HEADER, NO_STORE
 from roleward.api.routes.i1_inputs import journey_scope
@@ -121,7 +128,7 @@ from roleward.engine.runtime.ingestion import mint_run_id
 #: a second `/api/v1` root, so the published document has one spelling of the journey resource.
 ROUTER_PREFIX: Final[str] = "/api/v1/journeys"
 
-#: Tag the three analysis routes share in the OpenAPI document.
+#: Tag the four analysis routes share in the OpenAPI document.
 ROUTER_TAG: Final[str] = "analysis"
 
 #: Media type an analysis start must declare.
@@ -230,6 +237,12 @@ WRONG_ANALYSIS_RESPONSE_DESCRIPTION: Final[str] = (
     "not a requirements document; no content is returned."
 )
 
+#: Description of the 422 the gaps route documents when the run holds another result.
+WRONG_GAPS_RESPONSE_DESCRIPTION: Final[str] = (
+    "The run exists in the caller's scope but is not a committed gap analysis, so its result is "
+    "not a findings document; no content is returned, and the policy is not run again."
+)
+
 #: One non-blank response string.
 NonBlankText = Annotated[str, Field(min_length=1)]
 
@@ -237,23 +250,25 @@ router = APIRouter(prefix=ROUTER_PREFIX, tags=[ROUTER_TAG])
 
 
 class AnalysisKind(StrEnum):
-    """Which analyst extraction one start request asks for, in transport vocabulary.
+    """Which analysis one start request asks for, in transport vocabulary.
 
     The values are the client-facing choice, not the engine's operation names: the route owns the
-    one mapping onto the two registered operations, so a client is not required to know the facade
+    one mapping onto the registered operations, so a client is not required to know the facade
     catalogue and a renamed operation would not silently change the wire contract.
 
     Attributes:
         JOB: Requirements extraction over a saved job snapshot.
         CANDIDATE: Claim and experience extraction over a saved CV snapshot.
+        GAPS: Gap classification over one completed job and one completed candidate analysis.
     """
 
     JOB = "job"  # Requirements extraction, routed to `analyse_job`.
     CANDIDATE = "candidate"  # Proposal extraction, routed to `analyse_candidate`.
+    GAPS = "gaps"  # Gap classification, composed from two runs and routed to `analyse_gaps`.
 
 
 class AnalysisStartRequest(StrictModel):
-    """One analysis start: what to extract and the saved snapshot it reads.
+    """One analysis start: what to extract and the saved input it reads.
 
     The model carries no owner, journey, text or replay-key field. The scope is resolved from the
     session and the path, the text is read from the store inside that scope, and the key comes from
@@ -261,27 +276,109 @@ class AnalysisStartRequest(StrictModel):
     document the store does not hold. `StrictModel` refuses every unknown key, including one that
     tries to carry source text.
 
+    The kind selects which input members a start states, and the model refuses a mixture: a
+    snapshot start names the snapshot it analyses, while a gap start names the two completed runs
+    it reads, so a run identifier is never guessed from a snapshot or the other way round.
+
     Attributes:
-        kind: Analysis the caller asks for, `job` or `candidate`.
-        source_id: Saved snapshot to analyse, which must be visible in the caller's scope.
+        kind: Analysis the caller asks for, `job`, `candidate` or `gaps`.
+        source_id: Saved snapshot to analyse, for `job` and `candidate`.
+        job_run_id: Completed job analysis whose requirement records a gap analysis pins, for
+            `gaps`.
+        candidate_run_id: Completed candidate analysis whose claim records a gap analysis pins, for
+            `gaps`.
     """
 
     kind: AnalysisKind
-    source_id: SourceId
+    source_id: SourceId | None = None
+    job_run_id: RunId | None = None
+    candidate_run_id: RunId | None = None
+
+    @model_validator(mode="after")
+    def _kind_selects_the_input_members(self) -> Self:
+        """Require exactly the input members the chosen kind reads.
+
+        Returns:
+            The validated start document unchanged.
+
+        Raises:
+            ValueError: If a snapshot start names a run, if a gap start names a snapshot or omits
+                either run, or if a gap start names one run twice. Each case would make the start
+                read an input the caller did not choose, so it is a request defect rather than a
+                learner outcome.
+        """
+        if self.kind is AnalysisKind.GAPS:
+            if self.source_id is not None:
+                raise ValueError(
+                    "a gap analysis start reads two completed runs, so it names no snapshot; the "
+                    "snapshots are pinned by the runs it names."
+                )
+            if self.job_run_id is None or self.candidate_run_id is None:
+                raise ValueError(
+                    "a gap analysis start names the completed job run and the completed "
+                    "candidate run it reads; neither is guessed from the other."
+                )
+            if self.job_run_id == self.candidate_run_id:
+                raise ValueError(
+                    "a gap analysis start names two different runs; one run cannot supply both "
+                    "the job and the candidate side of the analysis."
+                )
+            return self
+        if self.job_run_id is not None or self.candidate_run_id is not None:
+            raise ValueError(
+                "a job or candidate start reads one snapshot, so it names no run; a gap analysis "
+                "is started with the gaps kind instead."
+            )
+        if self.source_id is None:
+            raise ValueError(
+                "a job or candidate start names the saved snapshot it analyses; there is no "
+                "default document."
+            )
+        return self
+
+
+#: OpenAPI request body of the analysis start route, drawn from the model the route validates.
+#:
+#: The body is read by hand rather than declared as a parameter, because the journey guard and the
+#: media-type refusal both have to run before a byte of it is read. The document states it here,
+#: from the same model the route parses, so the published schema cannot drift from the validated
+#: one: four members, no owner, journey or text, and the replay key in the header. Which input
+#: member a start states is enforced by the model's own kind rule rather than by the schema.
+START_REQUEST_BODY: Final[dict[str, object]] = {
+    "required": True,
+    "description": (
+        "Which analysis to start and the saved input it reads: the snapshot for a `job` or "
+        "`candidate` start, or the completed job and candidate runs for a `gaps` start. The replay "
+        "key travels in the `Idempotency-Key` header, and no member names an owner, a journey or "
+        "source text."
+    ),
+    "content": {JSON_MEDIA_TYPE: {"schema": AnalysisStartRequest.model_json_schema()}},
+}
 
 
 class AnalysisStartReceipt(StrictModel):
     """What one successful start committed, without the analysis document itself.
 
+    A job or candidate start pins one snapshot and reports it; a gap start pins the two completed
+    runs it read and reports those identifiers instead, because it pins no snapshot of its own.
+    Exactly one of the two shapes is filled, and a member that does not apply is absent rather than
+    invented.
+
     Attributes:
-        source_id: Snapshot the run pinned.
-        source_version: Exact snapshot version the run read and recorded.
+        source_id: Snapshot a job or candidate run pinned, or `None` for a gap start.
+        source_version: Exact snapshot version such a run read and recorded, or `None` for a gap
+            start.
+        job_run_id: Completed job analysis a gap start read, or `None` for a snapshot start.
+        candidate_run_id: Completed candidate analysis a gap start read, or `None` for a snapshot
+            start.
         replayed: True when the response is the stored receipt of an earlier attempt with the same
             key and request rather than a newly computed analysis.
     """
 
-    source_id: SourceId
-    source_version: Annotated[int, Field(ge=1)]
+    source_id: SourceId | None = None
+    source_version: Annotated[int, Field(ge=1)] | None = None
+    job_run_id: RunId | None = None
+    candidate_run_id: RunId | None = None
     replayed: bool
 
 
@@ -329,6 +426,18 @@ class RequirementDetailEnvelope(StrictModel):
     result: AnalyseJobResult
 
 
+class GapFindingsEnvelope(StrictModel):
+    """Success envelope of one committed gap analysis read.
+
+    Attributes:
+        status: Always `complete`; a refused read answers the shared failure envelope instead.
+        result: The stored gap analysis, with every finding's lineages, spans and recommendation.
+    """
+
+    status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
+    result: AnalyseGapsResult
+
+
 def analysis_record_store(
     engine: Annotated[Engine, Depends(application_engine)],
 ) -> RecordStore:
@@ -344,15 +453,26 @@ def analysis_record_store(
     return SqliteRecordStore(engine)
 
 
-def analysis_gateway() -> ModelGateway:
+def analysis_gateway(
+    engine: Annotated[Engine, Depends(application_engine)],
+) -> ModelGateway:
     """Provide the model gateway an analysis request calls.
 
+    The gateway pins one prompt version per task tree: the two analyst extractions at the analyst
+    version with the catalog-membership rule, and the Gap Analyst at its own version with the
+    composer's rule, so a proposed skill and a proposed classification are both proved against the
+    reviewed catalog inside the attempt's single bounded repair. Every other task keeps its own
+    gateway and stays on `v1`: no route reads a prompt version.
+
+    Args:
+        engine: The application's engine, resolved by `application_engine`.
+
     Returns:
-        The committed scripted adapter, which answers the frozen analyst responses and contacts no
-        provider. A test overrides this dependency to inject a recording or refusing gateway; the
-        routes never construct one themselves, so a replacement needs no route change.
+        The committed scripted adapters over this request's reviewed catalog, dispatched by task
+        slug. A test overrides this dependency to inject a recording or refusing gateway; the routes
+        never construct one themselves, so a replacement needs no route change.
     """
-    return ScriptedGateway()
+    return fixture_gateway(SqliteKnowledgeCatalog(engine))
 
 
 def analysis_acquisition() -> TopicAcquisition:
@@ -422,15 +542,17 @@ def analysis_service(
     response_model=AnalysisStartEnvelope,
     status_code=CREATED_STATUS,
     operation_id="startJourneyAnalysis",
-    summary="Start one requirements or candidate analysis",
+    summary="Start one requirements, candidate or gap analysis",
     description=(
         "Start one bounded fixture analysis over a saved input: requirements extraction for a job "
-        "snapshot, or claim extraction for a CV snapshot. The request must carry an "
+        "snapshot, claim extraction for a CV snapshot, or gap classification over one completed "
+        "job analysis and one completed candidate analysis. The request must carry an "
         "Idempotency-Key; a repeat with the same key and request returns the first attempt's "
         "receipt without running the analysis again, and the same key with a different request "
         "under the same operation is a 409. The answer names the durable run and the exact input "
-        "version it pinned; the analysis itself is read from the detail route and its progress "
-        "from the status route."
+        "it pinned — the snapshot version for a job or candidate start, the two completed runs for "
+        "a gap start; the analysis itself is read from the detail route and its progress from the "
+        "status route."
     ),
     responses={
         401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
@@ -444,6 +566,7 @@ def analysis_service(
         502: {"model": FailureEnvelope, "description": MODEL_OUTPUT_RESPONSE_DESCRIPTION},
         503: {"model": FailureEnvelope, "description": PROVIDER_RESPONSE_DESCRIPTION},
     },
+    openapi_extra={"requestBody": START_REQUEST_BODY},
 )
 async def start_journey_analysis(
     request: Request,
@@ -468,16 +591,18 @@ async def start_journey_analysis(
         service: Analysis service bound to the application's engine and ports.
 
     Returns:
-        The success envelope naming the run, the operation, the status and the pinned input
-        version, uncacheable.
+        The success envelope naming the run, the operation, the status and the pinned input it
+        recorded, uncacheable.
 
     Raises:
-        NotFoundFailure: `NOT_FOUND` (404) if the journey or the snapshot is not visible in the
-            caller's scope, identical to an unknown identifier. The journey guard runs before the
-            media-type check and before a byte of the body is read.
+        NotFoundFailure: `NOT_FOUND` (404) if the journey, the snapshot or a run a gap start names
+            is not visible in the caller's scope, identical to an unknown identifier. The journey
+            guard runs before the media-type check and before a byte of the body is read.
         ValidationFailure: `UNSUPPORTED_MEDIA_TYPE` (415) when the body declares another media
             type, `PAYLOAD_TOO_LARGE` (413) when it exceeds the transport cap — both before the
-            body is parsed — or `INVALID_DOCUMENT` (422) when the body is not a valid start.
+            body is parsed — or `INVALID_DOCUMENT` (422) when the body is not a valid start, or
+            when a run a gap start names cannot supply an honest analysis. Nothing is started in
+            every one of those cases.
         ConflictFailure: `IDEMPOTENCY_CONFLICT` (409) when the key already committed a different
             request; nothing was written.
         BudgetFailure: `BUDGET_EXCEEDED` (429) when the pinned budget cannot serve the attempt;
@@ -510,7 +635,7 @@ async def start_journey_analysis(
         _dispatch_start, service, scope, start, idempotency_key
     )
     response.headers[CACHE_CONTROL_HEADER] = NO_STORE
-    return _start_envelope(envelope, document)
+    return _start_envelope(envelope, document, start)
 
 
 @router.get(
@@ -521,10 +646,11 @@ async def start_journey_analysis(
     description=(
         "Read the persisted operation status of one analysis run: its identifier, operation, "
         "status, pinned input versions, budget, last committed stage, checkpoint count, "
-        "resumability and, when the run completed, the result document it stored. A run whose work "
-        "is still in flight or was interrupted at its pins is reported as needs_input with "
-        "resumable true, which is the engine's closed vocabulary for it. No job text, CV text, "
-        "prompt or provider message is ever reported."
+        "resumability and whether its result document is available. The status never carries that "
+        "document, an excerpt, a prompt or a provider message: a completed run reports "
+        "result_available true and the text-bearing result is read from the requirements detail "
+        "route. A run whose work is still in flight or was interrupted at its pins is reported as "
+        "needs_input with resumable true, which is the engine's closed vocabulary for it."
     ),
     responses={
         401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
@@ -561,6 +687,67 @@ def read_journey_analysis_status(
     document = service.run_status(scope, run_id)
     response.headers[CACHE_CONTROL_HEADER] = NO_STORE
     return AnalysisStatusEnvelope(result=document)
+
+
+@router.get(
+    "/{journey_id}/analyses/{run_id}/gaps",
+    response_model=GapFindingsEnvelope,
+    operation_id="readJourneyAnalysisGaps",
+    summary="Read one committed gap analysis",
+    description=(
+        "Read the committed gap analysis of one analysis run: each finding's requirement and "
+        "skill, its priority and depth, its classification and basis, its rationale and the "
+        "uncertainty it leaves open, the transfer scope a hypothesis holds at, the exact mapping "
+        "edge, the claim and source references it pins, the accepted evidence it cites and the "
+        "exact verified source spans with their offsets and excerpts, together with the "
+        "recommended next step. The document is the one the run stored: the deterministic gap "
+        "policy is never re-run by a read, so no priority, uncertainty or recommendation can be "
+        "invented for it. A run of another operation or a run without a committed result is "
+        "refused without returning any content, and a foreign or unknown run and journey are "
+        "answered identically."
+    ),
+    responses={
+        401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
+        404: {"model": FailureEnvelope, "description": NOT_FOUND_RESPONSE_DESCRIPTION},
+        422: {
+            "model": FailureEnvelope,
+            "description": (
+                f"{REJECTED_READ_RESPONSE_DESCRIPTION} {WRONG_GAPS_RESPONSE_DESCRIPTION}"
+            ),
+        },
+    },
+)
+def read_journey_analysis_gaps(
+    run_id: RunId,
+    response: Response,
+    scope: Annotated[Scope, Depends(journey_scope)],
+    store: Annotated[RecordStore, Depends(analysis_record_store)],
+    service: Annotated[AnalysisService, Depends(analysis_service)],
+) -> GapFindingsEnvelope:
+    """Read one committed gap analysis inside the caller's scope.
+
+    Args:
+        run_id: Run whose stored result is read, from the path.
+        response: Response the no-store header is attached to.
+        scope: Owner and journey the session and the path prove.
+        store: Scope-filtered record store the journey guard reads.
+        service: Analysis service whose scoped result read decides visibility and type.
+
+    Returns:
+        The success envelope with the stored gap analysis, uncacheable.
+
+    Raises:
+        NotFoundFailure: `NOT_FOUND` (404) if the journey or the run is not visible in this
+            owner and journey, identical to an unknown identifier.
+        ValidationFailure: `INVALID_DOCUMENT` (422) if the run is not a committed gap analysis,
+            or if its stored document no longer decodes. The service's safe message names the
+            rule and never repeats private text.
+        PermissionFailure: `UNAUTHENTICATED` (401) without a session, raised before this handler.
+    """
+    _require_journey(store, scope)
+    document = service.gap_result(scope, run_id)
+    response.headers[CACHE_CONTROL_HEADER] = NO_STORE
+    return GapFindingsEnvelope(result=document)
 
 
 @router.get(
@@ -635,11 +822,13 @@ def _dispatch_start(
     scope: Scope,
     start: AnalysisStartRequest,
     idempotency_key: str,
-) -> tuple[OperationResult, AnalyseJobResult | AnalyseCandidateResult]:
+) -> tuple[OperationResult, AnalyseJobResult | AnalyseCandidateResult | AnalyseGapsResult]:
     """Run the one operation the start request asks for.
 
-    This function is called in the threadpool, so it stays synchronous and touches no event-loop
-    state.
+    A `gaps` start gives the service the two completed run identifiers and lets it compose the
+    reviewed payload from their stored records before the facade dispatches `analyse_gaps`; the
+    route reimplements none of that composition. This function is called in the threadpool, so it
+    stays synchronous and touches no event-loop state.
 
     Args:
         service: Analysis service bound to the application's engine and ports.
@@ -651,17 +840,31 @@ def _dispatch_start(
         The facade envelope and the typed committed result document it carries.
 
     Raises:
-        NotFoundFailure: If the snapshot or journey is not visible in this scope.
+        NotFoundFailure: If the snapshot, a run or the journey is not visible in this scope.
+        ValidationFailure: `INVALID_DOCUMENT` when a named run cannot supply an honest gap
+            payload: another operation, an uncommitted result, the same run twice, another
+            snapshot kind, a record the scope does not hold or a mapping the catalog does not
+            answer.
         ConflictFailure: If the key already committed a different request.
         RolewardError: Any typed failure the extraction path raises; the service has already
             marked the pinned run failed with its closed code.
     """
-    payload = AnalyseSnapshotPayload(idempotency_key=idempotency_key, source_id=start.source_id)
     match start.kind:
-        case AnalysisKind.JOB:
-            served_job = service.analyse_job(scope, payload)
-            return served_job.envelope, served_job.document
-        case AnalysisKind.CANDIDATE:
+        case AnalysisKind.GAPS:
+            job_run_id, candidate_run_id = _gap_runs(start)
+            served_gaps = service.start_gaps(
+                scope,
+                idempotency_key=idempotency_key,
+                job_run_id=job_run_id,
+                candidate_run_id=candidate_run_id,
+            )
+            return served_gaps.envelope, served_gaps.document
+        case AnalysisKind.JOB | AnalysisKind.CANDIDATE:
+            source_id = _snapshot_source(start)
+            payload = AnalyseSnapshotPayload(idempotency_key=idempotency_key, source_id=source_id)
+            if start.kind is AnalysisKind.JOB:
+                served_job = service.analyse_job(scope, payload)
+                return served_job.envelope, served_job.document
             served_candidate = service.analyse_candidate(scope, payload)
             return served_candidate.envelope, served_candidate.document
     # `AnalysisStartRequest` already validated the selector against the closed enum, so this is the
@@ -671,26 +874,83 @@ def _dispatch_start(
     )
 
 
+def _snapshot_source(start: AnalysisStartRequest) -> SourceId:
+    """Return the snapshot a job or candidate start names.
+
+    Args:
+        start: Validated start document whose kind is `job` or `candidate`.
+
+    Returns:
+        The snapshot identifier the analysis reads.
+
+    Raises:
+        ValidationFailure: `INVALID_DOCUMENT` when the document names no snapshot. The model's own
+            kind rule already refuses that, so this keeps the dispatch total for a document built
+            without it.
+    """
+    if start.source_id is None:
+        raise ValidationFailure(
+            ErrorCode.INVALID_DOCUMENT, INVALID_REQUEST_MESSAGE, details={"field": "source_id"}
+        )
+    return start.source_id
+
+
+def _gap_runs(start: AnalysisStartRequest) -> tuple[RunId, RunId]:
+    """Return the two completed runs a gap start names.
+
+    Args:
+        start: Validated start document whose kind is `gaps`.
+
+    Returns:
+        The job run and the candidate run, in that order.
+
+    Raises:
+        ValidationFailure: `INVALID_DOCUMENT` when either identifier is absent. The model's own
+            kind rule already refuses that, so this keeps the dispatch total for a document built
+            without it.
+    """
+    if start.job_run_id is None or start.candidate_run_id is None:
+        raise ValidationFailure(
+            ErrorCode.INVALID_DOCUMENT, INVALID_REQUEST_MESSAGE, details={"field": "job_run_id"}
+        )
+    return start.job_run_id, start.candidate_run_id
+
+
 def _start_envelope(
     envelope: OperationResult,
-    document: AnalyseJobResult | AnalyseCandidateResult,
+    document: AnalyseJobResult | AnalyseCandidateResult | AnalyseGapsResult,
+    start: AnalysisStartRequest,
 ) -> AnalysisStartEnvelope:
     """Render one committed start as its receipt envelope.
 
     Args:
         envelope: Facade envelope naming the operation and the per-call run identifier.
-        document: Committed result document, read for the durable run it belongs to, the input
-            version it pinned and whether it is a stored receipt. The analysis itself is not
-            repeated here.
+        document: Committed result document, read for the durable run it belongs to, the input it
+            pinned and whether it is a stored receipt. The analysis itself is not repeated here.
+        start: Validated start document, read for the two runs a gap start pinned. The result
+            document states its lineage but not the runs it was composed from.
 
     Returns:
         The receipt envelope. The reported run identifier is the durable analysis run the result
         document names, not the facade's per-call identifier: a replay mints a fresh call id and
         returns the first attempt's stored document, so only the document's own identifier
-        addresses the row the status route reads. `status` is the model's `complete` literal: a
-        start only reaches this builder after an operation completed, and every refusal answers
-        the failure envelope.
+        addresses the row the status route reads. That is also how a gap start's receipt decides
+        whether it replayed: the gap result document carries no replay flag, while a fresh attempt
+        reuses the facade's identifier and a replay cannot. `status` is the model's `complete`
+        literal: a start only reaches this builder after an operation completed, and every refusal
+        answers the failure envelope.
     """
+    if isinstance(document, AnalyseGapsResult):
+        job_run_id, candidate_run_id = _gap_runs(start)
+        return AnalysisStartEnvelope(
+            operation=envelope.operation,
+            run_id=document.analysis_run_id,
+            result=AnalysisStartReceipt(
+                job_run_id=job_run_id,
+                candidate_run_id=candidate_run_id,
+                replayed=envelope.run_id != document.analysis_run_id,
+            ),
+        )
     return AnalysisStartEnvelope(
         operation=envelope.operation,
         run_id=document.analysis_run_id,

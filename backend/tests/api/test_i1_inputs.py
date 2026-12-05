@@ -466,8 +466,8 @@ def _build_app(
 
     The application carries exactly what the router depends on — the engine, the sign-in throttle
     the session dependency requires, a request-ID/logging/telemetry stack, the failure-envelope
-    handlers — and the input router. The real factory is deliberately not used, so the router stays
-    unmounted.
+    handlers — and the input router. The real factory is deliberately not used: it mounts the router
+    in every environment, and this minimal application drives it without the sign-in flow.
 
     Args:
         engine: Engine over this test's migrated database.

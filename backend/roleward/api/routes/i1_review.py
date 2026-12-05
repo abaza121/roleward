@@ -12,10 +12,11 @@ technical design propose for the review (`PUT /api/v1/journeys/{id}/gap-review`)
   reports the superseded history that the review left untouched. An optional `version` query selects
   that exact record version; without it the current one is read.
 
-This router is deliberately **unmounted**. `create_app` does not include it and does not mention it,
-so the published contract, the generated client and the deployed surface are unchanged until I1.30
-mounts the analysis and review routers together. `tests/api/test_i1_review.py` mounts it on a
-minimal authenticated application, which is also how the card's acceptance is exercised.
+This router is **mounted**. `create_app` includes it in every environment, beside the analysis
+router it was mounted with, so the committed OpenAPI document and the generated client carry both
+of its paths and the deployed surface serves them. `tests/api/test_i1_review.py` still mounts it on
+a minimal authenticated application, which is also how the card's acceptance is exercised without
+the sign-in flow the full application requires.
 
 Scope and CSRF come from the session, never the body
 ---------------------------------------------------
@@ -41,11 +42,15 @@ every other refusal uses.
 Why the body is declared rather than read by hand
 -------------------------------------------------
 The input routes read their bodies by hand because an upload must not be buffered for a request with
-no session. This body is a small JSON document, and FastAPI solves the session dependency before it
-validates a declared body, so a request without a session is refused `401` and one without the
-session's CSRF token `403` before any field is checked. The response carries
-`Cache-Control: no-store` because a reviewed mapping and the learner's own note are private
-preparation state.
+no session. This body is a small JSON document, so it is declared: FastAPI decodes it before it
+solves the session dependency, which fixes the order of two refusals. A body that is not decodable
+JSON is refused `422` first, with the same body for every caller and without a session lookup; a
+decodable body without a session is then refused `401`, and one whose session carries no matching
+`X-CSRF-Token` is refused `403`, before any field is validated. Scope is still proved before any
+store read: the handler builds the scope from the session and the path and resolves the journey
+inside its scope-filtered statements, so no refusal can report whether a mapping exists. The
+response carries `Cache-Control: no-store` because a reviewed mapping and the learner's own note are
+private preparation state.
 """
 
 from __future__ import annotations
@@ -146,7 +151,8 @@ class GapReviewReadEnvelope(StrictModel):
 
     Attributes:
         status: Always `complete`.
-        result: The stored analysis version, with its record version and whether it is current.
+        result: The stored analysis version, with its record version, whether it is current and the
+            reviewed profile a further correction must name.
     """
 
     status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
@@ -263,9 +269,13 @@ def review_journey_gap(
     description=(
         "Read one stored version of a gap analysis: its classification, basis, mapping, cited "
         "claims and review status, with the record version it is and whether a newer one exists. "
-        "Without a version the current one is read, which is what a reload of the review panel "
-        "shows; with one, a superseded version is read exactly as it was stored. An analysis of "
-        "another journey, of another account and an unknown identifier are answered identically."
+        "When a review has been committed for it, the read also reports the reviewed profile "
+        "identifier and that profile's current version, which is the version a further "
+        "correction must state; both are read from the committed correction and never from the "
+        "caller. Without a version the current one is read, which is what a reload of the review "
+        "panel shows; with one, a superseded version is read exactly as it was stored. An "
+        "analysis of another journey, of another account and an unknown identifier are answered "
+        "identically."
     ),
     responses={
         401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
@@ -290,8 +300,8 @@ def read_journey_gap_review(
         version: Exact record version to read, or `None` for the current one.
 
     Returns:
-        The success envelope with the stored analysis, its record version and whether it is
-        current, uncacheable.
+        The success envelope with the stored analysis, its record version, whether it is current
+        and the reviewed profile a correction must extend, uncacheable.
 
     Raises:
         NotFoundFailure: `NOT_FOUND` (404) if the journey or the analysis version is not visible in

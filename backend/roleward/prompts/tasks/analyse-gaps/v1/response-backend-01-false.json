@@ -1,0 +1,48 @@
+{
+  "findings": [
+    {
+      "requirement": "r1",
+      "basis": "self_reported",
+      "classification": "confirmed_learning_gap",
+      "depth": null,
+      "uncertainty": "The limitation is the learner's own statement about production API delivery.",
+      "rationale": "The learner's own claims c5 and c6 state the limitation about rest-resource-modelling, so the basis is a self-report and never documentation.",
+      "claim_refs": ["c5", "c6"],
+      "evidence_refs": [],
+      "transfer_scope": null
+    },
+    {
+      "requirement": "r2",
+      "basis": "documented",
+      "classification": "supported",
+      "depth": null,
+      "uncertainty": "Documented experience is not independently verified.",
+      "rationale": "The requirement is treated as covered, so the basis is documented.",
+      "claim_refs": [],
+      "evidence_refs": [],
+      "transfer_scope": null
+    },
+    {
+      "requirement": "r3",
+      "basis": "inferred_transfer",
+      "classification": "transferable_needs_validation",
+      "depth": null,
+      "uncertainty": "The transfer still needs validating.",
+      "rationale": "Documented netcode experience transfers to distributed systems through the pinned hypothesis.",
+      "claim_refs": ["c2", "c3"],
+      "evidence_refs": [],
+      "transfer_scope": "A hypothesis only, scoped to state consistency."
+    },
+    {
+      "requirement": "r4",
+      "basis": "unknown",
+      "classification": "unknown",
+      "depth": null,
+      "uncertainty": "Nothing mentions the skill either way.",
+      "rationale": "No pinned claim is about api-idempotency, so the mention is omitted and the requirement stays unknown.",
+      "claim_refs": [],
+      "evidence_refs": [],
+      "transfer_scope": null
+    }
+  ]
+}

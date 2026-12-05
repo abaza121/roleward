@@ -199,8 +199,10 @@
   Connect the protected review page to typed start/status/results and confirm/correct/remove calls with accessible stale-version recovery.\
   From `frontend/` run `npm run test -- --run src/features/review/AnalysisReviewPage.test.tsx && npm run typecheck`.
 
-- [ ] **I1.34 · Verify the scripted golden backend journey** · 4 h · deps: I1.24, I1.30\
+- [ ] **I1.34 · Verify the scripted golden backend journey** · 4 h · deps: I1.24, I1.30, I1.40\
   Exercise the first half of Engine Spec §9.1 via the real app and temporary SQLite using frozen `backend-01` inputs.\
+  Re-specced under ADR-008: the first dispatch produced no commit and was cancelled, so the card now\
+  runs against the v2 analyst and gap-analyst pipeline.\
   From `backend/` run `uv run pytest tests/invariants/test_i1_golden.py -q && uv run python -m roleward.dev check-fixtures`.
 
 - [ ] **Wave 13 checkpoint · Internal** — Golden engine replay after restart and integrated review page with stale recovery.
@@ -216,3 +218,31 @@
   From `frontend/` run `npm run test:e2e -- tests/e2e/i1-journey.spec.ts && npm run build`.
 
 - [ ] **Wave 14 checkpoint · CP10 · Owner** — All §3 rows, full regression commands, two-actor denial and telemetry evidence, browser keyboard/mobile/axe, fixture API walkthrough, effort and residuals.
+
+## ADR-008 mapping pipeline (owner-directed, 2026-12-05)
+
+The model proposes the canonical skill mapping and the gap classification; the application validates,
+persists and reviews. These four cards run in dependency order and hold I1.33-PRE2, I1.33 and I1.34
+until I1.40 merges. The deterministic gap policy becomes a validator/composer, not a classifier.
+
+- [ ] **I1.37 · Add the C# and distributed-systems seed entries** · 2 h · deps: I1.03 \
+  Add `skill:csharp` and `skill:distributed-systems` to the accepted seed with own-words definitions,\ alias contexts and provenance, update the change note and counts, and record the owner as addendum reviewer.\
+  From `backend/` run `uv run pytest tests/invariants/test_i1_skill_seed.py tests/invariants/test_i1_resolver.py -q`.
+
+- [ ] **I1.38 · Propose canonical skills from the analysts** · 6 h · deps: I1.37, I1.11, I1.12 \
+  Publish `analyse-job/v2` and `analyse-candidate/v2` prompts and `backend-01` responses that return canonical skill slugs plus rationale, validate every slug against the pinned catalog version and re-derive every span, and keep v1 assets readable.\
+  From `backend/` run `uv run pytest tests/invariants/test_i1_job_extraction.py tests/invariants/test_i1_candidate_extraction.py tests/adapters/test_i1_prompt_assets.py -q`.
+
+- [ ] **I1.39 · Persist mapped requirements and claims** · 5 h · deps: I1.38 \
+  Mint private, scoped `Requirement` and `CompetencyClaim` records from the validated analysts with application ids, `pending_review`, exact spans and refs, and validated `mapped_skill_ids`; reuse stable records on a re-run.\
+  From `backend/` run `uv run pytest tests/api/test_i1_analysis_service.py tests/persistence -q`.
+
+- [ ] **I1.40 · Classify gaps from model findings** · 6 h · deps: I1.39 \
+  Add the `analyse-gaps/v1` prompt returning typed findings for every pinned requirement and turn `analyse_gaps` into the validator/composer: refs, versions, spans, catalog membership, basis combinations, omission as unknown, no mastery field, one repair and ADR-005 budgets.\
+  From `backend/` run `uv run pytest tests/invariants/test_i1_gap_analysis.py tests/contract/test_i1_gap_record.py -q`.
+
+## Cleanup after the milestone
+
+- [ ] **CLEANUP-I1 · Rename the milestone-prefixed surface modules** · 1 h · deps: I1.36\
+  Rename `backend/roleward/api/i1_analysis.py`, `i1_intake.py`, `i1_review.py` and the matching `api/routes/i1_*.py` modules to subsystem names (`analysis`, `intake`, `review`), update every import and docstring reference, and keep the `test_i1_*` module names because there the prefix is genuine card provenance. Mechanical only: no behaviour, schema, route or contract change, and the OpenAPI document stays byte-identical.\
+  From `backend/` run `uv run pytest -q && uv run mypy && uv run python -m roleward.dev export-openapi --check && uv run python -m roleward.dev export-schemas --check`.

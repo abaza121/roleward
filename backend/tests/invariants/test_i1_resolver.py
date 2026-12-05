@@ -91,8 +91,8 @@ SEED_PATH: Final[Path] = BACKEND_ROOT / "roleward" / "engine" / SEED_FILENAME
 #:
 #: The claim count is one row per label plus one per reviewed alias; `DI` is two rows on one key,
 #: which is the ambiguity the resolver has to report rather than merge.
-ENTRY_COUNT: Final[int] = 43
-CLAIM_COUNT: Final[int] = 129
+ENTRY_COUNT: Final[int] = 45
+CLAIM_COUNT: Final[int] = 135
 
 #: Instant the adapter clock reports, so a seed's `created_at` column is reproducible.
 FIXED_INSTANT: Final[datetime] = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)

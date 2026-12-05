@@ -22,6 +22,7 @@ force and the deployed retention/deletion work is still unbuilt.
 | [ADR-004](ADR-004-identity-scope-versioning-errors.md) | Identity, scope, versioning, errors and retention | `accepted` | Hybrid canonical slugs + UUIDv7 instances, dev-only principal, typed error enum with no existence oracle, provisional retention. |
 | [ADR-005](ADR-005-model-gateway-and-prompts.md) | Model gateway and prompts | `accepted` | Scripted OpenAI-compatible gateway, versioned prompt assets, one bounded repair, honest usage, no live spend. |
 | [ADR-006](ADR-006-rendering-safety.md) | Rendering safety | `accepted` | `rehype-sanitize` allowlist, no raw HTML, URL scheme allowlist, inert Mermaid fence, no streaming announcement until S4-02. |
+| [ADR-008](ADR-008-model-proposed-mapping-and-gap-classification.md) | Model-proposed mapping and gap classification | `accepted` | The LLM proposes canonical skill slugs and typed gap findings; the application validates spans, refs, catalog membership, basis truthfulness and coverage, persists proposals and keeps review authoritative. |
 | ADR-007 | [Data inventory and retention defaults](ADR-007-data-inventory-and-retention.md) | `accepted` | Adopts the data inventory and confirms 90/30/14-day retention as approved policy; D-2 is answered in the checklist and D-3…D-7 remain open, with no purge, export or deletion control built yet. |
 
 ADR-005 and ADR-006 record confirmed positions from plan §7 and §9 that carry no `D-xx` identifier;

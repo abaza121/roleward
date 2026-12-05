@@ -124,6 +124,12 @@ this worktree.
 | I1.23 | S2-01 | done | `ee11e19` (merge `078b8d1`) | 43 tests; mounted in all environments, 401 without session, foreign/unknown identical; OpenAPI/generated clean after `$defs` hoist | 3 / 0.2 |
 | I1.26 | S2-01 | done | `57d4867` (merge `bffd7a9`) | 11 page tests / 172 unit / 16 Playwright; typed client, CSRF and per-draft idempotency, metadata-only refresh, explicit preview | 4 / 0.3 |
 | Seed flip | I1-03 | done | `8c9a357` (merge `d22ea75`); doc `719741e` | `review_status` accepted, owner recorded as CP8 reviewer; entries unchanged; loader sentence synced | 0.2 |
+| Docs-I1 | — | done | `da97d1c` (merge `594e63e`) | Documentation only: the review router docstring now states the mounted truth, `ValidationFailure` lists `PAYLOAD_TOO_LARGE` (413) and `UNSUPPORTED_MEDIA_TYPE` (415), and two test modules stop calling the router unmounted; 46 focused tests, ruff/format clean, mypy 89 files, Pyright 0, OpenAPI and schema `--check` clean with no artifact edit | 0.3 |
+| I1.37 | I1-03 | done | `e9faf5f` (merge `c4d0f59`) | `skill:csharp` and `skill:distributed-systems` added to the accepted seed with own-words definitions, alias contexts, applicability and provenance; `Sense.LANGUAGE` added because the surface names a language rather than a tool; the change note records the owner as addendum reviewer under ADR-008 and the true counts (45 entries: 44 `skill:` plus one `concept:`); `c#` and `distributed systems` each resolve to exactly one entry with `di` still the only ambiguity; 90 focused tests, full suite **1648 passed / 1 platform skip**, schema/OpenAPI/fixture gates and ruff/mypy/Pyright clean | 2 / 0.4 |
+| I1.41 | — | done | `f683ec4` (merge `5c2a105`) | The lifespan records the committed reviewed catalog before the first request is served, idempotently: a migrated start stores version 1 with 45 entries and 135 claims, a second start logs the unchanged receipt and adds nothing, and an unmigrated database (absent or zero-length file) still starts, answers `/healthz` and `/api/v1/meta`, logging one fixed skip reason with no path, statement or seed text; no request-path write and no new configuration. 4 focused tests, full suite **1652 passed / 1 platform skip**, migration/OpenAPI gates and ruff/mypy/Pyright clean | 3 / 0.4 |
+| I1.38 | I1-02 | done | `a518085` (merge `0565a64`) | `analyse-job/v2` and `analyse-candidate/v2` return a canonical slug plus rationale for every requirement, claim and transfer endpoint; the catalog listing is read from the reviewed seed document and the stored catalog version is pinned on the result and the request, with `INVALID_DOCUMENT` on a version mismatch; membership runs as a gateway business rule (an unlisted slug, a `concept:`, a label or a case variant is refused, repaired once, then fails `INVALID_MODEL_OUTPUT`); v1 assets and manifest entries stay readable and the OpenAPI/schema artifacts are byte-identical. The netcode transfer maps to `skill:distributed-systems`, the C# work to `skill:csharp`; one negative-retry statement is the weakest mapping and is recorded as F-35. 157 focused, full suite **1665 passed / 1 platform skip**, all gates and ruff/mypy/Pyright clean | 6 / 0.9 |
+| I1.39 | I1-05 | done | `29111be` (merge `199fc8a`) | Requirements and claims are minted from the validated analysis projections inside the same `BEGIN IMMEDIATE` that stores the run and its analysis: one `Requirement` per logical requirement with the earliest verified span as indexed, the validated canonical slug and `pending_review`; one `CompetencyClaim` per claim with the finding's basis, the captured source exactly when source-backed, and the learner's own level words or one pinned sentence when the CV states none; a conflicting derived record rolls the whole attempt back (run `needs_input`, no record row), a re-run reuses the same identifiers, a replay mints nothing and a second actor is denied identically to a missing record. The record store's row writer was lifted verbatim into `write_record_version` with one additive `skip_identical` flag, `put` unchanged. 67 focused / **1679 passed / 1 platform skip**; schema/OpenAPI/migration gates and ruff/mypy/Pyright clean | 5 / 0.9 |
+| I1.40 | I1-05 | done | `c0a4a39` (merge `dbbd3f5`) | `analyse_gaps` becomes the validator and composer of an `analyse-gaps/v1` proposal (`gap-policy-v2`): findings name pinned items by call-local `rN`/`cN`/`eN` references, and the composer supplies identifiers, versions, stored spans, the requirement's catalog-validated skill and the mapping edge. Coverage is exactly once (missing, duplicate or unpinned refused), the basis matrix and no-promotion rules are the contract's own tables, and one repair is proved at unit and service level, with a drift case ending `INVALID_MODEL_OUTPUT` and one failed run. Fixture: C# documented/supported, distributed systems inferred transfer with a scope, the HTTP API work a self-reported confirmed gap, idempotency unknown. 203 focused / **1702 passed / 1 platform skip**; schema/OpenAPI/fixture gates and ruff/mypy/Pyright clean | 6 / 1.1 |
 
 Actuals are wall-clock from the approval/base commit to the worker commit, including spec, dispatch and any owner hold,
 not human-equivalent effort. The `store.put` finding is closed by I1.04; I1.13 still must confirm alias normalisation.
@@ -136,6 +142,51 @@ re-reads fixture call index 0 on a new `generate` call, so semantic repair succe
 typed stub; I1.15/I1.34 must either exercise it through the fixture path or record the limitation.
 The CP8 pre-review's five evidence-preserving seed fixes are merged; three provenance fixes still need
 a source that can be opened (OWASP revision, *Game Feel* chapter, resource-modelling reference).
+
+**Owner-approved scope addition, 2026-12-05.** I1.33 cannot wire the review page from the
+published contract, so the owner approved two prerequisite cards: (a) a scoped gap-findings route,
+the current profile id/version on the gap-review read, and the analysis start request body; (b) a
+`gaps` start kind that runs the registered policy over completed job and candidate runs and
+persists the result, because nothing produced a gap run. Both regenerate OpenAPI/types. They add
+no policy and enable I1.33's full acceptance.
+
+**Owner-directed design change, 2026-12-05 (ADR-008).** The owner accepted
+[ADR-008](decisions/ADR-008-model-proposed-mapping-and-gap-classification.md): the model proposes the
+canonical skill mapping and the gap classification, and the application validates, persists and
+reviews. The deterministic policy becomes a validator and truthfulness gate rather than the
+classifier. Four cards carry the change and run in dependency order: **I1.37** seed addendum
+(`skill:csharp`, `skill:distributed-systems`), **I1.38** catalog-aware analyst prompts v2 with
+canonical slug proposals, **I1.39** persisted and mapped `Requirement`/`CompetencyClaim` records, and
+**I1.40** the gap analyst with validated composition. I1.33-PRE2 and I1.33 stay held until I1.40
+merges, and I1.34 is re-specced to run against the new pipeline; its first dispatch produced no
+commit and was cancelled. No frozen v1 schema changes; the seed's file version stays 1 because the
+owner directed the entries into the accepted document, and the change note records the addendum and
+its reviewer.
+
+**ADR-008 card-scope decisions, 2026-12-05 (I1.38).** Two implementation decisions were settled
+before any code was written, because the frozen seams could not express the approved design:
+(a) the analyst prompt listing and entry definitions are read from the reviewable seed document
+through the engine's own loader, with the stored catalog version as the authority and an explicit
+`INVALID_DOCUMENT` refusal on a version mismatch, so the read port, its adapter and its test
+doubles stay untouched and the seed gains no new surfaces; (b) the analyst prompt version is
+pinned in the analysis routes' `analysis_gateway()` composition root, which was added to that
+card's allowlist for that function alone, leaving the injected gateway contract, `contract-probe`
+and every other task on `v1`. Both are recorded here before the worker commits.
+
+A third consequence: because the analysts now read the stored catalog, the application must
+record the reviewed seed at start-up, which nothing in the deployed app did — tests were the only
+caller of `seed_committed_catalog()`. **I1.41** closes that in the application lifespan: one
+idempotent write, a structured skip when the schema is absent so an unmigrated process still
+answers `/healthz`, and no write on any request path. Until it lands, an attempt with no reviewed
+vocabulary answers `INVALID_DOCUMENT`, which is the honest refusal rather than a weakened guard.
+
+I1.39 then hit the same seam from the other side: the only transaction that stores a run and its
+analysis lives in the analysis-run adapter, while minted records were reachable only through the
+record store's own transaction. The decision was atomicity, not a smaller diff: the record store's
+row writer is lifted into one shared function, the run adapter writes the derived records inside
+the transaction it already opens, and `ExtractionCommitRequest` carries them as one additive field.
+A convergent write after the checkpoint was rejected because a complete-but-unrendered run never
+re-mints, so a crash would leave an analysis whose records nothing recovers.
 
 **Owner-approved exceptions, 2026-12-05.** Each extends one task by one path, for one documented edit:
 
@@ -156,6 +207,35 @@ a source that can be opened (OWASP revision, *Game Feel* chapter, resource-model
 - I1.16 may edit exactly `backend/tests/contract/test_schema_drift.py` and
   `backend/tests/invariants/test_i1_graph_changes.py` to add `GapAnalysis.json` to the two exact v2
   inventory assertions. No other line in either test changes.
+
+**Owner-approved boundary-change rule, 2026-12-05.** A card that legitimately changes a boundary may
+update *direct assertions of the old boundary* in the tests it affects, and only those assertions;
+the intent of the test must stay the same. Recorded applications:
+
+- I1.30 retargeted the two assertions that expected the analysis and review routers to be unmounted.
+- I1.37 updates the two literals `ENTRY_COUNT` (43 → 45) and `CLAIM_COUNT` (129 → 135) in
+  `backend/tests/invariants/test_i1_resolver.py`, because the seed addendum changes the catalog size
+  those constants assert; no other line in that file changes.
+- I1.40 changes what `analyse_gaps` is (validator/composer of a model proposal), so
+  `backend/tests/invariants/test_i1_review_versions.py` may change its `_regenerated_analysis`
+  helper and its single call site to pass a small truthful proposal; every assertion is
+  unchanged.
+
+**Module naming convention, 2026-12-05.** New surface that an I1 card introduced carries an
+`i1_` prefix (`api/i1_analysis.py`, `i1_intake.py`, `i1_review.py`, the matching routers and the
+`test_i1_*` modules), so a milestone's new files are visible in review and an allowlist can name
+them unambiguously. The prefix is a milestone marker, not a version or a subsystem name: in the
+tests it is card provenance and stays, while in the production modules it ages badly because
+`i1_analysis.py` is the product's analysis API rather than a milestone artifact. Renaming those
+modules to subsystem names is deferred to the **CLEANUP-I1** card after I1.36, because I1.39 and
+I1.40 hold `api/i1_analysis.py` in their allowlists and a rename mid-flight would invalidate
+them and collide with the live lanes.
+
+**Worker settings, 2026-12-05 (owner).** New workers launch as `pi` on
+`opencode-go/deepseek-v4.1-flash` with `--effort max`, raised from `high`. Workers already running
+keep the effort they started with, so I1.40 finished its dispatch at `high`; every card started
+after this note runs at `max`. The setting is recorded in `.orca/state.json` under
+`i1.workerSettings`, with the three changes of the day in `i1.workerEffortHistory`.
 
 ## Evidence log
 
@@ -282,3 +362,9 @@ file is edited to resolve a conflict.
 | X-03 | applied | I0 defines evidence contracts, enums and a policy-version placeholder; enforcement is `I4-02`; fixtures carry an annotation-only smoke seed and `I1-03` seeds the reviewed skill set. |
 | X-04 | applied | Web-foundation work is delivered in I0 and reported under `S1-01` so the backlog stays the accounting source. |
 | X-05 | applied | Routes use the `/api/v1` prefix; the PRD table is labelled illustrative. |
+| 2026-12-05 | ADR-008 card sequence recorded (I1.37–I1.40) and the stale docstrings corrected; I1.34's first dispatch cancelled with no commit | `7139893`, `594e63e` (worker `da97d1c`) | `pytest tests/api/test_i1_review.py tests/api/test_i1_inputs.py` 46 passed; ruff check/format clean (168 files); mypy clean (89 files); Pyright 0 errors; `export-openapi --check` and `export-schemas --check` clean |
+| 2026-12-05 | Seed addendum merged; the frozen scenario's C# and distributed-systems surfaces become reachable | `e9faf5f` (merge `c4d0f59`) | 23 seed + 41 resolver + 26 fixture-research tests; full suite **1648 passed / 1 platform skip**; `export-schemas` and `export-openapi` `--check` clean; `check-fixtures` clean; ruff/format clean (168 files); mypy clean (89 files); Pyright 0 errors |
+| 2026-12-05 | Start-up catalog seeding merged; a migrated process serves a reviewed vocabulary without a test seeding it | `f683ec4` (merge `5c2a105`) | 4 focused tests plus `tests/api` and `tests/persistence` 384 passed; full suite **1652 passed / 1 platform skip**; `check-migrations` clean (4 revisions); `export-openapi --check` clean; ruff/format clean (169 files); mypy clean (89 files); Pyright 0 errors |
+| 2026-12-05 | Analyst proposals now carry validated canonical skills; the gap analyst card was created and is held by the dependency gate until the record mint lands | `a518085` (merge `0565a64`) | 157 focused tests; full suite **1665 passed / 1 platform skip**; `export-schemas`, `export-openapi` and `check-fixtures` clean; `check-migrations` clean; ruff/format clean (171 files); mypy clean (89 files); Pyright 0 errors |
+| 2026-12-05 | Requirement and claim records now ride the analysis transaction; the gap analyst card that depends on them started | `29111be` (merge `199fc8a`) | 67 focused tests; full suite **1679 passed / 1 platform skip**; schema/OpenAPI/migration gates clean; ruff/format clean (172 files); mypy clean (89 files); Pyright 0 errors |
+| 2026-12-05 | Gap classification moved to the model with a validating composer; the gap-start card was refreshed for the new contract and its stale dispatch cancelled | `c0a4a39` (merge `dbbd3f5`) | 203 focused tests; full suite **1702 passed / 1 platform skip**; schema/OpenAPI/fixture gates clean; ruff/format clean (174 files); mypy clean (90 files); Pyright 0 errors |

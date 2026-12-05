@@ -1,10 +1,10 @@
-"""I1.28 acceptance tests for the unmounted analysis start, status and detail routes.
+"""I1.28 acceptance tests for the analysis start, status, gaps and detail routes.
 
 These tests build a minimal application around `roleward.api.routes.i1_analysis.router` and seed
 two synthetic principals, their sessions, their journeys and the frozen `backend-01` inputs
 directly, so nothing here needs the real application factory, the sign-in routes or a password
-hash. The real factory does not mount this router yet; one test proves that by asking it, so the
-"unmounted until I1.30" boundary is evidence rather than a comment.
+hash. One test asks the real factory whether it mounts this router, so the mounted boundary is
+evidence rather than a comment.
 
 Each test proves one part of the card:
 
@@ -19,11 +19,12 @@ Each test proves one part of the card:
   status and the exact pinned input version, and a repeat with the same key and request returns the
   first attempt's receipt without a second model call, while the same key with a different request
   is the existing `409`;
-* the status route reads the persisted run — `complete` with its stored result when finished,
-  `needs_input` with `resumable` true and no result while its work is still in flight or was
-  interrupted at its pins, and `failed` with its closed code and pinned inputs after a refused
-  attempt — and a failed run keeps that state untouched while a retry opens a fresh, successful
-  run under the same key;
+* the status route reads the persisted run — `complete` with `result_available` true when
+  finished, `needs_input` with `resumable` true and no result while its work is still in flight or
+  was interrupted at its pins, and `failed` with its closed code and pinned inputs after a refused
+  attempt — and it never carries the result document, only the flag that says one is readable; a
+  failed run keeps that state untouched while a retry opens a fresh, successful run under the same
+  key;
 * a progress read is served while the analysis is blocked inside the worker thread, which proves
   the analysis runs off the event loop: the status request is accepted and answered while the
   model call is still waiting, and the worker's thread is not the loop's thread;
@@ -31,6 +32,16 @@ Each test proves one part of the card:
   the pinned snapshot's own slice at its offsets, priorities and explicit-or-inferred bases come
   from the closed vocabularies, an inferred item carries its labelled note, and the uncertainty the
   posting leaves open is stated rather than filled in;
+* the gap findings read returns the document a run committed — the classification, basis, mapping
+  edge, claim and source refs, uncertainty and exact span — and refuses a run of another operation
+  or without a result, so a read never re-runs the deterministic policy;
+* a gap start reads one completed job run and one completed candidate run, composes the reviewed
+  payload from their stored records and dispatches the registered operation once: the receipt names
+  the two runs, a repeat under the same key replays it without a second gap call, the same key with
+  another pair is the existing `409`, and a missing, unfinished, foreign, wrong-kind or repeated run
+  is a typed refusal that starts nothing;
+* a refused gap model output leaves a failed run with its closed code, no result and a gaps read
+  that refuses it, which is what the status route reports afterwards;
 * a candidate run, an unfinished run and a run of another operation are refused by the service's
   typed `INVALID_DOCUMENT` without returning any content;
 * a foreign journey, a foreign run, a foreign snapshot and an unknown identifier produce the
@@ -65,13 +76,14 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, Table, func, select
 
-from roleward.adapters.llm.scripted import ScriptedGateway
 from roleward.adapters.persistence.sqlite.analysis_runs import (
     AnalysisRunPhase,
     AnalysisRunPin,
+    AnalysisRunStage,
     SqliteAnalysisRuns,
 )
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
+from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
 from roleward.adapters.persistence.sqlite.metadata import (
     ACCOUNTS,
     EVENTS,
@@ -97,7 +109,18 @@ from roleward.api.auth import (
     hash_session_token,
 )
 from roleward.api.errors import register_error_handlers
-from roleward.api.i1_analysis import NO_RESULT_MESSAGE, WRONG_OPERATION_MESSAGE
+from roleward.api.i1_analysis import (
+    ANALYST_PROMPT_VERSION,
+    NO_RESULT_MESSAGE,
+    WRONG_OPERATION_MESSAGE,
+    AnalyseGapsResult,
+    AnalyseJobResult,
+    GapClaimRefDocument,
+    GapFindingDocument,
+    GapRecommendationDocument,
+    SpanDocument,
+    fixture_gateway,
+)
 from roleward.api.middleware import add_http_middleware
 from roleward.api.routes import i1_analysis
 from roleward.api.routes.i1_analysis import MAX_START_BODY_BYTES
@@ -105,7 +128,18 @@ from roleward.api.settings import Settings, TelemetryMode
 from roleward.api.telemetry import build_sink
 from roleward.dev.fixtures import load_scenario
 from roleward.engine.contracts.base import StrictModel
-from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.contracts.enums import ErrorCode, RelationType
+from roleward.engine.contracts.gap_analysis import (
+    GapBasis,
+    GapMappingRef,
+    RequirementVersionRef,
+    SourceVersionRef,
+)
+from roleward.engine.contracts.requirements import (
+    GapClassification,
+    Requirement,
+    RequirementPriority,
+)
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
     SourceAccessState,
@@ -121,9 +155,10 @@ from roleward.engine.ports.model_gateway import (
     ModelResult,
     TutorStream,
 )
-from roleward.engine.ports.store import CapturedSourceRecord
+from roleward.engine.ports.store import CapturedSourceRecord, RecordType
 from roleward.engine.runtime.errors import RolewardError
 from roleward.engine.runtime.extraction import InputPin
+from roleward.engine.runtime.gap_analysis import RecommendationKind
 from roleward.engine.runtime.input_text import NormalisedText
 
 #: Environment the fixture application reports. `test` is not `dev`, so no dev route is mounted.
@@ -167,12 +202,14 @@ UNKNOWN_SOURCE_ID: Final[str] = "source:0190f3a0-0000-7000-8000-0000000000fe"
 STARTING_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-000000000001"
 STRANGER_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-000000000090"
 UNFINISHED_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-000000000091"
+STRANGER_GAP_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000e4"
 UNKNOWN_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000ff"
 
 #: Replay keys, each inside the documented 8..128 character URL-safe set.
 JOB_KEY: Final[str] = "synthetic-analysis-job.1"
 CANDIDATE_KEY: Final[str] = "synthetic-analysis-candidate.1"
 FAILED_KEY: Final[str] = "synthetic-analysis-failed.1"
+GAP_KEY: Final[str] = "synthetic-analysis-gap.1"
 
 #: The instant the seeded rows and the injected clock start from.
 START: Final[datetime] = datetime(2026, 12, 6, 9, 0, tzinfo=UTC)
@@ -196,6 +233,13 @@ CSHARP_REQUIREMENT: Final[str] = "C# experience required: our services are writt
 
 #: Exact span of that requirement in the frozen job text.
 CSHARP_SPAN: Final[tuple[int, int, str]] = (799, 821, "C# experience required")
+
+#: Run, requirement, claim and skill identifiers of the seeded gap analysis.
+GAP_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000e1"
+GAP_REQUIREMENT_ID: Final[str] = "requirement:0190f3a0-0000-7000-8000-0000000000e2"
+GAP_CLAIM_ID: Final[str] = "claim:0190f3a0-0000-7000-8000-0000000000e3"
+GAP_SKILL_ID: Final[str] = "skill:api-idempotency"
+GAP_REPLAY_KEY: Final[str] = "seeded-gap-run"
 
 #: How many identifiers the facade may mint in one test.
 RUN_ID_COUNT: Final[int] = 20
@@ -481,8 +525,8 @@ def _build_app(
 
     The application carries exactly what the router depends on — the engine, the sign-in throttle
     the session dependency requires, a request-ID/logging/telemetry stack and the failure-envelope
-    handlers — and the analysis router. The real factory is deliberately not used, so the router
-    stays unmounted there and this module proves it.
+    handlers — and the analysis router. The real factory is not used, so this module drives the
+    router without the sign-in flow; one test asks the factory directly about the mount.
 
     Args:
         engine: Engine over this test's migrated database.
@@ -622,7 +666,15 @@ def _store_source(
     )
 
 
-def _seed_pinned_run(engine: Engine, account: _Account, *, run_id: str, key: str) -> None:
+def _seed_pinned_run(
+    engine: Engine,
+    account: _Account,
+    *,
+    run_id: str,
+    key: str,
+    operation: str = "analyse_job",
+    source_id: str = JOB_SOURCE_ID,
+) -> None:
     """Seed one run that is pinned but has not committed a result.
 
     Args:
@@ -630,18 +682,21 @@ def _seed_pinned_run(engine: Engine, account: _Account, *, run_id: str, key: str
         account: Principal whose scope the run belongs to.
         run_id: Run identifier to write.
         key: Replay key the run is pinned under.
+        operation: Registered operation the run belongs to.
+        source_id: Snapshot the run pinned.
     """
+    candidate = operation == "analyse_candidate"
     opened = SqliteAnalysisRuns(engine).open_run(
         _scope(account),
         AnalysisRunPin(
             run_id=run_id,
-            operation="analyse_job",
+            operation=operation,
             idempotency_key=key,
-            request={"source_id": JOB_SOURCE_ID},
-            inputs=(InputPin(source_id=JOB_SOURCE_ID, version=1),),
+            request={"source_id": source_id},
+            inputs=(InputPin(source_id=source_id, version=1),),
             policy_version="analysis-policy-v1",
-            prompt_version="v1",
-            output_schema_name="JobAnalystProposal",
+            prompt_version=ANALYST_PROMPT_VERSION,
+            output_schema_name="CandidateAnalystProposal" if candidate else "JobAnalystProposal",
             output_schema_version=1,
             budget={"max_calls": 3, "max_repairs": 1},
             started_at=START,
@@ -663,7 +718,9 @@ def _serve(database_path: Path) -> Generator[_Harness]:
         can be removed when the block exits.
     """
     engine = create_sqlite_engine(database_path)
-    gateway = _RecordingGateway(ScriptedGateway())
+    catalog = SqliteKnowledgeCatalog(engine, clock=lambda: START)
+    catalog.seed_committed_catalog()
+    gateway = _RecordingGateway(fixture_gateway(catalog))
     run_ids = _SequenceIds(_deterministic_run_ids(RUN_ID_COUNT))
     clock = _MovingClock()
     application = _build_app(
@@ -765,6 +822,101 @@ def _requirements_path(journey: str, run_id: str) -> str:
     return f"{_analyses_path(journey)}/{run_id}/requirements"
 
 
+def _gaps_path(journey: str, run_id: str) -> str:
+    """Return the gap-findings path of one analysis run.
+
+    Args:
+        journey: Journey identifier the run belongs to.
+        run_id: Run identifier.
+
+    Returns:
+        The request path.
+    """
+    return f"{_analyses_path(journey)}/{run_id}/gaps"
+
+
+def _gap_result_document() -> AnalyseGapsResult:
+    """Build one deterministic gap analysis document with an exact cited span.
+
+    Returns:
+        The document a run of the gap policy would commit: one documented finding whose span is
+        the frozen job text's own slice, with its mapping edge and pinned lineage.
+    """
+    start, end, excerpt = CSHARP_SPAN
+    return AnalyseGapsResult(
+        analysis_run_id=GAP_RUN_ID,
+        policy_version="gap-policy-v1",
+        findings=(
+            GapFindingDocument(
+                requirement=RequirementVersionRef(id=GAP_REQUIREMENT_ID, version=1),
+                skill_id=GAP_SKILL_ID,
+                priority=RequirementPriority.ESSENTIAL,
+                depth=".NET service ownership",
+                classification=GapClassification.SUPPORTED,
+                basis=GapBasis.DOCUMENTED,
+                rationale=f"The candidate's CV quotes the experience at {GAP_CLAIM_ID}.",
+                uncertainty="The CV states the years worked, not the depth of the design work.",
+                transfer_scope=None,
+                mapping=GapMappingRef(
+                    relation_type=RelationType.MAPS_TO_SKILL,
+                    from_id=GAP_REQUIREMENT_ID,
+                    to_id=GAP_SKILL_ID,
+                ),
+                claim_refs=(
+                    GapClaimRefDocument(id=GAP_CLAIM_ID, version=1, skill_id=GAP_SKILL_ID),
+                ),
+                source_refs=(SourceVersionRef(id=JOB_SOURCE_ID, version=1),),
+                evidence_refs=(),
+                spans=(
+                    SpanDocument(snapshot_id=JOB_SOURCE_ID, start=start, end=end, excerpt=excerpt),
+                ),
+                recommendation=GapRecommendationDocument(
+                    kind=RecommendationKind.DIAGNOSTIC,
+                    text="Ask for one design walkthrough of an API this candidate shipped.",
+                ),
+            ),
+        ),
+    )
+
+
+def _seed_gap_run(engine: Engine, account: _Account, *, run_id: str, result: bool = True) -> None:
+    """Seed one gap-analysis run, optionally with its committed result document.
+
+    Args:
+        engine: This test's engine.
+        account: Principal whose scope the run belongs to.
+        run_id: Run identifier to write.
+        result: Whether to commit the gap document at `result_ready`.
+    """
+    runs = SqliteAnalysisRuns(engine)
+    opened = runs.open_run(
+        _scope(account),
+        AnalysisRunPin(
+            run_id=run_id,
+            operation="analyse_gaps",
+            idempotency_key=GAP_REPLAY_KEY,
+            request={"requirement_id": GAP_REQUIREMENT_ID},
+            inputs=(InputPin(source_id=JOB_SOURCE_ID, version=1),),
+            policy_version="gap-policy-v1",
+            prompt_version=None,
+            output_schema_name="AnalyseGapsResult",
+            output_schema_version=1,
+            budget={"max_calls": 0},
+            started_at=START,
+        ),
+    )
+    assert opened.phase is AnalysisRunPhase.START
+    if not result:
+        return
+    runs.commit_result(
+        _scope(account),
+        run_id,
+        stage=AnalysisRunStage.RESULT_READY,
+        payload=_gap_result_document().model_dump(mode="json"),
+        finished_at=START,
+    )
+
+
 def _job_start(source_id: str = JOB_SOURCE_ID) -> dict[str, object]:
     """Build one job-analysis start body.
 
@@ -787,6 +939,37 @@ def _candidate_start(source_id: str = CV_SOURCE_ID) -> dict[str, object]:
         The start document, ready to be serialised as JSON.
     """
     return {"kind": "candidate", "source_id": source_id}
+
+
+def _gaps_start(job_run_id: str, candidate_run_id: str) -> dict[str, object]:
+    """Build one gap-analysis start body over two completed runs.
+
+    Args:
+        job_run_id: Completed job analysis to read.
+        candidate_run_id: Completed candidate analysis to read.
+
+    Returns:
+        The start document, ready to be serialised as JSON.
+    """
+    return {"kind": "gaps", "job_run_id": job_run_id, "candidate_run_id": candidate_run_id}
+
+
+def _completed_pair(harness: _Harness) -> tuple[str, str]:
+    """Start one job and one candidate analysis as the learner.
+
+    Args:
+        harness: Served application.
+
+    Returns:
+        The two committed run identifiers, job first.
+
+    Raises:
+        AssertionError: If either start was refused, so the caller cannot analyse a missing run.
+    """
+    job = _start(harness, _job_start(), key=JOB_KEY)
+    candidate = _start(harness, _candidate_start(), key=CANDIDATE_KEY)
+    assert (job.status_code, candidate.status_code) == (201, 201)
+    return _started_run(job), _started_run(candidate)
 
 
 def _json_body(document: dict[str, object]) -> bytes:
@@ -989,6 +1172,29 @@ def _run_row(engine: Engine, run_id: str) -> tuple[str, str | None]:
             )
         ).one()
         return (str(row[0]), None if row[1] is None else str(row[1]))
+
+
+def _next_run_row(engine: Engine, operation: str) -> str:
+    """Return the newest run identifier one operation recorded.
+
+    Args:
+        engine: This test's engine.
+        operation: Registered operation name to look for.
+
+    Returns:
+        The `run:<uuid7>` identifier of the newest row that operation wrote.
+
+    Raises:
+        AssertionError: If the operation recorded no run, so a test cannot silently check nothing.
+    """
+    with read_transaction(engine) as connection:
+        row = connection.execute(
+            select(OPERATION_RUNS.c.run_id)
+            .where(OPERATION_RUNS.c.operation == operation)
+            .order_by(OPERATION_RUNS.c.started_at.desc())
+        ).first()
+    assert row is not None, f"{operation} recorded a run"
+    return str(row[0])
 
 
 def _stored_text(engine: Engine, account: _Account, source_id: str) -> str:
@@ -1315,9 +1521,8 @@ def test_a_start_returns_the_committed_run_receipt_and_its_status(harness: _Harn
         "max_transient_retries": 0,
     }
     assert _inputs(document) == [(JOB_SOURCE_ID, 1)]
-    stored_result = _object(document["result"])
-    assert stored_result["analysis_run_id"] == run_id
-    assert stored_result["replayed"] is False
+    assert document["result_available"] is True
+    assert "result" not in document
     assert _run_row(harness.engine, run_id) == ("complete", None)
 
 
@@ -1374,7 +1579,8 @@ def test_the_status_route_reports_a_run_pinned_before_its_result(harness: _Harne
     assert document["stage"] == "inputs_pinned"
     assert document["checkpoints"] == 1
     assert document["resumable"] is True
-    assert document["result"] is None
+    assert document["result_available"] is False
+    assert "result" not in document
     assert _inputs(document) == [(JOB_SOURCE_ID, 1)]
 
 
@@ -1427,7 +1633,7 @@ def test_a_progress_read_is_served_while_the_analysis_runs_off_the_event_loop(
     assert document["status"] == "needs_input"
     assert document["stage"] == "inputs_pinned"
     assert document["resumable"] is True
-    assert document["result"] is None
+    assert document["result_available"] is False
     assert document["checkpoints"] == 1
     assert _inputs(document) == [(JOB_SOURCE_ID, 1)]
     # The worker ran somewhere other than the loop, and it was reached exactly once.
@@ -1443,7 +1649,7 @@ def test_a_progress_read_is_served_while_the_analysis_runs_off_the_event_loop(
     )
     assert completed.status_code == 200
     assert _result(completed)["status"] == "complete"
-    assert _result(completed)["result"] is not None
+    assert _result(completed)["result_available"] is True
 
 
 # --------------------------------------------------------------------------------------------
@@ -1512,16 +1718,60 @@ def test_the_requirements_detail_carries_exact_spans_priority_basis_and_uncertai
     assert any(_text(item["uncertainty"]) for item in requirements if item["uncertainty"])
     assert len(_items(document["unknowns"])) == 2
 
-    # The status read and the detail read agree on the committed document; only the receipt
-    # marker differs, because the detail is a stored read and the status embeds the first result.
+    # The status read states only that the document is available; the detail is the one path that
+    # returns the text-bearing result, so no excerpt is reachable twice.
     status = harness.client.get(
         _status_path(harness.learner.journey, run_id), headers=harness.learner.headers()
     )
-    stored = _object(_result(status)["result"])
-    assert stored["analysis_run_id"] == document["analysis_run_id"]
-    assert stored["requirements"] == document["requirements"]
-    assert stored["unknowns"] == document["unknowns"]
-    assert stored["replayed"] is False
+    status_document = _result(status)
+    assert status_document["result_available"] is True
+    assert "result" not in status_document
+
+
+def test_a_start_mints_private_records_and_leaves_the_detail_document_unchanged(
+    harness: _Harness,
+) -> None:
+    """The minted records are provenance; the published document keeps exactly its fields."""
+    started = _start(harness, _job_start(), key=JOB_KEY)
+    run_id = _started_run(started)
+
+    response = harness.client.get(
+        _requirements_path(harness.learner.journey, run_id), headers=harness.learner.headers()
+    )
+
+    assert response.status_code == 200
+    document = _result(response)
+    # The analysis document is not a second read model for the records: its published fields are
+    # exactly the ones the contract always had, and the mint added none of them.
+    assert set(document) == set(AnalyseJobResult.model_fields)
+    requirements = [_object(item) for item in _items(document["requirements"])]
+    assert len(requirements) == 4
+
+    store = SqliteRecordStore(harness.engine)
+    records = store.list(_scope(harness.learner), RecordType.REQUIREMENT)
+    minted = [record.payload for record in records if isinstance(record.payload, Requirement)]
+    assert len(minted) == len(requirements) == 4
+    # The document and the records state one analysis: same wording, same priority, same span.
+    by_text = {record.text: record for record in minted}
+    for requirement in requirements:
+        stored = by_text[_text(requirement["text"])]
+        assert stored.priority.value == _text(requirement["priority"])
+        assert stored.basis.value == _text(requirement["basis"])
+        assert stored.mapped_skill_ids
+        spans = [_object(item) for item in _items(requirement["spans"])]
+        if not spans:
+            assert stored.span is None
+            continue
+        assert stored.span is not None
+        assert (stored.span.start, stored.span.end) == (
+            _offset(spans[0], "start"),
+            _offset(spans[0], "end"),
+        )
+
+    # A journey the learner does not hold sees none of it, and the run itself stays readable only
+    # through the learner's own journey.
+    stranger_scope = Scope(owner_id=harness.stranger.owner_id, journey_id=harness.stranger.journey)
+    assert store.list(stranger_scope, RecordType.REQUIREMENT) == ()
 
 
 def test_the_requirements_detail_refuses_other_runs_without_returning_content(
@@ -1570,6 +1820,343 @@ def _offset(span: dict[str, object], field: str) -> int:
 
 
 # --------------------------------------------------------------------------------------------
+# Gap findings detail
+# --------------------------------------------------------------------------------------------
+
+
+def test_the_gaps_read_returns_the_stored_document_with_its_exact_spans(
+    harness: _Harness,
+) -> None:
+    """The read reports the committed findings, their lineage and the stored span, unchanged."""
+    _seed_gap_run(harness.engine, harness.learner, run_id=GAP_RUN_ID)
+    job_text = _stored_text(harness.engine, harness.learner, JOB_SOURCE_ID)
+
+    response = harness.client.get(
+        _gaps_path(harness.learner.journey, GAP_RUN_ID), headers=harness.learner.headers()
+    )
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    document = _result(response)
+    assert document["schema_version"] == SCHEMA_VERSION
+    assert (document["analysis_run_id"], document["policy_version"]) == (
+        GAP_RUN_ID,
+        "gap-policy-v1",
+    )
+    findings = [_object(item) for item in _items(document["findings"])]
+    assert len(findings) == 1
+    finding = findings[0]
+
+    # Identity, the closed vocabularies and the two labelled readings travel as the policy stated
+    # them; nothing here is derived from the response.
+    assert _text(_object(finding["requirement"])["id"]) == GAP_REQUIREMENT_ID
+    assert _text(finding["skill_id"]) == GAP_SKILL_ID
+    assert (
+        _text(finding["priority"]),
+        _text(finding["classification"]),
+        _text(finding["basis"]),
+    ) == ("essential", "supported", "documented")
+    assert _text(finding["depth"]) == ".NET service ownership"
+    assert _text(finding["rationale"])
+    assert _text(finding["uncertainty"])
+    assert finding["transfer_scope"] is None
+
+    # The mapping edge and both lineages are pinned exactly, and no evidence was cited.
+    mapping = _object(finding["mapping"])
+    assert (
+        _text(mapping["relation_type"]),
+        _text(mapping["from_id"]),
+        _text(mapping["to_id"]),
+    ) == ("MAPS_TO_SKILL", GAP_REQUIREMENT_ID, GAP_SKILL_ID)
+    claim_refs = [_object(item) for item in _items(finding["claim_refs"])]
+    assert [(_text(ref["id"]), ref["version"]) for ref in claim_refs] == [(GAP_CLAIM_ID, 1)]
+    assert _text(claim_refs[0]["skill_id"]) == GAP_SKILL_ID
+    assert [
+        (_text(_object(ref)["id"]), _object(ref)["version"])
+        for ref in _items(finding["source_refs"])
+    ] == [(JOB_SOURCE_ID, 1)]
+    assert _items(finding["evidence_refs"]) == []
+
+    # The span is the pinned snapshot's own half-open slice, not a re-typed quote.
+    spans = [_object(item) for item in _items(finding["spans"])]
+    assert len(spans) == 1
+    span = spans[0]
+    start = _offset(span, "start")
+    end = _offset(span, "end")
+    assert (start, end, _text(span["excerpt"])) == CSHARP_SPAN
+    assert job_text[start:end] == _text(span["excerpt"])
+    assert _text(span["snapshot_id"]) == JOB_SOURCE_ID
+
+    recommendation = _object(finding["recommendation"])
+    assert _text(recommendation["kind"]) == "diagnostic"
+    assert _text(recommendation["text"])
+    # No provider text, prompt or CV excerpt can appear in a document the gap policy produced.
+    assert CV_PRIVATE_NEEDLE not in json.dumps(_json(response))
+
+
+def test_the_gaps_read_refuses_other_runs_and_answers_a_foreign_run_as_unknown(
+    harness: _Harness,
+) -> None:
+    """A job run and an unfinished gap run are typed refusals; a foreign run is the same 404."""
+    job = _start(harness, _job_start(), key=JOB_KEY)
+    job_run = _started_run(job)
+    _seed_gap_run(harness.engine, harness.learner, run_id=UNFINISHED_RUN_ID, result=False)
+    _seed_gap_run(harness.engine, harness.stranger, run_id=STRANGER_GAP_RUN_ID)
+
+    wrong_operation = harness.client.get(
+        _gaps_path(harness.learner.journey, job_run), headers=harness.learner.headers()
+    )
+    unfinished = harness.client.get(
+        _gaps_path(harness.learner.journey, UNFINISHED_RUN_ID), headers=harness.learner.headers()
+    )
+    foreign = harness.client.get(
+        _gaps_path(harness.stranger.journey, STRANGER_GAP_RUN_ID),
+        headers=harness.learner.headers(),
+    )
+    unknown = harness.client.get(
+        _gaps_path(harness.stranger.journey, UNKNOWN_RUN_ID), headers=harness.learner.headers()
+    )
+
+    assert wrong_operation.status_code == 422
+    assert _failure_code(wrong_operation) == ErrorCode.INVALID_DOCUMENT.value
+    assert _text(_result(wrong_operation)["message"]) == WRONG_OPERATION_MESSAGE
+    assert unfinished.status_code == 422
+    assert _failure_code(unfinished) == ErrorCode.INVALID_DOCUMENT.value
+    assert _text(_result(unfinished)["message"]) == NO_RESULT_MESSAGE
+
+    # The stranger's own gap run and a run nobody holds are one answer: same body and headers.
+    assert foreign.status_code == unknown.status_code == 404
+    assert foreign.content == unknown.content
+    assert _failure_code(foreign) == ErrorCode.NOT_FOUND.value
+    for response in (wrong_operation, unfinished, foreign, unknown):
+        assert "findings" not in json.dumps(_json(response))
+
+
+# --------------------------------------------------------------------------------------------
+# Starting a gap analysis over two completed runs
+# --------------------------------------------------------------------------------------------
+
+
+def test_a_gap_start_classifies_two_completed_runs_and_serves_the_persisted_findings(
+    harness: _Harness,
+) -> None:
+    """The start reads both runs, classifies their records and the gaps read serves the result."""
+    job_run, candidate_run = _completed_pair(harness)
+
+    response = _start(harness, _gaps_start(job_run, candidate_run), key=GAP_KEY)
+
+    assert response.status_code == 201
+    assert response.headers["Cache-Control"] == "no-store"
+    assert _text(_json(response)["operation"]) == "analyse_gaps"
+    run_id = _started_run(response)
+    receipt = _result(response)
+    # A gap start pins two runs, not one snapshot, and says so rather than inventing a snapshot.
+    assert (receipt["source_id"], receipt["source_version"]) == (None, None)
+    assert (receipt["job_run_id"], receipt["candidate_run_id"]) == (job_run, candidate_run)
+    assert receipt["replayed"] is False
+    # Each analyst ran once for its own run; the gap start re-ran neither of them.
+    assert harness.gateway.calls == ["analyse-job", "analyse-candidate", "analyse-gaps"]
+
+    status = harness.client.get(
+        _status_path(harness.learner.journey, run_id), headers=harness.learner.headers()
+    )
+
+    assert status.status_code == 200
+    document = _result(status)
+    assert document["operation"] == "analyse_gaps"
+    assert document["status"] == "complete"
+    assert document["policy_version"] == "gap-policy-v2"
+    assert document["result_available"] is True
+    # A gap run pins records and two runs, not a snapshot of its own.
+    assert document["inputs"] == []
+    assert "result" not in document
+
+    gaps = harness.client.get(
+        _gaps_path(harness.learner.journey, run_id), headers=harness.learner.headers()
+    )
+
+    assert gaps.status_code == 200
+    assert _text(_result(gaps)["analysis_run_id"]) == run_id
+    findings = {
+        _text(_object(item)["skill_id"]): _object(item)
+        for item in _items(_result(gaps)["findings"])
+    }
+    assert set(findings) == {
+        "skill:rest-resource-modelling",
+        "skill:csharp",
+        "skill:distributed-systems",
+        "skill:api-idempotency",
+    }
+    # The frozen scenario's four bases stay visibly apart; nothing is promoted to competence.
+    assert {
+        skill: (_text(finding["basis"]), _text(finding["classification"]))
+        for skill, finding in findings.items()
+    } == {
+        "skill:rest-resource-modelling": ("self_reported", "confirmed_learning_gap"),
+        "skill:csharp": ("documented", "supported"),
+        "skill:distributed-systems": ("inferred_transfer", "transferable_needs_validation"),
+        "skill:api-idempotency": ("unknown", "unknown"),
+    }
+    assert findings["skill:api-idempotency"]["claim_refs"] == []
+    assert findings["skill:api-idempotency"]["spans"] == []
+
+    # The documented finding pins a claim record and the CV's own slice, not a re-typed quote.
+    cv_text = _stored_text(harness.engine, harness.learner, CV_SOURCE_ID)
+    documented = findings["skill:csharp"]
+    claim_refs = [_object(item) for item in _items(documented["claim_refs"])]
+    assert len(claim_refs) == 1
+    assert _text(claim_refs[0]["id"]).startswith("claim:")
+    assert claim_refs[0]["version"] == 1
+    assert [
+        (_text(_object(ref)["id"]), _object(ref)["version"])
+        for ref in _items(documented["source_refs"])
+    ] == [(CV_SOURCE_ID, 1)]
+    span = _object(_items(documented["spans"])[0])
+    assert _text(span["snapshot_id"]) == CV_SOURCE_ID
+    assert cv_text[_offset(span, "start") : _offset(span, "end")] == _text(span["excerpt"])
+
+    # The status read stays metadata only, so no finding and no private text can appear in it.
+    assert "findings" not in json.dumps(_json(status))
+    assert CV_PRIVATE_NEEDLE not in json.dumps(_json(status))
+
+
+def test_a_gap_start_replays_the_stored_receipt_and_conflicts_on_another_pair(
+    harness: _Harness,
+) -> None:
+    """One key replays one gap receipt without a second model call; another pair conflicts."""
+    job_run, candidate_run = _completed_pair(harness)
+    body = _gaps_start(job_run, candidate_run)
+
+    first = _start(harness, body, key=GAP_KEY)
+    replay = _start(harness, body, key=GAP_KEY)
+
+    assert (first.status_code, replay.status_code) == (201, 201)
+    assert _started_run(replay) == _started_run(first)
+    assert _result(first)["replayed"] is False
+    assert _result(replay)["replayed"] is True
+    # The same request is served from the stored receipt, so the analyst is asked exactly once.
+    assert harness.gateway.calls.count("analyse-gaps") == 1
+
+    # A second job analysis is a different pair under the same key: the request changed.
+    second_job = _start(harness, _job_start(), key=f"{JOB_KEY}.2")
+    assert second_job.status_code == 201
+    before = _counts(harness.engine)
+
+    conflict = _start(harness, _gaps_start(_started_run(second_job), candidate_run), key=GAP_KEY)
+
+    assert conflict.status_code == 409
+    assert _failure_code(conflict) == ErrorCode.IDEMPOTENCY_CONFLICT.value
+    assert _counts(harness.engine) == before
+    assert harness.gateway.calls.count("analyse-gaps") == 1
+
+
+def test_a_gap_start_refuses_a_run_it_cannot_read_and_starts_nothing(
+    harness: _Harness,
+) -> None:
+    """Missing, unfinished, foreign, wrong-kind and repeated runs are typed refusals."""
+    job_run, candidate_run = _completed_pair(harness)
+    _seed_pinned_run(
+        harness.engine, harness.stranger, run_id=STRANGER_RUN_ID, key="stranger-pinned-run"
+    )
+    _seed_pinned_run(
+        harness.engine,
+        harness.learner,
+        run_id=UNFINISHED_RUN_ID,
+        key="unfinished-candidate-run",
+        operation="analyse_candidate",
+        source_id=CV_SOURCE_ID,
+    )
+    second_candidate = _start(harness, _candidate_start(), key=f"{CANDIDATE_KEY}.2")
+    assert second_candidate.status_code == 201
+    before = _counts(harness.engine)
+
+    unknown = _start(harness, _gaps_start(job_run, UNKNOWN_RUN_ID), key=GAP_KEY)
+    foreign = _start(harness, _gaps_start(job_run, STRANGER_RUN_ID), key=GAP_KEY)
+    unfinished = _start(harness, _gaps_start(job_run, UNFINISHED_RUN_ID), key=GAP_KEY)
+    wrong_kind = _start(
+        harness,
+        _gaps_start(candidate_run, _started_run(second_candidate)),
+        key=GAP_KEY,
+    )
+    repeated = _start(harness, _gaps_start(job_run, job_run), key=GAP_KEY)
+
+    # An unknown run and another owner's run are the identical answer, with no body difference.
+    assert _denial(unknown) == _denial(foreign)
+    assert unknown.status_code == 404
+    assert _failure_code(unknown) == ErrorCode.NOT_FOUND.value
+    for refusal in (unfinished, wrong_kind):
+        assert refusal.status_code == 422
+        assert _failure_code(refusal) == ErrorCode.INVALID_DOCUMENT.value
+    # One run cannot supply both sides; the body model refuses it before any read.
+    assert repeated.status_code == 422
+    assert _failure_code(repeated) == ErrorCode.INVALID_DOCUMENT.value
+    # No refusal pinned a gap run, wrote a record or reached the gap analyst.
+    assert _counts(harness.engine) == before
+    assert harness.gateway.calls.count("analyse-gaps") == 0
+
+
+def test_a_gap_start_body_requires_the_input_members_its_kind_reads(harness: _Harness) -> None:
+    """A gap body without both runs, or a snapshot body naming a run, is a request defect."""
+    job_run, _candidate_run = _completed_pair(harness)
+    before = _counts(harness.engine)
+
+    bodies: tuple[dict[str, object], ...] = (
+        {"kind": "gaps"},
+        {"kind": "gaps", "job_run_id": job_run},
+        {"kind": "gaps", "source_id": CV_SOURCE_ID},
+        {"kind": "job", "job_run_id": job_run},
+        {"kind": "job", "source_id": JOB_SOURCE_ID, "candidate_run_id": job_run},
+    )
+    responses = [_start(harness, body, key=GAP_KEY) for body in bodies]
+
+    for response in responses:
+        assert response.status_code == 422
+        assert _failure_code(response) == ErrorCode.INVALID_DOCUMENT.value
+    assert _counts(harness.engine) == before
+    assert harness.gateway.calls.count("analyse-gaps") == 0
+
+
+def test_a_refused_gap_model_output_leaves_a_failed_run_without_a_result(
+    harness: _Harness,
+) -> None:
+    """A refused gap proposal fails its run, and a retry under the same key can still succeed."""
+    job_run, candidate_run = _completed_pair(harness)
+    harness.gateway.refusals = ModelGatewayError(
+        ErrorCode.INVALID_MODEL_OUTPUT,
+        f"the response quoted a passage {PROVIDER_NEEDLE}.",
+    )
+
+    refused = _start(harness, _gaps_start(job_run, candidate_run), key=GAP_KEY)
+
+    assert refused.status_code == 502
+    assert _failure_code(refused) == ErrorCode.INVALID_MODEL_OUTPUT.value
+    failed_run = _next_run_row(harness.engine, "analyse_gaps")
+    assert _run_row(harness.engine, failed_run) == ("failed", "INVALID_MODEL_OUTPUT")
+
+    status = harness.client.get(
+        _status_path(harness.learner.journey, failed_run), headers=harness.learner.headers()
+    )
+
+    assert status.status_code == 200
+    document = _result(status)
+    assert (document["status"], document["error_code"]) == ("failed", "INVALID_MODEL_OUTPUT")
+    assert document["result_available"] is False
+    assert PROVIDER_NEEDLE not in json.dumps(_json(status))
+    gaps = harness.client.get(
+        _gaps_path(harness.learner.journey, failed_run), headers=harness.learner.headers()
+    )
+    assert gaps.status_code == 422
+    assert _failure_code(gaps) == ErrorCode.INVALID_DOCUMENT.value
+
+    # A failed run is terminal for its attempt, not for its key: the retry opens a fresh run.
+    harness.gateway.refusals = None
+    retried = _start(harness, _gaps_start(job_run, candidate_run), key=GAP_KEY)
+    assert retried.status_code == 201
+    assert _started_run(retried) != failed_run
+    assert _result(retried)["replayed"] is False
+
+
+# --------------------------------------------------------------------------------------------
 # Failure, retry and redaction
 # --------------------------------------------------------------------------------------------
 
@@ -1596,7 +2183,7 @@ def test_a_failed_run_keeps_its_pinned_inputs_and_failure_for_a_retry(harness: _
     assert document["stage"] == "inputs_pinned"
     assert document["checkpoints"] == 1
     assert document["resumable"] is True
-    assert document["result"] is None
+    assert document["result_available"] is False
     assert document["finished_at"] is not None
     assert _inputs(document) == [(JOB_SOURCE_ID, 1)]
     # The failure state carries no private text, prompt or provider message.
@@ -1627,42 +2214,54 @@ def test_a_failed_run_keeps_its_pinned_inputs_and_failure_for_a_retry(harness: _
         _status_path(harness.learner.journey, retried_run), headers=harness.learner.headers()
     )
     assert _result(retried_status)["status"] == "complete"
-    assert _result(retried_status)["result"] is not None
+    assert _result(retried_status)["result_available"] is True
     # The failure envelope itself names the closed code and no content.
     refused_body = json.dumps(_json(refused))
     assert JOB_PRIVATE_NEEDLE not in refused_body
     assert CV_PRIVATE_NEEDLE not in refused_body
 
 
-def test_the_status_read_of_a_completed_run_carries_no_private_text(
+def test_a_completed_status_read_carries_no_result_and_no_private_text(
     harness: _Harness,
 ) -> None:
-    """A completed status read reports identifiers and the derived document, never the input."""
+    """A completed status read reports identifiers and a flag, never the derived document."""
     started = _start(harness, _job_start(), key=JOB_KEY)
+    run_id = _started_run(started)
 
     status = harness.client.get(
-        _status_path(harness.learner.journey, _started_run(started)),
+        _status_path(harness.learner.journey, run_id),
         headers=harness.learner.headers(),
     )
 
+    assert status.status_code == 200
     document = _result(status)
-    without_result = json.dumps({key: value for key, value in document.items() if key != "result"})
+    # The derived result is the one document that quotes the posting, and the status read does not
+    # carry it: the field is absent rather than empty, and the flag is the only trace of it.
+    assert "result" not in document
+    assert document["result_available"] is True
+    rendered = json.dumps(document)
     for needle in (
         JOB_PRIVATE_NEEDLE,
         CV_PRIVATE_NEEDLE,
+        CSHARP_REQUIREMENT,
         "untrusted data",
         "ignore previous instructions",
     ):
-        assert needle not in without_result
-    # The result the run derived is the one document that quotes the posting, and it is reachable
-    # only through the authorized detail read.
-    assert CV_PRIVATE_NEEDLE not in json.dumps(document)
+        assert needle not in rendered
+    # The requirements detail is the one path that returns the text, and it does for this run, so
+    # the absence above is the status contract rather than a run without a stored result.
+    detail = harness.client.get(
+        _requirements_path(harness.learner.journey, run_id),
+        headers=harness.learner.headers(),
+    )
+    assert detail.status_code == 200
+    assert CSHARP_REQUIREMENT in json.dumps(_result(detail))
 
 
-def test_a_candidate_analysis_is_started_and_keeps_its_proposals_pending_review(
+def test_a_candidate_analysis_is_started_and_marks_its_result_available(
     harness: _Harness,
 ) -> None:
-    """The start routes to the candidate operation and the status carries its pending proposals."""
+    """The start routes to the candidate operation and the status flags its result as readable."""
     started = _start(harness, _candidate_start(), key=CANDIDATE_KEY)
 
     assert started.status_code == 201
@@ -1676,26 +2275,20 @@ def test_a_candidate_analysis_is_started_and_keeps_its_proposals_pending_review(
     document = _result(status)
     assert document["operation"] == "analyse_candidate"
     assert document["status"] == "complete"
-    stored = _object(document["result"])
-    assert stored["review_status"] == "pending_review"
-    experiences = [_object(item) for item in _items(stored["experiences"])]
-    assert experiences
-    span = _object(experiences[0]["span"])
-    assert _text(span["snapshot_id"]) == CV_SOURCE_ID
-    cv_text = _stored_text(harness.engine, harness.learner, CV_SOURCE_ID)
-    start = _offset(span, "start")
-    end = _offset(span, "end")
-    assert cv_text[start:end] == _text(span["excerpt"])
+    assert document["result_available"] is True
+    assert "result" not in document
+    # The candidate text the run derived its proposals from is not reachable through the status.
+    assert CV_PRIVATE_NEEDLE not in json.dumps(document)
     assert harness.gateway.calls == ["analyse-candidate"]
 
 
 # --------------------------------------------------------------------------------------------
-# Unmounted boundary
+# Mounted boundary
 # --------------------------------------------------------------------------------------------
 
 
 def test_the_application_factory_mounts_the_analysis_router(migrated_db_path: Path) -> None:
-    """The real factory serves the three paths and refuses an unknown session with 401."""
+    """The real factory serves the four paths and refuses an unknown session with 401."""
     settings = _settings(migrated_db_path)
     application = create_app(settings)
     try:
@@ -1704,6 +2297,7 @@ def test_the_application_factory_mounts_the_analysis_router(migrated_db_path: Pa
             # the cast restores the API the assertions below use, as other API tests do.
             client = cast("httpx.Client", raw_client)
             status = client.get(_status_path(LEARNER_JOURNEY, STARTING_RUN_ID))
+            gaps = client.get(_gaps_path(LEARNER_JOURNEY, STARTING_RUN_ID))
             detail = client.get(_requirements_path(LEARNER_JOURNEY, STARTING_RUN_ID))
             start = client.post(
                 _analyses_path(LEARNER_JOURNEY),
@@ -1719,13 +2313,13 @@ def test_the_application_factory_mounts_the_analysis_router(migrated_db_path: Pa
 
     # A mounted route refuses the missing session with 401; an unknown path would answer the
     # failure envelope's 404, so the status itself proves these paths exist in the real factory.
-    for response in (status, detail, start):
+    for response in (status, gaps, detail, start):
         assert response.status_code == 401
         assert _failure_code(response) == ErrorCode.UNAUTHENTICATED.value
 
 
-def test_the_unmounted_router_serves_exactly_the_three_analysis_paths() -> None:
-    """The unmounted surface is the start, the status read and the requirements detail."""
+def test_the_router_serves_exactly_the_four_analysis_paths() -> None:
+    """The surface is the start, the status read, the gap findings and the detail."""
     routes = [route for route in i1_analysis.router.routes if isinstance(route, APIRoute)]
 
     assert i1_analysis.ROUTER_PREFIX == "/api/v1/journeys"
@@ -1733,11 +2327,13 @@ def test_the_unmounted_router_serves_exactly_the_three_analysis_paths() -> None:
     assert {(route.path, tuple(sorted(route.methods or ()))) for route in routes} == {
         ("/api/v1/journeys/{journey_id}/analyses", ("POST",)),
         ("/api/v1/journeys/{journey_id}/analyses/{run_id}/status", ("GET",)),
+        ("/api/v1/journeys/{journey_id}/analyses/{run_id}/gaps", ("GET",)),
         ("/api/v1/journeys/{journey_id}/analyses/{run_id}/requirements", ("GET",)),
     }
     assert {route.operation_id for route in routes} == {
         "startJourneyAnalysis",
         "readJourneyAnalysisStatus",
+        "readJourneyAnalysisGaps",
         "readJourneyAnalysisRequirements",
     }
     assert all(route.tags == ["analysis"] for route in routes)
