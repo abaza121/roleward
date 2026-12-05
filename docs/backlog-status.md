@@ -230,6 +230,12 @@ modules to subsystem names is deferred to the **CLEANUP-I1** card after I1.36, b
 I1.40 hold `api/i1_analysis.py` in their allowlists and a rename mid-flight would invalidate
 them and collide with the live lanes.
 
+**Worker settings, 2026-12-05 (owner).** New workers launch as `pi` on
+`opencode-go/deepseek-v4.1-flash` with `--effort max`, raised from `high`. Workers already running
+keep the effort they started with, so I1.40 finished its dispatch at `high`; every card started
+after this note runs at `max`. The setting is recorded in `.orca/state.json` under
+`i1.workerSettings`, with the three changes of the day in `i1.workerEffortHistory`.
+
 ## Evidence log
 
 | Date | Event | Commit | Command / artefact |
