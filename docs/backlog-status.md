@@ -1,4 +1,8 @@
-# Backlog status — I0, S1 and I1
+# Backlog status — I0, S1, I1 and the active I2–I4 plan
+
+> **Active plan: I2–I4 on `milestone-i2-i4`.** I1 is closed at CP10. The active plan and task
+> list are [tasks/plan.md](../tasks/plan.md) and [tasks/todo.md](../tasks/todo.md); the I1 sections
+> below are historical. I2–I4 ledger rows are appended by the orchestrator as cards merge.
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
 [docs/decisions/index.md](decisions/index.md) · Last evidence: **CP9 and CP10 passed 2026-12-05** — the owner is the seed reviewer and accepted the corrected seed; wave 4 is closed and wave 5 is authorised under the revised four-lane schedule.
@@ -7,12 +11,12 @@ This file is the single accounting source for milestone **I0** (tasks A–G, rep
 I0-01…03, L0-01 and S1-01), the following **S1 completion** (tasks H1–H5, backlog S1-02…05) and
 **I1** (cards I1.nn, accounting IDs I1-01…05 and S2-01…05). It records status, the commit that carries
 the evidence, and the command that produced it. A task is `done` only after its acceptance passes in
-the integration worktree (`milestone-I0` for I0/S1, `milestone-I1` for I1), not merely when a worker
-reports success.
+the integration worktree (`milestone-I0` for I0/S1, `milestone-I1` for I1, `milestone-i2-i4` for
+I2–I4), not merely when a worker reports success.
 
 Actual hours are wall-clock agent time between dispatch and the worker's commit, not
-human-equivalent effort; the plan's estimates in
-[§12](../tasks/plan.md) are the human baseline and are kept unchanged for comparison.
+human-equivalent effort; the plan's effort sections in
+[§2 and §8](../tasks/plan.md) are the human baseline and are kept unchanged for comparison.
 
 ## I0 tasks (A–G)
 
@@ -76,7 +80,7 @@ human-equivalent effort; the plan's estimates in
 |---|---|---|---|
 | 1 | Secure empty journey survives login/logout/restart | Real-process script: register → empty list → create → read → stop the server and start a new process over the same SQLite file → same cookie resumes the journey → logout → old cookie 401 → sign-in → access restored. Live Chromium run against the Vite proxy repeated register → create → autosave v2 → reload/resume → sign-out → sign-in/resume with no console error and no unexpected 4xx/5xx | **pass** |
 | 2 | Two-user denial proven | In the same real-process run: B's list is empty, A's list has one, and B's GET and PATCH of A's id are byte-identical to the unknown-id 404 (`NOT_FOUND`) on both methods. The API and invariant suites add 36 journey API and 9 journey-scope tests | **pass** |
-| 3 | Privacy inventory signed | `docs/privacy/sign-off-checklist.md` records **D-1 answered 2026-12-05**: journey content 90 days, telemetry 30 days, backups 14 days confirmed as approved policy, with [ADR-007](../decisions/ADR-007-data-inventory-and-retention.md) now `accepted`. **D-2 answered 2026-12-05** (provider terms reviewed; no provider is contacted by this build). D-3 provider-retention assumption, D-4/D-5 deletion/export (controls do not exist yet), D-6 telemetry review and D-7 log/account retention remain **open** | **partial** — retention policy signed; the remaining decisions and the no-real-data rule keep criterion 3 from passing in full |
+| 3 | Privacy inventory signed | `docs/privacy/sign-off-checklist.md` records **D-1 answered 2026-12-05**: journey content 90 days, telemetry 30 days, backups 14 days confirmed as approved policy, with [ADR-007](decisions/ADR-007-data-inventory-and-retention.md) now `accepted`. **D-2 answered 2026-12-05** (provider terms reviewed; no provider is contacted by this build). D-3 provider-retention assumption, D-4/D-5 deletion/export (controls do not exist yet), D-6 telemetry review and D-7 log/account retention remain **open** | **partial** — retention policy signed; the remaining decisions and the no-real-data rule keep criterion 3 from passing in full |
 | 4 | Telemetry allowlist proven | 9 focused security tests; the real walkthrough wrote 24 records with exactly the per-event key sets; a raw scan of every sink byte found no synthetic email, password, key, CSRF token, title or journey id; off mode writes no file or directory | **pass** |
 | 5 | Security walkthrough reviewed | The scripted backend and live browser evidence above, the screenshot at `.orca/receipts/cp6-ui.png`, and the full authenticated/scoped test suite. The owner reviewed the evidence and chose to defer the remaining privacy decisions (D-3…D-7) rather than close them now | **deferred by owner 2026-12-05** — the walkthrough is reviewed; the formal checklist sign-off stays open with the deferred rows |
 
