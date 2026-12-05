@@ -28,32 +28,46 @@ Typed inputs: the path table in `KnownInput` is closed. `citations.json` is type
 citation, passage and snapshot contracts because a citation offset is only checkable against a
 stored snapshot, and bytes with no typed slot stay unread and are reported in `unknown_entries`, so
 a new input shape still has to be added here deliberately.
+
+Seed corpus: X.07 adds `corpus.json`, a versioned objective corpus validated here as
+`ObjectiveCorpus`: four objective packs built from the frozen `LearningObjective` and
+`LessonSourcePack` contracts plus the labelled questions a retrieval evaluation asks. The
+corpus-level counts and every file hash are pinned in
+`evaluations/manifests/corpus.<scenario>.v<n>.json`, which `check_fixtures` verifies in the same
+read-only pass as a scenario manifest. Nothing about the corpus is written, fetched or rendered: it
+is reviewed repository data, and the reduced size against LKRES §10 is stated in the document and
+its manifest rather than implied away.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import Final, Literal, cast
+from typing import Annotated, Final, Literal, Self, cast
 
 from pydantic import (
     AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
+    StringConstraints,
     ValidationError,
     field_validator,
+    model_validator,
 )
 
-from roleward.engine.contracts.ids import SpanId
+from roleward.engine.contracts.ids import CANONICAL_SLUG_PATTERN, PackId, SpanId
 from roleward.engine.contracts.journey import JourneyConstraints
-from roleward.engine.contracts.notebook import Citation
+from roleward.engine.contracts.notebook import Citation, LessonSourcePack
+from roleward.engine.contracts.planning import LearningObjective
 from roleward.engine.contracts.sources import SourceSnapshot, SourceSpan
+from roleward.engine.ports.store import canonical_json_bytes, payload_content_hash
 
 #: Repository root, resolved from this module (`backend/roleward/dev/fixtures.py`).
 REPOSITORY_ROOT: Final[Path] = Path(__file__).resolve().parents[3]
@@ -87,6 +101,53 @@ SOURCES_DIRECTORY: Final[str] = "sources"
 
 #: Suffix a source passage must use to be a typed source input.
 SOURCE_SUFFIX: Final[str] = ".md"
+
+#: Objective-corpus document inside a scenario directory. One file, versioned by its own `version`.
+CORPUS_FILENAME: Final[str] = "corpus.json"
+
+#: Document type an `ObjectiveCorpus` accepts.
+CORPUS_DOCUMENT: Final[Literal["roleward.objective-corpus"]] = "roleward.objective-corpus"
+
+#: The only objective-corpus document version this loader understands.
+CORPUS_DOCUMENT_VERSION: Final[int] = 1
+
+#: Document type a corpus registry manifest accepts.
+CORPUS_MANIFEST_DOCUMENT: Final[Literal["roleward.objective-corpus-manifest"]] = (
+    "roleward.objective-corpus-manifest"
+)
+
+#: Per-corpus manifest schema, versioned by file name so a second format needs a new file.
+CORPUS_SCHEMA_FILENAME: Final[str] = "corpus.v1.json"
+
+#: A corpus registry file name: `corpus.<scenario>.v<version>.json` under `manifests/`.
+#:
+#: The schema file `corpus.v1.json` deliberately does not match: a registry names the scenario it
+#: registers between the type and the version, so a schema can never be discovered as data.
+CORPUS_MANIFEST_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^corpus\.(?P<scenario>[a-z0-9][a-z0-9-]*)\.v(?P<version>[1-9][0-9]*)\.json$"
+)
+
+
+#: Label a retrieval question carries: what a correct answer may assume of the corpus.
+class CorpusCase(StrEnum):
+    """The four corpus situations an evaluation question exercises (LKRES §10).
+
+    Attributes:
+        ADEQUATE: The pack answers the question, so no research or qualification is needed
+            (LK-01).
+        MISSING: No passage covers the question, so the answer must abstain or report a limit
+            (LK-02).
+        CONFLICTING: Two selected passages disagree, so the answer must qualify which one applies
+            (LK-04).
+        VERSION_SENSITIVE: The answer depends on a named version, so a passage that applies to
+            another version is a near miss rather than support (LK-04 version alignment).
+    """
+
+    ADEQUATE = "adequate"
+    MISSING = "missing"
+    CONFLICTING = "conflicting"
+    VERSION_SENSITIVE = "version_sensitive"
+
 
 #: A lowercase hex SHA-256, the only digest form the manifest may record.
 #:
@@ -123,6 +184,9 @@ class KnownInput(StrEnum):
         CITATIONS: `citations.json`, the citation, passage and snapshot records a committed
             citation resolves against, typed through E1's contracts rather than kept as parsed
             JSON: an offset or an excerpt is only meaningful against a validated record.
+        CORPUS: `corpus.json`, the objective corpus and its labelled questions as
+            `ObjectiveCorpus`; the packs inside it are E1/E2 contracts, so an objective or a
+            coverage facet cannot drift from the shape the engine validates.
         ANSWER: `answers/<name>.txt`, one assessment answer keyed by `<name>`.
         SOURCE: `sources/<name>.md`, one source passage keyed by `<name>`.
     """
@@ -133,6 +197,7 @@ class KnownInput(StrEnum):
     REVIEW_CORRECTIONS = "review-corrections.json"
     PACK = "pack.json"
     CITATIONS = "citations.json"
+    CORPUS = "corpus.json"
     ANSWER = "answers/*.txt"
     SOURCE = "sources/*.md"
 
@@ -175,6 +240,302 @@ class CitationManifest(BaseModel):
     citations: tuple[Citation, ...]
     passages: Mapping[SpanId, SourceSpan]
     snapshots: tuple[SourceSnapshot, ...]
+
+
+#: Free text in a corpus document: a domain, a question, a rationale, a reviewer note.
+CorpusText = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
+
+#: Fixture-local key of one corpus question: lowercase words joined by single hyphens.
+#:
+#: Not a D-04 identifier. D-04 defines no `question:` prefix (finding F-03), and a question is
+#: evaluation-only data rather than a record any runtime operation mints, so it carries a plain
+#: reviewable slug instead of an invented identifier grammar.
+CorpusQuestionKey = Annotated[
+    str, StringConstraints(pattern=rf"^{CANONICAL_SLUG_PATTERN}$", max_length=64)
+]
+
+
+class LkresCorpusTarget(BaseModel):
+    """The corpus size LKRES §10 proposes, recorded beside what this seed actually carries.
+
+    LKRES §10 asks for at least twelve objective packs (four per domain), twenty-four tutor
+    questions including eight insufficient, conflicting or version-sensitive ones, and labelled
+    supporting and irrelevant passages across three domains. The numbers live in the document and
+    its manifest so a reader can see the seed is smaller instead of inferring coverage it has not
+    got.
+
+    Attributes:
+        packs: Objective packs the full LKRES §10 corpus proposes.
+        questions: Tutor questions it proposes.
+        domains: Source domains it proposes.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    packs: int = Field(ge=1, strict=True)
+    questions: int = Field(ge=1, strict=True)
+    domains: int = Field(ge=1, strict=True)
+
+
+class CorpusCaseCounts(BaseModel):
+    """How many questions of each corpus case a seed carries.
+
+    Each member is the count of one `CorpusCase`, and all four are present even when a count is
+    zero, so a reader cannot mistake an absent key for a case the corpus covers.
+
+    Attributes:
+        adequate: Questions an adequate pack answers.
+        missing: Questions no selected passage covers.
+        conflicting: Questions whose selected passages disagree.
+        version_sensitive: Questions whose answer depends on a named version.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    adequate: int = Field(ge=0, strict=True)
+    missing: int = Field(ge=0, strict=True)
+    conflicting: int = Field(ge=0, strict=True)
+    version_sensitive: int = Field(ge=0, strict=True)
+
+
+class CorpusActualCounts(BaseModel):
+    """What one seed corpus actually contains, recomputed by `check_fixtures`.
+
+    Attributes:
+        packs: Objective packs in the corpus document.
+        questions: Labelled questions in the corpus document.
+        passages: Exact passages in the citation manifest.
+        domains: Domains the corpus document declares.
+        cases: Question counts per corpus case.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    packs: int = Field(ge=1, strict=True)
+    questions: int = Field(ge=1, strict=True)
+    passages: int = Field(ge=1, strict=True)
+    domains: int = Field(ge=1, strict=True)
+    cases: CorpusCaseCounts
+
+
+class CorpusPack(BaseModel):
+    """One objective pack of the seed corpus: an objective, a frozen pack and its passages.
+
+    Both records are already frozen contracts, so a corpus entry cannot restate them loosely:
+    `LearningObjective` carries the observable action and the evidence criteria, and
+    `LessonSourcePack` carries the objective version, the coverage facets, the selected snapshots
+    and the passages that support each facet. `notes` records why the passages this pack did not
+    select are still in the corpus, for example a superseded or version-mismatched source kept for
+    a precision label.
+
+    Attributes:
+        pack: Frozen source pack, including its coverage and unresolved facets.
+        objective: The objective the pack teaches, with its observable criteria.
+        notes: Reviewer note about selection, exclusions or known gaps.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    pack: LessonSourcePack
+    objective: LearningObjective
+    notes: CorpusText
+
+    @model_validator(mode="after")
+    def _pack_teaches_the_objective_beside_it(self) -> Self:
+        """Require the pack and objective identifiers to describe the same objective version.
+
+        Returns:
+            The validated pack unchanged.
+
+        Raises:
+            ValueError: If the pack names another objective or another objective version. A
+                coverage report is computed against one objective version, so a pack paired with a
+                different objective would claim coverage it was never checked for (LKRES §3).
+        """
+        if self.pack.objective_id != self.objective.id:
+            raise ValueError(
+                f"pack {self.pack.id} names objective {self.pack.objective_id} but carries "
+                f"objective {self.objective.id}; a corpus pack must pair one objective with the "
+                "pack built for it (LKRES §3)."
+            )
+        if self.pack.objective_version != self.objective.version:
+            raise ValueError(
+                f"pack {self.pack.id} was built for objective version "
+                f"{self.pack.objective_version} but the corpus objective is version "
+                f"{self.objective.version}; coverage is computed against one objective version, "
+                "so the two must agree (LKRES §3)."
+            )
+        return self
+
+
+class CorpusQuestion(BaseModel):
+    """One labelled retrieval question of the seed corpus.
+
+    A question names the pack it belongs to and the passages a correct answer may rely on
+    (`supporting_passage_ids`) and must not rely on (`irrelevant_passage_ids`). The second list is
+    what makes retrieval precision assertable: a near miss that shares vocabulary with the question
+    is recorded as irrelevant instead of being left unlabelled.
+
+    Attributes:
+        key: Fixture-local slug, unique in the document.
+        pack_id: Pack the question belongs to; it must be one of the corpus packs.
+        question: The question text, as an assessor would ask it.
+        case: Which corpus situation the question exercises.
+        target_version: Version the question asks about, required for `version_sensitive` and
+            absent otherwise, so a version label is never implied by prose alone.
+        supporting_passage_ids: Passages that support a correct answer, each once.
+        irrelevant_passage_ids: Passages that look related but must not be cited, each once and
+            disjoint from the supporting ones.
+        rationale: Why the support and irrelevance labels were given, for the reviewer.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    key: CorpusQuestionKey
+    pack_id: PackId
+    question: CorpusText
+    case: CorpusCase
+    target_version: CorpusText | None = None
+    supporting_passage_ids: tuple[SpanId, ...] = ()
+    irrelevant_passage_ids: tuple[SpanId, ...] = ()
+    rationale: CorpusText
+
+    @model_validator(mode="after")
+    def _labels_match_the_case(self) -> Self:
+        """Require each case to carry exactly the labels it can be scored against.
+
+        Returns:
+            The validated question unchanged.
+
+        Raises:
+            ValueError: If a passage is repeated or labelled both supporting and irrelevant, if an
+                adequate or version-sensitive question has no support, if a missing question claims
+                support, if a conflicting question names fewer than two supporting passages, or if
+                `target_version` disagrees with the case.
+        """
+        support = set(self.supporting_passage_ids)
+        irrelevant = set(self.irrelevant_passage_ids)
+        if len(support) != len(self.supporting_passage_ids):
+            raise ValueError(f"question {self.key} lists a supporting passage twice")
+        if len(irrelevant) != len(self.irrelevant_passage_ids):
+            raise ValueError(f"question {self.key} lists an irrelevant passage twice")
+        if support & irrelevant:
+            raise ValueError(
+                f"question {self.key} labels a passage both supporting and irrelevant; precision "
+                "is only assertable when one label applies."
+            )
+        if self.case is CorpusCase.ADEQUATE and not support:
+            raise ValueError(
+                f"adequate question {self.key} names no supporting passage; LK-01 expects an "
+                "adequate pack to answer it."
+            )
+        if self.case is CorpusCase.MISSING and support:
+            raise ValueError(
+                f"missing question {self.key} names a supporting passage; LK-02 expects no "
+                "passage to cover it."
+            )
+        if self.case is CorpusCase.CONFLICTING and len(support) < 2:
+            raise ValueError(
+                f"conflicting question {self.key} names fewer than two supporting passages; "
+                "LK-04 needs two sources that disagree."
+            )
+        if self.case is CorpusCase.VERSION_SENSITIVE:
+            if not support:
+                raise ValueError(
+                    f"version-sensitive question {self.key} names no supporting passage."
+                )
+            if self.target_version is None:
+                raise ValueError(
+                    f"version-sensitive question {self.key} names no target version; LK-04 "
+                    "version alignment is only checkable against a named version."
+                )
+        elif self.target_version is not None:
+            raise ValueError(
+                f"question {self.key} names target version {self.target_version!r} but its case "
+                f"is {self.case.value}; a target version belongs to a version-sensitive question."
+            )
+        return self
+
+
+class ObjectiveCorpus(BaseModel):
+    """The seed objective corpus: four packs, their labelled questions and its stated size.
+
+    The corpus is reviewed repository data, not a wire payload, so its version lives in its own
+    `version` field and file (`corpus.json`) rather than in a schema literal. It is closed and
+    frozen like every contract this repository validates: an unknown field, a repeated pack or
+    question identity, a question pointing at an absent pack, or support that the pack's own
+    coverage does not claim is an error rather than a comment nobody reads.
+
+    Attributes:
+        format: Document type, always `roleward.objective-corpus`.
+        version: Document version; the file is re-versioned rather than edited in place.
+        domains: Source domains the corpus covers, at least one.
+        lkres_target: The size LKRES §10 proposes, so the gap is visible in the data.
+        coverage_statement: Honest prose statement of what the seed does and does not cover.
+        packs: Objective packs, at least one.
+        questions: Labelled retrieval questions, at least one.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    format: Literal["roleward.objective-corpus"]
+    version: Literal[1]
+    domains: tuple[CorpusText, ...] = Field(min_length=1)
+    lkres_target: LkresCorpusTarget
+    coverage_statement: CorpusText
+    packs: tuple[CorpusPack, ...] = Field(min_length=1)
+    questions: tuple[CorpusQuestion, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _identities_and_references_are_consistent(self) -> Self:
+        """Require unique identities, resolvable pack references and coverage-backed support.
+
+        Returns:
+            The validated corpus unchanged.
+
+        Raises:
+            ValueError: If a pack, objective or question identity repeats, if a declared pack has
+                no question, if a question names a pack that is not declared, or if a supporting
+                passage is absent from that pack's coverage. The last rule is what keeps a label
+                from claiming support the pack never established (LKRES §3, §7).
+        """
+        pack_ids = [entry.pack.id for entry in self.packs]
+        if len(set(pack_ids)) != len(pack_ids):
+            raise ValueError("the corpus declares one pack per pack identifier")
+        objective_ids = [entry.objective.id for entry in self.packs]
+        if len(set(objective_ids)) != len(objective_ids):
+            raise ValueError("the corpus declares one pack per objective identifier")
+        keys = [entry.key for entry in self.questions]
+        if len(set(keys)) != len(keys):
+            raise ValueError("the corpus declares one question per question key")
+
+        covered = {
+            entry.pack.id: {
+                span_id for facet in entry.pack.coverage.facets for span_id in facet.passage_ids
+            }
+            for entry in self.packs
+        }
+        referenced = {entry.pack_id for entry in self.questions}
+        missing_pack = sorted(set(pack_ids) - referenced)
+        if missing_pack:
+            raise ValueError(
+                f"pack {missing_pack[0]} has no labelled question; every seed pack is exercised "
+                "or it does not belong in the corpus."
+            )
+        for question in self.questions:
+            if question.pack_id not in covered:
+                raise ValueError(
+                    f"question {question.key} names pack {question.pack_id}, which the corpus "
+                    "does not declare."
+                )
+            unsupported = sorted(set(question.supporting_passage_ids) - covered[question.pack_id])
+            if unsupported:
+                raise ValueError(
+                    f"question {question.key} labels passage {unsupported[0]} as supporting, "
+                    f"but pack {question.pack_id} coverage does not name it; a label cannot "
+                    "claim support the pack never established (LKRES §3, §7)."
+                )
+        return self
 
 
 class ScenarioManifest(BaseModel):
@@ -221,6 +582,65 @@ class ScenarioManifest(BaseModel):
         return value
 
 
+class CorpusManifest(BaseModel):
+    """Validated corpus registry under `evaluations/manifests/`, mirroring `corpus.v1.json`.
+
+    A scenario manifest freezes one scenario directory. The seed corpus also needs a review record
+    of what it is: how many packs, passages and questions it carries, which LKRES §10 size it is
+    measured against, where its honest reduction statement lives, and the digest of the corpus
+    payload and passage set. That record sits beside the split registry rather than inside the
+    scenario, and `check_fixtures` verifies it: every file the scenario directory holds, including
+    `manifest.json`, appears once with its exact bytes and SHA-256, the counts are recomputed, and
+    both derived hashes are recomputed from validated records.
+
+    Attributes:
+        format: Document type, always `roleward.objective-corpus-manifest`.
+        version: Registry version; the file name carries it.
+        scenario: Scenario directory the registry describes, by plain directory name.
+        created_at: When the seed was frozen, with a timezone so the instant is unambiguous.
+        files: Every file in the scenario directory keyed by path, including `manifest.json`.
+        lkres_target: The LKRES §10 proposed size the seed is measured against.
+        actual: What the seed actually carries, recomputed during verification.
+        corpus_hash: SHA-256 over the validated corpus payload's canonical JSON bytes.
+        passage_set_hash: SHA-256 over the canonical JSON of the sorted passage records.
+        coverage_statement: Honest prose statement copied from the corpus document.
+        synthetic: Always `True`; a corpus that is not synthetic is not a fixture corpus.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    format: Literal["roleward.objective-corpus-manifest"]
+    version: int = Field(ge=1, strict=True)
+    scenario: str = Field(pattern=rf"^{CANONICAL_SLUG_PATTERN}$")
+    created_at: AwareDatetime
+    lkres_target: LkresCorpusTarget
+    actual: CorpusActualCounts
+    corpus_hash: str = Field(pattern=SHA256_PATTERN)
+    passage_set_hash: str = Field(pattern=SHA256_PATTERN)
+    coverage_statement: CorpusText
+    files: Mapping[str, ManifestFile] = Field(min_length=1)
+    synthetic: Literal[True]
+
+    @field_validator("synthetic", mode="before")
+    @classmethod
+    def _require_json_true(cls, value: object) -> object:
+        """Require the JSON literal `true`, exactly as a scenario manifest does.
+
+        Args:
+            value: Raw parsed value of the `synthetic` field.
+
+        Returns:
+            The unchanged value, so the `Literal[True]` annotation still performs its own check.
+
+        Raises:
+            ValueError: If the value is not the boolean `True`. A truthy stand-in such as `1`
+                would pass lax coercion while the committed schema says `const: true`.
+        """
+        if value is not True:
+            raise ValueError("synthetic must be the JSON boolean true")
+        return value
+
+
 @dataclass(frozen=True, slots=True)
 class ScenarioInputs:
     """Typed, read-only view of one verified scenario.
@@ -246,6 +666,9 @@ class ScenarioInputs:
             `SourceSpan`, so its excerpt was validated against its own width at load time; whether
             it equals the stored slice is proved by the invariant tests.
         snapshots: Source snapshots of `citations.json`, or empty.
+        corpus: `corpus.json` as `ObjectiveCorpus`, or `None` when the scenario carries no seed
+            corpus. Its packs and questions are typed records, not parsed JSON, so a label and the
+            coverage it relies on are validated together.
         answers: Answer text keyed by file name without the `.txt` suffix.
         sources: Source passage text keyed by file name without the `.md` suffix.
         unknown_entries: Sorted manifest entries with no typed slot. They are reported, never
@@ -265,6 +688,7 @@ class ScenarioInputs:
     citations: tuple[Citation, ...]
     passages: Mapping[SpanId, SourceSpan]
     snapshots: tuple[SourceSnapshot, ...]
+    corpus: ObjectiveCorpus | None
     answers: Mapping[str, str]
     sources: Mapping[str, str]
     unknown_entries: tuple[str, ...]
@@ -276,10 +700,31 @@ class FixtureCheck:
 
     Attributes:
         scenarios: Number of scenario directories found, including any that failed verification.
-        problems: Sorted problem descriptions; empty when every scenario is frozen and intact.
+        problems: Sorted problem descriptions; empty when every scenario is frozen and intact. The
+            list also carries a corpus registry failure, because a registry that disagrees with the
+            scenario it registers is the same kind of drift as a changed fixture hash.
     """
 
     scenarios: int
+    problems: tuple[str, ...]
+
+    @property
+    def status(self) -> str:
+        """Return `"clean"` or `"drift"` for the machine-readable summary line."""
+        return "drift" if self.problems else "clean"
+
+
+@dataclass(frozen=True, slots=True)
+class CorpusCheck:
+    """Outcome of verifying every corpus registry under one evaluations root.
+
+    Attributes:
+        manifests: Number of `manifests/corpus.<scenario>.v<n>.json` registries found.
+        problems: Sorted problem descriptions; empty when every registry's file hashes, counts and
+            derived hashes agree with the scenario it registers.
+    """
+
+    manifests: int
     problems: tuple[str, ...]
 
     @property
@@ -338,22 +783,359 @@ def check_fixtures(root: Path | None = None) -> FixtureCheck:
     Notes:
         One failing scenario does not stop the walk: each scenario is loaded independently, so one
         run reports every scenario that drifted. A file directly under `scenarios/` — `.gitkeep`
-        included — is a problem, because that directory holds scenario directories only.
+        included — is a problem, because that directory holds scenario directories only. Corpus
+        registries under `manifests/` are verified in the same pass, after their scenario, and a
+        registry failure is reported as a problem rather than raised: a drifted corpus register
+        must fail the command, not abort the rest of the verification.
     """
     scenarios_root = scenarios_directory(root)
-    if not scenarios_root.is_dir():
-        return FixtureCheck(scenarios=0, problems=())
-    names = discover_scenarios(root)
+    names = discover_scenarios(root) if scenarios_root.is_dir() else ()
     problems: list[str] = []
     for name in names:
         try:
             load_scenario(name, root=root)
         except FixtureError as error:
             problems.append(str(error))
-    for path in sorted(scenarios_root.iterdir()):
-        if not path.is_dir():
-            problems.append(f"{SCENARIOS_DIRECTORY}/{path.name}: is not a scenario directory")
+    if scenarios_root.is_dir():
+        for path in sorted(scenarios_root.iterdir()):
+            if not path.is_dir():
+                problems.append(f"{SCENARIOS_DIRECTORY}/{path.name}: is not a scenario directory")
+    problems.extend(check_corpus_manifests(root).problems)
     return FixtureCheck(scenarios=len(names), problems=tuple(sorted(problems)))
+
+
+def corpus_manifest_paths(root: Path | None = None) -> tuple[Path, ...]:
+    """List the corpus registry files under one evaluations root, sorted by name.
+
+    Args:
+        root: Evaluations root to inspect; `None` means this checkout's `evaluations/`.
+
+    Returns:
+        Paths whose name matches `corpus.<scenario>.v<version>.json`. The committed schema
+        `corpus.v1.json` does not match, so a shape document can never be read as data. An absent
+        `manifests/` directory is no registries rather than an error.
+    """
+    manifests_root = (DEFAULT_EVALUATIONS_ROOT if root is None else root) / MANIFESTS_DIRECTORY
+    if not manifests_root.is_dir():
+        return ()
+    return tuple(
+        path
+        for path in sorted(manifests_root.iterdir())
+        if path.is_file() and CORPUS_MANIFEST_PATTERN.fullmatch(path.name) is not None
+    )
+
+
+def check_corpus_manifests(root: Path | None = None) -> CorpusCheck:
+    """Verify every corpus registry against the scenario it registers, without writing anything.
+
+    Args:
+        root: Evaluations root holding `manifests/` and `scenarios/`; `None` means this checkout's
+            `evaluations/`.
+
+    Returns:
+        The number of registries found and every problem, sorted. For each registry the file name's
+        scenario and version must agree with the document, every file in the scenario directory
+        (including `manifest.json`) must appear once at its exact byte count and SHA-256, the
+        declared counts must equal the corpus and citation content, and the corpus and passage-set
+        hashes must be the recomputed values.
+
+    Notes:
+        One drifted registry does not stop the walk. A registry is a review record, so a mismatch
+        is reported and never repaired here; recomputing a hash after an approved change stays a
+        reviewed edit to the committed manifest.
+    """
+    paths = corpus_manifest_paths(root)
+    problems: list[str] = []
+    for path in paths:
+        try:
+            _verify_corpus_manifest(path, root)
+        except FixtureError as error:
+            problems.append(str(error))
+    return CorpusCheck(manifests=len(paths), problems=tuple(sorted(problems)))
+
+
+def corpus_content_hash(corpus: ObjectiveCorpus) -> str:
+    """Return the deterministic SHA-256 of one validated corpus document.
+
+    Args:
+        corpus: Validated `ObjectiveCorpus`.
+
+    Returns:
+        Sixty-four lowercase hexadecimal characters over C2's canonical JSON bytes of the contract
+        payload. No path, clock or platform value reaches the hash, so two processes that parse the
+        same document compute the same value.
+    """
+    return payload_content_hash(corpus.model_dump(mode="json"))
+
+
+def passage_set_hash(passages: Mapping[SpanId, SourceSpan]) -> str:
+    """Return the deterministic SHA-256 of a passage set, keyed by span ID.
+
+    Args:
+        passages: Validated passages keyed by the span ID they are addressed by.
+
+    Returns:
+        Sixty-four lowercase hexadecimal characters over the canonical JSON bytes of the records in
+        sorted span-ID order. A re-typed or re-offset passage changes the value; the order the
+        records were read in does not.
+    """
+    payload = {span_id: passages[span_id].model_dump(mode="json") for span_id in sorted(passages)}
+    return payload_content_hash(payload)
+
+
+#: The single byte that separates a stored canonical corpus document from its canonical form.
+#:
+#: `packs.py` states the same rule for `pack.json`: the canonical encoder emits no newline and a
+#: text file ends with one, so the stored fixture is the canonical bytes plus exactly this byte. The
+#: constant is repeated here rather than imported because `roleward.dev.packs` imports this module.
+CORPUS_JSON_TERMINATOR: Final[bytes] = b"\n"
+
+
+def _load_corpus_registry(path: Path, root: Path | None) -> CorpusManifest:
+    """Read and shape-validate one corpus registry file.
+
+    Args:
+        path: Registry path under `evaluations/manifests/`.
+        root: Evaluations root the registry belongs to, for consistent messages.
+
+    Returns:
+        The validated registry.
+
+    Raises:
+        FixtureError: If the path is a symbolic link, the file cannot be read, the bytes are not
+            UTF-8 JSON, the document does not match `corpus.v1.json`, or the file name's scenario
+            and version disagree with the document.
+    """
+    label = f"{MANIFESTS_DIRECTORY}/{path.name}"
+    match = CORPUS_MANIFEST_PATTERN.fullmatch(path.name)
+    if match is None:  # pragma: no cover - the caller selected the path by this pattern
+        raise FixtureError(f"{label}: is not a corpus registry file name")
+    if path.is_symlink():
+        raise FixtureError(f"{label}: symbolic links are not allowed in a frozen fixture set")
+    try:
+        raw = path.read_bytes()
+    except OSError as error:
+        raise FixtureError(f"{label}: cannot be read: {error}") from error
+    document = _parse_json(label, label, raw)
+    try:
+        manifest = CorpusManifest.model_validate(document)
+    except ValidationError as error:
+        raise FixtureError(
+            f"{label}: does not match {CORPUS_SCHEMA_FILENAME}: {_summarise_validation(error)}"
+        ) from error
+    if manifest.scenario != match["scenario"]:
+        raise FixtureError(
+            f"{label}: file name registers scenario {match['scenario']!r} but the document names "
+            f"{manifest.scenario!r}"
+        )
+    if manifest.version != int(match["version"]):
+        raise FixtureError(
+            f"{label}: file name carries version {match['version']} but the document names "
+            f"{manifest.version}"
+        )
+    return manifest
+
+
+def _verify_corpus_manifest(path: Path, root: Path | None) -> None:
+    """Prove one corpus registry still describes the scenario it registers.
+
+    Args:
+        path: Registry path under `evaluations/manifests/`.
+        root: Evaluations root the registry belongs to.
+
+    Raises:
+        FixtureError: If the registry is not a valid `corpus.v1.json` document, its scenario does
+            not load or carries no corpus, its counts or target disagree with the corpus, either
+            derived hash differs from the recomputed value, the file set is not exactly the
+            scenario's files, a recorded byte count or digest differs, or the stored corpus is not
+            its canonical serialisation plus one newline.
+
+    Notes:
+        Verification re-loads the scenario through `load_scenario`, so a registry never becomes a
+        second path around the scenario manifest: the bytes read here are the bytes that passed the
+        scenario's own hash, path-safety and file-set checks.
+    """
+    label = f"{MANIFESTS_DIRECTORY}/{path.name}"
+    manifest = _load_corpus_registry(path, root)
+    scenario = load_scenario(manifest.scenario, root=root)
+    corpus = scenario.corpus
+    if corpus is None:
+        raise FixtureError(
+            f"{label}: scenario {manifest.scenario} carries no {CORPUS_FILENAME}; a corpus "
+            "registry must register a corpus document."
+        )
+
+    if manifest.lkres_target != corpus.lkres_target:
+        raise FixtureError(
+            f"{label}: LKRES target disagrees with {CORPUS_FILENAME}; the registry must measure "
+            "the seed against the size the corpus document names."
+        )
+    if manifest.coverage_statement != corpus.coverage_statement:
+        raise FixtureError(
+            f"{label}: coverage statement disagrees with {CORPUS_FILENAME}; the registry must "
+            "state the same reduced corpus size the document states."
+        )
+
+    expected = _corpus_counts(corpus, scenario.passages)
+    if manifest.actual != expected:
+        raise FixtureError(
+            f"{label}: records {_counts_text(manifest.actual)} but the corpus holds "
+            f"{_counts_text(expected)}; the registry must say what the seed actually contains."
+        )
+
+    corpus_hash = corpus_content_hash(corpus)
+    if manifest.corpus_hash != corpus_hash:
+        raise FixtureError(
+            f"{label}: corpus_hash records {manifest.corpus_hash} but the validated corpus is "
+            f"{corpus_hash}"
+        )
+    passages_hash = passage_set_hash(scenario.passages)
+    if manifest.passage_set_hash != passages_hash:
+        raise FixtureError(
+            f"{label}: passage_set_hash records {manifest.passage_set_hash} but the citation "
+            f"manifest is {passages_hash}"
+        )
+
+    _require_corpus_files(manifest, scenario, label)
+    stored = (scenario.directory / CORPUS_FILENAME).read_bytes()
+    canonical = canonical_json_bytes(corpus.model_dump(mode="json")) + CORPUS_JSON_TERMINATOR
+    if stored != canonical:
+        raise FixtureError(
+            f"{manifest.scenario}: {CORPUS_FILENAME}: is not its canonical serialisation plus "
+            "one trailing newline; a determinism claim is only meaningful over the canonical "
+            "bytes the hash covers."
+        )
+
+
+def _corpus_counts(
+    corpus: ObjectiveCorpus, passages: Mapping[SpanId, SourceSpan]
+) -> CorpusActualCounts:
+    """Recompute what one corpus contains from its validated records.
+
+    Args:
+        corpus: Validated corpus document.
+        passages: Validated passage records of the scenario's citation manifest.
+
+    Returns:
+        The counts a corpus registry must record: packs, questions, passages, domains and the four
+        question-case totals.
+    """
+    cases = CorpusCaseCounts(
+        adequate=sum(1 for entry in corpus.questions if entry.case is CorpusCase.ADEQUATE),
+        missing=sum(1 for entry in corpus.questions if entry.case is CorpusCase.MISSING),
+        conflicting=sum(1 for entry in corpus.questions if entry.case is CorpusCase.CONFLICTING),
+        version_sensitive=sum(
+            1 for entry in corpus.questions if entry.case is CorpusCase.VERSION_SENSITIVE
+        ),
+    )
+    return CorpusActualCounts(
+        packs=len(corpus.packs),
+        questions=len(corpus.questions),
+        passages=len(passages),
+        domains=len(corpus.domains),
+        cases=cases,
+    )
+
+
+def _counts_text(counts: CorpusActualCounts) -> str:
+    """Render corpus counts as one compact phrase for a drift message.
+
+    Args:
+        counts: Counts recorded by a registry or recomputed from the corpus.
+
+    Returns:
+        A deterministic phrase naming every count, including zero case totals, so a reader sees
+        which figure disagreed without reading the manifest.
+    """
+    cases = counts.cases
+    return (
+        f"packs={counts.packs}, questions={counts.questions}, passages={counts.passages}, "
+        f"domains={counts.domains}, adequate={cases.adequate}, missing={cases.missing}, "
+        f"conflicting={cases.conflicting}, version_sensitive={cases.version_sensitive}"
+    )
+
+
+def _require_corpus_files(
+    manifest: CorpusManifest,
+    scenario: ScenarioInputs,
+    label: str,
+) -> None:
+    """Require the registry to hash exactly the files the scenario directory holds.
+
+    Args:
+        manifest: Validated corpus registry.
+        scenario: The scenario that registry registers, already verified against its own manifest.
+        label: Registry path used in every message.
+
+    Raises:
+        FixtureError: If `manifest.json` is not registered, a registered file is absent, a present
+            file is unregistered, or a registered byte count or SHA-256 differs from the file.
+
+    Notes:
+        A corpus registry is the one place that also hashes `manifest.json`, because the scenario
+        manifest cannot hash itself. Both directions of the file-set rule are checked, exactly as
+        `_require_manifest_matches_disk` checks them for a scenario: a registry that silently
+        stopped hashing a file would be as misleading as one that hashed a file nobody reads.
+    """
+    scenarios_root = scenario.directory.parent
+    present = _present_files(scenario.scenario_id, scenario.directory)
+    present[MANIFEST_FILENAME] = scenario.directory / MANIFEST_FILENAME
+    if MANIFEST_FILENAME not in manifest.files:
+        raise FixtureError(
+            f"{label}: does not register {MANIFEST_FILENAME}; every scenario file includes the "
+            "manifest the scenario hashes cannot cover."
+        )
+    missing = sorted(set(manifest.files) - set(present))
+    if missing:
+        raise FixtureError(
+            f"{label}: {missing[0]}: registered but missing from scenario {scenario.scenario_id}"
+        )
+    unlisted = sorted(set(present) - set(manifest.files))
+    if unlisted:
+        raise FixtureError(
+            f"{label}: {unlisted[0]}: present in scenario {scenario.scenario_id} but not "
+            "registered; every scenario file must be hashed."
+        )
+    for entry in sorted(manifest.files):
+        path = (
+            present[MANIFEST_FILENAME]
+            if entry == MANIFEST_FILENAME
+            else _entry_path(scenario.scenario_id, scenario.directory, scenarios_root, entry)
+        )
+        _verified_bytes(scenario.scenario_id, entry, path, manifest.files[entry])
+
+
+def _objective_corpus(scenario_id: str, entry: str, data: bytes) -> ObjectiveCorpus:
+    """Validate one `corpus.json` as the seed objective corpus.
+
+    Args:
+        scenario_id: Scenario directory name, used in the failure message.
+        entry: Scenario-relative path of the file, used in the failure message.
+        data: Verified file bytes.
+
+    Returns:
+        The validated corpus, whose packs and questions are contract records rather than parsed
+        JSON.
+
+    Raises:
+        FixtureError: If the bytes are not UTF-8 JSON, the document type or version is not the one
+            this loader understands, a pack or question does not match its record, or a label
+            claims support the pack's own coverage does not name.
+
+    Notes:
+        Shape and document-level consistency only. Whether a supporting passage exists in the
+        citation manifest and quotes its snapshot is a cross-file fact the invariant tests own, so
+        the loader does not become a second place to change when that policy moves.
+    """
+    document = _parse_json(scenario_id, entry, data)
+    try:
+        corpus = ObjectiveCorpus.model_validate(document)
+    except ValidationError as error:
+        raise FixtureError(
+            f"{scenario_id}: {entry}: does not match the objective corpus shape: "
+            f"{_summarise_validation(error)}"
+        ) from error
+    return corpus
 
 
 def load_scenario(scenario_id: str, *, root: Path | None = None) -> ScenarioInputs:
@@ -761,6 +1543,8 @@ def _classify_entry(entry: str) -> KnownInput | None:
         return KnownInput.PACK
     if entry == KnownInput.CITATIONS.value:
         return KnownInput.CITATIONS
+    if entry == KnownInput.CORPUS.value:
+        return KnownInput.CORPUS
     if entry.startswith(f"{ANSWERS_DIRECTORY}/") and entry.endswith(ANSWER_SUFFIX):
         name = entry[len(ANSWERS_DIRECTORY) + 1 : -len(ANSWER_SUFFIX)]
         if name and "/" not in name:
@@ -832,6 +1616,7 @@ def _typed_inputs(
     review_corrections: JsonValue | None = None
     pack: JsonValue | None = None
     citation_manifest: CitationManifest | None = None
+    corpus: ObjectiveCorpus | None = None
     answers: dict[str, str] = {}
     sources: dict[str, str] = {}
     unknown: list[str] = []
@@ -851,6 +1636,8 @@ def _typed_inputs(
                 pack = _parse_json(scenario_id, entry, data)
             case KnownInput.CITATIONS:
                 citation_manifest = _citation_manifest(scenario_id, entry, data)
+            case KnownInput.CORPUS:
+                corpus = _objective_corpus(scenario_id, entry, data)
             case KnownInput.ANSWER:
                 answers[PurePosixPath(entry).stem] = _decode_text(scenario_id, entry, data)
             case KnownInput.SOURCE:
@@ -880,6 +1667,7 @@ def _typed_inputs(
             {} if citation_manifest is None else dict(citation_manifest.passages)
         ),
         snapshots=() if citation_manifest is None else citation_manifest.snapshots,
+        corpus=corpus,
         answers=MappingProxyType(answers),
         sources=MappingProxyType(sources),
         unknown_entries=tuple(unknown),
