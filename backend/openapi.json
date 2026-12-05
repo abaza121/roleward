@@ -1,6 +1,42 @@
 {
   "components": {
     "schemas": {
+      "AnalyseGapsResult": {
+        "additionalProperties": false,
+        "description": "One deterministic gap analysis: a finding per analysed requirement and skill pair.\n\nAttributes:\n    analysis_run_id: Operation-run identifier of the call that produced the result.\n    policy_version: Version of the gap policy that produced the findings.\n    findings: The findings, ordered by requirement identifier and then skill.",
+        "properties": {
+          "analysis_run_id": {
+            "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Analysis Run Id",
+            "type": "string"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/GapFindingDocument"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "policy_version": {
+            "minLength": 1,
+            "title": "Policy Version",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "analysis_run_id",
+          "policy_version",
+          "findings"
+        ],
+        "title": "AnalyseGapsResult",
+        "type": "object"
+      },
       "AnalyseJobResult": {
         "additionalProperties": false,
         "description": "The reviewable result of one job analysis, with the provenance a reviewer needs.\n\nEvery provenance field is the committed run's own value, never the handler's in-memory copy, so\na replay, a re-render and a first attempt report the same facts.\n\nAttributes:\n    analysis_run_id: Durable run identifier a status read and a replay address.\n    source_id: Snapshot the attempt read.\n    source_version: Snapshot version the attempt pinned.\n    content_hash: Hash of the exact stored text, so a re-read is provable.\n    policy_version: Analysis policy the attempt applied.\n    prompt_version: Prompt version that produced the accepted response.\n    model: Resolved model identifier the gateway reported.\n    output_schema_name: Name of the validated output document.\n    output_schema_version: Version of that document.\n    repairs: Repair calls the attempt used, 0 or 1.\n    usage: Usage the attempt reported; unreported figures stay unknown, never zero.\n    duration_ms: Elapsed milliseconds of the committed attempt.\n    requirements: The de-duplicated requirements, in deterministic source order.\n    unknowns: What the posting never establishes, de-duplicated and in proposal order.\n    replayed: True when this value is the stored receipt of an earlier attempt rather than the\n        result computed by this call.",
@@ -107,6 +143,15 @@
         ],
         "title": "AnalyseJobResult",
         "type": "object"
+      },
+      "AnalysisKind": {
+        "description": "Which analyst extraction one start request asks for, in transport vocabulary.\n\nThe values are the client-facing choice, not the engine's operation names: the route owns the\none mapping onto the two registered operations, so a client is not required to know the facade\ncatalogue and a renamed operation would not silently change the wire contract.\n\nAttributes:\n    JOB: Requirements extraction over a saved job snapshot.\n    CANDIDATE: Claim and experience extraction over a saved CV snapshot.",
+        "enum": [
+          "job",
+          "candidate"
+        ],
+        "title": "AnalysisKind",
+        "type": "string"
       },
       "AnalysisRunStage": {
         "description": "The closed checkpoint vocabulary one analysis run moves through.\n\nThe vocabulary is closed because \"the last valid checkpoint\" has to be unambiguous: a stage\nname a reader does not know would make a resume decision a guess. Attributes:\n    INPUTS_PINNED: The run's identity document, written before any model, search or research\n        call.\n    ANALYSIS_COMMITTED: The accepted analysis of one extraction attempt with its repair count;\n        never written for a failed attempt.\n    RESULT_READY: The operation's rendered result document, which is what a replay returns.",
@@ -1214,6 +1259,41 @@
         "title": "GapBasis",
         "type": "string"
       },
+      "GapClaimRefDocument": {
+        "additionalProperties": false,
+        "description": "One claim a finding rests on, with the skill it is about and the version it pins.\n\nAttributes:\n    id: `claim:<uuid7>` identifier.\n    version: Record version of the claim this analysis pinned.\n    skill_id: Canonical skill the claim is about.",
+        "properties": {
+          "id": {
+            "pattern": "^claim:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "skill_id": {
+            "maxLength": 64,
+            "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "title": "Skill Id",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "skill_id"
+        ],
+        "title": "GapClaimRefDocument",
+        "type": "object"
+      },
       "GapClassification": {
         "description": "Classification of one requirement against the candidate (IDD §5.2).\n\nAll five members are the IDD §5.2 list \"supported, transferable/needs validation, partially\nsupported, confirmed learning gap, or unknown\"; each value is the snake-case form of that name.\nThe vocabulary is deliberately parallel to, and separate from, `SkillState`: IDD §5.2 keeps gap\nclassification a separate projection, and no member here states a proficiency level.\n\nAttributes:\n    SUPPORTED: Candidate evidence covers the requirement.\n    TRANSFERABLE_NEEDS_VALIDATION: A plausible transfer from a related ability; requires a\n        stated scope and is never proof (IDD §3.3, T05).\n    PARTIALLY_SUPPORTED: Some candidate evidence covers part of the requirement.\n    CONFIRMED_LEARNING_GAP: Candidate evidence establishes the gap.\n    UNKNOWN: Nothing is asserted; the case where a CV never mentions the skill (IDD §5.1, T04).",
         "enum": [
@@ -1225,6 +1305,148 @@
         ],
         "title": "GapClassification",
         "type": "string"
+      },
+      "GapFindingDocument": {
+        "additionalProperties": false,
+        "description": "One requirement analysed against the candidate, with its basis and exact lineage.\n\nThe projection states no proficiency, mastery or hiring probability: a claim is not an\nassessment and a transfer is a hypothesis (IDD §3.3, T05).\n\nAttributes:\n    requirement: Requirement identity and record version the analysis pinned.\n    skill_id: Canonical skill the requirement maps to.\n    priority: Priority the requirement carries.\n    depth: Expected depth the requirement states, or `None`.\n    classification: One of the five IDD §5.2 classes.\n    basis: What the classification rests on.\n    rationale: Why this classification and basis hold.\n    uncertainty: What the analysis still cannot establish.\n    transfer_scope: Conditions a transfer hypothesis holds at, on that basis only.\n    mapping: The exact edge that produced the finding.\n    claim_refs: Claims the finding rests on, each once.\n    source_refs: Source snapshots the finding pins, each once.\n    evidence_refs: Accepted evidence used only as additional documentation.\n    spans: The verified passages behind the finding, in stable order.\n    recommendation: The diagnostic or learning objective it recommends next.",
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/GapBasis"
+          },
+          "claim_refs": {
+            "items": {
+              "$ref": "#/components/schemas/GapClaimRefDocument"
+            },
+            "title": "Claim Refs",
+            "type": "array"
+          },
+          "classification": {
+            "$ref": "#/components/schemas/GapClassification"
+          },
+          "depth": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depth"
+          },
+          "evidence_refs": {
+            "items": {
+              "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Evidence Refs",
+            "type": "array"
+          },
+          "mapping": {
+            "$ref": "#/components/schemas/GapMappingRef"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/RequirementPriority"
+          },
+          "rationale": {
+            "minLength": 1,
+            "title": "Rationale",
+            "type": "string"
+          },
+          "recommendation": {
+            "$ref": "#/components/schemas/GapRecommendationDocument"
+          },
+          "requirement": {
+            "$ref": "#/components/schemas/RequirementVersionRef"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "skill_id": {
+            "maxLength": 64,
+            "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "title": "Skill Id",
+            "type": "string"
+          },
+          "source_refs": {
+            "items": {
+              "$ref": "#/components/schemas/SourceVersionRef"
+            },
+            "title": "Source Refs",
+            "type": "array"
+          },
+          "spans": {
+            "items": {
+              "$ref": "#/components/schemas/SpanDocument"
+            },
+            "title": "Spans",
+            "type": "array"
+          },
+          "transfer_scope": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transfer Scope"
+          },
+          "uncertainty": {
+            "minLength": 1,
+            "title": "Uncertainty",
+            "type": "string"
+          }
+        },
+        "required": [
+          "requirement",
+          "skill_id",
+          "priority",
+          "classification",
+          "basis",
+          "rationale",
+          "uncertainty",
+          "mapping",
+          "claim_refs",
+          "source_refs",
+          "evidence_refs",
+          "spans",
+          "recommendation"
+        ],
+        "title": "GapFindingDocument",
+        "type": "object"
+      },
+      "GapFindingsEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of one committed gap analysis read.\n\nAttributes:\n    status: Always `complete`; a refused read answers the shared failure envelope instead.\n    result: The stored gap analysis, with every finding's lineages, spans and recommendation.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/AnalyseGapsResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "GapFindingsEnvelope",
+        "type": "object"
       },
       "GapMappingRef": {
         "additionalProperties": false,
@@ -1276,6 +1498,32 @@
         "title": "GapMappingRef",
         "type": "object"
       },
+      "GapRecommendationDocument": {
+        "additionalProperties": false,
+        "description": "The next useful step for one finding: a diagnostic question or a learning objective.\n\nAttributes:\n    kind: Whether the recommendation is a diagnostic or an objective.\n    text: The recommendation itself, naming no candidate text.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/RecommendationKind"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "text": {
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "GapRecommendationDocument",
+        "type": "object"
+      },
       "GapReviewEnvelope": {
         "additionalProperties": false,
         "description": "Success envelope of one applied review decision.\n\nAttributes:\n    operation: Registered operation that produced the reviewed versions, `review_analysis`.\n    run_id: Operation run identifier of the attempt that committed the review, or of the\n        original attempt on a replay.\n    status: Always `complete`; a client reads the failure envelope instead on a failure.\n    result: The reviewed analysis and profile versions, the correction and the changed input\n        references.",
@@ -1316,7 +1564,7 @@
       },
       "GapReviewReadEnvelope": {
         "additionalProperties": false,
-        "description": "Success envelope of one reviewed analysis read.\n\nAttributes:\n    status: Always `complete`.\n    result: The stored analysis version, with its record version and whether it is current.",
+        "description": "Success envelope of one reviewed analysis read.\n\nAttributes:\n    status: Always `complete`.\n    result: The stored analysis version, with its record version, whether it is current and the\n        reviewed profile a further correction must name.",
         "properties": {
           "result": {
             "$ref": "#/components/schemas/GapReviewReadResult"
@@ -1342,7 +1590,7 @@
       },
       "GapReviewReadResult": {
         "additionalProperties": false,
-        "description": "One stored gap analysis version, as a reload of the review reads it.\n\nThe analysis document carries the decision itself — `review_status`, `basis` and the\nclassification the learner stated — so a reload reports what was committed without re-deriving\nanything. The version the reload asked for is repeated beside it because a document's own\n`schema_version` is the wire contract version, not the record version.\n\nAttributes:\n    gap_id: `gap:<uuid7>` identifier of the analysis.\n    version: Record version this document is.\n    is_current: True when this is the highest stored version, so a client knows whether its\n        copy can still be reviewed or is superseded history.\n    analysis: The stored analysis version, re-validated against its contract model.",
+        "description": "One stored gap analysis version, as a reload of the review reads it.\n\nThe analysis document carries the decision itself — `review_status`, `basis` and the\nclassification the learner stated — so a reload reports what was committed without re-deriving\nanything. The version the reload asked for is repeated beside it because a document's own\n`schema_version` is the wire contract version, not the record version.\n\nAttributes:\n    gap_id: `gap:<uuid7>` identifier of the analysis.\n    version: Record version this document is.\n    is_current: True when this is the highest stored version, so a client knows whether its\n        copy can still be reviewed or is superseded history.\n    profile: The reviewed profile that carries this analysis's newest committed correction, with\n        the version a correction must state, or `None` when no review has been committed for\n        it yet. It is read from the correction that named this analysis, never from the caller.\n    analysis: The stored analysis version, re-validated against its contract model.",
         "properties": {
           "analysis": {
             "$ref": "#/components/schemas/GapAnalysis"
@@ -1355,6 +1603,16 @@
           "is_current": {
             "title": "Is Current",
             "type": "boolean"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProfileRefDocument"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "schema_version": {
             "const": 1,
@@ -2633,6 +2891,32 @@
         "title": "ProfileCorrection",
         "type": "object"
       },
+      "ProfileRefDocument": {
+        "additionalProperties": false,
+        "description": "The reviewed profile and the version a correction of this analysis must state.\n\nA correction creates a new profile version, so the expected version is the current one of the\nrecord the earlier review wrote. Reporting it here is what lets the correction form submit a\nlegitimate expected version instead of guessing one; the caller cannot supply either member.\n\nAttributes:\n    profile_id: `profile:<uuid7>` identifier the correction is recorded on.\n    profile_version: Current record version of that profile, positive.",
+        "properties": {
+          "profile_id": {
+            "pattern": "^profile:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "profile_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "profile_id",
+          "profile_version"
+        ],
+        "title": "ProfileRefDocument",
+        "type": "object"
+      },
       "PromptSection": {
         "additionalProperties": false,
         "description": "Prompt asset facts.\n\nAttributes:\n    prompt_manifest_version: Version of `prompts/manifest.json`, loaded and validated once at\n        application startup so a broken prompt set fails the process instead of a request.",
@@ -2654,6 +2938,15 @@
         ],
         "title": "PromptSection",
         "type": "object"
+      },
+      "RecommendationKind": {
+        "description": "What one finding recommends next, per IDD §7.1 \"diagnostic or learning objective\".\n\nAttributes:\n    DIAGNOSTIC: Ask or set one check, because something is claimed and unverified, or because a\n        transfer needs validating before a plan counts it.\n    OBJECTIVE: Make the ability a learning objective, because the requirement is inferred, only\n        partly covered, or stated by the learner as missing.",
+        "enum": [
+          "diagnostic",
+          "objective"
+        ],
+        "title": "RecommendationKind",
+        "type": "string"
       },
       "RecordType": {
         "description": "Record types this store can decode, one per contract model it supports.\n\nEach member value is the D-04 identifier prefix of the record it stores, so\n`records.record_type` reads like the identifier it belongs to. `OBJECTIVE` is the one canonical\n(slug) prefix among them; `LearningObjective` identifiers persist across plan revisions and are\ntherefore versioned like any other record here. `CLAIM` is the contract-version-2 prefix plan\n§5 F-03 added, so a claim is a stored record with its own identity rather than a child of a\nprofile version.\n\nOne type can hold more than one contract version: `GAP` names the `gap:<uuid7>` identifier\nspace, and a stored `gap` row decodes as `GapRecord` when it declares version 1 and as\n`GapAnalysis` when it declares version 2. A schema version is a version of the same record,\nnot a second identifier space, so the record type does not change when a gap gains its typed\nbasis.\n\n`JobSnapshot` is deliberately absent: D-04 gives the posting no prefix and B2 identifies it by\nits `source:<uuid7>` snapshot, whose identifier space belongs to the captured source record\nthis store supports. Two record types sharing one identifier space would collide on the\n`(record_id, version)` key, so the job snapshot is attached through its source record rather\nthan stored as a second type.\n\nAttributes:\n    JOURNEY: A `Journey` contract record; the authoritative journey, beside the `journeys` read\n        model the shell reads.\n    PROFILE: A reviewed `CandidateProfileVersion` baseline.\n    EXPERIENCE: One `Experience` claim with its source attribution.\n    REQUIREMENT: One `Requirement` extracted from a job snapshot.\n    GAP: One gap record in the `gap:<uuid7>` identifier space: `GapRecord` at contract version\n        1, `GapAnalysis` at contract version 2.\n    CLAIM: One `CompetencyClaim`: a private, unassessed claim in the contract-version-2\n        `claim:<uuid7>` identifier space.\n    OBJECTIVE: One `LearningObjective` with its canonical slug identifier.\n    PLAN: One immutable `PlanVersion`.\n    ACTIVITY: One scheduled `Activity`.\n    EVIDENCE: One `Evidence` record with its provenance.\n    SOURCE: One immutable `CapturedSourceRecord`: a captured private text with its snapshot\n        metadata. It is stored under D-04's `source` prefix and never gains a second version.",
@@ -3868,6 +4161,40 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "One analysis start: what to extract and the saved snapshot it reads.\n\nThe model carries no owner, journey, text or replay-key field. The scope is resolved from the\nsession and the path, the text is read from the store inside that scope, and the key comes from\nthe `Idempotency-Key` header, so a body cannot choose whose document is analysed or supply a\ndocument the store does not hold. `StrictModel` refuses every unknown key, including one that\ntries to carry source text.\n\nAttributes:\n    kind: Analysis the caller asks for, `job` or `candidate`.\n    source_id: Saved snapshot to analyse, which must be visible in the caller's scope.",
+                "properties": {
+                  "kind": {
+                    "$ref": "#/components/schemas/AnalysisKind"
+                  },
+                  "schema_version": {
+                    "const": 1,
+                    "default": 1,
+                    "title": "Schema Version",
+                    "type": "integer"
+                  },
+                  "source_id": {
+                    "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "title": "Source Id",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "source_id"
+                ],
+                "title": "AnalysisStartRequest",
+                "type": "object"
+              }
+            }
+          },
+          "description": "Which analysis to start and the saved input it reads. The replay key travels in the `Idempotency-Key` header, and no member names an owner, a journey, a run or source text.",
+          "required": true
+        },
         "responses": {
           "201": {
             "content": {
@@ -3981,6 +4308,80 @@
           }
         },
         "summary": "Start one requirements or candidate analysis",
+        "tags": [
+          "analysis"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/analyses/{run_id}/gaps": {
+      "get": {
+        "description": "Read the committed gap analysis of one analysis run: each finding's requirement and skill, its priority and depth, its classification and basis, its rationale and the uncertainty it leaves open, the transfer scope a hypothesis holds at, the exact mapping edge, the claim and source references it pins, the accepted evidence it cites and the exact verified source spans with their offsets and excerpts, together with the recommended next step. The document is the one the run stored: the deterministic gap policy is never re-run by a read, so no priority, uncertainty or recommendation can be invented for it. A run of another operation or a run without a committed result is refused without returning any content, and a foreign or unknown run and journey are answered identically.",
+        "operationId": "readJourneyAnalysisGaps",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GapFindingsEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey or analysis run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The path does not satisfy the identifier grammar, the run is not a completed analysis of the operation this route reads, or a stored document no longer decodes; the URL and query never carry source text. The run exists in the caller's scope but is not a committed gap analysis, so its result is not a findings document; no content is returned, and the policy is not run again."
+          }
+        },
+        "summary": "Read one committed gap analysis",
         "tags": [
           "analysis"
         ]
@@ -4242,7 +4643,7 @@
     },
     "/api/v1/journeys/{journey_id}/gap-review/{gap_id}": {
       "get": {
-        "description": "Read one stored version of a gap analysis: its classification, basis, mapping, cited claims and review status, with the record version it is and whether a newer one exists. Without a version the current one is read, which is what a reload of the review panel shows; with one, a superseded version is read exactly as it was stored. An analysis of another journey, of another account and an unknown identifier are answered identically.",
+        "description": "Read one stored version of a gap analysis: its classification, basis, mapping, cited claims and review status, with the record version it is and whether a newer one exists. When a review has been committed for it, the read also reports the reviewed profile identifier and that profile's current version, which is the version a further correction must state; both are read from the committed correction and never from the caller. Without a version the current one is read, which is what a reload of the review panel shows; with one, a superseded version is read exactly as it was stored. An analysis of another journey, of another account and an unknown identifier are answered identically.",
         "operationId": "readJourneyGapReview",
         "parameters": [
           {

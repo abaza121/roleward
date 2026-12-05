@@ -56,6 +56,16 @@ checkpoint only when the operation itself derived it — a committed analysis pr
 report or a rendered result — because that is the document the operation must be able to return
 without calling a model again.
 
+The gaps read is a stored document, never a recomputation
+---------------------------------------------------------
+`analyse_gaps` is deterministic application policy: it returns its findings and writes no record of
+its own. `gap_result` therefore reads the result document a run committed — the priority, depth,
+basis, rationale, uncertainty, mapping, claim and source refs, transfer scope and exact spans the
+policy produced — and never runs the policy again from a request a read does not carry. A run of
+another operation, and a run that has not committed a result, are the reader's typed
+`INVALID_DOCUMENT`; a foreign, foreign-journey and unknown run are the one `NOT_FOUND` every scoped
+read answers.
+
 Fixture mode only
 -----------------
 `build_analysis_service` wires the committed scripted gateway, the frozen fixture passage corpus and
@@ -1579,6 +1589,36 @@ class AnalysisService:
             self._runs.stored_run(scope, run_id),
             RESEARCH_TOPIC,
             ResearchTopicResult,
+            replayed=True,
+        )
+
+    def gap_result(self, scope: Scope, run_id: RunId) -> AnalyseGapsResult:
+        """Read the stored result document of one committed gap analysis.
+
+        The gap policy is deterministic and returns a document rather than writing a record, so
+        this read serves only a run that committed one: it reports the persisted findings, their
+        pinned spans and their lineage exactly as the run stored them and never re-runs the policy.
+        No composition mints an `analyse_gaps` run at this milestone, so a run of the other
+        analysis operations is refused by its own operation, and a run that has not committed a
+        result is refused as unfinished — neither is answered with a recomputed document.
+
+        Args:
+            scope: Authenticated owner and journey; every statement filters on it.
+            run_id: Run to read the result of.
+
+        Returns:
+            The stored result document, re-validated into its typed model.
+
+        Raises:
+            NotFoundFailure: If the run is not visible in this scope, identical for a foreign and
+                an unknown identifier.
+            ValidationFailure: `INVALID_DOCUMENT` when the run belongs to another operation or has
+                not committed a result document.
+        """
+        return _stored_result(
+            self._runs.stored_run(scope, run_id),
+            ANALYSE_GAPS,
+            AnalyseGapsResult,
             replayed=True,
         )
 

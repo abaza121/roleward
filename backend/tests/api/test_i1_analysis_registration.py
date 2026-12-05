@@ -144,10 +144,11 @@ UNKNOWN_RUN: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000ff"
 UNKNOWN_GAP: Final[str] = "gap:0190f3a0-0000-7000-8000-0000000001ff"
 UNKNOWN_SOURCE: Final[str] = "source:0190f3a0-0000-7000-8000-0000000000ff"
 
-#: The five mounted route templates, with their parameters unfilled, as the document spells them.
+#: The six mounted route templates, with their parameters unfilled, as the document spells them.
 ANALYSIS_PATHS: Final[tuple[str, ...]] = (
     "/api/v1/journeys/{journey_id}/analyses",
     "/api/v1/journeys/{journey_id}/analyses/{run_id}/status",
+    "/api/v1/journeys/{journey_id}/analyses/{run_id}/gaps",
     "/api/v1/journeys/{journey_id}/analyses/{run_id}/requirements",
 )
 REVIEW_PATHS: Final[tuple[str, ...]] = (
@@ -156,11 +157,12 @@ REVIEW_PATHS: Final[tuple[str, ...]] = (
 )
 MOUNTED_PATHS: Final[tuple[str, ...]] = (*ANALYSIS_PATHS, *REVIEW_PATHS)
 
-#: Operations the five paths publish, so a rename or a dropped route fails here.
+#: Operations the six paths publish, so a rename or a dropped route fails here.
 EXPECTED_OPERATIONS: Final[frozenset[str]] = frozenset(
     {
         "startJourneyAnalysis",
         "readJourneyAnalysisStatus",
+        "readJourneyAnalysisGaps",
         "readJourneyAnalysisRequirements",
         "reviewJourneyGap",
         "readJourneyGapReview",
@@ -470,6 +472,19 @@ def _requirements_path(journey: str, run_id: str) -> str:
         The request path.
     """
     return f"{_analyses_path(journey)}/{run_id}/requirements"
+
+
+def _gaps_path(journey: str, run_id: str) -> str:
+    """Return the gap-findings path of one analysis run.
+
+    Args:
+        journey: Journey identifier.
+        run_id: Run identifier.
+
+    Returns:
+        The request path.
+    """
+    return f"{_analyses_path(journey)}/{run_id}/gaps"
 
 
 def _review_path(journey: str) -> str:
@@ -791,6 +806,13 @@ def test_the_real_app_analyses_and_reviews_one_journey_for_its_owner(
         inferred = [item for item in findings if item["basis"] == INFERRED_BASIS]
         assert inferred and all(_items(item["spans"]) == [] for item in inferred)
 
+        # The gap findings read serves only a run that committed a gap analysis. This job run is
+        # refused with the typed rule and no content, so the policy is never re-run to answer it.
+        gaps = harness.client.get(_gaps_path(journey_id, run_id))
+        assert gaps.status_code == 422, gaps.text
+        assert _failure_code(gaps) == "INVALID_DOCUMENT"
+        assert "findings" not in json.dumps(_json(gaps))
+
         decided = harness.client.put(
             _review_path(journey_id),
             content=_confirm_body(),
@@ -879,6 +901,10 @@ def test_a_foreign_or_unknown_identifier_is_the_identical_denial_before_any_data
                 ),
             ),
             (
+                stranger.client.get(_gaps_path(foreign_journey, UNKNOWN_RUN), headers=pinned),
+                stranger.client.get(_gaps_path(UNKNOWN_JOURNEY, UNKNOWN_RUN), headers=pinned),
+            ),
+            (
                 stranger.client.post(
                     _analyses_path(foreign_journey),
                     content=_start_body(source_id=UNKNOWN_SOURCE),
@@ -938,6 +964,7 @@ def test_the_analysis_and_review_routes_are_mounted_scoped_in_every_environment(
         headers = {"Content-Type": "application/json", "Idempotency-Key": ANALYSIS_KEY}
         probes = (
             harness.client.get(_status_path(journey_id, UNKNOWN_RUN)),
+            harness.client.get(_gaps_path(journey_id, UNKNOWN_RUN)),
             harness.client.get(_requirements_path(journey_id, UNKNOWN_RUN)),
             harness.client.post(_analyses_path(journey_id), content=_start_body(), headers=headers),
             harness.client.put(_review_path(journey_id), content=_confirm_body(), headers=headers),
@@ -996,9 +1023,22 @@ def test_the_published_contract_documents_the_analysis_and_review_operations() -
     assert {"403", "409"} <= set(_responses(decide))
 
     # The start route reads its bounded body by hand after the session, CSRF and journey ownership
-    # are resolved, so the document publishes no body schema for it; what it does publish is the
-    # receipt, whose three members name no text, owner or journey.
-    assert "requestBody" not in start
+    # are resolved, so the document states the body it validates rather than declaring a parameter:
+    # two members, the replay key in the header and no owner, journey, run or text.
+    start_body = _object(
+        _object(_object(_object(start["requestBody"])["content"])["application/json"])["schema"]
+    )
+    assert _object(start["requestBody"])["required"] is True
+    assert set(_object(start_body["properties"])) == {"kind", "source_id", "schema_version"}
+    assert _items(start_body["required"]) == ["kind", "source_id"]
+    assert start_body["additionalProperties"] is False
+    assert _object(_object(start_body["properties"])["kind"])["$ref"] == (
+        "#/components/schemas/AnalysisKind"
+    )
+    assert {_text(item) for item in _items(_object(schemas["AnalysisKind"])["enum"])} == {
+        "job",
+        "candidate",
+    }
     start_result = _object(_object(schemas["AnalysisStartEnvelope"])["properties"])["result"]
     assert _text(_object(start_result)["$ref"]).endswith("/AnalysisStartReceipt")
     assert set(_object(_object(schemas["AnalysisStartReceipt"])["properties"])) == {
@@ -1017,9 +1057,26 @@ def test_the_published_contract_documents_the_analysis_and_review_operations() -
     assert decide_model["additionalProperties"] is False
 
     # The read publishes the record version and whether it is current, which is what a reload of
-    # the review panel needs, and the analysis document it carries rather than a summary.
+    # the review panel needs, the reviewed profile a correction must extend, and the analysis
+    # document it carries rather than a summary.
     read_schema = _object(schemas["GapReviewReadResult"])["properties"]
-    assert set(_object(read_schema)) >= {"gap_id", "version", "is_current", "analysis"}
+    assert set(_object(read_schema)) >= {
+        "gap_id",
+        "version",
+        "is_current",
+        "profile",
+        "analysis",
+    }
+    profile_member = _object(_object(read_schema)["profile"])
+    assert [_object(item).get("$ref") for item in _items(profile_member["anyOf"])] == [
+        "#/components/schemas/ProfileRefDocument",
+        None,
+    ]
+    assert set(_object(_object(schemas["ProfileRefDocument"])["properties"])) == {
+        "profile_id",
+        "profile_version",
+        "schema_version",
+    }
 
     for nested in _walk(document):
         if isinstance(nested, dict):

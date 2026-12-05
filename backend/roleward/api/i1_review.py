@@ -15,7 +15,9 @@ The facade — never a public method — validates the caller's payload, mints t
 the handler and builds the envelope, so an unregistered name is the facade's typed `POLICY_REJECTED`
 and a payload that adds an owner, journey or unknown field fails before the handler runs. The
 `reviewed` reader is not an operation: it reads the record store inside the caller's scope and
-returns a typed document, because a read is not something the catalogue dispatches. The route makes
+returns a typed document — including, once the analysis has been reviewed, the profile identifier
+and current version a further correction must extend — because a read is not something the
+catalogue dispatches. The route makes
 no adapter call of its own; both paths go through this service.
 
 Scope before any read, and one uniform denial
@@ -271,6 +273,22 @@ class GapReviewResult(StrictModel):
     replayed: bool
 
 
+class ProfileRefDocument(StrictModel):
+    """The reviewed profile and the version a correction of this analysis must state.
+
+    A correction creates a new profile version, so the expected version is the current one of the
+    record the earlier review wrote. Reporting it here is what lets the correction form submit a
+    legitimate expected version instead of guessing one; the caller cannot supply either member.
+
+    Attributes:
+        profile_id: `profile:<uuid7>` identifier the correction is recorded on.
+        profile_version: Current record version of that profile, positive.
+    """
+
+    profile_id: ProfileId
+    profile_version: RecordVersion
+
+
 class GapReviewReadResult(StrictModel):
     """One stored gap analysis version, as a reload of the review reads it.
 
@@ -284,12 +302,16 @@ class GapReviewReadResult(StrictModel):
         version: Record version this document is.
         is_current: True when this is the highest stored version, so a client knows whether its
             copy can still be reviewed or is superseded history.
+        profile: The reviewed profile that carries this analysis's newest committed correction, with
+            the version a correction must state, or `None` when no review has been committed for
+            it yet. It is read from the correction that named this analysis, never from the caller.
         analysis: The stored analysis version, re-validated against its contract model.
     """
 
     gap_id: GapId
     version: RecordVersion
     is_current: bool
+    profile: ProfileRefDocument | None = None
     analysis: GapAnalysis
 
 
@@ -397,7 +419,8 @@ class GapReviewService:
             version: Exact record version to read, or `None` for the current one.
 
         Returns:
-            The stored analysis with its record version and whether it is still the current one.
+            The stored analysis with its record version, whether it is still the current one and
+            the reviewed profile a further correction must name, when one exists.
 
         Raises:
             NotFoundFailure: If the journey or the analysis version is not visible in this scope.
@@ -414,6 +437,7 @@ class GapReviewService:
             gap_id=analysis.id,
             version=stored.version,
             is_current=stored.version == current,
+            profile=_reviewed_profile_ref(self._store, scope, analysis.id),
             analysis=analysis,
         )
 
@@ -591,6 +615,74 @@ def _gap_analysis(record: StoredRecord[StrictModel]) -> GapAnalysis:
             field="id",
         )
     return payload
+
+
+def _profile_version(record: StoredRecord[StrictModel]) -> CandidateProfileVersion:
+    """Narrow one decoded record to the candidate profile version a correction was recorded on.
+
+    Args:
+        record: Stored record the identifier and version resolved to inside the caller's scope.
+
+    Returns:
+        The profile version, unchanged.
+
+    Raises:
+        InvalidDocumentFailure: If the stored row is another record type's model, which would mean
+            the record type and the document disagree.
+    """
+    payload = record.payload
+    if not isinstance(payload, CandidateProfileVersion):
+        raise InvalidDocumentFailure(
+            "the profile record is not a candidate profile version",
+            record_id=record.record_id,
+            field="payload",
+        )
+    return payload
+
+
+def _reviewed_profile_ref(
+    store: RecordStore, scope: Scope, gap_id: GapId
+) -> ProfileRefDocument | None:
+    """Return the reviewed profile that carries this analysis's newest committed correction.
+
+    A review records the learner's decision as a correction of a profile version and names the
+    reviewed analysis in the correction's target, so that correction is the only link between an
+    analysis and the profile a further correction extends. The current versions are read inside the
+    caller's scope, so a correction held by another owner or journey is unreachable; an analysis no
+    review has decided yet answers `None`, which states that no profile ref exists rather than
+    inventing one.
+
+    Args:
+        store: Scope-filtered record store.
+        scope: Authenticated owner and journey; every statement filters on it.
+        gap_id: Analysis a correction must name to be the one reported.
+
+    Returns:
+        The profile identifier and its current record version, or `None` when no current profile
+        version carries a correction for this analysis.
+
+    Raises:
+        InvalidDocumentFailure: If a stored profile row is not a candidate profile version.
+    """
+    # One scoped statement lists the current version of every profile the caller holds, which is
+    # also the version a correction has to extend: a superseded version is history, not the base.
+    candidates: list[tuple[datetime, ProfileId, int]] = []
+    for record in store.list(scope, RecordType.PROFILE):
+        profile = _profile_version(record)
+        corrected = [
+            correction.corrected_at
+            for correction in profile.corrections
+            if correction.target_id == gap_id
+        ]
+        if not corrected:
+            continue
+        candidates.append((max(corrected), profile.id, record.version))
+    if not candidates:
+        return None
+    # Two profiles corrected the same analysis is a data defect rather than a normal state; the
+    # newest correction wins and the identifier breaks the tie, so the answer is deterministic.
+    newest = max(candidates, key=lambda item: (item[0], item[1]))
+    return ProfileRefDocument(profile_id=newest[1], profile_version=newest[2])
 
 
 def _document(envelope: OperationResult) -> GapReviewResult:
