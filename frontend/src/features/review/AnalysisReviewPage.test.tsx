@@ -62,6 +62,21 @@ const CLAIM_ID = "claim:0190f3a0-7000-7000-8000-abcdefabcdef";
 /** Canonical skill the synthetic requirement maps to. */
 const SKILL_ID = "skill:csharp";
 
+/** A second canonical skill, covered by the learner's own claim rather than a stored source. */
+const SELF_SKILL_ID = "skill:distributed-systems";
+
+/** Gap record the documented finding published. */
+const DOCUMENTED_GAP_ID = "gap:0190f3a0-8000-7000-8000-abcdefabcdef";
+
+/** Gap record the self-reported finding published. */
+const SELF_GAP_ID = "gap:0190f3a0-9000-7000-8000-abcdefabcdef";
+
+/** Scoped self-reported claim the correction may cite. */
+const SELF_CLAIM_ID = "claim:0190f3a0-a000-7000-8000-abcdefabcdef";
+
+/** Profile a previous review of the documented finding already created. */
+const REVIEWED_PROFILE_ID = "profile:0190f3a0-b000-7000-8000-abcdefabcdef";
+
 /** UUID shape a replay key must have; the server accepts any URL-safe identifier of that length. */
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -97,6 +112,18 @@ function requirementsPathOf(runId: string): string {
  */
 function gapsPathOf(runId: string): string {
   return `${ANALYSES_PATH}/${encodeURIComponent(runId)}/gaps`;
+}
+
+/** Path of the journey's review decision route. */
+const REVIEW_PATH = `${JOURNEY_PATH}/gap-review`;
+
+/**
+ * Builds the path of one gap record's saved review.
+ * @param gapId `gap:<uuid7>` identifier the gaps read published.
+ * @returns The concrete path a saved-review read is sent to.
+ */
+function reviewPathOf(gapId: string): string {
+  return `${REVIEW_PATH}/${encodeURIComponent(gapId)}`;
 }
 
 /**
@@ -248,6 +275,18 @@ function kindOf(request: StubbedRequest | undefined): string {
 }
 
 /**
+ * Reads the current value of a text control without asserting its concrete type.
+ * @param element Control the test looked up by its label.
+ * @returns The control's value, or the empty string for an element without one.
+ */
+function valueOf(element: HTMLElement): string {
+  if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
+    return element.value;
+  }
+  return "";
+}
+
+/**
  * Reads one string member of a recorded request body.
  * @param request Recorded request.
  * @param key Member name.
@@ -317,7 +356,11 @@ function requirementsDocument(): components["schemas"]["AnalyseJobResult"] {
 
 /**
  * Builds the committed gap document the gaps route publishes.
- * @returns The gap result with one documented mapping.
+ *
+ * The documented finding rests on a source-backed claim; the self-reported finding rests on the
+ * learner's own claim about another skill, which is the one basis whose claim references a
+ * correction may cite.
+ * @returns The gap result with one documented and one self-reported mapping.
  */
 function gapDocument(): components["schemas"]["AnalyseGapsResult"] {
   return {
@@ -327,6 +370,8 @@ function gapDocument(): components["schemas"]["AnalyseGapsResult"] {
     findings: [
       {
         schema_version: 1,
+        gap_id: DOCUMENTED_GAP_ID,
+        gap_version: 1,
         requirement: { schema_version: 1, id: REQUIREMENT_ID, version: 2 },
         skill_id: SKILL_ID,
         priority: "essential",
@@ -360,8 +405,100 @@ function gapDocument(): components["schemas"]["AnalyseGapsResult"] {
           text: "Practise one fixture pipeline.",
         },
       },
+      {
+        schema_version: 1,
+        gap_id: SELF_GAP_ID,
+        gap_version: 1,
+        requirement: { schema_version: 1, id: REQUIREMENT_ID, version: 2 },
+        skill_id: SELF_SKILL_ID,
+        priority: "desirable",
+        depth: null,
+        classification: "confirmed_learning_gap",
+        basis: "self_reported",
+        rationale: "Only the learner's own synthetic claim mentions this skill.",
+        uncertainty: "No stored source states this, so the claim is not documentation.",
+        transfer_scope: null,
+        mapping: {
+          schema_version: 1,
+          relation_type: "MAPS_TO_SKILL",
+          from_id: REQUIREMENT_ID,
+          to_id: SELF_SKILL_ID,
+        },
+        claim_refs: [
+          { schema_version: 1, id: SELF_CLAIM_ID, version: 2, skill_id: SELF_SKILL_ID },
+        ],
+        source_refs: [],
+        evidence_refs: [],
+        spans: [
+          {
+            schema_version: 1,
+            snapshot_id: CANDIDATE_INPUT_ID,
+            start: 21,
+            end: 40,
+            excerpt: "synthetic self-reported span",
+          },
+        ],
+        recommendation: {
+          schema_version: 1,
+          kind: "diagnostic",
+          text: "Ask one synthetic question about this skill.",
+        },
+      },
     ],
   };
+}
+
+/**
+ * Builds one saved-review document, which is what a resume and a post-commit re-read see.
+ *
+ * Only the members this page and the correction form read are built: the record version, whether
+ * it is current, the reviewed profile reference and the identifier. The stored analysis document is
+ * the generated contract's business and nothing on this page re-derives it.
+ * @param gapId The `gap:<uuid7>` record the review belongs to.
+ * @param version Record version the read reported.
+ * @param profile Reviewed profile reference, or null when no review created one yet.
+ * @returns The success payload of a saved-review read.
+ */
+function storedReview(
+  gapId: string,
+  version: number,
+  profile: { readonly profile_id: string; readonly profile_version: number } | null,
+): unknown {
+  return {
+    schema_version: 1,
+    gap_id: gapId,
+    version,
+    is_current: true,
+    profile:
+      profile === null
+        ? null
+        : {
+            schema_version: 1,
+            profile_id: profile.profile_id,
+            profile_version: profile.profile_version,
+          },
+    analysis: { schema_version: 2, id: gapId, review_status: "pending_review" },
+  };
+}
+
+/**
+ * Answers one decision the happy path: the committed version after the version it asserted.
+ * @param request Recorded decision request.
+ * @returns The committed review result the form reads.
+ */
+function defaultReviewWrite(request: StubbedRequest): Response {
+  const body = bodyOf(request);
+  const expected = body.expected_version;
+  return jsonResponse(
+    200,
+    successBody({
+      schema_version: 1,
+      intent: body.intent,
+      replayed: false,
+      analysis_version: typeof expected === "number" ? expected + 1 : 2,
+      profile_version: 1,
+    }),
+  );
 }
 
 /** Answers one test may replace; every member falls back to the happy-path answer. */
@@ -374,6 +511,8 @@ type Answers = {
   readonly gaps?: () => Response;
   readonly inputs?: () => Response;
   readonly journeys?: () => Response;
+  readonly reviewRead?: (request: StubbedRequest) => Response | Promise<Response>;
+  readonly reviewWrite?: (request: StubbedRequest) => Response | Promise<Response>;
 };
 
 /** The requests one test observed, in the order the page sent them. */
@@ -382,6 +521,8 @@ type Recorder = {
   readonly statuses: StubbedRequest[];
   readonly requirements: StubbedRequest[];
   readonly gaps: StubbedRequest[];
+  readonly reviewReads: StubbedRequest[];
+  readonly reviewWrites: StubbedRequest[];
 };
 
 /**
@@ -407,7 +548,14 @@ function defaultStart(request: StubbedRequest): Response {
  * @returns The requests the page sent, for the test's assertions.
  */
 function serve(answers: Answers = {}): Recorder {
-  const recorder: Recorder = { starts: [], statuses: [], requirements: [], gaps: [] };
+  const recorder: Recorder = {
+    starts: [],
+    statuses: [],
+    requirements: [],
+    gaps: [],
+    reviewReads: [],
+    reviewWrites: [],
+  };
   const stubs: ApiStub[] = [
     // The shell's own handshake: build metadata and the session the guard reads.
     { path: "/api/v1/meta", respond: metaResponse },
@@ -478,8 +626,40 @@ function serve(answers: Answers = {}): Recorder {
         return (answers.gaps ?? (() => jsonResponse(200, successBody(gapDocument()))))();
       },
     },
+    // The saved review each gap record reads; the decision write is installed beside this table
+    // because the shared stub vocabulary has no PUT entry.
+    ...[DOCUMENTED_GAP_ID, SELF_GAP_ID].map((gapId) => ({
+      path: reviewPathOf(gapId),
+      respond: (request: StubbedRequest) => {
+        recorder.reviewReads.push(request);
+        return answers.reviewRead
+          ? answers.reviewRead(request)
+          : jsonResponse(200, successBody(storedReview(gapId, 1, null)));
+      },
+    })),
   ];
-  vi.stubGlobal("fetch", stubFetch(stubs));
+  // The shared stub table answers GET routes. A decision is a PUT, which that vocabulary cannot
+  // describe, so this wrapper records and answers the one write route and delegates the rest.
+  const reads = stubFetch(stubs);
+  vi.stubGlobal(
+    "fetch",
+    (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "PUT" && url === REVIEW_PATH) {
+        const rawBody = init?.body;
+        const request: StubbedRequest = {
+          url,
+          method,
+          body: typeof rawBody === "string" ? JSON.parse(rawBody) : undefined,
+          headers: new Headers(init?.headers),
+        };
+        recorder.reviewWrites.push(request);
+        return Promise.resolve((answers.reviewWrite ?? defaultReviewWrite)(request));
+      }
+      return reads(input, init);
+    },
+  );
   return recorder;
 }
 
@@ -752,6 +932,272 @@ describe("AnalysisReviewPage", () => {
       gapsPathOf(GAPS_RUN_ID),
       gapsPathOf(GAPS_RUN_ID),
     ]);
+  });
+
+  it("mounts the form on the saved review and re-reads the committed version", async () => {
+    // Arrange: a previous review already left the documented mapping at version 2 with a profile,
+    // and after the commit the page's re-read reports a version even newer than the commit's.
+    const note = "Synthetic note: I agree with this mapping.";
+    let reads = 0;
+    const recorder = serve({
+      reviewRead: () => {
+        reads += 1;
+        return jsonResponse(
+          200,
+          successBody(
+            reads === 1
+              ? storedReview(DOCUMENTED_GAP_ID, 2, {
+                  profile_id: REVIEWED_PROFILE_ID,
+                  profile_version: 1,
+                })
+              : storedReview(DOCUMENTED_GAP_ID, 4, {
+                  profile_id: REVIEWED_PROFILE_ID,
+                  profile_version: 3,
+                }),
+          ),
+        );
+      },
+      reviewWrite: () =>
+        jsonResponse(
+          200,
+          successBody({
+            schema_version: 1,
+            intent: "confirm",
+            replayed: false,
+            analysis_version: 3,
+            profile_version: 2,
+          }),
+        ),
+    });
+    renderRoute("/journey/review");
+    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    await screen.findByRole("region", { name: "Candidate mappings" });
+
+    // Assert: opening the page does not read or write a decision by itself.
+    expect(recorder.reviewReads).toHaveLength(0);
+    expect(recorder.reviewWrites).toHaveLength(0);
+
+    // Act: open one mapping, which reads its saved review and never submits.
+    fireEvent.click(screen.getByRole("button", { name: `Review the mapping for ${SKILL_ID}` }));
+    const form = await screen.findByRole("region", { name: "Your review of this mapping" });
+    expect(recorder.reviewReads.map((read) => read.url)).toEqual([
+      reviewPathOf(DOCUMENTED_GAP_ID),
+    ]);
+    expect(recorder.reviewWrites).toHaveLength(0);
+    // The form is stated against the saved review, not against the finding's minted version.
+    expect(within(form).getByText("Analysis version").nextElementSibling?.textContent).toBe("2");
+    expect(within(form).getByText("Profile version").nextElementSibling?.textContent).toBe("1");
+
+    // Act: state a confirm in the learner's own words and send it.
+    fireEvent.change(within(form).getByLabelText("Your reason"), { target: { value: note } });
+    fireEvent.click(within(form).getByRole("button", { name: "Send this decision" }));
+
+    // Assert: the decision is the form's own request, stated against the read versions.
+    await waitFor(() => {
+      expect(recorder.reviewWrites).toHaveLength(1);
+    });
+    const write = recorder.reviewWrites[0];
+    const body = bodyOf(write);
+    expect(body.intent).toBe("confirm");
+    expect(body.note).toBe(note);
+    expect(body.gap_id).toBe(DOCUMENTED_GAP_ID);
+    expect(body.expected_version).toBe(2);
+    expect(body.profile_id).toBe(REVIEWED_PROFILE_ID);
+    expect(body.expected_profile_version).toBe(1);
+    expect(write?.headers.get("X-CSRF-Token")).toBe(SESSION_VIEW.csrf_token);
+    expect(UUID_PATTERN.test(write?.headers.get("Idempotency-Key") ?? "")).toBe(true);
+
+    // Assert: the page re-read the saved review and the form it mounts next is stated against it.
+    await waitFor(() => {
+      expect(recorder.reviewReads).toHaveLength(2);
+    });
+    expect(recorder.reviewWrites).toHaveLength(1);
+    const reRead = await screen.findByRole("region", { name: "Your review of this mapping" });
+    expect(within(reRead).getByText("Analysis version").nextElementSibling?.textContent).toBe("4");
+    expect(within(reRead).getByText("Profile version").nextElementSibling?.textContent).toBe("3");
+    expect(screen.getByText(/Committed analysis version 3, profile version 2/)).toBeDefined();
+  });
+
+  it("keeps the unsaved edit on a stale decision and reloads only when asked", async () => {
+    // Arrange: the first decision asserts version 1, which the server has already moved on.
+    const note = "Synthetic note kept across the stale refusal.";
+    let reads = 0;
+    const recorder = serve({
+      reviewRead: () => {
+        reads += 1;
+        return jsonResponse(
+          200,
+          successBody(storedReview(DOCUMENTED_GAP_ID, reads === 1 ? 1 : 2, null)),
+        );
+      },
+      reviewWrite: (request) => {
+        const expected = bodyOf(request).expected_version;
+        if (expected === 1) {
+          return jsonResponse(
+            409,
+            failureBody("STALE_VERSION", "The saved review moved on from the version you sent.", {
+              details: { expected_version: 1, actual_version: 2 },
+            }),
+          );
+        }
+        return defaultReviewWrite(request);
+      },
+    });
+    renderRoute("/journey/review");
+    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    await screen.findByRole("region", { name: "Candidate mappings" });
+    fireEvent.click(screen.getByRole("button", { name: `Review the mapping for ${SKILL_ID}` }));
+    const form = await screen.findByRole("region", { name: "Your review of this mapping" });
+    fireEvent.change(within(form).getByLabelText("Your reason"), { target: { value: note } });
+    fireEvent.click(within(form).getByRole("button", { name: "Send this decision" }));
+
+    // Assert: both versions are explained, the edit is untouched and nothing reloaded on its own.
+    await within(form).findByText(/This form sent version 1/);
+    expect(within(form).getByText(/The saved review is now version 2/)).toBeDefined();
+    expect(valueOf(within(form).getByLabelText("Your reason"))).toBe(note);
+    expect(recorder.reviewReads).toHaveLength(1);
+    expect(recorder.reviewWrites).toHaveLength(1);
+
+    // Act: the deliberate reload, which reads and submits nothing.
+    fireEvent.click(within(form).getByRole("button", { name: "Reload the saved review" }));
+    await waitFor(() => {
+      expect(recorder.reviewReads).toHaveLength(2);
+    });
+    expect(recorder.reviewWrites).toHaveLength(1);
+    await waitFor(() => {
+      expect(within(form).getByText("Analysis version").nextElementSibling?.textContent).toBe("2");
+    });
+    expect(valueOf(within(form).getByLabelText("Your reason"))).toBe(note);
+
+    // Act: reply the preserved decision against the version the reload reported.
+    fireEvent.click(within(form).getByRole("button", { name: "Send this decision" }));
+    await waitFor(() => {
+      expect(recorder.reviewWrites).toHaveLength(2);
+    });
+    const retried = bodyOf(recorder.reviewWrites[1]);
+    expect(retried.expected_version).toBe(2);
+    expect(retried.note).toBe(note);
+    expect(recorder.reviewWrites[1]?.headers.get("Idempotency-Key")).not.toBe(
+      recorder.reviewWrites[0]?.headers.get("Idempotency-Key"),
+    );
+  });
+
+  it("offers a self-reported claim for a correction and sends it pinned to the version read", async () => {
+    // Arrange: the self-reported finding carries the only claim a correction may cite.
+    const note = "Synthetic correction in my own words.";
+    const recorder = serve();
+    renderRoute("/journey/review");
+    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    await screen.findByRole("region", { name: "Candidate mappings" });
+    fireEvent.click(screen.getByRole("button", { name: `Review the mapping for ${SELF_SKILL_ID}` }));
+    const form = await screen.findByRole("region", { name: "Your review of this mapping" });
+
+    // Act: state a correction with the claim the finding pinned.
+    fireEvent.click(within(form).getByRole("radio", { name: "Correct my statement" }));
+    fireEvent.change(within(form).getByLabelText("The statement your correction makes"), {
+      target: { value: "partially_supported" },
+    });
+    fireEvent.click(within(form).getByLabelText(new RegExp(SELF_CLAIM_ID)));
+    fireEvent.change(within(form).getByLabelText("The change in your own words"), {
+      target: { value: note },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Send this decision" }));
+
+    // Assert: the request carries the learner's statement and the pinned claim reference.
+    await waitFor(() => {
+      expect(recorder.reviewWrites).toHaveLength(1);
+    });
+    const body = bodyOf(recorder.reviewWrites[0]);
+    expect(body.intent).toBe("correct");
+    expect(body.classification).toBe("partially_supported");
+    expect(body.claim_refs).toEqual([{ schema_version: 1, id: SELF_CLAIM_ID, version: 2 }]);
+    expect(body.gap_id).toBe(SELF_GAP_ID);
+    expect(body.expected_version).toBe(1);
+    expect(body.expected_profile_version).toBeNull();
+    const profileId = body.profile_id;
+    if (typeof profileId !== "string") {
+      throw new Error("the decision carried no profile identifier");
+    }
+    expect(
+      /^profile:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(profileId),
+    ).toBe(true);
+    expect(body.note).toBe(note);
+  });
+
+  it("shows an idempotency conflict distinctly and keeps the decision on the form", async () => {
+    // Arrange: the key already committed another request, which is not a stale version.
+    const note = "Synthetic note kept across the conflicting key.";
+    const recorder = serve({
+      reviewWrite: () =>
+        jsonResponse(
+          409,
+          failureBody(
+            "IDEMPOTENCY_CONFLICT",
+            "This replay key already committed a different request.",
+          ),
+        ),
+    });
+    renderRoute("/journey/review");
+    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    await screen.findByRole("region", { name: "Candidate mappings" });
+    fireEvent.click(screen.getByRole("button", { name: `Review the mapping for ${SKILL_ID}` }));
+    const form = await screen.findByRole("region", { name: "Your review of this mapping" });
+    fireEvent.change(within(form).getByLabelText("Your reason"), { target: { value: note } });
+    fireEvent.click(within(form).getByRole("button", { name: "Send this decision" }));
+
+    // Assert: the conflict is explained as a spent key, with the draft still on the form.
+    await within(form).findByText(/replay key had already committed a different request/);
+    expect(within(form).queryByText(/This form sent version/)).toBeNull();
+    expect(valueOf(within(form).getByLabelText("Your reason"))).toBe(note);
+
+    // Act: sending again starts a new attempt, which is a new key rather than a replay.
+    fireEvent.click(within(form).getByRole("button", { name: "Send this decision" }));
+    await waitFor(() => {
+      expect(recorder.reviewWrites).toHaveLength(2);
+    });
+    expect(recorder.reviewWrites[1]?.headers.get("Idempotency-Key")).not.toBe(
+      recorder.reviewWrites[0]?.headers.get("Idempotency-Key"),
+    );
+  });
+
+  it("focuses a failed saved-review read and opens the form when the retry succeeds", async () => {
+    // Arrange: the first saved-review read is refused, the retry succeeds.
+    let reads = 0;
+    const recorder = serve({
+      reviewRead: () => {
+        reads += 1;
+        return reads === 1
+          ? jsonResponse(
+              503,
+              failureBody("SOURCE_UNAVAILABLE", "The saved review is unavailable.", {
+                retryable: true,
+              }),
+            )
+          : jsonResponse(200, successBody(storedReview(DOCUMENTED_GAP_ID, 1, null)));
+      },
+    });
+    renderRoute("/journey/review");
+    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    await screen.findByRole("region", { name: "Candidate mappings" });
+    fireEvent.click(screen.getByRole("button", { name: `Review the mapping for ${SKILL_ID}` }));
+
+    // Assert: the failure is a focused alert with its typed code and no form or decision.
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText(/SOURCE_UNAVAILABLE/)).toBeDefined();
+    await waitFor(() => {
+      expect(document.activeElement).toBe(alert);
+    });
+    expect(recorder.reviewWrites).toHaveLength(0);
+    expect(
+      screen.queryByRole("region", { name: "Your review of this mapping" }),
+    ).toBeNull();
+
+    // Act: the retry reads the saved review and opens the form against it.
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    const form = await screen.findByRole("region", { name: "Your review of this mapping" });
+    expect(within(form).getByText("Analysis version").nextElementSibling?.textContent).toBe("1");
+    expect(recorder.reviewReads).toHaveLength(2);
+    expect(recorder.reviewWrites).toHaveLength(0);
   });
 
   it("reads the requirements of a partial job run but issues no gap start", async () => {

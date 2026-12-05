@@ -41,12 +41,20 @@
  * at this contract and a mapping is identified by its analysed skill rather than by a sentence the
  * page made up.
  *
- * **The contract gap this page reports honestly.** A `gap:<uuid7>` record is reviewed by the
- * `gap-review` routes, but the analysis pipeline publishes no such identifier: a findings document
- * carries a requirement reference, a skill and a mapping edge, and no reviewable gap record. The
- * page therefore stops at the authoritative results and states that no review decision is offered
- * yet, instead of mounting a correction form against an identifier it would have had to invent.
- * The decision surface is the one thing the contract cannot yet supply, and the page says so.
+ * **The decision is stated against the record the gaps read published.** Every finding names the
+ * `gap:<uuid7>` record and version the gap start minted, so the page can mount the correction form
+ * against a record it legitimately received instead of inventing one. Choosing a mapping reads the
+ * saved review first — a read, never a write — and the form is mounted with the version and profile
+ * reference that read reported. The page submits nothing on mount, on a re-read or on a timer: the
+ * only decision request is the one the learner sends from the form. After a commit the page reads
+ * the saved review again, so the versions it shows and the form it mounts next are the
+ * authoritative ones, and a stale refusal keeps the unsaved edit for a deliberate reload.
+ *
+ * **A correction extends the journey's candidate profile.** No route publishes a profile
+ * identifier before the first review exists, so the page mints one `profile:<uuid7>` per page
+ * session and asserts no expected profile version until a read reports one. After that every
+ * target carries the identifier and version that read reported, and the identifier stays stable
+ * while the same decision is retried because it is part of the decision's replay key.
  *
  * **No auto-submit and no stored draft.** Every request is caused by a deliberate activation;
  * mounting, refreshing or resuming only reads what the server holds. The chosen inputs live in this
@@ -62,10 +70,18 @@ import type { ApiErrorCode, JourneySummary } from "../../api/client";
 import type { components, operations, paths } from "../../api/generated";
 import { listJourneyInputs } from "../../api/i1Inputs";
 import type { InputMetadata } from "../../api/i1Inputs";
+import { readCorrectionVersion } from "../../api/i1Analysis";
+import type {
+  CorrectionCitation,
+  GapReviewTarget,
+  ReviewedGap,
+  StoredReview,
+} from "../../api/i1Analysis";
 import { privateQueryKey } from "../../api/queryKeys";
 import { LoadingState } from "../../components/LoadingState";
 import { useSession } from "../auth/sessionContext";
 import fieldStyles from "../intake/IntakeFields.module.css";
+import { CorrectionForm } from "./CorrectionForm";
 import { GapMappings } from "./GapMappings";
 import type { CandidateMappingEntry } from "./GapMappings";
 import { RequirementsPanel } from "./RequirementsPanel";
@@ -197,6 +213,18 @@ const REQUIREMENTS_FAILURE =
 /** Sentence shown when the committed gap result could not be read. */
 const GAPS_FAILURE = "The gap mappings could not be read. The analysis itself is unchanged.";
 
+/** What one committed decision did, in the words the confirmation uses. */
+const DECISION_LABELS: Readonly<Record<components["schemas"]["CorrectionKind"], string>> = {
+  confirm: "confirmed",
+  correct: "corrected",
+  remove: "removed",
+};
+
+/** Sentence shown when the saved review of one mapping could not be read. */
+const REVIEW_READ_FAILURE =
+  "The saved review of this mapping could not be read, so no decision is offered for it. Nothing " +
+  "was submitted.";
+
 /** What one failed request reported: its typed code, a safe sentence and whether it may pass later. */
 type FailureInfo = {
   /** Closed error code the failure reported, or null when the request never reached the server. */
@@ -240,6 +268,13 @@ type ReadState<TDocument> =
   | { readonly kind: "idle" }
   | { readonly kind: "loading" }
   | { readonly kind: "ready"; readonly document: TDocument }
+  | { readonly kind: "failed"; readonly failure: FailureInfo };
+
+/** One read of a mapping's saved review, which is what a decision is stated against. */
+type SavedReviewState =
+  | { readonly kind: "idle" }
+  | { readonly kind: "loading" }
+  | { readonly kind: "ready"; readonly stored: StoredReview }
   | { readonly kind: "failed"; readonly failure: FailureInfo };
 
 /** The state before any analysis has been started. */
@@ -804,6 +839,50 @@ function mappingEntry(finding: components["schemas"]["GapFindingDocument"]): Can
 }
 
 /**
+ * One mapping the page can offer for a decision, with the record identity it reviews.
+ *
+ * The mapping view's own model carries no gap identifier, because it renders the analysis rather
+ * than a review, so this pairs the entry with the `gap:<uuid7>` record and version the gap start
+ * minted and with the claims a correction may cite.
+ */
+type ReviewableGap = {
+  /** The mapping as the candidate mapping view renders it. */
+  readonly entry: CandidateMappingEntry;
+  /** `gap:<uuid7>` record the finding published, which the review routes address. */
+  readonly gapId: string;
+  /** Record version the finding published for that gap. */
+  readonly gapVersion: number;
+  /** Canonical skill the requirement maps to, shown as the decision's subject. */
+  readonly skillId: string;
+  /** Self-reported claims a correction of this mapping may cite; empty for every other basis. */
+  readonly citations: readonly CorrectionCitation[];
+};
+
+/**
+ * Pairs one finding's view model with the record identity and citations a decision needs.
+ *
+ * A correction may cite only a self-reported claim about the analysed skill. The gap composer
+ * builds a `self_reported` finding from exactly those claims and a documented, transfer or unknown
+ * finding from claims the review policy would refuse as a correction, so the claim references are
+ * offered for citation on the self-reported basis alone. Every other basis still allows confirm and
+ * remove through the form; it simply offers nothing the learner could legitimately cite.
+ * @param finding One finding the gap analysis returned.
+ * @returns The entry, its record identity and the claims a correction may cite.
+ */
+function reviewableGap(finding: components["schemas"]["GapFindingDocument"]): ReviewableGap {
+  return {
+    entry: mappingEntry(finding),
+    gapId: finding.gap_id,
+    gapVersion: finding.gap_version,
+    skillId: finding.skill_id,
+    citations:
+      finding.basis === "self_reported"
+        ? finding.claim_refs.map((claim) => ({ claimId: claim.id, version: claim.version }))
+        : [],
+  };
+}
+
+/**
  * Waits for one poll delay.
  * @param milliseconds Delay before the next status read.
  * @returns A promise that settles after the delay.
@@ -833,6 +912,7 @@ export function AnalysisReviewPage(): JSX.Element {
   const inputsTitleId = `${prefix}-inputs-title`;
   const progressTitleId = `${prefix}-progress-title`;
   const alertTitleId = `${prefix}-alert-title`;
+  const decisionsTitleId = `${prefix}-decisions-title`;
 
   const [runs, setRuns] = useState<RunsState>(IDLE_RUNS);
   const [requirements, setRequirements] = useState<ReadState<RequirementsDocument>>({
@@ -841,15 +921,27 @@ export function AnalysisReviewPage(): JSX.Element {
   const [gapResult, setGapResult] = useState<ReadState<GapsDocument>>({ kind: "idle" });
   const [chosenJobId, setChosenJobId] = useState<string | null>(null);
   const [chosenCandidateId, setChosenCandidateId] = useState<string | null>(null);
+  // The review side: which mapping is open, the saved review that read returned, and the profile a
+  // first correction creates. The profile identifier is minted once per page session and never
+  // stored; a read that reports a reviewed profile replaces it with the server's own identity.
+  const [profile, setProfile] = useState<{ readonly id: string; readonly version: number | null }>(
+    () => ({ id: `profile:${crypto.randomUUID()}`, version: null }),
+  );
+  const [selectedGapId, setSelectedGapId] = useState<string | null>(null);
+  const [savedReview, setSavedReview] = useState<SavedReviewState>({ kind: "idle" });
+  const [decision, setDecision] = useState<ReviewedGap | null>(null);
+  const [reviewNotice, setReviewNotice] = useState<FailureInfo | null>(null);
 
   // Replay keys per request body, and read tickets per result read. All three live in refs: this
   // component's memory, never storage, a cookie or the URL.
   const keys = useRef<Map<string, string>>(new Map());
   const requirementsTicket = useRef(0);
   const gapsTicket = useRef(0);
+  const reviewTicket = useRef(0);
   const running = useRef(false);
   const mounted = useRef(true);
   const alertRef = useRef<HTMLDivElement>(null);
+  const reviewAlertRef = useRef<HTMLDivElement>(null);
 
   // The page only writes state while it is mounted. The flag is set again on mount, so the
   // development double-mount a strict rendering performs cannot leave it stuck at false.
@@ -929,6 +1021,31 @@ export function AnalysisReviewPage(): JSX.Element {
       alertRef.current?.focus();
     }
   }, [alertFailure]);
+
+  // A saved review that could not be read is the one failure with no panel of its own, so its
+  // alert takes focus the same way.
+  useEffect(() => {
+    if (savedReview.kind === "failed") {
+      reviewAlertRef.current?.focus();
+    }
+  }, [savedReview]);
+
+  // The mappings a decision can be stated against, with the record identity the gaps read
+  // published. Both are derived from the committed document, never rebuilt from the run or the
+  // requirement text.
+  const reviewableGaps: readonly ReviewableGap[] =
+    gapResult.kind === "ready" ? gapResult.document.result.findings.map(reviewableGap) : [];
+  const selectedGap = reviewableGaps.find((gap) => gap.gapId === selectedGapId) ?? null;
+  const reviewTarget: GapReviewTarget | null =
+    selectedGap !== null && savedReview.kind === "ready" && journeyId !== null
+      ? {
+          journeyId,
+          gapId: selectedGap.gapId,
+          expectedVersion: savedReview.stored.version,
+          profileId: profile.id,
+          expectedProfileVersion: profile.version,
+        }
+      : null;
 
   /**
    * Records one stage's state, leaving the other two untouched.
@@ -1027,6 +1144,96 @@ export function AnalysisReviewPage(): JSX.Element {
     },
     [expireSession],
   );
+
+  /**
+   * Adopts the reviewed profile one saved review reported, when it reported one.
+   *
+   * An analysis no review has decided yet answers with no profile reference, which is why the page
+   * keeps the identifier it minted. Once a read names the profile a correction extends, that
+   * identity and version are what every later target states.
+   * @param stored The saved review the read returned.
+   * @returns Nothing; the next render uses the reported profile.
+   */
+  const adoptProfile = useCallback((stored: StoredReview): void => {
+    const reference = stored.profile ?? null;
+    if (reference !== null) {
+      setProfile({ id: reference.profile_id, version: reference.profile_version });
+    }
+  }, []);
+
+  /**
+   * Reads one mapping's saved review, which is what a resume and a post-commit re-read both use.
+   *
+   * A failed read before a decision leaves the surface in its failed state with a retry; a failed
+   * read after a commit keeps the committed form mounted and reports the failure beside it, because
+   * the decision itself did commit and the form's own answer must not be replaced by a read error.
+   * @param activeJourneyId Journey the list proved.
+   * @param gapId The `gap:<uuid7>` record under review.
+   * @param keepReady Whether a previous saved review and its mounted form must stay rendered.
+   * @returns Nothing; the read result is rendered on the next pass.
+   */
+  const loadSavedReview = useCallback(
+    async (activeJourneyId: string, gapId: string, keepReady: boolean): Promise<void> => {
+      reviewTicket.current += 1;
+      const ticket = reviewTicket.current;
+      if (!keepReady) {
+        setSavedReview({ kind: "loading" });
+      }
+      try {
+        const stored = await readCorrectionVersion({ journeyId: activeJourneyId, gapId });
+        if (!mounted.current || ticket !== reviewTicket.current) {
+          return;
+        }
+        adoptProfile(stored);
+        setSavedReview({ kind: "ready", stored });
+        setReviewNotice(null);
+      } catch (error: unknown) {
+        if (!mounted.current || ticket !== reviewTicket.current) {
+          return;
+        }
+        if (error instanceof ApiError && error.status === 401) {
+          expireSession();
+          return;
+        }
+        const failure = failureInfo(error, REVIEW_READ_FAILURE);
+        if (keepReady) {
+          setReviewNotice(failure);
+        } else {
+          setSavedReview({ kind: "failed", failure });
+        }
+      }
+    },
+    [adoptProfile, expireSession],
+  );
+
+  /**
+   * Opens one mapping for a decision by reading its saved review first, or closes it again.
+   *
+   * Opening a mapping reads and never writes: the form appears at the version and profile
+   * reference the read reported, and the learner's own send is the only request that can commit a
+   * decision.
+   * @param gap The mapping the learner chose.
+   * @returns Nothing; the read result is rendered on the next pass.
+   */
+  const openReview = (gap: ReviewableGap): void => {
+    if (selectedGapId === gap.gapId) {
+      // The control is the disclosure's toggle, so a second activation closes the form rather than
+      // reading the same review again.
+      setSelectedGapId(null);
+      setSavedReview({ kind: "idle" });
+      setDecision(null);
+      setReviewNotice(null);
+      return;
+    }
+    if (journeyId === null) {
+      return;
+    }
+    setSelectedGapId(gap.gapId);
+    setDecision(null);
+    setReviewNotice(null);
+    setSavedReview({ kind: "idle" });
+    void loadSavedReview(journeyId, gap.gapId, false);
+  };
 
   /**
    * Polls one run's persisted status within the fixed schedule, stopping at a terminal state.
@@ -1162,6 +1369,10 @@ export function AnalysisReviewPage(): JSX.Element {
     setRuns(IDLE_RUNS);
     setRequirements({ kind: "idle" });
     setGapResult({ kind: "idle" });
+    setSelectedGapId(null);
+    setSavedReview({ kind: "idle" });
+    setDecision(null);
+    setReviewNotice(null);
     try {
       const job = await runStage({
         activeJourneyId,
@@ -1302,6 +1513,121 @@ export function AnalysisReviewPage(): JSX.Element {
           </button>
         </div>
       </div>
+    );
+  };
+
+  /**
+   * Renders the decision surface for the selected mapping.
+   *
+   * The surface follows the saved review, not the form's own memory: opening a mapping shows the
+   * reading state, a refused read shows the typed code and a retry, and the form is mounted with
+   * the versions that read returned. After a commit the page re-reads the saved review, and the
+   * versions that read reports are what the remounted form is stated against; a failed re-read
+   * leaves the committed form in place and reports the failure beside it.
+   * @returns The reading, failure or form state, or null when no mapping is selected.
+   */
+  const reviewSurface = (): JSX.Element | null => {
+    if (selectedGap === null) {
+      return null;
+    }
+    if (savedReview.kind === "idle" || savedReview.kind === "loading") {
+      return <LoadingState label="Reading the saved review" />;
+    }
+    if (savedReview.kind === "failed") {
+      return (
+        <div
+          className={fieldStyles.resultRejected}
+          ref={reviewAlertRef}
+          role="alert"
+          tabIndex={-1}
+        >
+          <h3 className={fieldStyles.resultTitle}>The saved review could not be read</h3>
+          <p className={fieldStyles.resultText}>{savedReview.failure.message}</p>
+          {savedReview.failure.code === null ? null : (
+            <p className={fieldStyles.resultText}>
+              Reported error code: <code>{savedReview.failure.code}</code>
+            </p>
+          )}
+          <div className={fieldStyles.actions}>
+            <button
+              className={fieldStyles.button}
+              onClick={() => {
+                if (journeyId !== null) {
+                  void loadSavedReview(journeyId, selectedGap.gapId, false);
+                }
+              }}
+              type="button"
+            >
+              Try again
+            </button>
+          </div>
+        </div>
+      );
+    }
+    if (reviewTarget === null || csrfToken === null) {
+      return null;
+    }
+    const stored = savedReview.stored;
+    return (
+      <>
+        {decision === null ? null : (
+          <div className={fieldStyles.status} role="status">
+            <p className={fieldStyles.resultTitle}>Your decision was saved</p>
+            <p>
+              {decision.replayed
+                ? "The answer replayed the first attempt's receipt, so nothing was written twice. "
+                : ""}
+              Saved decision: {DECISION_LABELS[decision.intent]}. Committed analysis version{" "}
+              {decision.analysis_version}, profile version {decision.profile_version}. The next
+              decision is stated against the saved review this page reads back, not against the
+              version just sent.
+            </p>
+          </div>
+        )}
+        {reviewNotice === null ? null : (
+          <div className={fieldStyles.resultRejected} role="alert">
+            <p className={fieldStyles.resultTitle}>
+              Your decision was saved, but the saved review could not be re-read
+            </p>
+            <p className={fieldStyles.resultText}>{reviewNotice.message}</p>
+            {reviewNotice.code === null ? null : (
+              <p className={fieldStyles.resultText}>
+                Reported error code: <code>{reviewNotice.code}</code>
+              </p>
+            )}
+            <div className={fieldStyles.actions}>
+              <button
+                className={fieldStyles.button}
+                onClick={() => {
+                  if (journeyId !== null) {
+                    void loadSavedReview(journeyId, selectedGap.gapId, true);
+                  }
+                }}
+                type="button"
+              >
+                Try again
+              </button>
+            </div>
+          </div>
+        )}
+        <CorrectionForm
+          key={
+            `${String(stored.version)}:` +
+            `${profile.version === null ? "no-profile" : String(profile.version)}`
+          }
+          citations={selectedGap.citations}
+          csrfToken={csrfToken}
+          onCommitted={(result) => {
+            setDecision(result);
+            setReviewNotice(null);
+            if (journeyId !== null) {
+              void loadSavedReview(journeyId, selectedGap.gapId, true);
+            }
+          }}
+          subject={{ requirementText: null, skillId: selectedGap.skillId }}
+          target={reviewTarget}
+        />
+      </>
     );
   };
 
@@ -1565,11 +1891,46 @@ export function AnalysisReviewPage(): JSX.Element {
             }
           />
         ) : null}
-        <p className={fieldStyles.hint}>
-          The two result panels report only what the analysis stored. This build publishes no
-          reviewable gap record for a run started here, so no confirm, correct or remove decision is
-          offered on this page yet.
-        </p>
+        {runs.gaps.kind === "finished" &&
+        gapResult.kind === "ready" &&
+        reviewableGaps.length > 0 ? (
+          <section aria-labelledby={decisionsTitleId}>
+            <h2 className={fieldStyles.summaryTitle} id={decisionsTitleId}>
+              Review decisions
+            </h2>
+            <p className={fieldStyles.lede}>
+              Each mapping below is the gap record the analysis published. Choosing one reads its
+              saved review and shows the decision form; nothing is sent until you activate that
+              form's send control, and a mapping you do not open is not changed.
+            </p>
+            <ul>
+              {reviewableGaps.map((gap) => (
+                <li key={gap.gapId}>
+                  <h3>{gap.skillId}</h3>
+                  <p className={fieldStyles.hint}>
+                    Gap record <code>{gap.gapId}</code> at analysis version {gap.gapVersion}.
+                  </p>
+                  <p>
+                    <button
+                      aria-expanded={selectedGapId === gap.gapId}
+                      aria-label={
+                        selectedGapId === gap.gapId
+                          ? `Close the decision form for ${gap.skillId}`
+                          : `Review the mapping for ${gap.skillId}`
+                      }
+                      className={fieldStyles.secondaryButton}
+                      onClick={() => openReview(gap)}
+                      type="button"
+                    >
+                      {selectedGapId === gap.gapId ? "Close this mapping" : "Review this mapping"}
+                    </button>
+                  </p>
+                </li>
+              ))}
+            </ul>
+            {reviewSurface()}
+          </section>
+        ) : null}
       </>
     );
   })();
