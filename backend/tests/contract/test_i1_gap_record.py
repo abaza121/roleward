@@ -16,7 +16,9 @@ Four properties live here, and each one is evidence for a different half of the 
    identifiers and versions and the IDD §3.3 mapping edge are all required fields; a repeated
    reference, a missing version, a v1 lookalike in the claim grammar and a mismatched mapping are
    refused. The cross-record check rejects a claim from another owner's scope with the same
-   `INVALID_DOCUMENT` failure an unknown claim raises, and it writes nothing.
+   `INVALID_DOCUMENT` failure an unknown claim raises, and it writes nothing. A transfer is the one
+   basis whose claims are about the related ability the `TRANSFERABLE_TO` edge starts from rather
+   than the analysed skill, so the mint of T05's transfer is evidence here too.
 4. **The store decodes by contract version.** `RecordType.CLAIM` registers `CompetencyClaim`, both
    versions of the `gap:` record are reachable, the stored `schema_version` selects `GapRecord` or
    `GapAnalysis`, and an unknown version is refused rather than guessed. A real migrated database
@@ -427,6 +429,28 @@ def test_a_documented_claim_supports_experience_without_an_assessment() -> None:
     assert "evidence_ids" not in GapAnalysis.model_fields
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         GapAnalysis.model_validate({**analysis.model_dump(), "evidence_ids": [f"evidence:{UUID7}"]})
+
+
+def test_an_inferred_transfer_mints_from_a_documented_related_claim() -> None:
+    """T05 mints from source-backed experience of the related ability, never of the target skill."""
+    analysis = _analysis(
+        GapBasis.INFERRED_TRANSFER, GapClassification.TRANSFERABLE_NEEDS_VALIDATION
+    )
+    related = _claim(skill_id=RELATED_SKILL_ID)
+    assert analysis.skill_id == SKILL_ID
+    assert analysis.mapping.relation_type is RelationType.TRANSFERABLE_TO
+    assert analysis.mapping.from_id == RELATED_SKILL_ID
+    assert analysis.mapping.to_id == analysis.skill_id
+    assert related.skill_id != analysis.skill_id
+
+    # The transfer is the one basis whose claim is about the mapping's from-end; it mints because
+    # IDD §3.3 and T05 rest the hypothesis on that documented related experience.
+    validate_gap_analysis(
+        analysis,
+        requirement=_requirement(),
+        claims=(related,),
+        sources=(_snapshot(),),
+    )
 
 
 @pytest.mark.parametrize(
@@ -869,6 +893,61 @@ def test_a_claim_basis_that_cannot_support_the_analysis_basis_is_refused() -> No
         claims=(_claim(),),
         sources=(_snapshot(),),
     )
+
+
+def test_a_transfer_claim_must_be_about_the_related_ability() -> None:
+    """The relaxation is anchored: the analysed skill and any third skill are both refused."""
+    analysis = _analysis(
+        GapBasis.INFERRED_TRANSFER, GapClassification.TRANSFERABLE_NEEDS_VALIDATION
+    )
+    for claim in (_claim(), _claim(skill_id=OTHER_SKILL_ID)):
+        _assert_lineage_refused(
+            analysis,
+            fragment="is not about the related ability this transfer starts from",
+            claims=(claim,),
+            sources=(_snapshot(),),
+        )
+
+
+def test_a_self_reported_related_claim_cannot_carry_a_transfer() -> None:
+    """Related experience must be documented: a learner's own related report stays a self-report."""
+    _assert_lineage_refused(
+        _analysis(GapBasis.INFERRED_TRANSFER, GapClassification.TRANSFERABLE_NEEDS_VALIDATION),
+        fragment="cannot document the related ability a transfer rests on",
+        claims=(_claim(basis=ClaimBasis.SELF_REPORTED, source_ids=(), skill_id=RELATED_SKILL_ID),),
+        sources=(_snapshot(),),
+    )
+
+
+def test_a_transfer_never_resolves_a_claim_or_source_outside_the_caller_scope() -> None:
+    """A foreign or unseen record refuses identically, so anchoring leaks no existence oracle."""
+    analysis = _analysis(
+        GapBasis.INFERRED_TRANSFER, GapClassification.TRANSFERABLE_NEEDS_VALIDATION
+    )
+    _assert_lineage_refused(
+        analysis,
+        fragment="does not resolve in the caller's scope",
+        claims=(_claim(identifier=OTHER_CLAIM_ID, skill_id=RELATED_SKILL_ID),),
+        sources=(_snapshot(),),
+    )
+    _assert_lineage_refused(
+        analysis,
+        fragment="does not resolve in the caller's scope",
+        claims=(_claim(skill_id=RELATED_SKILL_ID),),
+        sources=(_snapshot(identifier=OTHER_SOURCE_ID),),
+    )
+
+
+def test_a_transfer_still_needs_its_edge_to_the_analysed_skill() -> None:
+    """A TRANSFERABLE_TO edge whose target is another skill cannot explain this transfer."""
+    with pytest.raises(ValidationError, match="must point at the analysed skill"):
+        GapAnalysis.model_validate(
+            _payload(
+                GapBasis.INFERRED_TRANSFER,
+                GapClassification.TRANSFERABLE_NEEDS_VALIDATION,
+                skill_id=OTHER_SKILL_ID,
+            )
+        )
 
 
 def test_a_duplicate_scoped_record_is_refused_rather_than_resolved() -> None:
