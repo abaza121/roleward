@@ -139,6 +139,9 @@ a source that can be opened (OWASP revision, *Game Feel* chapter, resource-model
   `backend/roleward/api/i1_intake.py` and `backend/tests/api/test_i1_intake_service.py` solely to
   persist preview-to-snapshot lineage. It must not change the v1 `SourceSnapshot` contract or the
   frozen v1 schema set.
+- I1.16 may edit exactly `backend/tests/contract/test_schema_drift.py` and
+  `backend/tests/invariants/test_i1_graph_changes.py` to add `GapAnalysis.json` to the two exact v2
+  inventory assertions. No other line in either test changes.
 
 ## Evidence log
 
