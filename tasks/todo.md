@@ -243,7 +243,7 @@ and its evidence is recorded in the ledger.
   No contract gap: `ProposedRubric` carries no target, so its targets are the objectives of the
   activity it judges.
 
-- [ ] **I2.03 · Generate and persist a plan draft** · lane A · est 1.0 · deps: I2.02, X.04, X.09
+- [x] **I2.03 · Generate and persist a plan draft** · lane A · est 1.0 · deps: I2.02, X.04, X.09
   Implement `generate_plan`: freeze the reviewed analysis/constraints/catalog versions, call the
   scripted planner outside any write transaction, validate the proposal, schedule it, persist the
   draft plan, objectives, activities and rubric records with a run/checkpoint and replay receipt.
@@ -252,6 +252,18 @@ and its evidence is recorded in the ledger.
   Acceptance: `uv run pytest tests/invariants/test_i2_plan_generation.py -q`.
   Allowlist: `backend/roleward/engine/runtime/planning.py`,
   `backend/roleward/engine/runtime/plan_projection.py` (new), `backend/tests/invariants/test_i2_plan_generation.py`.
+  **Done 2026-12-05:** `e50b371` (merge `b2187ac`). The run pins the reviewed gap versions, the
+  constraints version and the catalogue version in its first checkpoint; the planner is called with
+  no write transaction held (proved both ways — the gateway takes SQLite's write lock, with a positive
+  control); one located refusal is repaired once (`max_repairs=[1,0]`) and a second records
+  `INVALID_MODEL_OUTPUT` with no draft and the pin intact and retryable. One draft commits plan
+  version 1 (proposed), four objectives, six activities, five rubrics, a receipt, two run rows and
+  three checkpoints. A kill after `plan_scheduled` resumes through the X.09 runner with one total
+  model call; a replay returns the original receipt with zero records and zero calls. 96 planning
+  tests in the integration tree. **Carried to X.10:** the SQLite `PlanDraftCommitter`, the
+  pre-dispatch run row and the handler binding. **Recorded:** `PlanInputKind.EVIDENCE` reduces the
+  per-record analysis pin, and the projection is deliberately narrative-free in this card (I2.05 adds
+  the narratives and the `plan_documents` row).
 
 - [ ] **I2.04 · Approve a plan with expected versions** · lane A · est 0.7 · deps: I2.03
   Implement `approve_plan`: draft→active only, expected input versions checked inside the commit,
