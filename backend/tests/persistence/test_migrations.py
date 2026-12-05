@@ -1,21 +1,25 @@
 """Migration tests for the schema baseline, its additive revisions, its pragmas and its manifest.
 
-Each test proves one acceptance criterion of tasks C1, H1 and I1-01 (plan section 12):
+Each test proves one acceptance criterion of tasks C1, H1, I1-01 and X.04 (plan sections 6.2 and
+7.2):
 
 * `alembic upgrade head` on an empty file creates every documented table and index, including the
-  `0002` account and session tables, the `0003` one-active-journey index and the `0004` I1 objects;
+  `0002` account and session tables, the `0003` one-active-journey index, the `0004` I1 objects and
+  the `0005` I2–I4 derived and accounting objects;
 * `alembic check` reports no pending metadata diff, so `metadata.py` and the revision set agree;
 * `downgrade base` then `upgrade head` reproduces the same schema;
 * the account and session tables carry the documented keys, unique constraints and expiry check;
 * foreign keys are enforced on a real connection, so an orphan insert fails;
 * the connection reports WAL, the busy timeout, `foreign_keys` and `synchronous=NORMAL`;
 * deleting a journey cascades to its journey-scoped rows and leaves the owner alone;
-* a database at `0003` gains the I1 objects without changing one value of an I0 row;
+* a database at `0003` gains the I1 and I2–I4 objects without changing one value of an I0 row;
 * the source index refuses a second version of a captured source and no other record type;
 * the shared catalog keeps several alias candidates for one normalised string;
 * run metadata round-trips output-schema identity and checkpoint state, and an I0-shaped run stays
   readable without it;
 * the commit path refuses a second version of a single-version record before any insert;
+* the derived FTS5 index is left out of the metadata comparison and of these table-set assertions,
+  because Core metadata cannot declare a virtual table; `test_i2_i4_schema.py` proves it directly;
 * editing a revision changes its SHA-256 and fails `roleward.dev check-migrations`;
 * importing the application and the engine module opens no connection and creates no file.
 
@@ -88,8 +92,9 @@ from roleward.engine.ports.store import InvalidDocumentFailure
 #: Alembic configuration for this checkout: `backend/tests/persistence/` -> `backend/`.
 ALEMBIC_CONFIG_PATH: Final[Path] = Path(__file__).resolve().parents[2] / "alembic.ini"
 
-#: Application tables revision `0001_init` and revision `0002_accounts_and_sessions` must create
-#: (plan section 6.2 plus H1's two auth tables).
+#: Application tables revision `0001_init`, revision `0002_accounts_and_sessions`, revision
+#: `0004_i1_records` and revision `0005_i2_i4_derived` must create (plan section 6.2 plus H1's two
+#: auth tables, I1's catalog and checkpoints, and the I2-I4 derived and accounting tables).
 EXPECTED_TABLES: Final[frozenset[str]] = frozenset(
     {
         "owners",
@@ -103,15 +108,30 @@ EXPECTED_TABLES: Final[frozenset[str]] = frozenset(
         "canonical_entries",
         "canonical_aliases",
         "operation_run_checkpoints",
+        "lessons",
+        "plan_documents",
+        "notebooks",
+        "passages",
+        "projections",
+        "deletion_receipts",
+        "spend_ledger",
     }
 )
 
-#: The five documented query-path indexes, the one-active-journey rule, the single-version source
-#: rule and the three read paths of the `0004` I1 objects, with the columns each one covers (plan
-#: section 6.2, H1's session-expiry index, H2's partial unique index and I1-01's catalog,
-#: checkpoint and source indexes). The `uq_journeys_one_active` and
-#: `uq_records_source_single_version` entries are partial, which is why those revisions name them
-#: explicitly instead of letting the naming convention derive an `ix_` name.
+#: The derived lexical index `0005_i2_i4_derived` creates as raw FTS5 DDL, and the prefix FTS5 uses
+#: for its private shadow tables. Core metadata cannot declare a virtual table, so `alembic check`
+#: filters exactly these names (`migrations/env.py`) and these helpers do the same: the table-set
+#: assertions stay about the schema `metadata.py` owns, while `test_i2_i4_schema.py` proves the
+#: virtual table, its shadow tables and its maintenance triggers really exist.
+FTS_VIRTUAL_TABLE: Final[str] = "passage_fts"
+FTS_SHADOW_TABLE_PREFIX: Final[str] = "passage_fts_"
+
+#: The documented query-path indexes and uniqueness rules, with the columns each one covers:
+#: the four baseline indexes, H1's session-expiry index, H2's partial unique index, I1-01's
+#: catalog, checkpoint and source indexes, and the eight read paths `0005_i2_i4_derived` adds (plan
+#: section 6.2, plan §7.2). The `uq_journeys_one_active` and `uq_records_source_single_version`
+#: entries are partial, which is why those revisions name them explicitly instead of letting the
+#: naming convention derive an `ix_` name.
 EXPECTED_INDEXES: Final[dict[str, tuple[str, tuple[str, ...]]]] = {
     "ix_journeys_owner_id_status": ("journeys", ("owner_id", "status")),
     "ix_records_owner_id_journey_id_record_type": (
@@ -135,10 +155,33 @@ EXPECTED_INDEXES: Final[dict[str, tuple[str, tuple[str, ...]]]] = {
         "operation_run_checkpoints",
         ("owner_id", "journey_id", "run_id"),
     ),
+    "ix_lessons_owner_id_journey_id_activity_id_version": (
+        "lessons",
+        ("owner_id", "journey_id", "activity_id", "version"),
+    ),
+    "ix_plan_documents_owner_id_journey_id_plan_id_version": (
+        "plan_documents",
+        ("owner_id", "journey_id", "plan_id", "version"),
+    ),
+    "ix_notebooks_owner_id_journey_id": ("notebooks", ("owner_id", "journey_id")),
+    "ix_passages_owner_id_journey_id_source_id": (
+        "passages",
+        ("owner_id", "journey_id", "source_id"),
+    ),
+    "ix_deletion_receipts_owner_id_journey_id": (
+        "deletion_receipts",
+        ("owner_id", "journey_id"),
+    ),
+    "ix_spend_ledger_owner_id_recorded_at": ("spend_ledger", ("owner_id", "recorded_at")),
+    "ix_spend_ledger_run_id": ("spend_ledger", ("run_id",)),
+    "ix_operation_runs_status_lease_expires_at": (
+        "operation_runs",
+        ("status", "lease_expires_at"),
+    ),
 }
 
-#: Head revision the whole revision set produces; I1-01 appends `0004` to `0003`.
-EXPECTED_HEAD: Final[str] = "0004"
+#: Head revision the whole revision set produces; X.04 appends `0005` to `0004`.
+EXPECTED_HEAD: Final[str] = "0005"
 
 #: Tables owned by Alembic or SQLite rather than by a revision, so a downgrade leaves them.
 SYSTEM_TABLES: Final[frozenset[str]] = frozenset({"alembic_version", "sqlite_sequence"})
@@ -233,6 +276,21 @@ def _engine(database_path: Path) -> Generator[Engine]:
         engine.dispose()
 
 
+def _is_derived_fts_object(name: str) -> bool:
+    """Report whether a SQLite table name is the derived FTS5 index or one of its shadow tables.
+
+    Args:
+        name: Table name returned by reflection or read from `sqlite_master`.
+
+    Returns:
+        True for `passage_fts` itself and for every `passage_fts_*` shadow table FTS5 creates for
+        it. Those objects are created by raw DDL rather than by Core metadata, so the helpers that
+        compare a database with `EXPECTED_TABLES` deliberately leave them out; the schema test
+        asserts them directly.
+    """
+    return name == FTS_VIRTUAL_TABLE or name.startswith(FTS_SHADOW_TABLE_PREFIX)
+
+
 def _application_tables(database_path: Path) -> frozenset[str]:
     """Return the application table names present in a database.
 
@@ -240,11 +298,16 @@ def _application_tables(database_path: Path) -> frozenset[str]:
         database_path: Database file to inspect.
 
     Returns:
-        Table names excluding the Alembic version table and SQLite's own bookkeeping table.
+        Table names excluding the Alembic version table, SQLite's own bookkeeping table and the
+        derived FTS5 objects, which `metadata.py` does not own.
     """
     with _engine(database_path) as engine:
         inspector = sa.inspect(engine)
-        return frozenset(inspector.get_table_names()) - SYSTEM_TABLES
+        return frozenset(
+            name
+            for name in inspector.get_table_names()
+            if name not in SYSTEM_TABLES and not _is_derived_fts_object(name)
+        )
 
 
 def _schema_snapshot(database_path: Path) -> dict[str, object]:
@@ -326,7 +389,8 @@ def _stored_ddl(database_path: Path) -> dict[str, str]:
 
     Returns:
         Mapping of `"<type>:<name>"` to the stored `CREATE` statement, excluding SQLite's own
-        `sqlite_*` bookkeeping objects.
+        `sqlite_*` bookkeeping objects and the derived FTS5 virtual table with its shadow tables.
+        The FTS maintenance triggers are kept: they are part of what this revision adds.
     """
     with _engine(database_path) as engine, connection_scope(engine) as connection:
         rows = (
@@ -336,7 +400,11 @@ def _stored_ddl(database_path: Path) -> dict[str, str]:
             .mappings()
             .all()
         )
-    return {f"{row['type']}:{row['name']}": str(row["sql"] or "") for row in rows}
+    return {
+        f"{row['type']}:{row['name']}": str(row["sql"] or "")
+        for row in rows
+        if not (row["type"] == "table" and _is_derived_fts_object(str(row["name"])))
+    }
 
 
 def _row_snapshot(database_path: Path) -> dict[str, list[dict[str, object]]]:
@@ -487,33 +555,71 @@ def test_upgrade_from_0001_adds_the_auth_tables_without_rebuilding_the_baseline(
         "canonical_entries",
         "canonical_aliases",
         "operation_run_checkpoints",
+        "lessons",
+        "plan_documents",
+        "notebooks",
+        "passages",
+        "projections",
+        "deletion_receipts",
+        "spend_ledger",
     }
     assert _application_tables(database_path) == EXPECTED_TABLES
     upgraded_ddl = _stored_ddl(database_path)
-    # Additive means additive: `0002` adds two tables and one index, `0003` the one-active index and
-    # `0004` three tables, four indexes and the two nullable `operation_runs` columns. Only the last
-    # of those touches a `0001` object, and only by appending its column definitions in place; no
-    # baseline table is rebuilt and no baseline index is recreated.
+    # Additive means additive: `0002` adds two tables and one index, `0003` the one-active index,
+    # `0004` three tables, four indexes and two nullable `operation_runs` columns, and `0005` seven
+    # tables, eight indexes, three FTS triggers and eight appended columns on `journeys` and
+    # `operation_runs`. Only the last two touch a `0001` object, and only by appending column
+    # definitions in place; no baseline table is rebuilt and no baseline index is recreated.
     assert set(upgraded_ddl) - set(baseline_ddl) == {
         "table:accounts",
         "table:sessions",
         "table:canonical_entries",
         "table:canonical_aliases",
         "table:operation_run_checkpoints",
+        "table:lessons",
+        "table:plan_documents",
+        "table:notebooks",
+        "table:passages",
+        "table:projections",
+        "table:deletion_receipts",
+        "table:spend_ledger",
         "index:ix_sessions_expires_at",
         "index:uq_journeys_one_active",
         "index:uq_records_source_single_version",
         "index:ix_canonical_entries_catalog_version_kind",
         "index:ix_canonical_aliases_canonical_id_catalog_version",
         "index:ix_operation_run_checkpoints_owner_id_journey_id_run_id",
+        "index:ix_lessons_owner_id_journey_id_activity_id_version",
+        "index:ix_plan_documents_owner_id_journey_id_plan_id_version",
+        "index:ix_notebooks_owner_id_journey_id",
+        "index:ix_passages_owner_id_journey_id_source_id",
+        "index:ix_deletion_receipts_owner_id_journey_id",
+        "index:ix_spend_ledger_owner_id_recorded_at",
+        "index:ix_spend_ledger_run_id",
+        "index:ix_operation_runs_status_lease_expires_at",
+        "trigger:trg_passages_fts_insert",
+        "trigger:trg_passages_fts_delete",
+        "trigger:trg_passages_fts_update",
     }
     readded = {node for node in baseline_ddl if upgraded_ddl[node] != baseline_ddl[node]}
-    assert readded == {"table:operation_runs"}
+    assert readded == {"table:journeys", "table:operation_runs"}
+    # The two changed tables differ only by the columns `0004` and `0005` appended: removing those
+    # definitions from the stored DDL reproduces the `0001` table byte for byte.
     assert (
         upgraded_ddl["table:operation_runs"].replace(
-            "output_schema_name TEXT, output_schema_version INTEGER, ", ""
+            "output_schema_name TEXT, output_schema_version INTEGER, lease_owner TEXT, "
+            "lease_expires_at TEXT, attempt_count INTEGER DEFAULT 0 NOT NULL, result_hash TEXT, ",
+            "",
         )
         == baseline_ddl["table:operation_runs"]
+    )
+    assert (
+        upgraded_ddl["table:journeys"].replace(
+            "version INTEGER NOT NULL, active_plan_id TEXT, active_plan_version INTEGER, "
+            "profile_version INTEGER, job_snapshot_id TEXT, ",
+            "version INTEGER NOT NULL, ",
+        )
+        == baseline_ddl["table:journeys"]
     )
     with _engine(database_path) as engine, connection_scope(engine) as connection:
         assert (
@@ -600,9 +706,9 @@ def test_upgrade_from_0003_keeps_every_i0_row_unchanged(
             assert after[table_name] == [], table_name
             continue
         columns = tuple(rows[0])
-        # Each row keeps the value it had. The two columns `0004` appends to `operation_runs` are
-        # the only new keys, and they are excluded by projecting onto the columns that existed
-        # before.
+        # Each row keeps the value it had. The columns `0004` appends to `operation_runs` and the
+        # columns `0005` appends to `journeys` and `operation_runs` are the only new keys, and they
+        # are excluded by projecting onto the columns that existed before.
         assert len(after[table_name]) == len(rows), table_name
         projected = [{column: row[column] for column in columns} for row in after[table_name]]
         assert projected == rows, table_name
@@ -613,6 +719,18 @@ def test_upgrade_from_0003_keeps_every_i0_row_unchanged(
     # "legacy runs remain readable" true without a backfill.
     assert after["operation_runs"][0]["output_schema_name"] is None
     assert after["operation_runs"][0]["output_schema_version"] is None
+    # The runner columns are equally truthful: no lease and no result existed, and a run that
+    # predates the runner has taken no claim, so `attempt_count` reads zero rather than NULL.
+    assert after["operation_runs"][0]["lease_owner"] is None
+    assert after["operation_runs"][0]["lease_expires_at"] is None
+    assert after["operation_runs"][0]["result_hash"] is None
+    assert after["operation_runs"][0]["attempt_count"] == 0
+    # A journey written before this revision keeps every plan pointer absent; it is not given an
+    # invented plan or profile version by the upgrade.
+    assert after["journeys"][0]["active_plan_id"] is None
+    assert after["journeys"][0]["active_plan_version"] is None
+    assert after["journeys"][0]["profile_version"] is None
+    assert after["journeys"][0]["job_snapshot_id"] is None
     with _engine(database_path) as engine, connection_scope(engine) as connection:
         assert (
             str(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one())

@@ -94,6 +94,7 @@ from typing import Annotated, ClassVar, Final, Protocol, cast
 
 from pydantic import Field, StringConstraints
 
+from roleward.engine.contracts.assessment import Attempt, Evaluation, Observation
 from roleward.engine.contracts.base import CONTRACT_SCHEMA_VERSION, StrictModel
 from roleward.engine.contracts.claim import CompetencyClaim
 from roleward.engine.contracts.enums import ErrorCode
@@ -101,7 +102,8 @@ from roleward.engine.contracts.evidence import Evidence
 from roleward.engine.contracts.gap_analysis import GAP_ANALYSIS_SCHEMA_VERSION, GapAnalysis
 from roleward.engine.contracts.ids import JourneyId, PersistedId, RunId
 from roleward.engine.contracts.journey import Journey, JourneyMode
-from roleward.engine.contracts.planning import Activity, LearningObjective, PlanVersion
+from roleward.engine.contracts.notebook import LessonSourcePack, NotebookNote, StudySession
+from roleward.engine.contracts.planning import Activity, LearningObjective, PlanVersion, Rubric
 from roleward.engine.contracts.profile import CandidateProfileVersion, Experience
 from roleward.engine.contracts.requirements import GapRecord, Requirement
 from roleward.engine.contracts.scope import OwnerId, Scope
@@ -346,6 +348,21 @@ class RecordType(StrEnum):
         EVIDENCE: One `Evidence` record with its provenance.
         SOURCE: One immutable `CapturedSourceRecord`: a captured private text with its snapshot
             metadata. It is stored under D-04's `source` prefix and never gains a second version.
+        RUBRIC: One frozen `Rubric` of one activity, stored under its canonical `rubric:<slug>`
+            identifier (plan §7.1). A rubric change is a new record version, never an edit.
+        PACK: One immutable `LessonSourcePack` in the `pack:<uuid7>` identifier space (LKRES §3).
+            A refresh or selection change is a new pack version, so a citation can pin one.
+        SESSION: One resumable `StudySession` in the `session:<uuid7>` identifier space. Tutor turns
+            stay append-only `events`; this record holds the lesson pin, last-turn pointer and
+            draft, so no conversation table is needed (plan §7.2).
+        ATTEMPT: One immutable `Attempt` in the `attempt:<uuid7>` identifier space. A retry of the
+            same submission keeps its identifier; a new attempt is a new one (Engine Spec §4.5).
+        EVALUATION: One immutable `Evaluation` in the `evaluation:<uuid7>` identifier space,
+            judged against the rubric version the attempt names.
+        OBSERVATION: One typed, scoped `Observation` in the `observation:<uuid7>` identifier space,
+            carrying its evidence, attempt references and lifecycle status (IDD §5.3).
+        NOTE: One private `NotebookNote` in the `note:<uuid7>` identifier space. A note is never
+            assessment evidence and cannot be decoded as an `Evidence` record (LKRES §3, §8).
     """
 
     JOURNEY = "journey"
@@ -359,6 +376,13 @@ class RecordType(StrEnum):
     ACTIVITY = "activity"
     EVIDENCE = "evidence"
     SOURCE = "source"
+    RUBRIC = "rubric"
+    PACK = "pack"
+    SESSION = "session"
+    ATTEMPT = "attempt"
+    EVALUATION = "evaluation"
+    OBSERVATION = "observation"
+    NOTE = "note"
 
 
 #: Stored record types that carry exactly one immutable version (D-04 `source` prefix).
@@ -542,6 +566,13 @@ RECORD_MODELS: Final[Mapping[RecordType, RecordModelEntry]] = MappingProxyType(
         RecordType.ACTIVITY: Activity,
         RecordType.EVIDENCE: Evidence,
         RecordType.SOURCE: CapturedSourceRecord,
+        RecordType.RUBRIC: Rubric,
+        RecordType.PACK: LessonSourcePack,
+        RecordType.SESSION: StudySession,
+        RecordType.ATTEMPT: Attempt,
+        RecordType.EVALUATION: Evaluation,
+        RecordType.OBSERVATION: Observation,
+        RecordType.NOTE: NotebookNote,
     }
 )
 

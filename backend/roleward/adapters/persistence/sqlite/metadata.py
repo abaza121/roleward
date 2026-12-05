@@ -7,8 +7,11 @@ revisions ``0001_init`` and ``0002_accounts_and_sessions`` are the SQL that crea
 ``0003_one_active_journey`` adds the partial unique index that keeps one active journey per
 account and ``0004_i1_records`` adds the I1 ingestion objects: the single-version source index,
 the reviewed canonical catalog with its aliases, the nullable operation output-schema provenance
-and the scoped run checkpoint table. A schema change therefore arrives as both a metadata edit and
-a new revision; a metadata change with no revision fails CI.
+and the scoped run checkpoint table. ``0005_i2_i4_derived`` adds the I2–I4 derived and accounting
+objects: lessons, plan documents, notebooks, passages, projections, deletion receipts and the
+spend ledger, plus the run lease/attempt columns and the journey's active plan pointers. A schema
+change therefore arrives as both a metadata edit and a new revision; a metadata change with no
+revision fails CI.
 
 Constraint naming
 -----------------
@@ -36,8 +39,14 @@ that already exists before the first revision runs. The migration tests assert i
 
 ``payload``/``capacity_minutes`` columns are SQLite ``JSON`` (stored as text). Canonical
 serialisation, hashing and contract validation belong to the store layer (C2); the metadata only
-declares the storage type. FTS5 tables, triggers and retention purges are later revisions
-(ADR-002 consequences).
+declares the storage type. Retention purges remain a later revision (ADR-002 consequences).
+
+The FTS5 index is deliberately absent from this metadata. ``passage_fts`` is a virtual table and
+its ``passage_fts_*`` shadow tables are FTS5's private state, neither of which Core metadata can
+declare faithfully; ``0005_i2_i4_derived`` creates them as raw DDL, and ``migrations/env.py``
+filters exactly those names from autogenerate so ``alembic check`` still proves that this metadata
+and the revision set agree. ``passages`` — the authoritative, scope-filtered rows the virtual
+table indexes — is declared here.
 
 Shared catalog versus private data
 ----------------------------------
@@ -163,6 +172,20 @@ JOURNEYS: Final[Table] = Table(
     Column("capacity_minutes", JSON, nullable=False),
     Column("updated_at", Text, nullable=False),
     Column("version", Integer, nullable=False),
+    # Scoped read pointers the shell resolves without a second query (`active_plan_id` together with
+    # `active_plan_version` is the approved plan the journey is working through, `profile_version`
+    # is the reviewed profile baseline the plan was built from, and `job_snapshot_id` is the
+    # `source:<uuid7>` snapshot the journey is scoped to). All four stay nullable because a journey
+    # starts before any of them exists, and every row written before `0005_i2_i4_derived` keeps its
+    # values with no backfill. `job_snapshot_id` is a plain reference rather than a foreign key: the
+    # snapshot is a `records` row whose key is `(record_id, version)`, and a job snapshot is
+    # identified by its captured source rather than a version of its own. Coherence rules (the plan
+    # id and version are stated together, and `profile_version` is positive) belong to the commit
+    # path, not to a table-level CHECK, because SQLite can only add one by rebuilding the table.
+    Column("active_plan_id", Text, nullable=True),
+    Column("active_plan_version", Integer, nullable=True),
+    Column("profile_version", Integer, nullable=True),
+    Column("job_snapshot_id", Text, nullable=True),
     CheckConstraint("hours_per_week > 0", name="hours_per_week_positive"),
     CheckConstraint("version > 0", name="version_positive"),
     Index(None, "owner_id", "status"),
@@ -359,6 +382,20 @@ OPERATION_RUNS: Final[Table] = Table(
     # rebuilding the table, and this revision must not rewrite the rows `0001`–`0003` wrote.
     Column("output_schema_name", Text, nullable=True),
     Column("output_schema_version", Integer, nullable=True),
+    # Single-process durable runner state (X.09; plan §7.2). `lease_owner` names the process that
+    # holds the run and `lease_expires_at` is the instant its claim lapses, so a crashed runner's
+    # work becomes recoverable without a second coordination service. `attempt_count` counts the
+    # claims the run has taken, so the bounded attempt policy is a stored fact rather than a
+    # process's memory. It is NOT NULL with a server default so every run recorded before this
+    # revision reads back as "no attempt recorded yet" without a row rewrite. `result_hash` is the
+    # content hash of the validated result once one is committed, or NULL while the run has none.
+    # No column is a foreign key: a lease owner is a process identity, not an owner row. No CHECK
+    # guards `attempt_count`, because SQLite can only add one by rebuilding `operation_runs`; the
+    # runner writes it non-negative and the bounded attempt policy refuses a run at the cap.
+    Column("lease_owner", Text, nullable=True),
+    Column("lease_expires_at", Text, nullable=True),
+    Column("attempt_count", Integer, nullable=False, server_default=text("0")),
+    Column("result_hash", Text, nullable=True),
     # Provider-reported usage, or NULL when the provider reported none: unknown is never zero.
     Column("usage", JSON, nullable=True),
     Column("error_code", Text, nullable=True),
@@ -368,6 +405,8 @@ OPERATION_RUNS: Final[Table] = Table(
     Column("trace_ref", Text, nullable=True),
     CheckConstraint("duration_ms IS NULL OR duration_ms >= 0", name="duration_ms_non_negative"),
     Index(None, "owner_id", "status"),
+    # The runner's recovery read: the runs whose lease has lapsed, found by status and expiry.
+    Index(None, "status", "lease_expires_at"),
     comment="Durable operation state: status, input versions, model provenance and timings.",
 )
 
@@ -406,6 +445,277 @@ OPERATION_RUN_CHECKPOINTS: Final[Table] = Table(
     # Serves the recovery path: the checkpoints of one run inside one authorised scope, newest last.
     Index(None, "owner_id", "journey_id", "run_id"),
     comment="Append-only run checkpoints: scope, step, resumable state and time.",
+)
+
+#: One frozen, materialised lesson for one activity version (I3.05; plan §7.2).
+#:
+#: A lesson is a projection, not a second authoritative copy: it is materialised from one frozen
+#: source pack version and freezes the objective and rubric versions it was built against, so a
+#: later pack, objective or rubric revision is a new lesson version rather than an edit (LKRES §3).
+#: The key is `(activity_id, version)` because D-16 gives the lesson no identifier prefix of its
+#: own.
+#:
+#: `pack_id`/`pack_version`, `objective_id`/`objective_version` and `rubric_id`/`rubric_version` are
+#: pinned version references, not foreign keys. The records they name live in `records` under a
+#: `(record_id, version)` key and are never hard-deleted on their own, so a constraint here would
+#: add a cascade order to journey deletion without preventing anything: the materialisation service
+#: resolves each pin inside the same commit, and a bad pin is refused there with a typed error.
+#:
+#: The body and exercise are stored as rendered Markdown text (the same text the learner reads) and
+#: the citation manifest holds only the claim-to-passage references. `content_hash` is the SHA-256
+#: of the stored body, exercise and manifest, so a rebuild is compared by content and a changed
+#: lesson cannot hide behind the same version.
+LESSONS: Final[Table] = Table(
+    "lessons",
+    METADATA,
+    Column("activity_id", Text, primary_key=True),
+    Column("version", Integer, primary_key=True),
+    Column("owner_id", Text, ForeignKey("owners.owner_id"), nullable=False),
+    Column(
+        "journey_id", Text, ForeignKey("journeys.journey_id", ondelete="CASCADE"), nullable=False
+    ),
+    Column("pack_id", Text, nullable=False),
+    Column("pack_version", Integer, nullable=False),
+    Column("objective_id", Text, nullable=False),
+    Column("objective_version", Integer, nullable=False),
+    Column("rubric_id", Text, nullable=False),
+    Column("rubric_version", Text, nullable=False),
+    Column("body", Text, nullable=False),
+    Column("exercise", Text, nullable=False),
+    Column("citation_manifest", JSON, nullable=False),
+    Column("content_hash", Text, nullable=False),
+    Column("created_at", Text, nullable=False),
+    CheckConstraint("version > 0", name="version_positive"),
+    CheckConstraint("pack_version > 0", name="pack_version_positive"),
+    CheckConstraint("objective_version > 0", name="objective_version_positive"),
+    # The documented read: the current lesson of one activity inside one authorised journey.
+    Index(None, "owner_id", "journey_id", "activity_id", "version"),
+    comment="Frozen lesson projection keyed by (activity_id, version) with its pinned versions.",
+)
+
+#: The validated eight-section projection of one plan version (I2.05; plan §7.2).
+#:
+#: Plan §7.2 keeps this separate from `PlanVersion` so the frozen plan record is not extended, and
+#: ADR-012 makes it the one document the web roadmap and the export both render: the eight named
+#: sections, the three appendices, the narratives and the complete Markdown text. `content_hash` is
+#: the digest of that text, so a re-render is comparable and a changed document cannot be shown
+#: under an approved version. The key mirrors `PlanVersion`'s `(plan_id, version)`.
+PLAN_DOCUMENTS: Final[Table] = Table(
+    "plan_documents",
+    METADATA,
+    Column("plan_id", Text, primary_key=True),
+    Column("version", Integer, primary_key=True),
+    Column("owner_id", Text, ForeignKey("owners.owner_id"), nullable=False),
+    Column(
+        "journey_id", Text, ForeignKey("journeys.journey_id", ondelete="CASCADE"), nullable=False
+    ),
+    Column("markdown", Text, nullable=False),
+    # The eight named sections and the three appendices in their canonical order, plus the
+    # narratives the planner produced; JSON because each is read whole with the document and never
+    # queried through.
+    Column("sections", JSON, nullable=False),
+    Column("appendices", JSON, nullable=False),
+    Column("narratives", JSON, nullable=False),
+    Column("content_hash", Text, nullable=False),
+    Column("created_at", Text, nullable=False),
+    CheckConstraint("version > 0", name="version_positive"),
+    # The documented read: one document version inside one authorised journey.
+    Index(None, "owner_id", "journey_id", "plan_id", "version"),
+    comment="Eight-section plan document keyed by (plan_id, version), with narrative and hash.",
+)
+
+#: The one notebook of one journey: its selected plan version and source selections (I3.03).
+#:
+#: LKRES §3 defines the notebook as holding "selected plan version, source selections, active pack
+#: references and notes", one per journey, and D-16 gives it no identifier prefix, so the journey is
+#: the key. The version column is the optimistic-concurrency version of the selection, so a stale
+#: write is refused rather than silently replacing another selection revision; the selection sets
+#: are JSON because they are read and replaced as a whole and never joined against.
+#:
+#: Selected and excluded snapshot identifiers are disjoint by contract; the join rule lives in the
+#: contract model rather than in a CHECK, which SQLite could only add by rebuilding the table.
+NOTEBOOKS: Final[Table] = Table(
+    "notebooks",
+    METADATA,
+    Column(
+        "journey_id",
+        Text,
+        ForeignKey("journeys.journey_id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("owner_id", Text, ForeignKey("owners.owner_id"), nullable=False),
+    Column("plan_id", Text, nullable=False),
+    Column("plan_version", Integer, nullable=False),
+    Column("selected_snapshot_ids", JSON, nullable=False),
+    Column("excluded_snapshot_ids", JSON, nullable=False),
+    Column("active_packs", JSON, nullable=False),
+    Column("note_ids", JSON, nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("updated_at", Text, nullable=False),
+    CheckConstraint("version > 0", name="version_positive"),
+    CheckConstraint("plan_version > 0", name="plan_version_positive"),
+    # The primary key already serves the one-notebook-per-journey read; this index serves the
+    # owner sweep a deletion and an export run over every journey of one owner.
+    Index(None, "owner_id", "journey_id"),
+    comment="One notebook per journey: plan pin, source selections, active packs and version.",
+)
+
+#: One derived passage of one stored source version: the unit lexical retrieval indexes (I3.02).
+#:
+#: ADR-011 makes the passage index derived and disposable: it can be rebuilt from the authoritative
+#: source records, and a rebuild is compared by content hash rather than by newly minted
+#: identifiers. `passage_id` is therefore a stable `span:<uuid7>` value allocated once and reused
+#: by every rebuild, and `(source_id, source_version, chunk_index)` is unique so deterministic
+#: chunk boundaries cannot collide or be renumbered by a later rebuild.
+#:
+#: The composite foreign key is the deletion rule made structural: a passage belongs to the exact
+#: stored source version it was cut from, and deleting that `records` row removes the passage. With
+#: `ON DELETE CASCADE` a journey deletion removes records and passages in whichever order SQLite
+#: visits them, and no orphan chunk can outlive its source. Owner and journey are copied onto the
+#: row so a search filters scope before it ever touches the FTS index; `journey_id` stays nullable
+#: for the same reason `records.journey_id` does, because a captured source may be owner-scoped.
+PASSAGES: Final[Table] = Table(
+    "passages",
+    METADATA,
+    Column("passage_id", Text, primary_key=True),
+    Column("owner_id", Text, ForeignKey("owners.owner_id"), nullable=False),
+    Column(
+        "journey_id", Text, ForeignKey("journeys.journey_id", ondelete="CASCADE"), nullable=True
+    ),
+    Column("source_id", Text, nullable=False),
+    Column("source_version", Integer, nullable=False),
+    # Zero-based position of this chunk inside its source version, which is what makes a rebuild
+    # reproduce the same boundaries in the same order.
+    Column("chunk_index", Integer, nullable=False),
+    # Character offsets of this chunk in the stored source text, so a citation can quote exactly the
+    # passage that was retrieved.
+    Column("span_start", Integer, nullable=False),
+    Column("span_end", Integer, nullable=False),
+    Column("locator", Text, nullable=False),
+    Column("text", Text, nullable=False),
+    Column("content_hash", Text, nullable=False),
+    Column("created_at", Text, nullable=False),
+    ForeignKeyConstraint(
+        ["source_id", "source_version"],
+        ["records.record_id", "records.version"],
+        ondelete="CASCADE",
+    ),
+    CheckConstraint("source_version > 0", name="source_version_positive"),
+    CheckConstraint("chunk_index >= 0", name="chunk_index_non_negative"),
+    CheckConstraint("span_start >= 0 AND span_end > span_start", name="span_offsets_ordered"),
+    # Deterministic chunk boundaries: one chunk index per source version, never two.
+    UniqueConstraint("source_id", "source_version", "chunk_index"),
+    # The documented rebuild and scoped-read path: every passage of one source inside one scope.
+    Index(None, "owner_id", "journey_id", "source_id"),
+    comment="Derived passage chunk of one stored source version; indexed by `passage_fts`.",
+)
+
+#: One rebuildable derived view of one journey, keyed by `(owner, journey, kind, key)` (I4.03).
+#:
+#: Plan §7.2 lists the projection families this table holds: skill state, readiness cache,
+#: next-action cache and export cache. A row is derived state with a watermark — the `events`
+#: sequence it was built through — so `verify` can rebuild it and prove it is current, and a stale
+#: watermark is visible rather than served as if fresh. The payload carries the rendered view and
+#: `content_hash` its digest, exactly as a record does. The composite key is the plan's own key, and
+#: it serves both the single-projection read and the "every projection of one journey" rebuild.
+PROJECTIONS: Final[Table] = Table(
+    "projections",
+    METADATA,
+    Column("owner_id", Text, ForeignKey("owners.owner_id"), primary_key=True),
+    Column(
+        "journey_id",
+        Text,
+        ForeignKey("journeys.journey_id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("kind", Text, primary_key=True),
+    Column("key", Text, primary_key=True),
+    # `events.event_seq` the projection was built through; zero is a legitimate empty journal.
+    Column("watermark", Integer, nullable=False),
+    Column("payload", JSON, nullable=False),
+    Column("content_hash", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+    CheckConstraint("watermark >= 0", name="watermark_non_negative"),
+    comment="Derived journey view keyed by (owner_id, journey_id, kind, key) with its watermark.",
+)
+
+#: The hashed receipt one journey or account deletion leaves behind (I4.07; plan §7.2).
+#:
+#: A receipt states what was removed, how many rows per family, and when; `receipt_hash` is the
+#: digest of exactly those contents, so a later reader can prove the counts were not edited. It
+#: carries no private payload, which is why it may outlive the content it describes: `journey_id` is
+#: a plain reference with **no foreign key on purpose**, because a journey deletion removes the
+#: journey row and the receipt must survive it. The primary key is `(owner_id, receipt_hash)` — the
+#: hash is the receipt's own identity, so no `receipt:` identifier prefix is invented (D-16). An
+#: owner deletion removes its receipts through the owner foreign key, matching the data inventory's
+#: "removed only with the account receipt chain".
+DELETION_RECEIPTS: Final[Table] = Table(
+    "deletion_receipts",
+    METADATA,
+    Column(
+        "owner_id",
+        Text,
+        ForeignKey("owners.owner_id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("receipt_hash", Text, primary_key=True),
+    Column("target", Text, nullable=False),
+    Column("journey_id", Text, nullable=True),
+    Column("counts", JSON, nullable=False),
+    Column("deleted_at", Text, nullable=False),
+    # The audit read: the receipts of one journey, and the receipts of one owner when the journey is
+    # already gone (the owner prefix is the primary key).
+    Index(None, "owner_id", "journey_id"),
+    comment="Owner-scoped hashed deletion receipt; counts and digest only, never content.",
+)
+
+#: One ledger row for one live model call; the hard-cap source of the live budget (LIVE.02).
+#:
+#: Plan §7.2 fixes the columns: owner/journey/run, model, input/output/cached tokens, integer
+#: `cost_micro_usd`, the reported/estimated/unknown basis and the record time. Nothing else is
+#: stored — no prompt, response, endpoint or credential — so the ledger can be read, reported and
+#: exported without leaking content (IDD §9; ADR-013). A token count and the cost stay nullable
+#: because `unknown` is never recorded as zero; the CHECK constraints only refuse a negative figure,
+#: and the three-value basis vocabulary belongs to the contract rather than to a CHECK here.
+#:
+#: `ledger_seq` is monotonic across deletes (`AUTOINCREMENT`) so an audit never reuses an order. The
+#: run foreign key cascades: a journey deletion removes its runs and their spend rows with them, and
+#: a spend row can never name a run that does not exist. The cap query sums `cost_micro_usd` for one
+#: owner, which the `(owner_id, recorded_at)` index serves; a run's own spend is read by `run_id`.
+SPEND_LEDGER: Final[Table] = Table(
+    "spend_ledger",
+    METADATA,
+    Column("ledger_seq", Integer, primary_key=True, autoincrement=True),
+    Column("owner_id", Text, ForeignKey("owners.owner_id"), nullable=False),
+    Column(
+        "journey_id", Text, ForeignKey("journeys.journey_id", ondelete="CASCADE"), nullable=True
+    ),
+    Column("run_id", Text, ForeignKey("operation_runs.run_id", ondelete="CASCADE"), nullable=False),
+    Column("model", Text, nullable=False),
+    # `reported`, `estimated` or `unknown`; the contract owns the vocabulary and the both-or-neither
+    # rule between the basis and its figures.
+    Column("basis", Text, nullable=False),
+    Column("input_tokens", Integer, nullable=True),
+    Column("output_tokens", Integer, nullable=True),
+    Column("cached_input_tokens", Integer, nullable=True),
+    # Integer micro-USD, never a float: the cap is compared as an integer, so no rounding may drift.
+    Column("cost_micro_usd", Integer, nullable=True),
+    Column("recorded_at", Text, nullable=False),
+    CheckConstraint("input_tokens IS NULL OR input_tokens >= 0", name="input_tokens_non_negative"),
+    CheckConstraint(
+        "output_tokens IS NULL OR output_tokens >= 0", name="output_tokens_non_negative"
+    ),
+    CheckConstraint(
+        "cached_input_tokens IS NULL OR cached_input_tokens >= 0",
+        name="cached_input_tokens_non_negative",
+    ),
+    CheckConstraint(
+        "cost_micro_usd IS NULL OR cost_micro_usd >= 0", name="cost_micro_usd_non_negative"
+    ),
+    Index(None, "owner_id", "recorded_at"),
+    Index(None, "run_id"),
+    sqlite_autoincrement=True,
+    comment="Live model spend per owner/journey/run: tokens, integer micro-USD and basis.",
 )
 
 #: Replay guard keyed by owner, operation and caller-supplied key.
