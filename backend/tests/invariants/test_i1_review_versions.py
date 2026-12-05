@@ -162,6 +162,9 @@ RUN_RACE_FIRST: Final[str] = "run:0190f3a0-6000-7000-8000-000000000016"
 RUN_RACE_SECOND: Final[str] = "run:0190f3a0-6000-7000-8000-000000000017"
 RUN_ROLLBACK: Final[str] = "run:0190f3a0-6000-7000-8000-000000000018"
 
+#: A second confirm attempt on the same mapping, so a re-decision has its own operation run.
+RUN_RECONFIRM: Final[str] = "run:0190f3a0-6000-7000-8000-000000000019"
+
 #: Canonical skills the fixtures map and claim.
 IDEMPOTENCY_SKILL: Final[str] = "skill:api-idempotency"
 CSHARP_SKILL: Final[str] = "skill:csharp"
@@ -1094,6 +1097,26 @@ def _current_analyses(store: SqliteRecordStore, scope: Scope) -> tuple[GapAnalys
     return analyses
 
 
+def _current_profiles(
+    store: SqliteRecordStore, scope: Scope
+) -> tuple[CandidateProfileVersion, ...]:
+    """Read every current profile version in the scope, which carries the committed corrections.
+
+    Args:
+        store: Store the records are listed through.
+        scope: Owner and journey the list is authorised for.
+
+    Returns:
+        The current profile versions, in the store's identifier order.
+    """
+    payloads = tuple(record.payload for record in store.list(scope, RecordType.PROFILE))
+    profiles = tuple(
+        payload for payload in payloads if isinstance(payload, CandidateProfileVersion)
+    )
+    assert len(profiles) == len(payloads), "every listed profile record is a profile version"
+    return profiles
+
+
 def _regenerated_analysis():
     """Run the deterministic policy over three requirements and one documented claim.
 
@@ -1194,7 +1217,9 @@ def test_carry_forward_keeps_a_confirmed_mapping_and_drops_a_removed_one(
     )
 
     carried = carry_forward_reviews(
-        _regenerated_analysis(), reviewed=_current_analyses(store, owner_scope)
+        _regenerated_analysis(),
+        reviewed=_current_analyses(store, owner_scope),
+        profiles=_current_profiles(store, owner_scope),
     )
 
     assert carried.policy_version == POLICY_VERSION
@@ -1239,7 +1264,9 @@ def test_carry_forward_keeps_a_correction_a_self_report(
     )
 
     carried = carry_forward_reviews(
-        _regenerated_analysis(), reviewed=_current_analyses(store, owner_scope)
+        _regenerated_analysis(),
+        reviewed=_current_analyses(store, owner_scope),
+        profiles=_current_profiles(store, owner_scope),
     )
     corrected = carried.decisions_with_kind(CarriedDecisionKind.CORRECTED)
 
@@ -1251,6 +1278,120 @@ def test_carry_forward_keeps_a_correction_a_self_report(
     assert corrected[0].reviewed.classification is GapClassification.SUPPORTED
     # The regenerated proposal itself is untouched, so a caller can show it beside the decision.
     assert corrected[0].finding.basis is GapBasis.DOCUMENTED
+
+
+def test_a_confirmed_self_report_is_carried_as_confirmed(
+    store: SqliteRecordStore,
+    committer: SqliteCommitter,
+    owner_scope: Scope,
+) -> None:
+    """A learner confirming a self-reported mapping keeps a confirmation, not a correction.
+
+    The decided mapping rests on the `self_reported` basis, so a carried kind read from the basis
+    would report a correction the learner never made. The committed correction says `confirm`, and
+    that is what regeneration carries.
+    """
+    _seed_review_subjects(store, owner_scope)
+    corrected = _review(
+        store,
+        committer,
+        owner_scope,
+        _request(
+            CorrectionKind.CORRECT,
+            classification=GapClassification.SUPPORTED,
+            claim_refs=(ClaimVersionRef(id=SELF_REPORTED_CLAIM_ID, version=1),),
+        ),
+        run_id=RUN_CORRECT,
+    )
+    confirmed = _review(
+        store,
+        committer,
+        owner_scope,
+        _request(
+            CorrectionKind.CONFIRM,
+            expected_version=corrected.analysis_version,
+            expected_profile_version=corrected.profile_version,
+        ),
+        key="review-fixture:confirm:2",
+        run_id=RUN_RECONFIRM,
+    )
+
+    assert confirmed.analysis.basis is GapBasis.SELF_REPORTED
+    assert confirmed.correction.kind is CorrectionKind.CONFIRM
+    carried = carry_forward_reviews(
+        _regenerated_analysis(),
+        reviewed=_current_analyses(store, owner_scope),
+        profiles=_current_profiles(store, owner_scope),
+    )
+    kinds = {decision.finding.skill_id: decision.kind for decision in carried.decisions}
+    assert kinds[IDEMPOTENCY_SKILL] is CarriedDecisionKind.CONFIRMED
+    assert carried.decisions_with_kind(CarriedDecisionKind.CORRECTED) == ()
+    reconfirmed = carried.decisions_with_kind(CarriedDecisionKind.CONFIRMED)
+    assert len(reconfirmed) == 1
+    assert reconfirmed[0].applicable is True
+    assert reconfirmed[0].reviewed is not None
+    assert reconfirmed[0].reviewed.basis is GapBasis.SELF_REPORTED
+    assert reconfirmed[0].review_status is KnowledgeStatus.ACCEPTED
+
+
+def test_a_removed_mapping_is_carried_as_removed(
+    store: SqliteRecordStore,
+    committer: SqliteCommitter,
+    owner_scope: Scope,
+) -> None:
+    """A removal is read from the learner's correction and keeps the mapping out of the plan."""
+    _seed_review_subjects(store, owner_scope)
+    store.put(
+        owner_scope,
+        REMOVED_GAP_ID,
+        _unknown_analysis(),
+        created_at=CORRECTED_AT,
+        expected_version=None,
+    )
+    _review(
+        store,
+        committer,
+        owner_scope,
+        _request(CorrectionKind.REMOVE, gap_id=REMOVED_GAP_ID, note=REMOVAL_NOTE),
+        key="review-fixture:remove:1",
+        run_id=RUN_REMOVE,
+    )
+
+    carried = carry_forward_reviews(
+        _regenerated_analysis(),
+        reviewed=_current_analyses(store, owner_scope),
+        profiles=_current_profiles(store, owner_scope),
+    )
+    removed = carried.decisions_with_kind(CarriedDecisionKind.REMOVED)
+
+    assert len(removed) == 1
+    assert removed[0].applicable is False
+    assert removed[0].reviewed is not None
+    assert removed[0].reviewed.review_status is KnowledgeStatus.REJECTED
+    assert [finding.skill_id for finding in carried.removed_findings] == [CSHARP_SKILL]
+    assert [finding.skill_id for finding in carried.applicable_findings] == [
+        IDEMPOTENCY_SKILL,
+        RUNBOOK_SKILL,
+    ]
+
+
+def test_carry_forward_refuses_a_decision_the_profile_does_not_record(
+    store: SqliteRecordStore,
+    owner_scope: Scope,
+) -> None:
+    """A decided mapping with no committed correction is refused, never guessed from its basis."""
+    _seed_review_subjects(
+        store, owner_scope, analysis=_documented_analysis(status=KnowledgeStatus.ACCEPTED)
+    )
+
+    with pytest.raises(ContractValidationError) as refusal:
+        carry_forward_reviews(
+            _regenerated_analysis(),
+            reviewed=_current_analyses(store, owner_scope),
+            profiles=_current_profiles(store, owner_scope),
+        )
+
+    assert refusal.value.code is ErrorCode.INVALID_DOCUMENT
 
 
 def test_a_carried_decision_survives_a_second_review(

@@ -41,11 +41,15 @@ every other refusal uses.
 Why the body is declared rather than read by hand
 -------------------------------------------------
 The input routes read their bodies by hand because an upload must not be buffered for a request with
-no session. This body is a small JSON document, and FastAPI solves the session dependency before it
-validates a declared body, so a request without a session is refused `401` and one without the
-session's CSRF token `403` before any field is checked. The response carries
-`Cache-Control: no-store` because a reviewed mapping and the learner's own note are private
-preparation state.
+no session. This body is a small JSON document, so it is declared: FastAPI decodes it before it
+solves the session dependency, which fixes the order of two refusals. A body that is not decodable
+JSON is refused `422` first, with the same body for every caller and without a session lookup; a
+decodable body without a session is then refused `401`, and one whose session carries no matching
+`X-CSRF-Token` is refused `403`, before any field is validated. Scope is still proved before any
+store read: the handler builds the scope from the session and the path and resolves the journey
+inside its scope-filtered statements, so no refusal can report whether a mapping exists. The
+response carries `Cache-Control: no-store` because a reviewed mapping and the learner's own note are
+private preparation state.
 """
 
 from __future__ import annotations
