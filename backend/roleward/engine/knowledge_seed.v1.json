@@ -37,11 +37,6 @@
           "text": "idempotent requests",
           "context": "client-side retry design in which a request may be replayed",
           "sense": "technique"
-        },
-        {
-          "text": "idempotency keys",
-          "context": "request-level duplicate suppression between a client and an API",
-          "sense": "mechanism"
         }
       ],
       "provenance": {
@@ -230,7 +225,7 @@
     {
       "id": "skill:relational-schema-design",
       "label": "Relational schema design",
-      "definition": "Choosing tables, keys and constraints so that each fact is stored once, relationships are enforced by the database, and a reader can tell from the schema which combinations are valid.",
+      "definition": "Choosing tables, keys and constraints so that relationships are enforced by the database and a reader can tell from the schema which combinations are valid.",
       "domain": "backend-engineering",
       "applicability": {
         "context": "designing or reviewing a relational schema before persistence code depends on it",
@@ -405,7 +400,7 @@
     {
       "id": "skill:csrf-defence",
       "label": "Cross-site request forgery defence",
-      "definition": "Requiring a state-changing request to carry a value that the authorised page could read and a page on another origin could not, so a forged request submitted by a victim's browser is rejected.",
+      "definition": "Layering defences against a request forged by another origin in a victim's browser: a token the authorised page can read and a forged page cannot, a SameSite cookie policy that withholds the credential cross-site, and an origin check on the arriving request.",
       "domain": "backend-engineering",
       "applicability": {
         "context": "cookie-authenticated web pages that perform state-changing requests",
@@ -494,8 +489,7 @@
       "domain": "cuda-gpu-engineering",
       "applicability": {
         "context": "launching a CUDA kernel over an indexed domain",
-        "technology": "CUDA",
-        "version_range": "CUDA 11 and later"
+        "technology": "CUDA"
       },
       "alias_contexts": [
         {
@@ -524,8 +518,7 @@
       "domain": "cuda-gpu-engineering",
       "applicability": {
         "context": "kernels reading arrays laid out in global or device memory",
-        "technology": "CUDA",
-        "version_range": "CUDA 11 and later"
+        "technology": "CUDA"
       },
       "alias_contexts": [
         {
@@ -666,7 +659,7 @@
     {
       "id": "skill:gpu-reduction-kernel-design",
       "label": "GPU reduction kernel design",
-      "definition": "Combining many values into one with a tree of per-thread, warp-level and per-block steps, so synchronisation and memory traffic grow with the logarithm of the data rather than with the thread count.",
+      "definition": "Combining many values into one with a tree of per-thread, warp-level and per-block steps, so the steps and block barriers grow with the logarithm of the thread count while global memory traffic stays linear in the input.",
       "domain": "cuda-gpu-engineering",
       "applicability": {
         "context": "sums, maxima and other associative aggregations over large device arrays",
@@ -817,8 +810,7 @@
       "domain": "cuda-gpu-engineering",
       "applicability": {
         "context": "GPU kernels trading numerical precision for throughput or memory",
-        "technology": "CUDA",
-        "version_range": "CUDA 11 and later"
+        "technology": "CUDA"
       },
       "alias_contexts": [
         {

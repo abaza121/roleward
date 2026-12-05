@@ -92,6 +92,7 @@ this worktree.
 |---|---|---|---|
 | 1 | I1.01, I1.02, I1.03 | **closed 2026-12-05** | 22 migration tests plus a clean `check-migrations`; 35 span/normalisation tests; 20 seed tests; full suite **829 passed / 1 platform skip**; ruff, mypy (63 files) and Pyright (0 errors) clean |
 | 2 | I1.04, I1.05, I1.06 | **closed 2026-12-05** | 27 source/scope tests, 52 URL-boundary tests and 7 parser tests; full suite **902 passed / 1 platform skip**; ruff, mypy (66 files), Pyright 0 errors, `check-migrations` and `verify` clean |
+| 3 | I1.07, I1.08, I1.09 | **closed 2026-12-05** | 86 claim tests, 49 extraction tests and 68 PDF tests; full suite **1081 passed / 1 platform skip**; ruff, mypy (70 files), Pyright 0 errors, schema/migration/verify gates clean; seed corrections merged at `f91c2dd` |
 
 ### I1 tasks
 
@@ -103,13 +104,21 @@ this worktree.
 | I1.04 | I1-01 | done | `3a48d8d` (merge `fe94a93`) | Replay returns the same receipt/snapshot; changed content mints a fresh `source:`; stale versions raise `STALE_VERSION`; a second version is the typed `INVALID_DOCUMENT`; scope denial writes nothing; conflicts, refusals and logs carry no text or hash fragment; `store.put` guard closed | 5 / 0.4 |
 | I1.05 | I1-01 | done | `acad4d4` (merge `966a680`) | 52 tests; non-https, credential-bearing and malformed locators refused; redirects to loopback/private/metadata refused before the hop; 128 KiB accepted, one byte more refused; blocked/changed fixtures; no socket opened | 3 / 0.3 |
 | I1.06 | S2-02 | done | `1002c14` (merge `11feea0`) | `pypdf 7.2.0` (BSD-3-Clause, pure Python, `Requires-Python >=3.10`); `uv sync --frozen` exit 0; 7 tests parse a deterministic two-page PDF and refuse encrypted, malformed and image-only input | 3 / 0.2 |
+| I1.07 | I1-03 | done | `75dd466` (merge `675db31`) | 86 tests; `claim:<uuid7>` is a separate v2 grammar; v1 prefixes, patterns and schemas unchanged; `CompetencyClaim` is private with source-backed or self-reported basis; four edge families typed; ADR-004/005 amended at `d8496fb` | 4 / 0.2 |
+| I1.08 | I1-02 | done | `eb01768` (merge `0a4baa6`) | 49 tests; unknown fields and false/foreign spans reject; one repair succeeds then a second invalid response fails `INVALID_MODEL_OUTPUT` with a failed run and no analysis; retries capped; provenance and unknown usage proven; no write transaction spans a call | 4 / 0.4 |
+| I1.09 | S2-02 | done | `15288a2` (merge `e875e2b`) | 68 tests; gate order media type → signature → 10 MB → scan verdict → parse; only an identity-compared clean verdict passes; encrypted/active/malformed/image-only refuse; 20 pages, 5 s and 128 KiB proved at the boundary; no temp file or path in a refusal | 4 / 0.4 |
 
 Actuals are wall-clock from the approval/base commit to the worker commit, including spec, dispatch and any owner hold,
 not human-equivalent effort. The `store.put` finding is closed by I1.04; I1.13 still must confirm alias normalisation.
 Two review notes stay open: `CapturedSourceRecord` sits in `engine/ports/store.py` because the runtime source
 type is a dataclass and the contracts file was outside the card's allowlist, and a genuine concurrent
 pair of identical ingests can still return `IDEMPOTENCY_CONFLICT` rather than replay, as journey creates
-did before their race recovery.
+did before their race recovery. I1.08 defines an `ExtractionCommitter` protocol but no adapter: I1.25
+must implement it against the real committer and prove a failed run persists. The scripted adapter
+re-reads fixture call index 0 on a new `generate` call, so semantic repair success is proven with a
+typed stub; I1.15/I1.34 must either exercise it through the fixture path or record the limitation.
+The CP8 pre-review's five evidence-preserving seed fixes are merged; three provenance fixes still need
+a source that can be opened (OWASP revision, *Game Feel* chapter, resource-modelling reference).
 
 **Owner-approved exception, 2026-12-05.** I1.04 may edit one path beyond its five-file allowlist,
 `backend/tests/persistence/test_store_scope.py`, solely to swap the seeded unsupported record type from
@@ -165,6 +174,7 @@ a supported type, so the old example no longer tested an unregistered one; the t
 | 2026-12-05 | CP7 approved; fresh I1 run `run_5455665ee918` bound; wave 1 dispatched on lanes A–C after fast-forward/reset to `1d1661f` | `1d1661f` | owner GO; `orca orchestration run-create`/`run-use`; lane HEADs verified at the approval commit |
 | 2026-12-05 | Wave 1 merged and re-verified in the integration worktree; internal gate passed | `1278944`, `0c64750`, `307e9cc` | `pytest tests/persistence/test_migrations.py` 22 passed; `pytest tests/contract/test_i1_input_text.py` 35 passed; `pytest tests/invariants/test_i1_skill_seed.py` 20 passed; full suite **829 passed / 1 platform skip**; `ruff check`/`format --check`, `mypy` (63 files) and `npx pyright` (0 errors) clean |
 | 2026-12-05 | Wave 2 merged and re-verified; source ingestion, URL boundary and parser pin closed the internal gate | `fe94a93`, `966a680`, `11feea0` | 27 source/scope tests, 52 URL tests, 7 parser tests; full suite **902 passed / 1 platform skip**; ruff, mypy (66 files), Pyright 0 errors, `check-migrations` and `verify` clean; `pypdf 7.2.0` pinned and recorded |
+| 2026-12-05 | Wave 3 merged and re-verified; claim v2, extraction, PDF preview and the CP8 seed corrections closed the internal gate | `675db31`, `0a4baa6`, `e875e2b`, `f91c2dd` | 86 claim, 49 extraction and 68 PDF tests; full suite **1081 passed / 1 platform skip**; ruff, mypy (70 files), Pyright 0 errors, schema/migration/verify gates clean; ADR-004/005 amended at `d8496fb` |
 
 ## I0 exit criteria
 

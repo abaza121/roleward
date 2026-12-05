@@ -62,6 +62,28 @@ identically on every run.
 - B1 implements the ID types, B2 the canonical IDs, C2 the instance IDs and deterministic fixture
   generation.
 
+### Claim identity — contract version 2 (F-03, amended 2026-12-05)
+
+The owner approved F-03 option A at CP7. A private competency claim is an independently referable
+record with its own instance identifier, `claim:<uuid7>`, added as a **contract version 2** event:
+
+- The v1 grammar above is unchanged. `claim` is not added to the v1 instance union, so every
+  committed v1 schema, stored row and client keeps decoding exactly as before.
+- A v2 consumer opts in by naming `ClaimId`; the v1 `PersistedId` still refuses a claim identifier.
+  There is no permissive fallback that accepts either grammar under one name.
+- `CompetencyClaim` is a typed private record (`schema_version` 2) with a skill, optional objective,
+  scope, asserted level, source-backed or self-reported basis and authorised source links. It is
+  never stored as a `profile:` or `experience:` child, and a model never mints one.
+- The four claim edges `CLAIMS_COMPETENCY`, `ABOUT_SKILL`, `SUPPORTS` and `CONTRADICTS` accept a claim
+  endpoint only with correctly typed visible counterparts. The v1 relation contract still refuses a
+  claim endpoint until I1.14 maps the prefix in `knowledge.py` and publishes `RelationV2`; that is a
+  versioned relationship event, not a widening of the stored v1 relation type.
+- Temporary, uppercase, v1-v4, lookalike and slug identifiers are refused with the existing
+  `INVALID_DOCUMENT` failure, without echoing the submitted value.
+
+The event is additive: it does not change D-04's canonical grammar, the v1 error model or the
+instance-ID generation rule.
+
 ### D-05 — authentication: dev-only principal at I0
 
 - I0 uses a development-only principal. It exists to exercise scope and isolation, not to
@@ -208,6 +230,9 @@ later without breaking clients.
 
 Originally recorded from the confirmed decisions in plan §17.1–§17.3. It is approved at CP1 and
 binds B1, B2, C2, C4, C5 and F1. ADR-007 (retention) is not created here; H4 owns it.
+
+Amended 2026-12-05: the owner approved F-03 option A at CP7, so the claim identity above is a
+contract version 2 event. The v1 grammar, patterns and committed schemas are unchanged.
 
 ## Revisit trigger
 
