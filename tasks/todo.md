@@ -493,7 +493,7 @@ and its evidence is recorded in the ledger.
   contradiction as `contradictory` while the runtime says `contradicts`; `CitationVerdict.support_status`
   maps them rather than editing the contract.
 
-- [ ] **I3.08 · Answer a tutor turn with provisional streaming** · lane C · est 1.0 · deps: I3.06, I3.07, X.06
+- [x] **I3.08 · Answer a tutor turn with provisional streaming** · lane C · est 1.0 · deps: I3.06, I3.07, X.06
   Implement `tutor_turn`: bounded context (current objective, lesson, rubric, latest relevant
   evidence/observations, selected passages and recent turns), retrieval manifest, scripted tutor
   proposal, citation validation, one repair, limited-mode fallback, and a provisional SSE stream that
@@ -505,6 +505,12 @@ and its evidence is recorded in the ledger.
   `backend/roleward/adapters/persistence/sessions.py`,
   `backend/tests/invariants/test_i3_tutor.py`.
   Backlog: I3-02 · S4-02 · T15/LK-05/07/10/12.
+  **Done 2026-12-05:** `b31e1ae` (merge `cf3284c`). 17 acceptance tests plus 73 related I3 tests.
+  Retrieval-first bounded context, a provisional stream that commits only the terminal validated turn,
+  one citation repair, honest limited mode, replay and interrupted-draft persistence, with the SQLite
+  session store extended for the turn commit and replay guard. **Left for I3.09:** wire the SSE and
+  polling route, bind the collaborators including a `TutorMemory` adapter, and surface the committed
+  turn's manifest, citations, replay flag and context report.
 
 - [ ] **I3.11 · Record exposure and assistance events** · lane C · est 0.5 · deps: I3.06
   Implement `record_exposure` for a completed reading, a viewed hint and a viewed direct solution,
