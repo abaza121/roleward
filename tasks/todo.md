@@ -1257,6 +1257,12 @@ are green. Live work is explicitly opt-in, never in CI, and stops at the $30 led
   answers empty at 32,768, so the risk is narrowed, not eliminated (F-LIVE-03). The obsolete 2,000-token
   assertion now reads its bound from the constant under the boundary-change rule, and the full backend
   suite is **3044 passed**, 1 platform skip, 1 deselected.
+  **Ceiling raised to 2^16:** the owner asked for a power of two above 64,000, so both constants now carry
+  **65,536**. Two bounded calls support it on the same large prompt — 64,000 returned `stop` with 1,760
+  visible characters (5,239 µUSD) and 65,536 returned `stop` with 1,651 (5,553 µUSD) — after every ceiling
+  from 512 to 32,768 had ended at `length` with zero content. The labelled comparison stands as measured
+  at 32,768 because its cases answer well below the ceiling. ADR-013's second amendment records it; the
+  specification stays unedited.
 
 - [ ] **Wave 5 checkpoint · Internal** — Live probe and smoke succeed; usage and micro-USD cost recorded;
   the $30 cap refuses the next call; optimization report has pass rates and cost per variant; only
