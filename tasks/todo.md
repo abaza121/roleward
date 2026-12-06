@@ -933,11 +933,14 @@ and its evidence is recorded in the ledger.
   assessment method or the inferred topics (F-WEB-01), so the page renders the published fields and
   says so rather than inventing them.
 
-- [ ] **W.08 · Build the export page** · lane D · est 0.8 · deps: I4.06, X.10
+- [x] **W.08 · Build the export page** · lane D · est 0.8 · deps: I4.06, X.10
   Preview the generated `obsidian.md`, show warnings and section presence, download as UTF-8
   `obsidian.md`, and state what was omitted for privacy. Handle a failed or oversized export safely.
   Acceptance: `npm run test -- --run src/features/export/ExportPage.test.tsx && npm run typecheck`.
   Allowlist: `frontend/src/features/export/**`, `frontend/src/api/export.ts`.
+  **Done:** `3011ae5` (merge `a57189a`). Verified in the integration tree: 28 tests passed, typecheck and
+  lint clean. An oversized render is refused and never truncated, the manifest stays metadata-only, and
+  the page states the two privacy omissions in its own words.
 
 - [ ] **W.11 · Build the account data controls** · lane D · est 0.8 · deps: I4.09, W.09
   Add the signed-in account deletion flow: what is deleted and what is retained, a typed confirmation,
