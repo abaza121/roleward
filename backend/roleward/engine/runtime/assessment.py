@@ -108,16 +108,42 @@ outside every transaction: the reads close before the gateway is called, and the
 review: the derived evidence method travels in the context with the explicit note that no execution,
 test run or runtime behaviour was verified (Engine Spec §5.1; T18).
 
+The learner's review of a judgement
+-----------------------------------
+`dispute_evidence` and the `ReviewNoteKey` codec below are the I4.04 primitives the review policy in
+`roleward.engine.runtime.evidence` builds on, and they are pure: no store, no clock and no adapter.
+A review has no identifier and no record type of its own (D-04 defines no `review:` prefix, and
+`RECORD_MODELS` registers no review payload), so the runtime records it in the two registered
+records that can carry it honestly:
+
+* the learner's words and the review's key travel in one `Observation` record, the only registered
+  record with a free-text field and a lifecycle. Its kind is `REVIEW_NOTE_KIND` and its
+  `applicability` is the canonical JSON `ReviewNoteKey` rendered here, so the key stays
+  machine-readable instead of a prose convention no reader can check;
+* a *material* review additionally raises one contradicting `Evidence` record per judged objective
+  through `dispute_evidence`. IDD §5.1's `candidate_correction` row is exactly this case —
+  "self-reported knowledge or disputed mapping", "does not directly establish competence" — so a
+  self-report can lower a projection to review but can never establish a state: `METHOD_CEILINGS`
+  caps a correction at `familiar` and `can_support_demonstration` refuses it outright.
+
+Because the dispute argues rather than asserts, materiality is decided twice and consistently: the
+payload says whether the learner claims it is material, and I4.03's fold then decides whether a
+contradiction is material *to this projection* (only a demonstration can be contradicted). A
+claimed-material review of a judgement the projection does not demonstrate therefore records itself
+without downgrading anything, and no rule here has to guess.
+
 What this module does not do
 ----------------------------
-It does not open a connection, run SQL, read a clock of its own, mint an identifier of its own or
-import an adapter. Records come through `RecordStore`, the lesson and its frozen rubric through the
-I3.05 `LessonStore` port (read only), and attempts plus the replay guard through `AttemptStore`,
+It does not open a connection, run SQL, read a clock of its own, mint a review identifier of its own
+or import an adapter. Records come through `RecordStore`, the lesson and its frozen rubric through
+the I3.05 `LessonStore` port (read only), and attempts plus the replay guard through `AttemptStore`,
 which X.10 implements. It persists no observation: validating the proposal's observations is this
 card's scope, and minting suspected observations with their evidence links is the I4 evidence-policy
 step. It also does not yet implement the replay guard for an assessment: the registered payload
 carries a replay key, but a key lookup and an atomic evaluation commit are an `EvaluationStore` port
-X.10 must add beside the existing attempt adapter if the replay case T21 is required.
+X.10 must add beside the existing attempt adapter if the replay case T21 is required. It commits no
+review note either: the review operation and its superseding resolution live in the I4.04 evidence
+policy, because they reproject the state this module's judgement is folded into.
 """
 
 from __future__ import annotations
@@ -130,7 +156,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Final, Protocol, runtime_checkable
+from typing import Final, Protocol, cast, runtime_checkable
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -140,7 +166,10 @@ from roleward.engine.contracts.assessment import (
     AttemptResponse,
     CriterionResult,
     Evaluation,
+    EvaluationReviewKind,
     EvaluatorProvenance,
+    Observation,
+    ObservationKind,
     ObservationProposal,
     aggregate_criterion_results,
     require_rubric_matches_attempt,
@@ -151,15 +180,20 @@ from roleward.engine.contracts.evidence import (
     DEMONSTRATION_METHODS,
     INDEPENDENT_ASSISTANCE_LEVELS,
     AssistanceLevel,
+    Evidence,
+    EvidenceClaimDirection,
     EvidenceMethod,
+    EvidenceScope,
 )
 from roleward.engine.contracts.ids import (
     ActivityId,
     AttemptId,
     EvaluationId,
+    EvidenceId,
     ObjectiveId,
     RunId,
     SessionId,
+    SkillId,
 )
 from roleward.engine.contracts.knowledge import ContractValidationError
 from roleward.engine.contracts.notebook import LessonSourcePack, StudySession
@@ -2027,3 +2061,250 @@ def _minted_attempt_id(new_attempt_id: Callable[[], AttemptId]) -> AttemptId:
         raise ValueError(
             "the attempt identifier factory returned a value D-04 does not allow"
         ) from error
+
+
+# ---------------------------------------------------------------------------------------------
+# I4.04: the primitives one learner review of one judgement is recorded with.
+# ---------------------------------------------------------------------------------------------
+
+#: Observation kind one learner review of a judgement is recorded as (IDD §5.3).
+#:
+#: IDD §5.3's own kinds are the only ones available, and "a prior exercise outcome" is the one a
+#: dispute or correction of a judged attempt is: the learner is talking about the outcome of the
+#: exercise the evaluation graded. `POSSIBLE_MISCONCEPTION` would assert a confusion the learner has
+#: not claimed and `SUCCESSFUL_REASONING_PATTERN` would assert one they may be denying, so neither
+#: can carry a review without misstating the learner.
+REVIEW_NOTE_KIND: Final[ObservationKind] = ObservationKind.EXERCISE_OUTCOME
+
+#: Keys every review note's `applicability` value carries, in canonical-JSON key order.
+#:
+#: The review has no identifier of its own (D-04 defines no `review:` prefix), so the pair that
+#: identifies it — the evaluation it reviews and its kind — is written into the one machine-readable
+#: text field of its record. Keeping it canonical (sorted keys, no insignificant whitespace) is what
+#: lets a replay recognise the original review instead of minting a second one.
+REVIEW_NOTE_KEY_FIELDS: Final[tuple[str, ...]] = (
+    "evaluation_id",
+    "kind",
+    "material",
+    "requested_at",
+    "reviewed_version",
+)
+
+#: Key a resolved review note adds: the evaluation whose evidence replaced the reviewed judgement.
+REVIEW_NOTE_RESOLUTION_FIELD: Final[str] = "resolved_by"
+
+#: Every key a review note may carry, in canonical order; nothing else is a review note.
+REVIEW_NOTE_FIELDS: Final[tuple[str, ...]] = tuple(
+    sorted((*REVIEW_NOTE_KEY_FIELDS, REVIEW_NOTE_RESOLUTION_FIELD))
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewNoteKey:
+    """The whole review a stored observation carries, apart from the learner's own words.
+
+    A review is keyed by the evaluation it reviews plus its kind and has no identifier of its own
+    (D-04 defines no `review:` prefix), so its record needs somewhere to say which judgement, which
+    kind of review, whether the learner claims it is material, when they filed it and, once
+    resolved, which evaluation replaced the judgement. The observation's free-text `applicability`
+    carries
+    exactly that as canonical JSON: `review_note_applicability` renders it and `review_note_key`
+    reads it back, so the encoding is one documented pair of functions rather than a prose
+    convention spread across callers.
+
+    Attributes:
+        evaluation_id: `evaluation:<uuid7>` judgement the learner reviewed.
+        kind: Whether they dispute the judgement or supply a correction (I4.04).
+        material: Whether the learner claims the review is material to the state they saw. The fold
+            decides separately whether it is material to *this* projection, so a claim is recorded
+            rather than trusted.
+        requested_at: When the review was filed, supplied by the caller's clock. It is also the
+            instant a replayed review reports, so a replay cannot move a stored decision.
+        reviewed_version: Record version of the judgement the learner read when they filed. The
+            review therefore names the original version it supersedes, and a resolution can state
+            which version it resolved.
+        resolved_by: `evaluation:<uuid7>` judgement whose evidence replaced the reviewed one, or
+            `None` while the review stands unresolved (I4.04 "a later independent attempt may
+            resolve").
+    """
+
+    evaluation_id: EvaluationId
+    kind: EvaluationReviewKind
+    material: bool
+    requested_at: datetime
+    reviewed_version: int
+    resolved_by: EvaluationId | None = None
+
+    def __post_init__(self) -> None:
+        """Refuse a key that could not have been written by this runtime.
+
+        Raises:
+            ValueError: If an evaluation identifier is not an `evaluation:<uuid7>` value, the kind
+                is not one `EvaluationReviewKind` member, `material` is not a boolean, the reviewed
+                version is not a positive integer or the instant is naive. Each case would render a
+                stored value no reader could check.
+        """
+        _EVALUATION_ID_ADAPTER.validate_python(self.evaluation_id)
+        if type(self.kind) is not EvaluationReviewKind:
+            raise ValueError("a review key names one EvaluationReviewKind member")
+        if type(self.material) is not bool:
+            raise ValueError("a review key records materiality as a boolean, never a truthy value")
+        if isinstance(self.reviewed_version, bool) or not isinstance(self.reviewed_version, int):
+            raise ValueError("a review key names an integer record version of the judgement read")
+        if self.reviewed_version < 1:
+            raise ValueError("a review names the positive record version of the judgement it read")
+        if self.requested_at.utcoffset() is None:
+            raise ValueError("a review key carries the timezone-aware instant the review was filed")
+        if self.resolved_by is not None:
+            _EVALUATION_ID_ADAPTER.validate_python(self.resolved_by)
+
+
+def review_note_applicability(key: ReviewNoteKey) -> str:
+    """Render one review key as the canonical applicability value of its note record.
+
+    Args:
+        key: The review key, with or without the evaluation that resolved it.
+
+    Returns:
+        Canonical JSON: keys sorted by code point, `","`/`":"` separators and no insignificant
+        whitespace, so two renders of one review are the same bytes and a replay recognises it.
+    """
+    rendered: dict[str, str | bool | int] = {
+        "evaluation_id": key.evaluation_id,
+        "kind": key.kind.value,
+        "material": key.material,
+        "requested_at": key.requested_at.isoformat(),
+        "reviewed_version": key.reviewed_version,
+    }
+    if key.resolved_by is not None:
+        rendered[REVIEW_NOTE_RESOLUTION_FIELD] = key.resolved_by
+    return json.dumps(rendered, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def review_note_key(observation: Observation) -> ReviewNoteKey | None:
+    """Read the review one stored observation carries, or report that it carries none.
+
+    Tolerant on purpose. Observations are also minted from assessor proposals under every kind,
+    including `REVIEW_NOTE_KIND`, and their `applicability` is prose the model wrote; refusing those
+    would make an unrelated learner note unreadable. The record is hash-verified by the store, so a
+    value that *is* the runtime's own encoding cannot have been corrupted, and anything that is not
+    that encoding is simply not a review.
+
+    Args:
+        observation: Stored observation whose kind and applicability are examined.
+
+    Returns:
+        The review key when the observation is a review note of this runtime's encoding, `None`
+        otherwise.
+    """
+    if observation.kind is not REVIEW_NOTE_KIND:
+        return None
+    value = observation.applicability
+    try:
+        raw = json.loads(value)
+    except ValueError:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    decoded = cast("Mapping[str, object]", raw)
+    fields = set(decoded)
+    if not set(REVIEW_NOTE_KEY_FIELDS) <= fields <= set(REVIEW_NOTE_FIELDS):
+        return None
+    evaluation_id = decoded["evaluation_id"]
+    kind = decoded["kind"]
+    material = decoded["material"]
+    requested_at = decoded["requested_at"]
+    reviewed_version = decoded["reviewed_version"]
+    resolved_by = decoded.get(REVIEW_NOTE_RESOLUTION_FIELD)
+    if not isinstance(evaluation_id, str) or not isinstance(kind, str):
+        return None
+    if type(material) is not bool or not isinstance(requested_at, str):
+        return None
+    if isinstance(reviewed_version, bool) or not isinstance(reviewed_version, int):
+        return None
+    if resolved_by is not None and not isinstance(resolved_by, str):
+        return None
+    try:
+        return ReviewNoteKey(
+            evaluation_id=evaluation_id,
+            kind=EvaluationReviewKind(kind),
+            material=material,
+            requested_at=datetime.fromisoformat(requested_at),
+            reviewed_version=reviewed_version,
+            resolved_by=resolved_by,
+        )
+    except ValueError:
+        # A value that does not decode as a review key is a note some other producer wrote, and an
+        # observation is never refused for carrying prose of its own.
+        return None
+
+
+def dispute_evidence(
+    *,
+    evaluation: Evaluation,
+    attempt: Attempt,
+    objective_id: ObjectiveId,
+    skill_id: SkillId,
+    scope: EvidenceScope,
+    evidence_id: EvidenceId,
+    observed_at: datetime,
+) -> Evidence:
+    """Build the contradicting evidence one material review raises against one judged objective.
+
+    Pure: the caller supplies the minted identifier and the instant. IDD §5.1 classifies a learner's
+    disagreement as `CANDIDATE_CORRECTION` — "self-reported knowledge or disputed mapping" that
+    "does not directly establish competence" — so the record argues against the reviewed judgement
+    and can never establish a state: `METHOD_CEILINGS` caps it at `familiar` and
+    `can_support_demonstration` refuses it outright. That is what keeps "a dispute never grants
+    mastery from self-report" structural rather than a branch a later caller could remove.
+
+    Args:
+        evaluation: The committed judgement the learner reviews.
+        attempt: The immutable attempt that judgement judged.
+        objective_id: Objective of the reviewed judgement the contradiction is attributed to.
+        skill_id: Canonical skill the objective targets, which the review's note is filed for.
+        scope: Stated scope of the reviewed evidence, which the contradiction shares so the fold
+            compares like with like.
+        evidence_id: `evidence:<uuid7>` identifier minted for this record by the caller.
+        observed_at: Instant the learner filed the review, supplied by the caller's clock.
+
+    Returns:
+        The contradicting record, resting on the reviewed attempt and its rubric version.
+
+    Raises:
+        InvalidDocumentFailure: If the evaluation does not judge this attempt or this activity, or
+            was made under another rubric version than the attempt froze. A contradiction attributed
+            to a judgement that never saw the answer would misdescribe both records.
+        ValueError: If the instant is naive; it is recorded as the observation instant.
+    """
+    if observed_at.utcoffset() is None:
+        raise ValueError("a dispute records the timezone-aware instant the learner filed it")
+    if evaluation.attempt_id != attempt.id or evaluation.activity_id != attempt.activity_id:
+        raise InvalidDocumentFailure(
+            f"evaluation {evaluation.id} does not judge attempt {attempt.id}, so a dispute cannot "
+            "argue against it.",
+            record_id=evaluation.id,
+            field="attempt_id",
+        )
+    if evaluation.rubric_version != attempt.rubric_version:
+        raise InvalidDocumentFailure(
+            f"evaluation {evaluation.id} was made under rubric version "
+            f"{evaluation.rubric_version} but attempt {attempt.id} froze "
+            f"{attempt.rubric_version}; a dispute argues against the version the learner saw.",
+            record_id=evaluation.id,
+            field="rubric_version",
+        )
+    return Evidence(
+        id=evidence_id,
+        skill_id=skill_id,
+        objective_id=objective_id,
+        scope=scope,
+        method=EvidenceMethod.CANDIDATE_CORRECTION,
+        claim_direction=EvidenceClaimDirection.CONTRADICTS,
+        # The learner's disagreement is a self-report: nothing recorded whether a tutor, a
+        # reference or an assistant helped form it, and IDD §5.2 forbids assuming independence.
+        assistance_level=AssistanceLevel.UNKNOWN,
+        attempt_id=attempt.id,
+        rubric_version=evaluation.rubric_version,
+        observed_at=observed_at,
+    )
