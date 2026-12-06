@@ -133,6 +133,7 @@ from roleward.api.composition import (
     LIVE_RESEARCH_UNAVAILABLE_MESSAGE,
     I2I4Stores,
     RuntimeLimits,
+    build_fixture_research,
     compose_i2_i4,
 )
 from roleward.api.deletion import DELETION_SURFACE_ATTRIBUTE, DeletionResult, DeletionSurface
@@ -1624,7 +1625,9 @@ class _NotebookSurface:
         _limits: Secret-free limits the research budget is narrowed by.
         _operations: Per-owner research ceiling an actual research run is admitted against.
         _search_api_key: Optional live search credential, never read unless a live adapter is built.
-        _fixture_research: Committed fixture research adapter, or `None` while SEARCH.03 is absent.
+        _fixture_research: The committed fixture research adapter the composition supplied, or
+            `None` when it supplied none; a fixture preparation then refuses `POLICY_REJECTED`
+            rather than inventing a source.
         _live_research: Live research adapter, built lazily on the first live preparation.
     """
 
@@ -1636,6 +1639,7 @@ class _NotebookSurface:
         limits: RuntimeLimits,
         operations: OwnerOperationLedger,
         search_api_key: SecretStr | None = None,
+        fixture_research: PackResearch | None = None,
     ) -> None:
         """Bind the notebook operations to the store set, the limits and the search seam.
 
@@ -1647,13 +1651,17 @@ class _NotebookSurface:
                 starts.
             search_api_key: Live search credential held as `SecretStr`, or `None` when the
                 configured family needs none.
+            fixture_research: The committed fixture research adapter `fixture` search mode
+                researches through, or `None` when the composition supplied none. The default
+                keeps the refusal: a fixture preparation without one is `POLICY_REJECTED` rather
+                than a source invented from nothing.
         """
         self._stores = stores
         self._clock = clock
         self._limits = limits
         self._operations = operations
         self._search_api_key: SecretStr | None = search_api_key
-        self._fixture_research: PackResearch | None = None
+        self._fixture_research: PackResearch | None = fixture_research
         self._live_research: LivePackResearch | None = None
 
     def prepare_pack(
@@ -2972,15 +2980,25 @@ def _compose_surfaces(
 
     Raises:
         CompositionError: If live mode is configured without a usable gateway, which the
-            composition refuses at construction.
+            composition refuses at construction, or if fixture mode's committed corpus cannot be
+            verified and read, which refuses rather than fabricating a source at the first
+            preparation.
     """
     gateway = _build_model_gateway(settings)
+    # Fixture search mode researches through the committed corpus, so its adapter is built once
+    # here and handed to both seams below: the catalogue operation and the mounted notebook
+    # surface then answer from the same frozen sources. Live mode reads no corpus, so it composes
+    # without one and `compose_i2_i4` keeps its explicit-refusal default.
+    fixture_research: PackResearch | None = None
+    if resolve_pack_search_mode(settings.search_mode.value) is PackSearchMode.FIXTURE:
+        fixture_research = build_fixture_research()
     bound = compose_i2_i4(
         settings=settings,
         engine=engine,
         gateway=gateway,
         clock=clock,
         new_run_id=new_run_id,
+        fixture_research=fixture_research,
     )
     stores = bound.services.stores
     operations = bound.composition.operation_ledger
@@ -2999,6 +3017,7 @@ def _compose_surfaces(
             limits=bound.composition.limits,
             operations=operations,
             search_api_key=settings.search_api_key,
+            fixture_research=fixture_research,
         ),
         notebook_admission=admission,
         session=_SessionSurface(
