@@ -6,17 +6,19 @@
  * versions and the exact document of the version the learner is reading, and it renders those
  * documents — the summary's minutes and counts, the plan's own weekly table through the sanitised
  * Markdown pipeline, the uncovered objectives with the reason the plan recorded, the prerequisite
- * order the document wrote. It generates no plan, recalcs no figure and fills in no reason.
+ * order the document wrote. It recalcs no figure, fills in no reason and never renders a plan it did
+ * not read.
  *
  * **Each state distinct.** The journey read, the plan collection and the version read each resolve
  * to loading, failed, absent, empty or ready, and every one of them is rendered as itself: a polite
  * status while a read is pending, an alert with a retry when it failed, and a labelled empty region
  * when there is nothing filed. No state is inferred from a truthy value.
  *
- * **The approval is the page's one write and it is never automatic.** Approving states the version
- * on screen; a `STALE_VERSION` answer shows both versions, keeps the learner's acknowledgement and
- * offers reading the stored versions again as a separate action. Nothing is reloaded, re-read or
- * re-submitted over the learner's head.
+ * **The two writes are the learner's, and neither is automatic.** Approving states the version on
+ * screen. Generating states the journey version this page read, is offered only while the journey
+ * holds no plan version, and commits whatever draft the server files. A `STALE_VERSION` answer to
+ * either write shows both versions, keeps the page and offers reading the stored state again as a
+ * separate action. Nothing is reloaded, re-read or re-submitted over the learner's head.
  *
  * The page is mounted on its route by the navigation card (W.09), so it holds no link of its own
  * and needs no router context to render.
@@ -29,12 +31,15 @@ import { LoadingState } from "../../components/LoadingState";
 import { useSession } from "../auth/sessionContext";
 import { PlanApproval } from "./PlanApproval";
 import { PlanBudget } from "./PlanBudget";
+import { PlanGeneration } from "./PlanGeneration";
+import { PlanGenerationReceiptPanel } from "./PlanGenerationReceipt";
 import { defaultChoice } from "./planDocument";
 import type { PlanVersionChoice } from "./planDocument";
 import { APPROVAL_STATE_LABELS } from "./planLabels";
 import type { FailureInfo } from "./planFailure";
 import { usePlanApproval } from "./usePlanApproval";
 import { usePlanDraft } from "./usePlanDraft";
+import { usePlanGeneration } from "./usePlanGeneration";
 import styles from "./PlanPage.module.css";
 
 /** Sentence shown when a failed read offers a retry. */
@@ -76,6 +81,36 @@ function reloadNotice(
   return (
     `Version ${String(next.version)} is now displayed, read from the server. Nothing was approved, ` +
     "and your acknowledgement is unchanged."
+  );
+}
+
+/**
+ * Writes the one sentence an explicit journey reload after a stale generation announces.
+ *
+ * The sentence compares the journey version the refused request asserted with the version the fresh
+ * journey read reports, so it states what changed instead of asserting that a newer version exists.
+ * @param assertedVersion Journey version the refused request asserted, or null when none was known.
+ * @param currentVersion Journey version the reload returned, or null when the re-read failed.
+ * @returns The announcement, which names no figure the read did not report.
+ */
+function journeyReloadNotice(
+  assertedVersion: number | null,
+  currentVersion: number | null,
+): string {
+  if (currentVersion === null) {
+    return (
+      "The journey could not be read again, so no version is displayed. Nothing was generated."
+    );
+  }
+  if (assertedVersion !== null && currentVersion === assertedVersion) {
+    return (
+      `The server still reports journey version ${String(currentVersion)}, and this page read it ` +
+      "again. Nothing was generated."
+    );
+  }
+  return (
+    `Journey version ${String(currentVersion)} is now displayed, read from the server. Nothing was ` +
+    "generated."
   );
 }
 
@@ -304,10 +339,22 @@ export function PlanPage(): JSX.Element {
     onCommitted: reloadStoredVersions,
   });
 
+  const reloadGeneratedDraft = useCallback((): void => {
+    // The receipt named the draft; the collection is re-read so the page opens the version the
+    // server now holds instead of the empty collection it read before the commit.
+    void draft.reloadStored();
+  }, [draft]);
+
+  const generation = usePlanGeneration({
+    journeyId: draft.journeyId,
+    csrfToken,
+    onCommitted: reloadGeneratedDraft,
+  });
+
   const titleId = useId();
 
   // A read that ended the session is reported to the shell, which owns the redirect.
-  const sessionExpired = draft.sessionExpired || approval.sessionExpired;
+  const sessionExpired = draft.sessionExpired || approval.sessionExpired || generation.sessionExpired;
   useEffect(() => {
     if (sessionExpired) {
       expireSession();
@@ -329,6 +376,22 @@ export function PlanPage(): JSX.Element {
       setNotice(reloadNotice(assertedVersion, versions));
     });
   }, [approval, draft]);
+
+  /**
+   * Reloads the journey after a stale generation and reports what that read found.
+   *
+   * The refused start's own outcome is dismissed first, and nothing else is touched: the displayed
+   * versions, the empty collection and the draft on screen stay exactly as they were.
+   */
+  const reloadAfterGenerationRefusal = useCallback((): void => {
+    const assertedVersion =
+      generation.state.kind === "stale" ? generation.state.expectedVersion : null;
+    generation.dismiss();
+    setNotice(null);
+    void draft.reloadJourney().then((version) => {
+      setNotice(journeyReloadNotice(assertedVersion, version));
+    });
+  }, [draft, generation]);
 
   const content = ((): JSX.Element => {
     if (draft.journey.kind === "loading") {
@@ -370,16 +433,29 @@ export function PlanPage(): JSX.Element {
       );
     }
     if (draft.collection.kind === "empty") {
+      // A commit is being read. The collection can still answer with its pre-commit payload for one
+      // round trip, so the page must not state that nothing is filed while the draft it just filed
+      // loads.
+      if (generation.state.kind === "committed") {
+        return (
+          <LoadingState
+            label={`Reading the generated version ${String(generation.state.receipt.plan_version)}`}
+          />
+        );
+      }
       return (
         <EmptyState title="No plan version is filed yet">
           <p role="status">
             The journey holds no plan version, so there is no draft to review.
           </p>
-          <p>
-            This page reads what the server has filed; it never generates a plan itself. A draft
-            appears here, with its weekly budget and the objectives it leaves uncovered, once
-            generation has filed one.
-          </p>
+          <PlanGeneration
+            enabled={
+              csrfToken !== null && draft.journeyId !== null && draft.journeyVersion !== null
+            }
+            generation={generation}
+            journeyVersion={draft.journeyVersion}
+            onReloadJourney={reloadAfterGenerationRefusal}
+          />
         </EmptyState>
       );
     }
@@ -444,6 +520,9 @@ export function PlanPage(): JSX.Element {
       <div aria-atomic="true" aria-live="polite">
         {notice === null ? null : <p className={styles.status}>{notice}</p>}
       </div>
+      {generation.state.kind === "committed" ? (
+        <PlanGenerationReceiptPanel receipt={generation.state.receipt} />
+      ) : null}
       {content}
     </section>
   );

@@ -1,13 +1,19 @@
 /**
  * Typed same-origin transport for one journey's plan surface (PRD US-09; X.10a, X.10b).
  *
- * Three operations, all taken from `generated.d.ts`: the collection read
+ * Four operations, all taken from `generated.d.ts`: the generation
+ * (`POST /api/v1/journeys/{journey_id}/plans`), the collection read
  * (`GET /api/v1/journeys/{journey_id}/plans`), the exact-version read
  * (`GET /api/v1/journeys/{journey_id}/plans/{plan_version}`) and the activation
  * (`POST /api/v1/journeys/{journey_id}/plans/{plan_version}/approve`). Every path, request member
  * and result member is a generated type, so a field the server renames fails `npm run typecheck`
  * here instead of reaching a learner as `undefined`; this module hand-writes no response shape and
  * the whole committed document is the operation's own `result`.
+ *
+ * **The journey version is the page's own read.** Generation states the journey version the caller
+ * read from its journey list rather than a version typed into a form, so a journey whose
+ * constraints moved on is refused as stale instead of planned from capacity the learner no longer
+ * has. The request carries no plan or run identifier: the server names what it committed.
  *
  * **Session authority.** Every plan route is scoped by the session and the path, so the journey
  * identifier is an argument the caller received from its own authorised read and the version comes
@@ -16,18 +22,18 @@
  * copied from the caller's in-memory session view. This module reads no storage, no cookie and no
  * URL, and keeps no credential.
  *
- * **One attempt, one replay key.** The route binds the key to the request: the same decision at the
- * same version replays the stored activation receipt, while a key reused for a different plan,
- * version or acknowledgement is the documented `IDEMPOTENCY_CONFLICT`. `approvalFingerprint` states
- * what "the same request" means, so the caller can hold one key per decision instead of inventing
- * its own notion of sameness.
+ * **One attempt, one replay key.** Each route binds the key to the request: the same decision at the
+ * same version replays the stored receipt, while a key reused for a different request is the
+ * documented `IDEMPOTENCY_CONFLICT`. `approvalFingerprint` and `generationFingerprint` state what
+ * "the same request" means, so the caller can hold one key per attempt instead of inventing its own
+ * notion of sameness.
  *
- * **Conflicts are typed results, not exceptions.** The two conflict codes the route documents are
- * returned as members of `PlanApprovalOutcome`: a `STALE_VERSION` carries the version the caller
- * asserted and the version the server reported, so a page can show both and offer an explicit
- * reload, and an `IDEMPOTENCY_CONFLICT` is its own member so a reused key is shown distinctly.
- * Every other refusal stays the shell's `ApiError`, which the caller switches on by `code` and
- * `retryable` rather than by message text.
+ * **Conflicts are typed results, not exceptions.** The two conflict codes the routes document are
+ * returned as members of `PlanApprovalOutcome` and `PlanGenerationOutcome`: a `STALE_VERSION`
+ * carries the version the caller asserted and the version the server reported, so a page can show
+ * both and offer an explicit reload, and an `IDEMPOTENCY_CONFLICT` is its own member so a reused key
+ * is shown distinctly. Every other refusal stays the shell's `ApiError`, which the caller switches
+ * on by `code` and `retryable` rather than by message text.
  *
  * **Nothing is recomputed here.** A summary's minutes, week count and uncovered objectives are
  * returned exactly as the plan recorded them, and the document's Markdown is the bytes the version
@@ -53,9 +59,44 @@ export type PlanSectionContent = components["schemas"]["PlanSectionContent"];
 /** What one activation committed: the approved and superseded versions with its receipt. */
 export type PlanApprovalReceipt = components["schemas"]["PlanApprovalReceipt"];
 
+/**
+ * What one generation committed: the run, the plan version it filed and the counts it schedules.
+ *
+ * The receipt carries no Markdown, so the draft itself is read from the version route it names.
+ */
+export type PlanGenerationReceipt = components["schemas"]["PlanGenerationReceipt"];
+
 /** One acknowledgement and expected version, exactly as the approval route publishes the body. */
 type ApprovalDecision =
   operations["approveJourneyPlan"]["requestBody"]["content"]["application/json"];
+
+/** One journey version and schema version, exactly as the generate route publishes the body. */
+type GenerationRequest =
+  operations["generateJourneyPlan"]["requestBody"]["content"]["application/json"];
+
+/**
+ * The two conflict outcomes both write routes document, before either names what it committed.
+ *
+ * Sharing the shape keeps one place where those codes are translated, so the approval and the
+ * generation cannot drift apart on which detail names which version.
+ */
+type PlanConflict =
+  | {
+      /** The record the request was stated against moved on; nothing was written. */
+      readonly kind: "stale";
+      /** Version this request asserted, which is the version the page displayed. */
+      readonly expectedVersion: number;
+      /** Version the refusal reported, or null when it carried no allowlisted value. */
+      readonly actualVersion: number | null;
+      /** The server's safe explanation, rendered as text and never as markup. */
+      readonly message: string;
+    }
+  | {
+      /** The replay key already recorded a different request; nothing was written. */
+      readonly kind: "idempotency_conflict";
+      /** The server's safe explanation, rendered as text and never as markup. */
+      readonly message: string;
+    };
 
 /**
  * What one activation reported: a committed version, or one of the two conflicts the route
@@ -89,6 +130,36 @@ export type PlanApprovalOutcome =
     }
   | {
       /** The replay key already recorded a different decision; nothing was written. */
+      readonly kind: "idempotency_conflict";
+      /** The server's safe explanation, rendered as text and never as markup. */
+      readonly message: string;
+    };
+
+/**
+ * What one generation reported: a committed draft, or one of the two conflicts the route documents.
+ *
+ * A conflict carries no receipt, because a refusal writes nothing: the page still holds the empty
+ * collection it read and offers an explicit reload instead of replacing it.
+ */
+export type PlanGenerationOutcome =
+  | {
+      /** The draft committed, or replayed the receipt the first attempt committed. */
+      readonly kind: "committed";
+      /** The receipt: the run, the plan version and the counts the draft schedules. */
+      readonly receipt: PlanGenerationReceipt;
+    }
+  | {
+      /** The journey moved on from the version this request planned from; nothing was generated. */
+      readonly kind: "stale";
+      /** Version this request asserted, which is the journey version the page read. */
+      readonly expectedVersion: number;
+      /** Version the refusal reported, or null when it carried no allowlisted value. */
+      readonly actualVersion: number | null;
+      /** The server's safe explanation, rendered as text and never as markup. */
+      readonly message: string;
+    }
+  | {
+      /** The replay key already recorded a different request; nothing was written. */
       readonly kind: "idempotency_conflict";
       /** The server's safe explanation, rendered as text and never as markup. */
       readonly message: string;
@@ -321,15 +392,12 @@ function approvalDecision(options: {
 }
 
 /**
- * Translates the two conflict codes the approval route documents into their typed outcome.
+ * Translates the two conflict codes the write routes document into their shared outcome.
  * @param error Failure the request reported.
  * @param expectedVersion Version the request asserted.
- * @returns The typed outcome, or null for a failure that is not one of those conflicts.
+ * @returns The typed conflict, or null for a failure that is not one of those two codes.
  */
-function conflict(
-  error: ApiError,
-  expectedVersion: number,
-): PlanApprovalOutcome | null {
+function conflict(error: ApiError, expectedVersion: number): PlanConflict | null {
   if (error.status !== 409) {
     return null;
   }
@@ -347,6 +415,67 @@ function conflict(
     default:
       return null;
   }
+}
+
+/**
+ * Builds the request body of one generation from the journey version the page read.
+ *
+ * No member names an owner, a journey, a plan or a run: the scope comes from the session and the
+ * path, and the server names what it generated. The replay key travels in its own header, so the
+ * body cannot choose the key a retry is compared with.
+ * @param expectedJourneyVersion Journey version the caller read, which the plan is scheduled from.
+ * @returns The typed body the generate route documents.
+ */
+function generationRequest(expectedJourneyVersion: number): GenerationRequest {
+  return { schema_version: 1, expected_journey_version: expectedJourneyVersion };
+}
+
+/**
+ * Generates one draft plan version from the journey the caller read and reports what it committed.
+ *
+ * The body states the journey version this page displayed, so a journey whose constraints moved on
+ * is refused as stale with both versions rather than planned from capacity the learner no longer
+ * has. The header carries the session's CSRF token and the attempt's replay key: the same request
+ * sent twice replays the receipt the first attempt committed instead of filing a second draft.
+ * @param options Journey, the journey version read, and the attempt's credentials.
+ * @returns A committed receipt, or one of the two typed conflicts.
+ * @throws ApiError With `UNAUTHENTICATED` (401), `ACCESS_DENIED` (403), `NOT_FOUND` (404),
+ * `INVALID_DOCUMENT` (422) for a body or path the route refuses, `BUDGET_EXCEEDED` (429),
+ * `INVALID_MODEL_OUTPUT` (502) or `PROVIDER_UNAVAILABLE` (503) for a provider refusal, and
+ * `INTERNAL` when the response is unreadable. The page renders those as its own failure, never as
+ * a commit.
+ */
+export async function generateJourneyPlan(options: {
+  /** Journey the plan belongs to; the session and the path prove the scope. */
+  readonly journeyId: string;
+  /** Journey version the caller read; the body states it and the server compares it. */
+  readonly expectedJourneyVersion: number;
+  /** Session token the route requires in `X-CSRF-Token`. */
+  readonly csrfToken: string;
+  /** Replay key identifying this start; see `generationFingerprint`. */
+  readonly idempotencyKey: string;
+}): Promise<PlanGenerationOutcome> {
+  let result: unknown;
+  try {
+    result = await request(collectionPath(options.journeyId), {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-CSRF-Token": options.csrfToken,
+        "Idempotency-Key": options.idempotencyKey,
+      },
+      body: JSON.stringify(generationRequest(options.expectedJourneyVersion)),
+    });
+  } catch (error: unknown) {
+    const typed = error instanceof ApiError ? conflict(error, options.expectedJourneyVersion) : null;
+    if (typed === null) {
+      throw error;
+    }
+    return typed;
+  }
+  // The envelope check proves the discriminant; the payload is the generated receipt document.
+  return { kind: "committed", receipt: result as PlanGenerationReceipt };
 }
 
 /**
@@ -421,4 +550,23 @@ export function approvalFingerprint(options: {
     options.planVersion,
     options.acknowledgeUncovered,
   ]);
+}
+
+/**
+ * States the stable identity of one generation start.
+ *
+ * The replay key is bound to the request, so two starts are the same attempt exactly when this value
+ * matches: the journey and the version it was planned from. A start restated against the version a
+ * reload reported is a different request and needs a fresh key, while a retry of the same one
+ * replays the first attempt's receipt instead of filing a second draft.
+ * @param options The journey and the journey version the request states.
+ * @returns A deterministic string identifying that start at that version.
+ */
+export function generationFingerprint(options: {
+  /** Journey the plan belongs to. */
+  readonly journeyId: string;
+  /** Journey version the request states it planned from. */
+  readonly expectedJourneyVersion: number;
+}): string {
+  return JSON.stringify([options.journeyId, options.expectedJourneyVersion]);
 }

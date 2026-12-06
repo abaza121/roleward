@@ -17,9 +17,10 @@
  * that either the draft or one of its pinned inputs is the one that changed — rather than claiming
  * the draft alone did.
  */
-import { useCallback, useEffect, useId, useRef } from "react";
-import type { JSX, ReactNode } from "react";
+import { useCallback, useId } from "react";
+import type { JSX } from "react";
 import type { PlanVersionSummary } from "../../api/plans";
+import { PlanRefusal } from "./PlanRefusal";
 import type { PlanApprovalController, PlanApprovalState } from "./usePlanApproval";
 import styles from "./PlanPage.module.css";
 
@@ -156,7 +157,7 @@ function renderOutcome({
       );
     case "stale":
       return (
-        <RefusalPanel key="stale" title="Nothing was approved: the reviewed version moved on">
+        <PlanRefusal key="stale" title="Nothing was approved: the reviewed version moved on">
           <dl className={styles.versions}>
             <dt>Version this request asserted</dt>
             <dd>{state.expectedVersion}</dd>
@@ -179,11 +180,11 @@ function renderOutcome({
               Reload the stored versions
             </button>
           </div>
-        </RefusalPanel>
+        </PlanRefusal>
       );
     case "conflict":
       return (
-        <RefusalPanel key="conflict" title="Nothing was approved: this decision was already recorded">
+        <PlanRefusal key="conflict" title="Nothing was approved: this decision was already recorded">
           <p>{state.message}</p>
           <p>
             A replay key is bound to one request, so this key already answered a different
@@ -194,11 +195,11 @@ function renderOutcome({
               Reload the stored versions
             </button>
           </div>
-        </RefusalPanel>
+        </PlanRefusal>
       );
     case "failed":
       return (
-        <RefusalPanel key="failed" title="The plan was not approved">
+        <PlanRefusal key="failed" title="The plan was not approved">
           <p>{state.failure.message}</p>
           {state.failure.code === null ? null : (
             <p>
@@ -218,40 +219,7 @@ function renderOutcome({
               Reload the stored versions
             </button>
           </div>
-        </RefusalPanel>
+        </PlanRefusal>
       );
   }
-}
-
-/** Props of the refusal panel. */
-type RefusalPanelProps = {
-  /** Heading naming what was refused and what was not written. */
-  readonly title: string;
-  /** The facts of the refusal, its explanation and its recovery action. */
-  readonly children: ReactNode;
-};
-
-/**
- * Renders one refusal as an alert that takes focus.
- *
- * The panel owns its ref, so no ref value crosses a function called during render, and it mounts
- * exactly when a new answer arrives — a stale refusal, a conflicting key or a refused request — so
- * its mount is the moment a keyboard reader needs to meet the reason before returning to the
- * approve control.
- * @param props The heading and the refusal's own facts and actions.
- * @returns The focusable alert panel.
- */
-function RefusalPanel({ title, children }: RefusalPanelProps): JSX.Element {
-  const alertRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    alertRef.current?.focus();
-  }, []);
-
-  return (
-    <div className={styles.alert} ref={alertRef} role="alert" tabIndex={-1}>
-      <h3 className={styles.alertTitle}>{title}</h3>
-      {children}
-    </div>
-  );
 }

@@ -47,6 +47,9 @@ const DRAFT_VERSION = 3;
 /** The newest version a reload or a commit makes the page display. */
 const NEXT_VERSION = 4;
 
+/** Version a generation files when the journey holds no plan version yet. */
+const GENERATED_VERSION = 1;
+
 /** UUID shape a replay key must have, as the route documents it. */
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -291,6 +294,15 @@ const NEXT_SUMMARY = planSummary({
   totalCapMinutes: 900,
 });
 
+/** The draft a generation files: version 1, a proposal with three weeks and two uncovered items. */
+const GENERATED_SUMMARY = planSummary({
+  version: GENERATED_VERSION,
+  approval: "proposed",
+  rows: DRAFT_ROWS,
+  uncovered: UNCOVERED,
+  totalCapMinutes: 900,
+});
+
 /**
  * Builds a success response carrying the plan collection.
  * @param plans Summaries the collection reports.
@@ -346,6 +358,40 @@ function approvalReceipt(previousVersion: number): components["schemas"]["PlanAp
 }
 
 /**
+ * Builds one synthetic generation receipt.
+ * @returns The receipt the generate route publishes for the draft it files.
+ */
+function generationReceipt(): components["schemas"]["PlanGenerationReceipt"] {
+  return {
+    schema_version: 1,
+    run_id: "run:0190f3a0-7000-7000-8000-abcdefabcdef",
+    plan_id: PLAN_ID,
+    plan_version: GENERATED_VERSION,
+    week_count: DRAFT_ROWS.length,
+    activity_count: DRAFT_ROWS.reduce((total, row) => total + row.activities, 0),
+    scheduled_minutes: scheduledTotal(DRAFT_ROWS),
+    replayed: false,
+  };
+}
+
+/**
+ * Builds the success envelope one generation answers with.
+ * @param receipt The run, the plan version and the counts the draft schedules.
+ * @returns The enveloped response the client reads.
+ */
+function generationResponse(
+  receipt: components["schemas"]["PlanGenerationReceipt"],
+): Response {
+  return jsonResponse(201, {
+    schema_version: 1,
+    status: "complete",
+    operation: "generate_plan",
+    run_id: receipt.run_id,
+    result: receipt,
+  });
+}
+
+/**
  * Mounts the page with the shell's providers, which is the only context it needs.
  * @returns The rendered container, for assertions on elements rather than on roles alone.
  */
@@ -367,6 +413,24 @@ function renderPlanPage(): HTMLElement {
  */
 function figureValue(label: string): string {
   const term = screen.getByText(label, { selector: "dt" });
+  const value = term.nextElementSibling;
+  if (value === null) {
+    throw new Error(`the figure ${label} rendered no value beside it`);
+  }
+  return value.textContent ?? "";
+}
+
+/**
+ * Reads the value beside one figure label inside one region.
+ *
+ * The page can show the same label twice — a commit receipt and a draft both name a version — so a
+ * region-scoped read states which of them it means.
+ * @param region Element that holds the label and its value.
+ * @param label Label text the region renders in a `dt`.
+ * @returns The text of the value beside it.
+ */
+function regionValue(region: HTMLElement, label: string): string {
+  const term = within(region).getByText(label, { selector: "dt" });
   const value = term.nextElementSibling;
   if (value === null) {
     throw new Error(`the figure ${label} rendered no value beside it`);
@@ -717,6 +781,360 @@ describe("PlanPage", () => {
     expect(screen.getByText("The journey holds no plan version, so there is no draft to review.")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("generates from the journey version it read and shows the committed receipt", async () => {
+    const requests: StubbedRequest[] = [];
+    let generated = false;
+    // Replaced synchronously by the promise executor below, before any assertion can call it.
+    let releaseAnswer = (): void => {
+      throw new Error("the generation response was released before the request was sent");
+    };
+    const answer = new Promise<Response>((resolve) => {
+      releaseAnswer = () => {
+        resolve(generationResponse(generationReceipt()));
+      };
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      stubFetch([
+        SESSION_STUB,
+        JOURNEYS_STUB,
+        {
+          path: PLANS_PATH,
+          respond: () => collectionResponse(generated ? [GENERATED_SUMMARY] : []),
+        },
+        {
+          path: versionPath(GENERATED_VERSION),
+          respond: () =>
+            readResponse(
+              GENERATED_SUMMARY,
+              planDocument({
+                version: GENERATED_VERSION,
+                rows: DRAFT_ROWS,
+                uncovered: UNCOVERED,
+              }),
+            ),
+        },
+        {
+          path: PLANS_PATH,
+          method: "POST",
+          respond: (request) => {
+            requests.push(request);
+            generated = true;
+            return answer;
+          },
+        },
+      ]),
+    );
+
+    renderPlanPage();
+
+    // The empty state now offers the action and says what generating does, instead of stating that
+    // this page never generates a plan.
+    expect(
+      await screen.findByRole("heading", { level: 3, name: "Generate the first draft" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/never generates a plan itself/iu)).toBeNull();
+    const button = screen.getByRole("button", { name: "Generate a draft plan" });
+    expect(button.getAttribute("type")).toBe("button");
+    // A native button is keyboard-operable and can hold focus, which is what the action is.
+    button.focus();
+    expect(document.activeElement).toBe(button);
+
+    fireEvent.click(button);
+
+    // While the request is in flight the control is disabled and states what it is doing.
+    const pending = await screen.findByText(/Generating a draft plan from journey version 1\./u);
+    expect(pending.getAttribute("role")).toBe("status");
+    const disabled = screen.getByRole("button", {
+      name: "Generating a draft from journey version 1",
+    });
+    expect((disabled as HTMLButtonElement).disabled).toBe(true);
+    expect(requests).toHaveLength(1);
+
+    releaseAnswer();
+
+    // The receipt is shown as a completed state, with the figures the route published.
+    const receiptHeading = await screen.findByRole("heading", { name: "Version 1 is generated" });
+    const receiptPanel = receiptHeading.closest("div");
+    expect(receiptPanel).not.toBeNull();
+    if (receiptPanel === null) {
+      throw new Error("the committed receipt rendered no panel around its heading");
+    }
+    expect(regionValue(receiptPanel, "Plan")).toBe(PLAN_ID);
+    expect(regionValue(receiptPanel, "Version")).toBe(String(GENERATED_VERSION));
+    expect(regionValue(receiptPanel, "Weeks")).toBe(String(DRAFT_ROWS.length));
+    expect(regionValue(receiptPanel, "Scheduled minutes")).toBe(
+      `${String(scheduledTotal(DRAFT_ROWS))} minutes`,
+    );
+
+    // The draft the commit filed is read and rendered without a second mount of the page.
+    await screen.findByRole("heading", { level: 2, name: "Weekly budget" });
+    expect(screen.getByRole("table")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: `Approve version ${GENERATED_VERSION}` }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "No plan version is filed yet" })).toBeNull();
+    // A draft is present, so the action is not offered again.
+    expect(screen.queryByRole("button", { name: "Generate a draft plan" })).toBeNull();
+
+    // The one request stated the journey's own version, the session token and one replay key.
+    const sent = requests[0];
+    expect(sent?.url).toBe(PLANS_PATH);
+    expect(sent?.method).toBe("POST");
+    expect(sent?.body).toEqual({ schema_version: 1, expected_journey_version: 1 });
+    expect(sent?.headers.get("X-CSRF-Token")).toBe(SESSION_VIEW.csrf_token);
+    expect(sent?.headers.get("Idempotency-Key")).toMatch(UUID_PATTERN);
+  });
+
+  it("does not claim nothing is filed while the committed draft is being read", async () => {
+    let collectionReads = 0;
+    // Replaced synchronously by the promise executor below, before the second read can happen.
+    let releaseCollection = (): void => {
+      throw new Error("the collection was released before the commit was requested");
+    };
+    const pendingCollection = new Promise<Response>((resolve) => {
+      releaseCollection = () => {
+        resolve(collectionResponse([GENERATED_SUMMARY]));
+      };
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      stubFetch([
+        SESSION_STUB,
+        JOURNEYS_STUB,
+        {
+          path: PLANS_PATH,
+          respond: () => {
+            collectionReads += 1;
+            return collectionReads === 1 ? collectionResponse([]) : pendingCollection;
+          },
+        },
+        {
+          path: versionPath(GENERATED_VERSION),
+          respond: () =>
+            readResponse(
+              GENERATED_SUMMARY,
+              planDocument({
+                version: GENERATED_VERSION,
+                rows: DRAFT_ROWS,
+                uncovered: UNCOVERED,
+              }),
+            ),
+        },
+        {
+          path: PLANS_PATH,
+          method: "POST",
+          respond: () => generationResponse(generationReceipt()),
+        },
+      ]),
+    );
+
+    renderPlanPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Generate a draft plan" }));
+
+    await screen.findByRole("heading", { name: "Version 1 is generated" });
+    // The receipt is stated, but the collection has not answered again yet, so the page says what it
+    // is reading instead of claiming that no plan version is filed.
+    expect(screen.getByText("Reading the generated version 1")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "No plan version is filed yet" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Generate a draft plan" })).toBeNull();
+
+    releaseCollection();
+    await screen.findByRole("heading", { level: 2, name: "Weekly budget" });
+    expect(screen.queryByText("Reading the generated version 1")).toBeNull();
+  });
+
+  it("shows both versions and reads the journey again only when asked", async () => {
+    const requests: StubbedRequest[] = [];
+    let journeyVersion = 1;
+    let journeyReads = 0;
+    let collectionReads = 0;
+    let generated = false;
+
+    vi.stubGlobal(
+      "fetch",
+      stubFetch([
+        SESSION_STUB,
+        {
+          path: "/api/v1/journeys",
+          respond: () => {
+            journeyReads += 1;
+            return jsonResponse(
+              200,
+              successBody({ schema_version: 1, journeys: [journeySummary({ version: journeyVersion })] }),
+            );
+          },
+        },
+        {
+          path: PLANS_PATH,
+          respond: () => {
+            collectionReads += 1;
+            return collectionResponse(generated ? [GENERATED_SUMMARY] : []);
+          },
+        },
+        {
+          path: versionPath(GENERATED_VERSION),
+          respond: () =>
+            readResponse(
+              GENERATED_SUMMARY,
+              planDocument({
+                version: GENERATED_VERSION,
+                rows: DRAFT_ROWS,
+                uncovered: UNCOVERED,
+              }),
+            ),
+        },
+        {
+          path: PLANS_PATH,
+          method: "POST",
+          respond: (request) => {
+            requests.push(request);
+            if (journeyVersion === 1) {
+              return jsonResponse(
+                409,
+                failureBody("STALE_VERSION", "The journey moved on from the version you read.", {
+                  retryable: true,
+                  details: { expected_version: 1, actual_version: 2 },
+                }),
+              );
+            }
+            generated = true;
+            return generationResponse(generationReceipt());
+          },
+        },
+      ]),
+    );
+
+    renderPlanPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Generate a draft plan" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByRole("heading", { name: "Nothing was generated: the journey moved on" }),
+    ).toBeTruthy();
+    expect(regionValue(alert, "Version this request asserted")).toBe("1");
+    expect(regionValue(alert, "Version the server reported")).toBe("2");
+    expect(alert.textContent).toContain("The journey moved on from the version you read.");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(alert);
+    });
+
+    // Nothing was retried or re-read on its own, and the page it was sent from is kept.
+    expect(requests).toHaveLength(1);
+    expect(journeyReads).toBe(1);
+    expect(collectionReads).toBe(1);
+    expect(screen.getByRole("heading", { name: "No plan version is filed yet" })).toBeTruthy();
+
+    // Reading the journey again is the learner's own action.
+    journeyVersion = 2;
+    fireEvent.click(within(alert).getByRole("button", { name: "Reload the journey" }));
+    await screen.findByText(/Journey version 2 is now displayed, read from the server\./u);
+    expect(journeyReads).toBe(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // The next start states the version the refreshed read reported, under its own replay key.
+    fireEvent.click(screen.getByRole("button", { name: "Generate a draft plan" }));
+    await screen.findByRole("heading", { name: "Version 1 is generated" });
+    expect(requests).toHaveLength(2);
+    const second = requests[1];
+    expect(second?.body).toEqual({ schema_version: 1, expected_journey_version: 2 });
+    expect(second?.headers.get("Idempotency-Key")).toMatch(UUID_PATTERN);
+    expect(second?.headers.get("Idempotency-Key")).not.toBe(
+      requests[0]?.headers.get("Idempotency-Key"),
+    );
+    // Only the commit re-read the collection: the journey reload did not, and nothing else did.
+    expect(collectionReads).toBe(2);
+  });
+
+  it("announces a replay key that answered another request and starts again with a new one", async () => {
+    const requests: StubbedRequest[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      stubFetch([
+        SESSION_STUB,
+        JOURNEYS_STUB,
+        { path: PLANS_PATH, respond: () => collectionResponse([]) },
+        {
+          path: PLANS_PATH,
+          method: "POST",
+          respond: (request) => {
+            requests.push(request);
+            return jsonResponse(
+              409,
+              failureBody("IDEMPOTENCY_CONFLICT", "This replay key answered a different request."),
+            );
+          },
+        },
+      ]),
+    );
+
+    renderPlanPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Generate a draft plan" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByRole("heading", {
+        name: "Nothing was generated: this request was already recorded",
+      }),
+    ).toBeTruthy();
+    expect(alert.textContent).toContain("This replay key answered a different request.");
+    expect(alert.textContent).toContain("Reported error code: IDEMPOTENCY_CONFLICT");
+    // The page keeps its empty state and the collection was not re-read over the refusal.
+    expect(screen.getByRole("heading", { name: "No plan version is filed yet" })).toBeTruthy();
+    expect(requests).toHaveLength(1);
+
+    // The spent key is not presented again: a new start mints its own key.
+    fireEvent.click(within(alert).getByRole("button", { name: "Start again with a new replay key" }));
+    await waitFor(() => {
+      expect(requests).toHaveLength(2);
+    });
+    expect(requests[1]?.headers.get("Idempotency-Key")).not.toBe(
+      requests[0]?.headers.get("Idempotency-Key"),
+    );
+  });
+
+  it("announces a refused generation with the published code and overwrites nothing", async () => {
+    vi.stubGlobal(
+      "fetch",
+      stubFetch([
+        SESSION_STUB,
+        JOURNEYS_STUB,
+        { path: PLANS_PATH, respond: () => collectionResponse([]) },
+        {
+          path: PLANS_PATH,
+          method: "POST",
+          respond: () =>
+            jsonResponse(
+              503,
+              failureBody("PROVIDER_UNAVAILABLE", "The plan provider did not answer.", {
+                retryable: true,
+              }),
+            ),
+        },
+      ]),
+    );
+
+    renderPlanPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Generate a draft plan" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByRole("heading", { name: "The draft plan was not generated" }),
+    ).toBeTruthy();
+    expect(alert.textContent).toContain("The plan provider did not answer.");
+    expect(alert.textContent).toContain("Reported error code: PROVIDER_UNAVAILABLE");
+    expect(screen.getByRole("heading", { name: "No plan version is filed yet" })).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(within(alert).getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
   it("submits the displayed version, the acknowledgement and one replay key", async () => {
