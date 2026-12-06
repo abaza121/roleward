@@ -10,6 +10,7 @@ Usage:
     uv run python -m roleward.dev verify-passages [--db PATH] [--owner ID] [--journey ID]
     uv run python -m roleward.dev verify [--db PATH]
     uv run python -m roleward.dev live-smoke [--budget-usd AMOUNT] [--db PATH] [--report PATH]
+    uv run python -m roleward.dev probe-provider --db PATH
     uv run python -m roleward.dev optimize-prompts --report PATH --decision TEXT
         [--budget-usd AMOUNT] [--cases-root PATH] [--db PATH] [--baseline LABEL]
         [--candidate LABEL] [--promote LABEL] [--live]
@@ -64,11 +65,14 @@ recomputes the plan, reports every missing, extra and stale-text chunk with the 
 and writes nothing. Both print one machine-readable JSON summary line and exit non-zero on drift;
 both are developer tooling, and the adapter they drive is not reachable from a learner route.
 
-`live-smoke` is the one exception to "no provider": it performs the bounded live run LIVE.02 gates
+`live-smoke` performs the bounded live run LIVE.02 gates
 behind the shared spend ledger, refuses to start in fixture mode, and logs one structured JSON
 record as its report. It reads `ROLEWARD_LLM_*` and `ROLEWARD_LIVE_BUDGET_USD` from the server
 environment, never echoes the credential and writes no prompt text; a `--report` path turns the same
 record into a file. Offline commands never consult the ledger.
+
+`probe-provider` measures completion ceilings on two synthetic tasks. It uses the existing shared
+ledger, applies a $1 investigation cap, and reports usage and response lengths as JSON lines.
 
 `optimize-prompts` runs the prompt-optimisation harness LIVE.03 built: it loads the labelled
 case set under `evaluations/live`, scores every selected variant with the six deterministic scorers
@@ -88,8 +92,7 @@ promotes and `--decision` is the paragraph recording why a variant was or was no
 command prints one content-free JSON summary line and writes no key, prompt text or response text.
 
 This is developer tooling only: it is not a learner interface. Only `verify`, the two passage
-commands, `live-smoke` and a live `optimize-prompts` open a database; the export and hash commands
-read files.
+commands, `live-smoke`, `probe-provider` and a live `optimize-prompts` open a database.
 """
 
 from __future__ import annotations
@@ -181,6 +184,7 @@ from roleward.dev.optimize import (
     run_optimization,
 )
 from roleward.dev.passages import reindex_passages, verify_passages
+from roleward.dev.provider_probe import probe_provider
 from roleward.engine.contracts import schema_manifest
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.ids import RunId
@@ -974,6 +978,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="optional file to write the JSON report to; the report is always logged as well",
     )
+    probe_parser = subcommands.add_parser(
+        "probe-provider",
+        help="measure Deploy completion ceilings under the shared spend ledger",
+        description="Run the fixed synthetic matrix with a $1 cap and emit structure-only JSON.",
+    )
+    probe_parser.add_argument("--db", type=Path, required=True, help="existing shared spend ledger")
     optimize_parser = subcommands.add_parser(
         "optimize-prompts",
         help="score labelled prompt variants deterministically and report their cost",
@@ -2073,6 +2083,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             cast("Path | None", arguments.db),
             cast("Path | None", arguments.report),
         )
+    if arguments.command == "probe-provider":
+        return probe_provider(cast("Path", arguments.db))
     if arguments.command == "optimize-prompts":
         return _optimize_prompts(
             _OptimizePromptsOptions(
