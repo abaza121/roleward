@@ -38,32 +38,207 @@ through the same method.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import uuid
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
-from typing import Final, Protocol
+from typing import Final, Protocol, cast
 
 from pydantic import SecretStr
+from sqlalchemy import Engine
 
+from roleward.adapters.extract.html import SafeHtmlExtractor
+from roleward.adapters.persistence.assessment import SqliteAttemptStore
+from roleward.adapters.persistence.deletion import (
+    SqliteAccountDeletionStore,
+    SqliteJourneyDeletionStore,
+)
+from roleward.adapters.persistence.evaluations import (
+    EvaluationReceiptCommit,
+    SqliteEvaluationStore,
+    evaluation_request_document,
+)
+from roleward.adapters.persistence.exports import SqliteExportStore
+from roleward.adapters.persistence.lessons import SqliteLessonStore
+from roleward.adapters.persistence.memory import SqliteTutorMemory
+from roleward.adapters.persistence.notebook import SqliteNotebookLibrary
+from roleward.adapters.persistence.passages import SqlitePassageIndex
+from roleward.adapters.persistence.plans import (
+    SqliteJourneyPointers,
+    SqlitePlanApprovalStore,
+    SqlitePlanDocumentStore,
+    SqlitePlanDraftCommitter,
+    SqlitePlanRunPins,
+)
+from roleward.adapters.persistence.projections import (
+    SqliteProjectionStore,
+    SqliteReadinessStore,
+)
+from roleward.adapters.persistence.runs import SqliteRunRepository
+from roleward.adapters.persistence.sessions import SqliteSessionStore
+from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
+from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
+from roleward.adapters.search.composite import build_search_provider
 from roleward.api.settings import LlmMode, SearchMode, SearchProvider, Settings
 from roleward.api.telemetry import TelemetrySink, build_sink
-from roleward.engine.contracts.ids import RunId
+from roleward.engine.contracts.assessment import Attempt, Evaluation, ReadinessReport
+from roleward.engine.contracts.base import StrictModel
+from roleward.engine.contracts.deletion import DeletionReceipt
+from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.contracts.envelope import RecordVersion
+from roleward.engine.contracts.evidence import (
+    Evidence,
+    EvidenceClaimDirection,
+    EvidenceMethod,
+)
+from roleward.engine.contracts.export import JourneyExport, SourceManifestEntry
+from roleward.engine.contracts.ids import (
+    ActivityId,
+    EvaluationId,
+    EventId,
+    EvidenceId,
+    ObjectiveId,
+    PackId,
+    PlanId,
+    RunId,
+    SkillId,
+)
+from roleward.engine.contracts.notebook import (
+    Lesson,
+    LessonSourcePack,
+    NotebookSelectionRevision,
+    ResearchBudget,
+    RetrievalManifest,
+    SourceEvaluationDecision,
+    StudySession,
+    TutorTurn,
+)
+from roleward.engine.contracts.planning import (
+    Activity,
+    LearningObjective,
+    PlanApprovalState,
+    PlanVersion,
+    Rubric,
+)
+from roleward.engine.contracts.scope import Scope
+from roleward.engine.contracts.sources import (
+    SourceAccessState,
+    SourceReusePolicy,
+    SourceSnapshot,
+)
 from roleward.engine.ports.model_gateway import ModelGateway
+from roleward.engine.ports.store import (
+    InvalidDocumentFailure,
+    NotFoundFailure,
+    RecordType,
+    payload_content_hash,
+)
+from roleward.engine.runtime.assessment import assess_attempt, submit_attempt
+from roleward.engine.runtime.deletion import delete_journey
+from roleward.engine.runtime.errors import (
+    ConflictFailure,
+    PermissionFailure,
+    ProviderFailure,
+)
+from roleward.engine.runtime.evidence import (
+    EvaluationReviewRequest,
+    project_skill_state,
+    record_evaluation_evidence,
+    review_evaluation,
+)
+from roleward.engine.runtime.export import export_journey
 from roleward.engine.runtime.facade import OperationFacade
+from roleward.engine.runtime.knowledge_seed import load_committed_seed
+from roleward.engine.runtime.lesson import LessonMaterialisationRequest, materialise_lesson
+from roleward.engine.runtime.notebook import (
+    LivePackResearch,
+    NotebookSelectionRequest,
+    PackPreparationRequest,
+    PackResearch,
+    PackSearchMode,
+    RetrievalBudget,
+    RetrievalRequest,
+    prepare_source_pack,
+    resolve_pack_search_mode,
+    retrieve_passages,
+    select_notebook_sources,
+)
 from roleward.engine.runtime.operation_registry import (
+    APPROVE_PLAN,
+    ASSESS_ATTEMPT,
+    DELETE_JOURNEY,
+    EXPORT_JOURNEY,
+    GENERATE_PLAN,
+    GET_NEXT_ACTION,
+    GET_READINESS,
     I2_I4_OPERATIONS,
     INTERNAL_OPERATIONS,
+    MATERIALISE_LESSON,
+    PREPARE_SOURCE_PACK,
+    RECORD_EXPOSURE,
+    RETRIEVE_PASSAGES,
+    REVIEW_EVALUATION,
+    SELECT_NOTEBOOK_SOURCES,
+    START_SESSION,
+    SUBMIT_ATTEMPT,
+    TUTOR_TURN,
+    ApprovePlanPayload,
+    AssessAttemptPayload,
+    DeleteJourneyPayload,
+    ExportJourneyPayload,
+    GeneratePlanPayload,
+    GetNextActionPayload,
+    GetReadinessPayload,
+    MaterialiseLessonPayload,
+    NextActionReport,
     OperationHandler,
     OperationRegistry,
+    OperationRequest,
+    PrepareSourcePackPayload,
+    RecordExposurePayload,
+    RetrievePassagesPayload,
+    ReviewEvaluationPayload,
+    SelectNotebookSourcesPayload,
+    StartSessionPayload,
+    SubmitAttemptPayload,
+    TutorTurnPayload,
     bind_i2_i4_operations,
 )
+from roleward.engine.runtime.plan_projection import persist_plan_document
+from roleward.engine.runtime.planning import (
+    CatalogueEntry,
+    GeneratePlanRequest,
+    PlanApprovalRequest,
+    PlanGenerator,
+    ReviewedCatalogue,
+    approve_plan,
+    mint_generated_id,
+)
+from roleward.engine.runtime.readiness import get_next_action, get_readiness
 from roleward.engine.runtime.runner import (
     OperationPolicy,
     OperationRunner,
     OwnerBudget,
     RunRepository,
 )
+from roleward.engine.runtime.session import (
+    ASSISTANCE_STRENGTH,
+    ExposureKind,
+    ExposureRequest,
+    StartSessionRequest,
+    assistance_for_next_attempt,
+    record_exposure,
+    start_session,
+)
+from roleward.engine.runtime.tutor import (
+    TutorTurnCommitted,
+    _contract_manifest,  # pyright: ignore[reportPrivateUsage]
+    tutor_turn,
+)
+
+#: Clock every engine service in this composition reads; it returns a timezone-aware instant.
+type Clock = Callable[[], datetime]
 
 #: No handlers yet: a composition built without a vertical serves only the probe operation.
 NO_HANDLERS: Final[Mapping[str, OperationHandler]] = MappingProxyType({})
@@ -410,3 +585,1644 @@ class EngineComposition:
             policy=self.runner_policy(budget=budget),
             clock=clock,
         )
+
+
+# --- The I2–I4 operation wiring (card X.10a) -------------------------------------------------
+#
+# Everything below is the one place the sixteen catalogue operations are bound to their services.
+# The stores are the SQLite adapters beside this module; the services are the engine runtimes,
+# called with their collaborators and nothing else. No route is mounted and no transport artifact
+# is regenerated here: the composition answers with handler callables and with the stores a later
+# card publishes on `app.state`.
+#
+# Three facts stay in this module rather than in the engine, because they are composition
+# decisions:
+#
+# * the model's proposals never become authoritative state — each handler calls the engine service,
+#   which commits through the record store or its own committer, and returns the record it read;
+# * the exposure payload cannot identify a session, a lesson or an exposure kind, so its handler
+#   maps it to the one exposure the frozen payload describes (a completed reading) in the session
+#   working through the objective's activity, and returns the completion evidence the exposure
+#   supports, capped at `familiar` by the evidence policy (see `_record_exposure`);
+# * `start_session`'s registered result stays the authoritative `StudySession` record. The wider
+#   `StartedSession` document is a runtime value a route projection may read; publishing it as the
+#   catalogue result would change a frozen contract this card may not edit.
+
+#: Evidence scope the assessment composition states for the records it mints.
+#:
+#: The frozen `SubmitAttemptPayload` and `AssessAttemptPayload` carry no scope field, so a
+#: projection scope has to be stated by the composition. It is the journey's objective scope: one
+#: value for every objective of one journey, which is what makes a readiness fold over several
+#: objectives comparable.
+DEFAULT_EVIDENCE_SCOPE: Final[str] = "objective"
+
+#: Lease holder the composition claims plan runs under; a process identity, never an owner value.
+DEFAULT_OPERATION_HOLDER: Final[str] = "roleward-api"
+
+#: Fixed text a fixture-mode pack preparation is refused with while no fixture adapter is set.
+FIXTURE_RESEARCH_MISSING_MESSAGE: Final[str] = (
+    "fixture-mode source research needs the committed fixture research adapter, which SEARCH.03 "
+    "supplies; this composition has none, so the unresolved facets are not researched and no "
+    "source is invented."
+)
+
+#: Fixed text a live-mode pack preparation reports when the configured family has no credential.
+LIVE_RESEARCH_UNAVAILABLE_MESSAGE: Final[str] = (
+    "live source research is configured without a usable provider credential, so no public search "
+    "runs; configure the key or use fixture search mode."
+)
+
+#: Fixed text an exposure of a concept-targeted objective reports, because `Evidence` names a skill.
+CONCEPT_EXPOSURE_MESSAGE: Final[str] = (
+    "the registered exposure result is an Evidence record, which names a skill; the objective "
+    "targets a concept, so the exposure is recorded as an activity event and no skill evidence is "
+    "claimed."
+)
+
+#: Fixed text a journey-bound operation reports when the scope names no journey.
+JOURNEY_SCOPE_MESSAGE: Final[str] = (
+    "this operation belongs to one journey and the authorisation scope names none, so the request "
+    "is refused rather than answered against another journey."
+)
+
+
+def _mint(prefix: str) -> str:
+    """Mint one application-issued instance identifier in D-04's grammar.
+
+    Args:
+        prefix: Type prefix the contract grammar requires, for example `run` or `pack`.
+
+    Returns:
+        One lowercase ``"<prefix>:<uuid7>"`` value.
+    """
+    return f"{prefix}:{uuid.uuid7()}"
+
+
+def _journey_scope(scope: Scope, operation: str) -> Scope:
+    """Require a journey-scoped authorisation value for a journey-bound operation.
+
+    Args:
+        scope: Authorisation value the facade supplied.
+        operation: Registered operation name, for the refusal detail.
+
+    Returns:
+        The scope unchanged.
+
+    Raises:
+        PermissionFailure: `ACCESS_DENIED` when the scope names no journey. That is an application
+            defect at the call site rather than a learner outcome, and it is typed so the central
+            error mapper renders it instead of an unhandled 500.
+    """
+    if scope.journey_id is None:
+        raise PermissionFailure(
+            ErrorCode.ACCESS_DENIED, JOURNEY_SCOPE_MESSAGE, details={"operation": operation}
+        )
+    return scope
+
+
+@dataclass(frozen=True, slots=True)
+class I2I4Stores:
+    """The SQLite adapters the sixteen operations are bound through, built from one engine.
+
+    Attributes:
+        engine: The SQLAlchemy engine every store was built over.
+        records: Scope-filtered authoritative record store.
+        runs: Durable operation-run repository the X.09 runner claims.
+        plans: The plan draft committer.
+        approvals: The plan approval reads and activation commit.
+        documents: The filed plan documents.
+        pointers: The journey's approved-plan pointer read.
+        pins: The run pinning write before a generation dispatches.
+        lessons: Lesson rows, permitted passages and captured sources.
+        sessions: Session rows, committed turns and the exposure events.
+        notebook: Captured sources, packs and the notebook selection.
+        passages: The derived passage index.
+        projections: Skill-state projections.
+        readiness: The readiness and next-action cache.
+        attempts: Immutable attempts and their replay guard.
+        evaluations: The assessment replay guard.
+        memory: The tutor's learner memory.
+        exports: Filed export notes.
+        deletions: Journey deletion.
+        accounts: Account deletion.
+    """
+
+    engine: Engine
+    records: SqliteRecordStore
+    runs: SqliteRunRepository
+    plans: SqlitePlanDraftCommitter
+    approvals: SqlitePlanApprovalStore
+    documents: SqlitePlanDocumentStore
+    pointers: SqliteJourneyPointers
+    pins: SqlitePlanRunPins
+    lessons: SqliteLessonStore
+    sessions: SqliteSessionStore
+    notebook: SqliteNotebookLibrary
+    passages: SqlitePassageIndex
+    projections: SqliteProjectionStore
+    readiness: SqliteReadinessStore
+    attempts: SqliteAttemptStore
+    evaluations: SqliteEvaluationStore
+    memory: SqliteTutorMemory
+    exports: SqliteExportStore
+    deletions: SqliteJourneyDeletionStore
+    accounts: SqliteAccountDeletionStore
+
+    @classmethod
+    def over(cls, engine: Engine, *, clock: Clock) -> I2I4Stores:
+        """Build every store over one SQLAlchemy engine.
+
+        Args:
+            engine: Engine over the migrated database; building the stores opens no connection.
+            clock: Clock the document store stamps filed documents with.
+
+        Returns:
+            The store set, ready for the service wiring.
+        """
+        return cls(
+            engine=engine,
+            records=SqliteRecordStore(engine),
+            runs=SqliteRunRepository(engine),
+            plans=SqlitePlanDraftCommitter(engine),
+            approvals=SqlitePlanApprovalStore(engine),
+            documents=SqlitePlanDocumentStore(engine, clock=clock),
+            pointers=SqliteJourneyPointers(engine),
+            pins=SqlitePlanRunPins(engine),
+            lessons=SqliteLessonStore(engine),
+            sessions=SqliteSessionStore(engine),
+            notebook=SqliteNotebookLibrary(engine),
+            passages=SqlitePassageIndex(engine),
+            projections=SqliteProjectionStore(engine),
+            readiness=SqliteReadinessStore(engine),
+            attempts=SqliteAttemptStore(engine),
+            evaluations=SqliteEvaluationStore(engine),
+            memory=SqliteTutorMemory(engine),
+            exports=SqliteExportStore(engine),
+            deletions=SqliteJourneyDeletionStore(engine),
+            accounts=SqliteAccountDeletionStore(engine),
+        )
+
+
+class I2I4Services:
+    """The sixteen I2–I4 operations over one store set, one gateway, one clock and one runner.
+
+    The service holds no per-call state. Every handler narrows the facade-validated payload to its
+    own model, calls the engine runtime with the collaborators that operation needs, and returns the
+    authoritative record the runtime read back. Nothing here opens a write transaction across a
+    model, search or HTTP call: the engine's commit boundaries own their own short transactions and
+    the model call happens between them.
+    """
+
+    def __init__(
+        self,
+        *,
+        stores: I2I4Stores,
+        gateway: ModelGateway,
+        clock: Clock,
+        limits: RuntimeLimits,
+        search_api_key: SecretStr | None = None,
+        fixture_research: PackResearch | None = None,
+        holder: str = DEFAULT_OPERATION_HOLDER,
+    ) -> None:
+        """Bind the operations to their collaborators.
+
+        Args:
+            stores: The SQLite adapters built over the application's engine.
+            gateway: The model gateway the mode serves; the committed scripted adapter in fixture
+                mode.
+            clock: Injected instant source; the composition and the runner read it, never inside a
+                write transaction.
+            limits: Secret-free limits derived from the same validated settings.
+            search_api_key: Optional live search credential, held as `SecretStr` and only read when
+                the live adapter is built. It never reaches a route or a log line.
+            fixture_research: The committed fixture research adapter for `fixture` search mode. When
+                absent, a preparation that needs research is refused with a typed policy failure
+                rather than inventing a source.
+            holder: Lease holder identity the runner claims plan runs under.
+        """
+        if not holder.strip():
+            raise CompositionError("the operation holder must be a non-empty process identity")
+        self._stores = stores
+        self._gateway = gateway
+        self._clock: Clock = clock
+        self._limits = limits
+        self._search_api_key = search_api_key
+        self._fixture_research = fixture_research
+        self._holder = holder
+        self._runner: OperationRunner | None = None
+        self._catalogue: ReviewedCatalogue | None = None
+        self._live_research: LivePackResearch | None = None
+
+    def attach_runner(self, runner: OperationRunner) -> None:
+        """Attach the durable runner the composition derived its policy from.
+
+        Args:
+            runner: The runner the composition built over the run repository and this clock.
+
+        Raises:
+            CompositionError: If the runner was attached twice. A second runner would be a second
+                policy derivation, which is the configuration layer X.09 exists to prevent.
+        """
+        if self._runner is not None:
+            raise CompositionError("the operation runner is attached once per service")
+        self._runner = runner
+
+    @property
+    def stores(self) -> I2I4Stores:
+        """Return the store set the operations read and write through.
+
+        Returns:
+            The SQLite adapters; a later card publishes them on `app.state` for the route surfaces.
+        """
+        return self._stores
+
+    @property
+    def handlers(self) -> Mapping[str, OperationHandler]:
+        """Return one handler per catalogue operation, in catalogue order.
+
+        Returns:
+            A read-only mapping of the sixteen registered names to the bound methods that implement
+            them.
+        """
+        return MappingProxyType(
+            {
+                GENERATE_PLAN: self._generate_plan,
+                APPROVE_PLAN: self._approve_plan,
+                PREPARE_SOURCE_PACK: self._prepare_source_pack,
+                SELECT_NOTEBOOK_SOURCES: self._select_notebook_sources,
+                RETRIEVE_PASSAGES: self._retrieve_passages,
+                MATERIALISE_LESSON: self._materialise_lesson,
+                START_SESSION: self._start_session,
+                TUTOR_TURN: self._tutor_turn,
+                SUBMIT_ATTEMPT: self._submit_attempt,
+                ASSESS_ATTEMPT: self._assess_attempt,
+                REVIEW_EVALUATION: self._review_evaluation,
+                GET_NEXT_ACTION: self._get_next_action,
+                GET_READINESS: self._get_readiness,
+                EXPORT_JOURNEY: self._export_journey,
+                DELETE_JOURNEY: self._delete_journey,
+                RECORD_EXPOSURE: self._record_exposure,
+            }
+        )
+
+    # -- Planning ----------------------------------------------------------------------------
+
+    def _generate_plan(self, request: OperationRequest) -> PlanVersion:
+        """Generate and commit one draft plan version for the request's journey.
+
+        Args:
+            request: The facade invocation, whose payload is a `GeneratePlanPayload`.
+
+        Returns:
+            The committed draft `PlanVersion`, read back from the versions its receipt names.
+
+        Raises:
+            NotFoundFailure: If the journey or a reviewed input is not visible in the scope.
+            CompositionError: If no runner was attached or no reviewed catalogue is stored.
+            RolewardError: Whatever the generation runtime raises, unchanged.
+        """
+        scope = _journey_scope(request.scope, GENERATE_PLAN)
+        payload = cast("GeneratePlanPayload", request.payload)
+        runner = self._require_runner()
+        run_id = request.run_id
+        if self._stores.plans.stored_draft(scope, GENERATE_PLAN, payload.replay_key) is None:
+            # A stored receipt needs no run row: the generator returns it before it claims anything.
+            self._stores.pins.pin_run(
+                scope,
+                run_id=run_id,
+                operation=GENERATE_PLAN,
+                idempotency_key=payload.replay_key,
+                started_at=self._clock(),
+            )
+        generator = PlanGenerator(
+            store=self._stores.records,
+            committer=self._stores.plans,
+            gateway=self._gateway,
+            runner=runner,
+            clock=self._clock,
+            new_run_id=self._mint_run_id,
+            record_ids=mint_generated_id,
+        )
+        draft = generator.generate_plan(
+            GeneratePlanRequest(
+                scope=scope,
+                replay_key=payload.replay_key,
+                run_id=run_id,
+                holder=self._holder,
+                catalogue=self._reviewed_catalogue(),
+            )
+        )
+        # The draft's own version gets a filed document too, so the review page and the export read
+        # the same bytes. A replay returns the identical stored document from the port.
+        persist_plan_document(
+            self._stores.documents,
+            scope,
+            draft.plan,
+            objectives=draft.objectives,
+        )
+        return draft.plan
+
+    def _approve_plan(self, request: OperationRequest) -> PlanVersion:
+        """Activate one reviewed draft plan version.
+
+        Args:
+            request: The facade invocation, whose payload is an `ApprovePlanPayload`.
+
+        Returns:
+            The approved `PlanVersion` read back from the record its receipt names.
+
+        Raises:
+            RolewardError: Whatever the approval runtime raises, unchanged.
+        """
+        scope = _journey_scope(request.scope, APPROVE_PLAN)
+        payload = cast("ApprovePlanPayload", request.payload)
+        started_at = self._clock()
+        approval = approve_plan(
+            scope,
+            PlanApprovalRequest(
+                plan_id=payload.plan_id,
+                plan_version=payload.plan_version,
+                acknowledge_uncovered=payload.acknowledge_uncovered,
+            ),
+            approvals=self._stores.approvals,
+            idempotency_key=payload.replay_key,
+            run_id=request.run_id,
+            started_at=started_at,
+            finished_at=self._clock(),
+        )
+        # The approved version gets its own filed document: an export or a read of the working plan
+        # names that version, so the projection is rendered from the plan the learner activated.
+        persist_plan_document(
+            self._stores.documents,
+            scope,
+            approval.plan,
+            objectives=tuple(
+                self._objective(scope, objective_id) for objective_id in approval.plan.objective_ids
+            ),
+        )
+        return approval.plan
+
+    def _reviewed_catalogue(self) -> ReviewedCatalogue:
+        """Read the stored reviewed catalogue as the value a generation validates against.
+
+        Returns:
+            The catalogue with its stored version and the committed seed's entries.
+
+        Raises:
+            InvalidDocumentFailure: If no reviewed catalogue is stored, or the stored version is not
+                the committed seed's. A generation must not validate a proposal against a vocabulary
+                another process reviewed.
+        """
+        if self._catalogue is not None:
+            return self._catalogue
+        version = SqliteKnowledgeCatalog(self._engine()).current_version()
+        if version is None:
+            raise InvalidDocumentFailure(
+                "this database holds no reviewed catalogue version, so a plan cannot be validated "
+                "against a vocabulary nobody reviewed.",
+                field="catalog_version",
+            )
+        seed = load_committed_seed()
+        if seed.version != version:
+            raise InvalidDocumentFailure(
+                "the stored reviewed catalogue version is not the committed seed's, so a proposal "
+                "would be validated against a different vocabulary than the one this build ships.",
+                field="catalog_version",
+            )
+        self._catalogue = ReviewedCatalogue(
+            version=version,
+            entries=tuple(
+                CatalogueEntry(
+                    id=entry.id,
+                    label=entry.label,
+                    definition=entry.definition,
+                    status=seed.review_status,
+                )
+                for entry in seed.entries
+            ),
+        )
+        return self._catalogue
+
+    # -- Sources -----------------------------------------------------------------------------
+
+    def _prepare_source_pack(self, request: OperationRequest) -> LessonSourcePack:
+        """Prepare or reuse one immutable source pack for one approved activity.
+
+        Args:
+            request: The facade invocation, whose payload is a `PrepareSourcePackPayload`.
+
+        Returns:
+            The committed or reused `LessonSourcePack` version.
+
+        Raises:
+            NotFoundFailure: If the plan version, activity or objective is not visible in the scope.
+            PermissionFailure: `POLICY_REJECTED` when the activity declares more than one objective,
+                when the configured search mode has no adapter, or when the mode is not documented.
+            RolewardError: Whatever the preparation runtime raises, unchanged.
+        """
+        scope = _journey_scope(request.scope, PREPARE_SOURCE_PACK)
+        payload = cast("PrepareSourcePackPayload", request.payload)
+        plan = self._approved_plan(scope, payload.plan_id, payload.plan_version)
+        activity = _activity_of(plan, payload.activity_id)
+        if len(activity.objective_ids) != 1:
+            raise PermissionFailure(
+                ErrorCode.POLICY_REJECTED,
+                "this source pack is prepared for one objective, and the activity declares "
+                f"{len(activity.objective_ids)}; the registered payload names none, so the pack "
+                "cannot say which objective it serves.",
+                details={"field": "activity_id"},
+            )
+        objective = self._objective(scope, activity.objective_ids[0])
+        rubric = self._rubric_for_activity(scope, activity.id)
+        mode = resolve_pack_search_mode(self._limits.search_mode.value)
+        research = self._fixture_adapter() if mode is PackSearchMode.FIXTURE else None
+        live = self._live_adapter() if mode is PackSearchMode.LIVE else None
+        preparation = prepare_source_pack(
+            scope,
+            PackPreparationRequest(
+                plan_id=plan.id,
+                plan_version=plan.version,
+                activity_id=activity.id,
+                objective=objective,
+                rubric=rubric,
+                budget=self._research_budget(),
+            ),
+            library=self._stores.notebook,
+            index=self._stores.passages,
+            research=research,
+            clock=self._clock,
+            new_pack_id=lambda: _mint("pack"),
+            new_run_id=self._mint_run_id,
+            search_mode=mode,
+            live_research=live,
+        )
+        return preparation.pack
+
+    def _select_notebook_sources(self, request: OperationRequest) -> NotebookSelectionRevision:
+        """Write one new version of the journey's notebook selection.
+
+        Args:
+            request: The facade invocation, whose payload is a `SelectNotebookSourcesPayload`.
+
+        Returns:
+            The committed `NotebookSelectionRevision`.
+
+        Raises:
+            RolewardError: Whatever the selection runtime raises, unchanged.
+        """
+        scope = _journey_scope(request.scope, SELECT_NOTEBOOK_SOURCES)
+        payload = cast("SelectNotebookSourcesPayload", request.payload)
+        return select_notebook_sources(
+            scope,
+            NotebookSelectionRequest(
+                plan_id=payload.plan_id,
+                plan_version=payload.plan_version,
+                reason=payload.reason,
+                expected_notebook_version=payload.expected_notebook_version,
+                selected_snapshot_ids=payload.selected_snapshot_ids,
+                excluded_snapshot_ids=payload.excluded_snapshot_ids,
+            ),
+            library=self._stores.notebook,
+            clock=self._clock,
+        )
+
+    def _retrieve_passages(self, request: OperationRequest) -> RetrievalManifest:
+        """Search the scope for one turn's context and return its retrieval manifest.
+
+        Args:
+            request: The facade invocation, whose payload is a `RetrievePassagesPayload`.
+
+        Returns:
+            The contract `RetrievalManifest` the context was built from.
+
+        Raises:
+            NotFoundFailure: If the lesson version or the pack version is not visible in the scope.
+            RolewardError: Whatever the retrieval runtime raises, unchanged.
+        """
+        scope = _journey_scope(request.scope, RETRIEVE_PASSAGES)
+        payload = cast("RetrievePassagesPayload", request.payload)
+        lesson = self._stores.lessons.stored_lesson(
+            scope, payload.activity_id, payload.lesson_version
+        )
+        pack = self._pack(scope, payload.pack.pack_id, payload.pack.version)
+        notebook = self._stores.notebook.current_notebook(scope)
+        snapshots = {
+            record.snapshot.id: record.snapshot
+            for record in self._stores.lessons.source_records(scope)
+        }
+        context = retrieve_passages(
+            scope,
+            RetrievalRequest(
+                query=payload.query,
+                pack=pack,
+                notebook=None if notebook is None else notebook.notebook,
+                budget=self._retrieval_budget(),
+            ),
+            index=self._stores.passages,
+            snapshots=snapshots,
+        )
+        del lesson
+        return _contract_manifest(context)
+
+    # -- Teaching ----------------------------------------------------------------------------
+
+    def _materialise_lesson(self, request: OperationRequest) -> Lesson:
+        """Materialise or replay one frozen lesson version.
+
+        Args:
+            request: The facade invocation, whose payload is a `MaterialiseLessonPayload`.
+
+        Returns:
+            The committed `Lesson` record, at the version the runtime read back.
+
+        Raises:
+            RolewardError: Whatever the lesson runtime raises, unchanged.
+        """
+        scope = _journey_scope(request.scope, MATERIALISE_LESSON)
+        payload = cast("MaterialiseLessonPayload", request.payload)
+        materialised = materialise_lesson(
+            scope,
+            LessonMaterialisationRequest(
+                activity_id=payload.activity_id,
+                pack=payload.pack,
+                accept_limited_pack=payload.accept_limited_pack,
+            ),
+            records=self._stores.records,
+            lessons=self._stores.lessons,
+            gateway=self._gateway,
+            clock=self._clock,
+        )
+        return materialised.lesson
+
+    def _start_session(self, request: OperationRequest) -> StudySession:
+        """Start or resume the session of one activity through one lesson version.
+
+        Args:
+            request: The facade invocation, whose payload is a `StartSessionPayload`.
+
+        Returns:
+            The authoritative `StudySession` record the runtime returned. The wider `StartedSession`
+            document is a runtime value a route projection may read; the catalogue's frozen result
+            stays the session record.
+
+        Raises:
+            RolewardError: Whatever the session runtime raises, unchanged.
+
+        Notes:
+            The payload's `replay_key` is validated but deliberately not consumed: this operation
+            is idempotent by resumption, so a retried start finds the session it created and
+            returns it rather than filing a receipt. Recording the key would add a second
+            idempotency rule beside the resumption rule without changing what a retry does.
+        """
+        scope = _journey_scope(request.scope, START_SESSION)
+        payload = cast("StartSessionPayload", request.payload)
+        started = start_session(
+            scope,
+            StartSessionRequest(
+                activity_id=payload.activity_id,
+                lesson_version=payload.lesson_version,
+                pack=payload.pack,
+            ),
+            records=self._stores.records,
+            lessons=self._stores.lessons,
+            sessions=self._stores.sessions,
+            clock=self._clock,
+            new_session_id=lambda: _mint("session"),
+        )
+        return started.session
+
+    def _tutor_turn(self, request: OperationRequest) -> TutorTurn:
+        """Answer one learner turn and return its committed, validated turn.
+
+        Args:
+            request: The facade invocation, whose payload is a `TutorTurnPayload`.
+
+        Returns:
+            The committed tutor `TutorTurn`, which the runtime wrote when the stream reached its
+            validated terminal event.
+
+        Raises:
+            ProviderFailure: `INVALID_MODEL_OUTPUT` when the stream ended without a validated turn.
+            RolewardError: Whatever the tutor runtime raises, unchanged.
+        """
+        scope = _journey_scope(request.scope, TUTOR_TURN)
+        payload = cast("TutorTurnPayload", request.payload)
+        stream = tutor_turn(
+            scope,
+            payload,
+            records=self._stores.records,
+            lessons=self._stores.lessons,
+            sessions=self._stores.sessions,
+            library=self._stores.notebook,
+            passages=self._stores.passages,
+            memory=self._stores.memory,
+            gateway=self._gateway,
+            clock=self._clock,
+            new_event_id=self._mint_event_id,
+            new_run_id=self._mint_run_id,
+        )
+        committed: TutorTurn | None = None
+        for event in stream:
+            if isinstance(event, TutorTurnCommitted):
+                committed = event.turn
+        if committed is None:
+            raise ProviderFailure(
+                ErrorCode.INVALID_MODEL_OUTPUT,
+                "the tutor stream ended without a validated turn, so the interrupted text stays a "
+                "draft and no turn is returned.",
+                details={"field": "stream"},
+            )
+        return committed
+
+    # -- Evidence ----------------------------------------------------------------------------
+
+    def _submit_attempt(self, request: OperationRequest) -> Attempt:
+        """Submit one immutable attempt, carrying any assistance already received.
+
+        Args:
+            request: The facade invocation, whose payload is a `SubmitAttemptPayload`.
+
+        Returns:
+            The immutable `Attempt` record the runtime committed.
+
+        Raises:
+            RolewardError: Whatever the attempt runtime raises, unchanged.
+
+        Notes:
+            `assistance_for_next_attempt` is read before the submission: a viewed hint or solution
+            is assistance the learner already received, so the attempt carries it even when the body
+            claims an independent answer (Engine Spec §5.3).
+        """
+        scope = _journey_scope(request.scope, SUBMIT_ATTEMPT)
+        payload = cast("SubmitAttemptPayload", request.payload)
+        received = assistance_for_next_attempt(
+            scope, payload.activity_id, exposures=self._stores.sessions
+        )
+        if received is not None and ASSISTANCE_STRENGTH.index(received) > ASSISTANCE_STRENGTH.index(
+            payload.assistance
+        ):
+            payload = payload.model_copy(update={"assistance": received})
+        submitted = submit_attempt(
+            scope,
+            payload,
+            run_id=request.run_id,
+            records=self._stores.records,
+            lessons=self._stores.lessons,
+            attempts=self._stores.attempts,
+            clock=self._clock,
+            new_attempt_id=lambda: _mint("attempt"),
+        )
+        return submitted.attempt
+
+    def _assess_attempt(self, request: OperationRequest) -> Evaluation:
+        """Judge one stored attempt and record the evidence its judgement supports.
+
+        Args:
+            request: The facade invocation, whose payload is an `AssessAttemptPayload`.
+
+        Returns:
+            The committed `Evaluation`, at the version the record store read back.
+
+        Raises:
+            RolewardError: Whatever the assessment runtime raises, unchanged.
+
+        Notes:
+            The replay key is consumed here, beside the existing attempt adapter: the engine has no
+            evaluation receipt port yet, so this handler reads the receipt before the model call
+            and files it after the judgement. A crash between the two writes leaves the evaluation
+            stored and the retry reuses it under a fresh receipt rather than rewriting a record.
+        """
+        scope = _journey_scope(request.scope, ASSESS_ATTEMPT)
+        payload = cast("AssessAttemptPayload", request.payload)
+        request_hash = payload_content_hash(
+            evaluation_request_document(
+                scope=scope,
+                operation=ASSESS_ATTEMPT,
+                attempt_id=payload.attempt_id,
+                replay_key=payload.replay_key,
+            )
+        )
+        receipt = self._stores.evaluations.stored_receipt(scope, ASSESS_ATTEMPT, payload.replay_key)
+        if receipt is not None:
+            if receipt.request_hash != request_hash:
+                raise ConflictFailure(
+                    ErrorCode.IDEMPOTENCY_CONFLICT,
+                    "this replay key already committed a judgement of another attempt, so nothing "
+                    "is judged again; a key names one assessment.",
+                    details={"operation": ASSESS_ATTEMPT},
+                )
+            return self._stored_evaluation(scope, receipt.evaluation_id)
+        started_at = self._clock()
+        evaluation = assess_attempt(
+            scope,
+            payload,
+            run_id=request.run_id,
+            records=self._stores.records,
+            lessons=self._stores.lessons,
+            attempts=self._stores.attempts,
+            gateway=self._gateway,
+            clock=self._clock,
+            new_evaluation_id=lambda: _mint("evaluation"),
+        )
+        instant = self._clock()
+        self._record_evaluation_evidence(scope, evaluation, instant)
+        self._stores.evaluations.commit_receipt(
+            scope,
+            EvaluationReceiptCommit(
+                operation=ASSESS_ATTEMPT,
+                replay_key=payload.replay_key,
+                request_hash=request_hash,
+                run_id=request.run_id,
+                evaluation_id=evaluation.id,
+                started_at=started_at,
+                finished_at=self._clock(),
+            ),
+        )
+        return evaluation
+
+    def _record_evaluation_evidence(
+        self, scope: Scope, evaluation: Evaluation, instant: datetime
+    ) -> None:
+        """Mint the evidence and reproject the skill states one judgement supports.
+
+        Args:
+            scope: Owner and journey the records are scoped to.
+            evaluation: The committed judgement.
+            instant: Commit instant from the caller's clock.
+
+        Raises:
+            RolewardError: Whatever the evidence policy raises, unchanged, so a projection defect
+                fails the assessment rather than leaving evidence unfiled.
+        """
+        attempt = self._stores.attempts.stored_attempt(scope, evaluation.attempt_id)
+        activity = self._activity(scope, attempt.activity_id)
+        objectives = tuple(
+            self._objective(scope, objective_id) for objective_id in activity.objective_ids
+        )
+        record_evaluation_evidence(
+            records=self._stores.records,
+            scope=scope,
+            evaluation=evaluation,
+            attempt=attempt,
+            objectives=objectives,
+            projection_scope=DEFAULT_EVIDENCE_SCOPE,
+            new_evidence_id=lambda: _mint("evidence"),
+            recorded_at=instant,
+        )
+        for skill_id in _distinct_targets(objectives):
+            required = tuple(
+                objective.id for objective in objectives if objective.target_id == skill_id
+            )
+            project_skill_state(
+                self._stores.projections,
+                scope,
+                skill_id=skill_id,
+                projection_scope=DEFAULT_EVIDENCE_SCOPE,
+                required_objective_ids=required,
+                stored_at=instant,
+            )
+
+    def _review_evaluation(self, request: OperationRequest) -> StrictModel:
+        """Record one learner dispute or correction against one stored judgement.
+
+        Args:
+            request: The facade invocation, whose payload is a `ReviewEvaluationPayload`.
+
+        Returns:
+            The `ReviewEvaluationResult` the evidence policy built.
+
+        Raises:
+            RolewardError: Whatever the review runtime raises, unchanged.
+        """
+        scope = _journey_scope(request.scope, REVIEW_EVALUATION)
+        payload = cast("ReviewEvaluationPayload", request.payload)
+        result = review_evaluation(
+            scope,
+            EvaluationReviewRequest(
+                replay_key=payload.replay_key,
+                evaluation_id=payload.evaluation_id,
+                kind=payload.kind,
+                rationale=payload.rationale,
+                material=payload.material,
+                expected_version=0,
+            ),
+            records=self._stores.records,
+            attempts=self._stores.attempts,
+            projections=self._stores.projections,
+            clock=self._clock,
+            new_evidence_id=lambda: _mint("evidence"),
+            new_observation_id=lambda: _mint("observation"),
+        )
+        return cast("StrictModel", result)
+
+    def _get_next_action(self, request: OperationRequest) -> NextActionReport:
+        """Fold and cache the one activity the learner should work on next.
+
+        Args:
+            request: The facade invocation, whose payload is a `GetNextActionPayload`.
+
+        Returns:
+            The recommendation pinned to its plan version and journal watermark.
+
+        Raises:
+            RolewardError: Whatever the readiness runtime raises, unchanged.
+        """
+        scope = _journey_scope(request.scope, GET_NEXT_ACTION)
+        payload = cast("GetNextActionPayload", request.payload)
+        return get_next_action(scope, payload, store=self._stores.readiness, clock=self._clock)
+
+    def _get_readiness(self, request: OperationRequest) -> ReadinessReport:
+        """Fold and cache one deterministic readiness report.
+
+        Args:
+            request: The facade invocation, whose payload is a `GetReadinessPayload`.
+
+        Returns:
+            The readiness report for the requested or active approved plan version.
+
+        Raises:
+            RolewardError: Whatever the readiness runtime raises, unchanged.
+        """
+        scope = _journey_scope(request.scope, GET_READINESS)
+        payload = cast("GetReadinessPayload", request.payload)
+        return get_readiness(scope, payload, store=self._stores.readiness, clock=self._clock)
+
+    # -- Export and deletion ------------------------------------------------------------------
+
+    def _export_journey(self, request: OperationRequest) -> JourneyExport:
+        """Render one approved journey and file the note under its plan version.
+
+        Args:
+            request: The facade invocation, whose payload is an `ExportJourneyPayload`.
+
+        Returns:
+            The rendered `JourneyExport`, which is also what storage now holds.
+
+        Raises:
+            NotFoundFailure: If the journey, the plan version or its filed document is not visible
+                in the scope.
+            RolewardError: Whatever the export runtime raises, unchanged.
+        """
+        scope = _journey_scope(request.scope, EXPORT_JOURNEY)
+        payload = cast("ExportJourneyPayload", request.payload)
+        plan = self._plan_for_version(scope, payload.plan_version)
+        document = self._stores.documents.stored_document(scope, plan.id, plan.version)
+        if document is None:
+            raise NotFoundFailure()
+        export = export_journey(
+            document,
+            plan,
+            clock=self._clock,
+            source_manifest=self._source_manifest(scope),
+            evidence=self._evidence_records(scope),
+            attempts=self._attempt_records(scope),
+        )
+        self._stores.exports.store_export(scope, export, stored_at=self._clock())
+        return export
+
+    def _delete_journey(self, request: OperationRequest) -> DeletionReceipt:
+        """Delete one journey, its derived data and its receipt in one transaction.
+
+        Args:
+            request: The facade invocation, whose payload is a `DeleteJourneyPayload`.
+
+        Returns:
+            The hashed `DeletionReceipt` the transaction wrote.
+
+        Raises:
+            RolewardError: Whatever the deletion runtime raises, unchanged.
+        """
+        scope = _journey_scope(request.scope, DELETE_JOURNEY)
+        payload = cast("DeleteJourneyPayload", request.payload)
+        return delete_journey(
+            scope,
+            payload.expected_version,
+            store=self._stores.deletions,
+            deleted_at=self._clock(),
+        )
+
+    # -- Exposure ------------------------------------------------------------------------------
+
+    def _record_exposure(self, request: OperationRequest) -> StrictModel:
+        """Record one reading-completion exposure and return the evidence it supports.
+
+        The frozen `RecordExposurePayload` names one objective and the sources or resources seen;
+        it has no session, lesson version or kind. That is the reading-completion case its own
+        docstring states, so this handler resolves the session working through the activity the
+        approved plan schedules for the objective, records one `READING_COMPLETED` exposure against
+        the lesson it pins, and returns the completion `Evidence` the exposure establishes.
+
+        The returned record is persisted and can never demonstrate mastery: its method is the
+        IDD §5.1 reading/lesson method, whose published ceiling is `familiar`, and it carries no
+        rubric, no attempt and no evaluation. The exposure event itself grades nothing: a hint or a
+        viewed solution is still recorded by the session surface, not by this payload.
+
+        Args:
+            request: The facade invocation, whose payload is a `RecordExposurePayload`.
+
+        Returns:
+            The stored completion `Evidence` record.
+
+        Raises:
+            NotFoundFailure: If the objective, the approved plan activity or the working session is
+                not visible in the scope.
+            PermissionFailure: `POLICY_REJECTED` when the objective targets a concept, because the
+                frozen result model names a skill and the composition does not invent one.
+            RolewardError: Whatever the exposure runtime raises, unchanged.
+
+        Notes:
+            The evidence identifier is derived from the exposure event's own UUID under the
+            `evidence:` prefix, because the frozen `Evidence` model has no field that points back at
+            the exposure event and a fresh identifier on a retry would file a second record for one
+            event. A derived value keeps "one exposure, one evidence record" true across a replay
+            and across a crash between the two writes.
+        """
+        scope = _journey_scope(request.scope, RECORD_EXPOSURE)
+        payload = cast("RecordExposurePayload", request.payload)
+        objective = self._objective(scope, payload.objective_id)
+        if not objective.target_id.startswith("skill:"):
+            raise PermissionFailure(
+                ErrorCode.POLICY_REJECTED,
+                CONCEPT_EXPOSURE_MESSAGE,
+                details={"record_id": objective.id, "field": "target_id"},
+            )
+        activity = self._activity_for_objective(scope, objective.id)
+        session = self._stores.sessions.resumable_session(scope, activity.id)
+        if session is None:
+            raise NotFoundFailure()
+        recorded = record_exposure(
+            scope,
+            ExposureRequest(
+                session_id=session.session.id,
+                lesson_version=session.session.lesson_version,
+                objective_id=objective.id,
+                kind=ExposureKind.READING_COMPLETED,
+                replay_key=payload.replay_key,
+                source_ids=payload.source_ids,
+                resource_ids=payload.resource_ids,
+            ),
+            lessons=self._stores.lessons,
+            exposures=self._stores.sessions,
+            clock=self._clock,
+            new_event_id=self._mint_event_id,
+            new_run_id=self._mint_run_id,
+        )
+        evidence_id = _evidence_id_of(recorded.stored.event_id)
+        stored = self._stored_evidence_or_none(scope, evidence_id)
+        if stored is not None:
+            return stored
+        evidence = Evidence(
+            id=evidence_id,
+            skill_id=objective.target_id,
+            objective_id=objective.id,
+            scope=DEFAULT_EVIDENCE_SCOPE,
+            method=EvidenceMethod.READING_OR_LESSON_COMPLETION,
+            claim_direction=EvidenceClaimDirection.SUPPORTS,
+            assistance_level=recorded.stored.payload.assistance,
+            source_ids=payload.source_ids,
+            resource_ids=payload.resource_ids,
+            observed_at=recorded.stored.occurred_at,
+        )
+        self._stores.records.put(
+            scope,
+            evidence.id,
+            evidence,
+            created_at=recorded.stored.occurred_at,
+            expected_version=None,
+        )
+        return evidence
+
+    # -- Read helpers -------------------------------------------------------------------------
+
+    def _engine(self) -> Engine:
+        """Return the engine the store set was built over.
+
+        Returns:
+            The engine; the catalogue read needs it and the store set holds it from construction.
+        """
+        return self._stores.engine
+
+    def _require_runner(self) -> OperationRunner:
+        """Return the attached durable runner.
+
+        Returns:
+            The runner the composition built.
+
+        Raises:
+            CompositionError: If no runner was attached, which is a composition defect: a
+                generation without a runner would bypass the lease and the attempt cap.
+        """
+        if self._runner is None:
+            raise CompositionError(
+                "no operation runner is attached, so a plan generation cannot be leased; build the "
+                "runner from the same composition this service was built with"
+            )
+        return self._runner
+
+    def _fixture_adapter(self) -> PackResearch:
+        """Return the configured fixture research adapter.
+
+        Returns:
+            The adapter supplied at construction.
+
+        Raises:
+            PermissionFailure: `POLICY_REJECTED` when none was configured, because a fixture
+                preparation that needs research cannot invent a source.
+        """
+        if self._fixture_research is None:
+            raise PermissionFailure(
+                ErrorCode.POLICY_REJECTED,
+                FIXTURE_RESEARCH_MISSING_MESSAGE,
+                details={"field": "search_mode"},
+            )
+        return self._fixture_research
+
+    def _live_adapter(self) -> LivePackResearch:
+        """Build or return the live research adapter the configuration selects.
+
+        Returns:
+            The adapter over the configured search family and the safe extractor.
+
+        Raises:
+            PermissionFailure: `POLICY_REJECTED` when the configured family has no credential, so a
+                live run would contact nobody and report a fixture result as live.
+        """
+        if self._live_research is not None:
+            return self._live_research
+        provider = build_search_provider(
+            self._limits.search_provider.value,
+            api_key=self._search_api_key,
+            timeout_seconds=self._limits.search_timeout_seconds,
+        )
+        if provider is None:
+            raise PermissionFailure(
+                ErrorCode.POLICY_REJECTED,
+                LIVE_RESEARCH_UNAVAILABLE_MESSAGE,
+                details={"field": "search_provider"},
+            )
+        extractor = SafeHtmlExtractor(
+            timeout_seconds=float(self._limits.search_timeout_seconds),
+            max_source_bytes=self._limits.search_max_source_bytes,
+            max_retries=self._limits.search_max_retries,
+            allow_brave=self._limits.search_provider is SearchProvider.BRAVE,
+        )
+        self._live_research = LivePackResearch(
+            provider=provider,
+            extractor=extractor,
+            new_source_id=lambda: _mint("source"),
+        )
+        return self._live_research
+
+    def _research_budget(self) -> ResearchBudget:
+        """Derive one bounded research run's budget from the operator's settings.
+
+        Returns:
+            The budget narrowed by `RuntimeLimits`; no value can exceed the published default.
+        """
+        return ResearchBudget(
+            max_queries=min(3, self._limits.search_max_queries_per_run),
+            max_fetched_sources=min(5, self._limits.search_max_sources_per_topic),
+            max_missing_topics=min(3, self._limits.search_max_queries_per_run),
+            max_results_per_query=min(10, self._limits.search_max_results_per_query),
+            max_extracted_bytes_per_source=min(
+                2 * 1024 * 1024, self._limits.search_max_source_bytes
+            ),
+            max_fetch_seconds=min(30, self._limits.search_timeout_seconds),
+        )
+
+    def _retrieval_budget(self) -> RetrievalBudget:
+        """Derive one retrieval's allotments from the operator's ceiling.
+
+        Returns:
+            The budget whose passage count is the configured retrieval ceiling.
+        """
+        return RetrievalBudget(max_passages=self._limits.retrieval_ceiling)
+
+    def _mint_run_id(self) -> RunId:
+        """Mint one operation run identifier.
+
+        Returns:
+            A lowercase `run:<uuid7>` value, the same authority the facade uses.
+        """
+        return _mint("run")
+
+    def _mint_event_id(self) -> EventId:
+        """Mint one journal event identifier.
+
+        Returns:
+            A lowercase `event:<uuid7>` value.
+        """
+        return _mint("event")
+
+    def _plan(self, scope: Scope, plan_id: PlanId, version: RecordVersion) -> PlanVersion:
+        """Read one exact plan version and require it to be a `PlanVersion`.
+
+        Args:
+            scope: Owner and journey the plan belongs to.
+            plan_id: Identifier to read.
+            version: Exact version to read.
+
+        Returns:
+            The stored plan version.
+
+        Raises:
+            NotFoundFailure: If the version is not visible in the scope.
+            InvalidDocumentFailure: If the stored record is not a plan version.
+        """
+        stored = self._stores.records.read(scope, plan_id, version)
+        if not isinstance(stored.payload, PlanVersion):
+            raise InvalidDocumentFailure(
+                "the stored plan payload is not a PlanVersion",
+                record_id=plan_id,
+                field="payload",
+            )
+        return stored.payload
+
+    def _approved_plan(self, scope: Scope, plan_id: PlanId, version: RecordVersion) -> PlanVersion:
+        """Read one exact plan version and require it to be approved.
+
+        Args:
+            scope: Owner and journey the plan belongs to.
+            plan_id: Identifier to read.
+            version: Exact version to read.
+
+        Returns:
+            The approved plan version.
+
+        Raises:
+            PermissionFailure: `POLICY_REJECTED` when the version is still a proposal.
+            NotFoundFailure: If the version is not visible in the scope.
+        """
+        plan = self._plan(scope, plan_id, version)
+        if plan.approval_state is not PlanApprovalState.APPROVED:
+            raise PermissionFailure(
+                ErrorCode.POLICY_REJECTED,
+                f"plan {plan.id} version {plan.version} is not approved, so it cannot serve an "
+                "activity until the learner activates it.",
+                details={"record_id": plan.id, "field": "approval_state"},
+            )
+        return plan
+
+    def _plan_for_version(self, scope: Scope, version: RecordVersion | None) -> PlanVersion:
+        """Read the requested approved plan version, or the journey's active one.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+            version: Exact approved version, or `None` for the journey's active pointer.
+
+        Returns:
+            The approved plan version.
+
+        Raises:
+            NotFoundFailure: If the journey holds no active plan, or the requested version is not
+                visible.
+            InvalidDocumentFailure: If the pointer or the stored plan cannot be decoded.
+        """
+        if version is None:
+            pointer = self._stores.pointers.active_plan(scope)
+            if pointer is None:
+                raise NotFoundFailure()
+            plan = self._plan(scope, pointer[0], pointer[1])
+        else:
+            plan = self._in_scope_plan(scope, version)
+        if plan.approval_state is not PlanApprovalState.APPROVED:
+            raise PermissionFailure(
+                ErrorCode.POLICY_REJECTED,
+                f"plan {plan.id} version {plan.version} is not approved, so it cannot be read as "
+                "the journey's working plan.",
+                details={"record_id": plan.id, "field": "approval_state"},
+            )
+        return plan
+
+    def _in_scope_plan(self, scope: Scope, version: RecordVersion) -> PlanVersion:
+        """Find the one current plan version of a journey that carries the requested version.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+            version: Exact version to read.
+
+        Returns:
+            The stored plan version.
+
+        Raises:
+            NotFoundFailure: If no plan record of the journey carries that version.
+            InvalidDocumentFailure: If more than one plan does, or a stored payload is not a plan.
+        """
+        candidates: list[PlanVersion] = []
+        for record in self._stores.records.list(scope, RecordType.PLAN):
+            if not isinstance(record.payload, PlanVersion):
+                raise InvalidDocumentFailure(
+                    "the stored plan payload is not a PlanVersion",
+                    record_id=record.record_id,
+                    field="payload",
+                )
+            if record.payload.version == version:
+                candidates.append(record.payload)
+        if not candidates:
+            raise NotFoundFailure()
+        if len(candidates) > 1:
+            raise InvalidDocumentFailure(
+                "more than one plan of this journey carries the requested version, so the read "
+                "cannot say which lineage the caller meant.",
+                field="version",
+            )
+        return candidates[0]
+
+    def _activity(self, scope: Scope, activity_id: ActivityId) -> Activity:
+        """Read one activity record and require it to be an `Activity`.
+
+        Args:
+            scope: Owner and journey the activity belongs to.
+            activity_id: Identifier to read.
+
+        Returns:
+            The stored activity.
+
+        Raises:
+            NotFoundFailure: If the activity is not visible in the scope.
+            InvalidDocumentFailure: If the stored payload is not an `Activity`.
+        """
+        stored = self._stores.records.read(scope, activity_id)
+        if not isinstance(stored.payload, Activity):
+            raise InvalidDocumentFailure(
+                "the stored activity payload is not an Activity",
+                record_id=activity_id,
+                field="payload",
+            )
+        return stored.payload
+
+    def _objective(self, scope: Scope, objective_id: ObjectiveId) -> LearningObjective:
+        """Read one objective record and require it to be a `LearningObjective`.
+
+        Args:
+            scope: Owner and journey the objective belongs to.
+            objective_id: Identifier to read.
+
+        Returns:
+            The stored objective.
+
+        Raises:
+            NotFoundFailure: If the objective is not visible in the scope.
+            InvalidDocumentFailure: If the stored payload is not a `LearningObjective`.
+        """
+        stored = self._stores.records.read(scope, objective_id)
+        if not isinstance(stored.payload, LearningObjective):
+            raise InvalidDocumentFailure(
+                "the stored objective payload is not a LearningObjective",
+                record_id=objective_id,
+                field="payload",
+            )
+        return stored.payload
+
+    def _rubric_for_activity(self, scope: Scope, activity_id: ActivityId) -> Rubric | None:
+        """Read the frozen rubric of one activity, when one is stored.
+
+        Args:
+            scope: Owner and journey the rubric belongs to.
+            activity_id: Activity whose rubric is wanted.
+
+        Returns:
+            The stored rubric, or `None` when no rubric is frozen for the activity yet.
+
+        Raises:
+            InvalidDocumentFailure: If a stored rubric payload is not a `Rubric`.
+        """
+        for record in self._stores.records.list(scope, RecordType.RUBRIC):
+            if not isinstance(record.payload, Rubric):
+                raise InvalidDocumentFailure(
+                    "the stored rubric payload is not a Rubric",
+                    record_id=record.record_id,
+                    field="payload",
+                )
+            if record.payload.activity_id == activity_id:
+                return record.payload
+        return None
+
+    def _pack(self, scope: Scope, pack_id: PackId, version: RecordVersion) -> LessonSourcePack:
+        """Read one exact stored pack version.
+
+        Args:
+            scope: Owner and journey the pack belongs to.
+            pack_id: Identifier to read.
+            version: Exact version to read.
+
+        Returns:
+            The stored pack version.
+
+        Raises:
+            NotFoundFailure: If the pack or the version is not visible in the scope.
+        """
+        for pack in self._stores.notebook.packs(scope):
+            if pack.id == pack_id and pack.version == version:
+                return pack
+        raise NotFoundFailure()
+
+    def _activity_for_objective(self, scope: Scope, objective_id: ObjectiveId) -> Activity:
+        """Find the approved plan activity that advances one objective.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+            objective_id: Objective the exposure is for.
+
+        Returns:
+            The first activity of the active approved plan that names the objective.
+
+        Raises:
+            NotFoundFailure: If the journey holds no active plan or no activity names the objective.
+        """
+        plan = self._plan_for_version(scope, None)
+        for week in plan.weeks:
+            for activity in week.activities:
+                if objective_id in activity.objective_ids:
+                    return activity
+        raise NotFoundFailure()
+
+    def _stored_evaluation(self, scope: Scope, evaluation_id: EvaluationId) -> Evaluation:
+        """Read one stored judgement and require it to be an `Evaluation`.
+
+        Args:
+            scope: Owner and journey the judgement belongs to.
+            evaluation_id: Identifier to read.
+
+        Returns:
+            The stored evaluation.
+
+        Raises:
+            NotFoundFailure: If the judgement is not visible in the scope.
+            InvalidDocumentFailure: If the stored payload is not an `Evaluation`.
+        """
+        stored = self._stores.records.read(scope, evaluation_id)
+        if not isinstance(stored.payload, Evaluation):
+            raise InvalidDocumentFailure(
+                "the stored evaluation payload is not an Evaluation",
+                record_id=evaluation_id,
+                field="payload",
+            )
+        return stored.payload
+
+    def _stored_evidence_or_none(self, scope: Scope, evidence_id: EvidenceId) -> Evidence | None:
+        """Read one stored evidence record, or report that it is absent.
+
+        Args:
+            scope: Owner and journey the record belongs to.
+            evidence_id: Identifier to read.
+
+        Returns:
+            The stored evidence, or `None` when the scope holds no record with that identifier.
+
+        Raises:
+            InvalidDocumentFailure: If a stored payload is not an `Evidence` record.
+        """
+        try:
+            stored = self._stores.records.read(scope, evidence_id)
+        except NotFoundFailure:
+            return None
+        if not isinstance(stored.payload, Evidence):
+            raise InvalidDocumentFailure(
+                "the stored completion evidence is not an Evidence record",
+                record_id=evidence_id,
+                field="payload",
+            )
+        return stored.payload
+
+    def _evidence_records(self, scope: Scope) -> tuple[Evidence, ...]:
+        """List the journey's current evidence records for the export.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+
+        Returns:
+            The current evidence records with their verified hashes.
+
+        Raises:
+            InvalidDocumentFailure: If a stored evidence payload does not decode.
+        """
+        records: list[Evidence] = []
+        for record in self._stores.records.list(scope, RecordType.EVIDENCE):
+            if not isinstance(record.payload, Evidence):
+                raise InvalidDocumentFailure(
+                    "the stored evidence payload is not an Evidence record",
+                    record_id=record.record_id,
+                    field="payload",
+                )
+            records.append(record.payload)
+        return tuple(records)
+
+    def _attempt_records(self, scope: Scope) -> tuple[Attempt, ...]:
+        """List the journey's current attempts for the export.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+
+        Returns:
+            The current attempts with their verified hashes.
+
+        Raises:
+            InvalidDocumentFailure: If a stored attempt payload does not decode.
+        """
+        records: list[Attempt] = []
+        for record in self._stores.records.list(scope, RecordType.ATTEMPT):
+            if not isinstance(record.payload, Attempt):
+                raise InvalidDocumentFailure(
+                    "the stored attempt payload is not an Attempt record",
+                    record_id=record.record_id,
+                    field="payload",
+                )
+            records.append(record.payload)
+        return tuple(records)
+
+    def _source_manifest(self, scope: Scope) -> tuple[SourceManifestEntry, ...]:
+        """Derive the metadata-only source manifest one export publishes.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+
+        Returns:
+            One entry per captured source, naming every pack that selected it. A source no pack
+            selected keeps empty `objective_ids`, which the export omits with a warning rather than
+            printing a private snapshot's subject.
+
+        Raises:
+            InvalidDocumentFailure: If a stored source record does not decode.
+        """
+        packs = self._stores.notebook.packs(scope)
+        entries: list[SourceManifestEntry] = []
+        for record in self._stores.lessons.source_records(scope):
+            snapshot = record.snapshot
+            selecting = tuple(pack for pack in packs if snapshot.id in pack.selected_snapshot_ids)
+            entries.append(
+                SourceManifestEntry(
+                    snapshot_id=snapshot.id,
+                    version=snapshot.version,
+                    title=snapshot.title,
+                    publisher=snapshot.publisher,
+                    locator=snapshot.locator,
+                    fetched_at=snapshot.fetched_at,
+                    access_state=snapshot.access_state,
+                    reuse_policy=snapshot.reuse_policy,
+                    review=_review_decision(snapshot),
+                    pack_ids=tuple(pack.id for pack in selecting),
+                    objective_ids=tuple(pack.objective_id for pack in selecting),
+                    unresolved_facets=tuple(
+                        facet for pack in selecting for facet in pack.unresolved_facets
+                    ),
+                )
+            )
+        return tuple(entries)
+
+
+def _distinct_targets(objectives: Sequence[LearningObjective]) -> tuple[SkillId, ...]:
+    """Return the distinct skill targets of a set of objectives.
+
+    Args:
+        objectives: Objectives of one activity.
+
+    Returns:
+        The skill identifiers, in identifier order. A concept target is not a skill and contributes
+        no projection, because a skill state is reported per skill.
+    """
+    return tuple(
+        sorted(
+            {
+                objective.target_id
+                for objective in objectives
+                if objective.target_id.startswith("skill:")
+            }
+        )
+    )
+
+
+def _activity_of(plan: PlanVersion, activity_id: ActivityId) -> Activity:
+    """Find one activity in a plan version.
+
+    Args:
+        plan: The plan version to search.
+        activity_id: Activity the caller named.
+
+    Returns:
+        The scheduled activity.
+
+    Raises:
+        NotFoundFailure: If the plan schedules no activity with that identifier. A foreign activity
+            and an unscheduled one answer identically.
+    """
+    for week in plan.weeks:
+        for activity in week.activities:
+            if activity.id == activity_id:
+                return activity
+    raise NotFoundFailure()
+
+
+def _review_decision(snapshot: SourceSnapshot) -> SourceEvaluationDecision:
+    """Derive the reviewed decision an export manifest states for one snapshot.
+
+    Args:
+        snapshot: The captured snapshot the entry describes.
+
+    Returns:
+        `REJECTED` for unreadable content, `LIMITED` for metadata-only reuse and `ACCEPTED` for a
+        readable, reusable snapshot. This module stores no source evaluation (I3.01 derives one
+        during preparation and does not persist it), so the manifest states the decision the
+        snapshot's own access and reuse state supports rather than inventing a review.
+    """
+    if snapshot.access_state is SourceAccessState.UNAVAILABLE:
+        return SourceEvaluationDecision.REJECTED
+    if snapshot.reuse_policy is not SourceReusePolicy.PERMITTED:
+        return SourceEvaluationDecision.LIMITED
+    return SourceEvaluationDecision.ACCEPTED
+
+
+def _evidence_id_of(event_id: EventId) -> EvidenceId:
+    """Derive the evidence identifier one exposure event owns.
+
+    Args:
+        event_id: `event:<uuid7>` identifier of the committed exposure.
+
+    Returns:
+        `evidence:<uuid7>` with the event's own UUID, so one exposure files one evidence record
+        across a replay and across a crash between the two writes.
+
+    Raises:
+        ValueError: If the event identifier is not its own contract value. That is a composition
+            defect, never a stored learner value.
+    """
+    if not isinstance(event_id, str) or not event_id.startswith("event:"):
+        raise ValueError("an exposure evidence identifier is derived from one event identifier")
+    return f"evidence:{event_id.removeprefix('event:')}"
+
+
+@dataclass(frozen=True, slots=True)
+class BoundI2I4Composition:
+    """One composed engine and the service wiring behind its handlers.
+
+    Attributes:
+        composition: The engine composition whose registry holds the sixteen handlers.
+        services: The service object the handlers belong to; a later card reads its stores for the
+            route surfaces.
+    """
+
+    composition: EngineComposition
+    services: I2I4Services
+
+    def handlers(self) -> Mapping[str, OperationHandler]:
+        """Return the bound handler mapping.
+
+        Returns:
+            The same mapping the composition registered.
+        """
+        return self.services.handlers
+
+
+def compose_i2_i4(
+    *,
+    settings: Settings,
+    engine: Engine,
+    gateway: ModelGateway,
+    clock: Clock,
+    new_run_id: Callable[[], RunId],
+    fixture_research: PackResearch | None = None,
+) -> BoundI2I4Composition:
+    """Compose the engine and bind every I2–I4 catalogue operation over the SQLite stores.
+
+    Args:
+        settings: Validated settings the limits, search mode and search credential are read from.
+        engine: The application's engine; the stores are built over it and it opens no connection
+            before the first call.
+        gateway: The model gateway this mode serves.
+        clock: Injected instant source.
+        new_run_id: The facade's run-identifier authority; the service mints its own run identifiers
+            through the same UUIDv7 source.
+        fixture_research: The committed fixture research adapter for fixture search mode.
+
+    Returns:
+        The composed engine and the services behind its handlers. The runner the generation claims
+        through is derived from this composition's own policy, so no second configuration layer
+        exists.
+
+    Raises:
+        CompositionError: If live mode is configured without a gateway, which the composition
+            refuses at construction.
+    """
+    services = I2I4Services(
+        stores=I2I4Stores.over(engine, clock=clock),
+        gateway=gateway,
+        clock=clock,
+        limits=RuntimeLimits.from_settings(settings),
+        search_api_key=settings.search_api_key
+        if settings.search_api_key.get_secret_value()
+        else None,
+        fixture_research=fixture_research,
+    )
+    composition = EngineComposition(
+        settings=settings,
+        new_run_id=new_run_id,
+        handlers=services.handlers,
+        gateway_factory=lambda *, live_model, limits: gateway,
+    )
+    services.attach_runner(
+        composition.build_operation_runner(
+            repository=services.stores.runs,
+            clock=clock,
+        )
+    )
+    return BoundI2I4Composition(composition=composition, services=services)
