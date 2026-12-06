@@ -175,3 +175,12 @@ Evidence: the observation that the committed `lesson-materialiser/v1` asset retu
 are seeded and 502 `INVALID_MODEL_OUTPUT` on `activity_id` and on `pack.pack_id` for runtime-minted ids
 (`F-GOLDEN-04`). The alternative — dropping the id pin from the proposal — was rejected because it would
 remove the check that catches a model writing for the wrong record.
+
+**Amendment 2026-12-05 — request-selected scripted families.** The exact-tuple key gained one
+addition: a task may name a family in code and let the adapter select the registered case from a
+**request** fact the context states (the assessor selects by `attempt_number`). The manifest entries,
+keys and order are unchanged, an unregistered ordinal is a `MissingFixtureError` rather than a borrowed
+response, and selection reads only the first rendered occurrence of the field, so learner answer text
+cannot steer which case is used. The assessor proposal carries no engine-minted id, so it needs no
+`$pin` placeholder. Evidence: `3a8fdc5`; a mounted walk returned `not_met`, `partially_met` and `met`
+for attempts 1–3 with the same evaluation id on a fourth request.
