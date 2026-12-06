@@ -1,7 +1,8 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   failureBody,
+  journeySummary,
   jsonResponse,
   metaResponse,
   SESSION_VIEW,
@@ -18,6 +19,23 @@ const ANONYMOUS = failureBody("UNAUTHENTICATED", "Authentication is required.");
 const DEFAULT_STUBS: readonly ApiStub[] = [
   { path: "/api/v1/meta", respond: metaResponse },
   { path: "/api/v1/auth/session", respond: () => jsonResponse(401, ANONYMOUS) },
+];
+
+/** The answers a signed-in test needs: metadata, the session view and one synthetic journey. */
+const SIGNED_IN_STUBS: readonly ApiStub[] = [
+  { path: "/api/v1/meta", respond: metaResponse },
+  { path: "/api/v1/auth/session", respond: () => jsonResponse(200, successBody(SESSION_VIEW)) },
+  {
+    path: "/api/v1/journeys",
+    respond: () =>
+      jsonResponse(200, successBody({ schema_version: 1, journeys: [journeySummary()] })),
+  },
+];
+
+/** The core-path pages the navigation must list and whose headings receive focus. */
+const CORE_PAGES: readonly { readonly path: string; readonly title: string }[] = [
+  { path: "/journey/plan", title: "Plan" },
+  { path: "/journey/notebook", title: "Notebook and tutor" },
 ];
 
 /**
@@ -163,5 +181,101 @@ describe("Layout", () => {
     // Assert
     expect(firstLink.textContent).toBe("Skip to main content");
     expect(document.activeElement).toBe(main);
+  });
+
+  it("points the skip link at the main landmark it moves focus into", async () => {
+    // Arrange
+    serve();
+    renderRoute("/");
+    await screen.findByRole("link", { name: "Sign in" });
+    const skipLink = screen.getByRole("link", { name: "Skip to main content" });
+    const main = screen.getByRole("main");
+
+    // Assert: the fragment names the landmark, and the landmark carries that name as its id.
+    expect(skipLink.getAttribute("href")).toBe("#main-content");
+    expect(main.id).toBe("main-content");
+  });
+
+  it("lists the plan and notebook destinations to a signed-in learner", async () => {
+    // Arrange
+    serve(SIGNED_IN_STUBS);
+
+    // Act
+    renderRoute("/");
+    const navigation = await screen.findByRole("navigation", { name: "Main" });
+    await screen.findByRole("link", { name: "Plan" });
+
+    // Assert: both entries are in the one navigation, each naming the page it opens.
+    const plan = screen.getByRole("link", { name: "Plan" });
+    const notebook = screen.getByRole("link", { name: "Notebook and tutor" });
+    expect(navigation.contains(plan)).toBe(true);
+    expect(navigation.contains(notebook)).toBe(true);
+    expect(plan.getAttribute("href")).toBe("/journey/plan");
+    expect(notebook.getAttribute("href")).toBe("/journey/notebook");
+  });
+
+  it("keeps both core-path destinations out of an anonymous visitor's navigation", async () => {
+    // Arrange
+    serve();
+
+    // Act
+    renderRoute("/");
+    await screen.findByRole("link", { name: "Sign in" });
+
+    // Assert: a destination the guard would refuse is not offered as a link.
+    expect(screen.queryByRole("link", { name: "Plan" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Notebook and tutor" })).toBeNull();
+  });
+
+  it.each(CORE_PAGES)(
+    "keeps one banner, one named navigation, one main landmark and one heading on $path",
+    async ({ path, title }) => {
+      // Arrange
+      serve(SIGNED_IN_STUBS);
+
+      // Act
+      renderRoute(path);
+      await screen.findByRole("heading", { level: 1, name: title });
+
+      // Assert: the shell's landmarks survive the new route and the page owns the only `h1`.
+      expect(screen.getByRole("banner")).toBeDefined();
+      expect(screen.getByRole("navigation", { name: "Main" })).toBeDefined();
+      const main = screen.getByRole("main");
+      expect(main.textContent).toContain(title);
+      expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    },
+  );
+
+  it("leaves focus on the document at first load so the skip link is still the first stop", async () => {
+    // Arrange
+    serve();
+
+    // Act
+    renderRoute("/");
+    await screen.findByRole("link", { name: "Sign in" });
+
+    // Assert: nothing moved the reader anywhere they did not ask to go.
+    expect(document.activeElement).toBe(document.body);
+    expect(screen.getByRole("heading", { level: 1 }).getAttribute("tabindex")).toBeNull();
+  });
+
+  it("moves focus to the new page's heading when the address changes", async () => {
+    // Arrange: a signed-in learner is reading the start page when they follow a link there.
+    serve(SIGNED_IN_STUBS);
+    const router = renderRoute("/");
+    await screen.findByRole("link", { name: "Plan" });
+    expect(document.activeElement).toBe(document.body);
+
+    // Act
+    await act(async () => {
+      await router.navigate("/journey/plan");
+    });
+
+    // Assert: focus is on the page they arrived at, not on the control they used to leave.
+    const heading = await screen.findByRole("heading", { level: 1, name: "Plan" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(heading);
+    });
+    expect(heading.getAttribute("tabindex")).toBe("-1");
   });
 });
