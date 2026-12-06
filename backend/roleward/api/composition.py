@@ -223,6 +223,7 @@ from roleward.engine.runtime.runner import (
     OperationPolicy,
     OperationRunner,
     OwnerBudget,
+    OwnerOperationLedger,
     RunRepository,
 )
 from roleward.engine.runtime.session import (
@@ -441,6 +442,12 @@ class EngineComposition:
                 startup defects, so they fail while composing rather than on a learner request.
         """
         self._limits: RuntimeLimits = RuntimeLimits.from_settings(settings)
+        # One process-wide family ledger per composition. The mounted surfaces and the runner
+        # share this instance, so a plan generation and a research run of one owner and journey
+        # cannot each count against a different copy of the configured ceilings.
+        self._operations: OwnerOperationLedger = OwnerOperationLedger(
+            settings.owner_operation_ceilings
+        )
         self._live_model: LiveModelConfig | None = (
             LiveModelConfig.from_settings(settings) if settings.llm_mode is LlmMode.LIVE else None
         )
@@ -544,22 +551,35 @@ class EngineComposition:
         """
         return tuple(name for name in I2_I4_OPERATIONS if name not in self._registry)
 
+    @property
+    def operation_ledger(self) -> OwnerOperationLedger:
+        """Return the one per-owner operation-family ledger this composition derived.
+
+        Returns:
+            The ledger over the validated `Settings.owner_operation_ceilings`. The mounted
+            surfaces and every runner built here share it, so an admission spent on one route is
+            visible to the next one of the same owner and journey.
+        """
+        return self._operations
+
     def runner_policy(self, *, budget: OwnerBudget | None = None) -> OperationPolicy:
         """Derive the durable runner's bounded policy from this composition's limits.
 
         Args:
-            budget: Per-owner run ceiling to apply. `None` leaves the owner-wide gate unset until
-                X.11 supplies the operation-family ceilings; the attempt cap and lease still
-                bound every run.
+            budget: Optional per-owner run ceiling. `None` leaves the owner-wide run gate unset;
+                the attempt cap, lease and the four operation-family ceilings still bound every
+                run.
 
         Returns:
-            The policy whose lease and attempt cap are the two facts X.05 derived from `Settings`.
-            No setting is read twice and no new configuration is introduced here.
+            The policy whose lease and attempt cap are the two facts X.05 derived from `Settings`,
+            with this composition's one operation-family ledger. No setting is read twice and no
+            new configuration is introduced here.
         """
         return OperationPolicy(
             lease_seconds=self._limits.operation_lease_seconds,
             max_attempts=self._limits.operation_max_attempts,
             budget=budget,
+            operations=self._operations,
         )
 
     def build_operation_runner(
@@ -581,7 +601,8 @@ class EngineComposition:
             budget: Optional per-owner run ceiling; see `runner_policy`.
 
         Returns:
-            A runner bounded by this composition's lease and attempt cap.
+            A runner bounded by this composition's lease, attempt cap and operation-family
+            ledger, which every runner built here shares.
         """
         return OperationRunner(
             repository=repository,

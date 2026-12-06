@@ -18,6 +18,9 @@ so a claim about persistence is a claim about the deployment's own SQL and hashi
 * **Resolution is explicit and separate.** `resolve_evaluation_review` is the superseding event: it
   requires a later, unassisted attempt of the same activity whose own judgement published `met`, it
   names that judgement as the authority, and only then does the projection fold the new evidence.
+  A later independent pass on its own never withdraws a self-reported dispute: superseding an
+  earlier *judged* failure is I4.03's concern, and a learner's own objection needs the learner's own
+  resolution rather than a recount of verdicts.
 * **Nothing is averaged.** The projection is a fold over a set with no numeric field of its own, and
   the resolution withdraws the contradiction rather than blending the two verdicts: after it, the
   projection rests on the surviving records, and the disputed record, the original judgement and the
@@ -170,6 +173,9 @@ CORRECTION_RATIONALE: Final[str] = (
 
 #: The instant every stored row is written at, so a rerun cannot change a stored value.
 FIXED_TIME: Final[datetime] = datetime(2026, 12, 9, 8, 15, tzinfo=UTC)
+
+#: The instant a retry's judgement is made, so its evidence is observed after the disputed one.
+RETRY_TIME: Final[datetime] = datetime(2026, 12, 9, 9, 45, tzinfo=UTC)
 
 #: Aggregates that argue against the claim, used by the refusal cases.
 NOT_MET: Final[RubricOutcome] = RubricOutcome.NOT_MET
@@ -512,6 +518,8 @@ def _evaluation_for(
     rubric: Rubric,
     aggregate: RubricOutcome,
     evaluation_id: EvaluationId = EVALUATION_ONE,
+    *,
+    evaluated_at: datetime = FIXED_TIME,
 ) -> Evaluation:
     """Build one committed judgement of one attempt, with the published verdict.
 
@@ -520,6 +528,8 @@ def _evaluation_for(
         rubric: The frozen rubric the attempt named.
         aggregate: Verdict the evaluation should carry.
         evaluation_id: `evaluation:<uuid7>` identifier of the judgement.
+        evaluated_at: Instant the judgement was made; it becomes the evidence record's
+            `observed_at`, so a retry's result is observed after the judgement it follows.
 
     Returns:
         The evaluation, with one result per criterion over the whole stored answer.
@@ -552,7 +562,7 @@ def _evaluation_for(
             model="scripted-assessor",
             run_id=RUN_ID,
         ),
-        evaluated_at=FIXED_TIME,
+        evaluated_at=evaluated_at,
     )
 
 
@@ -706,6 +716,7 @@ def _later_judgement(
     attempt_id: AttemptId = ATTEMPT_TWO,
     evaluation_id: EvaluationId = EVALUATION_TWO,
     number: int = 2,
+    evaluated_at: datetime = FIXED_TIME,
     evidence_ids: Sequence[EvidenceId] = (
         "evidence:0190f3a0-0000-7000-8000-000000000955",
         "evidence:0190f3a0-0000-7000-8000-000000000956",
@@ -725,13 +736,17 @@ def _later_judgement(
         attempt_id: Identifier of the later attempt.
         evaluation_id: Identifier of the later judgement.
         number: Ordinal of the later attempt.
+        evaluated_at: Instant the later judgement is made, observed as the new evidence's
+            `observed_at`.
         evidence_ids: Identifiers the evidence minting must use, in objective order.
 
     Returns:
         The later judgement with the evidence minted for it.
     """
     attempt = _attempt(attempt_id=attempt_id, number=number, assistance=assistance)
-    evaluation = _evaluation_for(attempt, seed.rubric, aggregate, evaluation_id)
+    evaluation = _evaluation_for(
+        attempt, seed.rubric, aggregate, evaluation_id, evaluated_at=evaluated_at
+    )
     records.put(scope, attempt.id, attempt, created_at=FIXED_TIME, expected_version=None)
     records.put(scope, evaluation.id, evaluation, created_at=FIXED_TIME, expected_version=None)
     identifiers = iter(evidence_ids)
@@ -1141,6 +1156,59 @@ def test_a_material_dispute_sends_a_demonstrated_projection_to_review(
     assert note.evidence_ids == tuple(sorted(minted_evidence))
     assert note.statement == DISPUTE_RATIONALE
     assert note.skill_id == SKILL_IDEMPOTENCY
+
+
+def test_a_later_independent_pass_alone_does_not_retire_a_material_dispute(
+    records: SqliteRecordStore,
+    attempts: SqliteAttemptStore,
+    projections: SqliteProjectionStore,
+    scope: Scope,
+    seed: Seed,
+) -> None:
+    """A retry that met every criterion is not a retraction: the dispute still needs resolving.
+
+    Only an explicit resolution withdraws the self-reported contradiction a review raised. A new
+    independent judgement is stored and folded like any other evidence, and the projection names
+    both sides of the live disagreement until the learner resolves it.
+    """
+    demonstrated = _demonstrated(records, projections, scope, seed)
+    minted_evidence, mint_evidence_id = _counted_factory("evidence")
+    minted_notes, mint_note_id = _counted_factory("observation")
+    review_evaluation(
+        scope,
+        _review_request(),
+        records=records,
+        attempts=attempts,
+        projections=projections,
+        clock=_clock(),
+        new_evidence_id=mint_evidence_id,
+        new_observation_id=mint_note_id,
+    )
+    disputed = _stored_projection(projections, scope)
+    assert disputed.state is SkillState.NEEDS_REVIEW
+
+    later = _later_judgement(records, scope, seed, evaluated_at=RETRY_TIME)
+    refolded = project_skill_state(
+        projections,
+        scope,
+        skill_id=SKILL_IDEMPOTENCY,
+        projection_scope=SCOPE_APPLY,
+        required_objective_ids=OBJECTIVES,
+        stored_at=RETRY_TIME,
+    )
+    stored = refolded.stored.projection
+
+    # The retry's evidence is folded — the payload changed — and the review still stands.
+    assert refolded.written is True
+    assert stored.state is SkillState.NEEDS_REVIEW
+    assert stored.conflict_evidence_ids == tuple(sorted(minted_evidence))
+    assert stored.conflict_observation_ids == (minted_notes[0],)
+    assert stored.demonstrated_objective_ids == OBJECTIVES
+    assert stored.missing_objective_ids == ()
+    assert set(stored.evidence_ids) == {
+        record.id for record in (*demonstrated.evidence, *later.evidence)
+    }
+    assert later.evaluation.aggregate is RubricOutcome.MET
 
 
 def test_a_material_dispute_of_practice_is_recorded_without_a_downgrade(

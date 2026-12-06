@@ -74,7 +74,12 @@ from roleward.engine.contracts.ids import CANONICAL_SLUG_PATTERN, PackId, Source
 from roleward.engine.contracts.journey import JourneyConstraints
 from roleward.engine.contracts.notebook import Citation, LessonSourcePack
 from roleward.engine.contracts.planning import LearningObjective
-from roleward.engine.contracts.sources import SourceSnapshot, SourceSpan, normalise_source_text
+from roleward.engine.contracts.sources import (
+    SourceSnapshot,
+    SourceSpan,
+    normalise_content_hash,
+    normalise_source_text,
+)
 from roleward.engine.ports.store import canonical_json_bytes, payload_content_hash
 from roleward.engine.runtime.notebook import CorpusSource
 
@@ -122,13 +127,6 @@ CORPUS_DOCUMENT_VERSION: Final[int] = 1
 
 #: Scenario directory of the committed seed objective corpus (X.07).
 SEED_CORPUS_SCENARIO: Final[str] = "i2-i4"
-
-#: Prefix the corpus registry writes beside a bare SHA-256 digest, for readability.
-#:
-#: `citations.json` records a snapshot's content hash as `sha256:<hex>` while the engine compares
-#: one bare hexadecimal digest (D-04/E1), so the fixture research loader accepts the registry form
-#: and the adapter derives the engine form from the exact text it proposes.
-CORPUS_HASH_PREFIX: Final[str] = "sha256:"
 
 #: Document type a corpus registry manifest accepts.
 CORPUS_MANIFEST_DOCUMENT: Final[Literal["roleward.objective-corpus-manifest"]] = (
@@ -1250,7 +1248,9 @@ def research_corpus(
             )
         normalised = normalise_source_text(text)
         digest = hashlib.sha256(normalised.encode("utf-8")).hexdigest()
-        if snapshot.content_hash not in (digest, f"{CORPUS_HASH_PREFIX}{digest}"):
+        # The registry records the digest as `sha256:<hex>` and the engine compares bare hex; the
+        # contract's normaliser is the single boundary between the two forms here.
+        if normalise_content_hash(snapshot.content_hash) != digest:
             raise FixtureError(
                 f"{scenario_id}: the text of {snapshot_id} is not the content the snapshot "
                 "recorded, so its exact passage could not be pinned"

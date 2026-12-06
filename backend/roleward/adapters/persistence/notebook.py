@@ -13,7 +13,10 @@ store. The adapter adds no table, no migration and no second version rule. A pac
 with the version its payload names, and the committed row is read back to prove the two agree;
 a source is written once, and a second document under the same `source:<uuid7>` identifier with
 different content is refused, because a captured source has exactly one immutable version
-(Engine Spec §3.1).
+(Engine Spec §3.1). A committed fixture records its digest as `sha256:<hex>`, so `store_source`
+normalises that display form to the engine's bare hexadecimal digest before it compares or writes
+anything: the fixture keeps its bytes, the passage index can re-verify the stored text, and an
+identical replay of a fixture source stays a no-op rather than looking like changed content.
 
 The notebook projection
 -----------------------
@@ -78,6 +81,7 @@ from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.ids import NoteId, SourceId
 from roleward.engine.contracts.notebook import LearningNotebook, LessonSourcePack, SourcePackRef
 from roleward.engine.contracts.scope import Scope
+from roleward.engine.contracts.sources import normalise_content_hash
 from roleward.engine.ports.store import (
     CapturedSourceRecord,
     ConflictFailure,
@@ -199,24 +203,29 @@ class SqliteNotebookLibrary:
                 rather than overwritten.
             ValueError: If `created_at` is naive, a caller defect the store already states.
         """
+        # A committed fixture records its digest as `sha256:<hex>` while the engine stores and
+        # re-verifies the bare hexadecimal form, so the proposed record is normalised before the
+        # replay comparison and the write: an identical replay of a fixture source must not look
+        # like changed content, and the passage index must be able to re-verify the stored text.
+        captured = _engine_form(record)
         # Read before writing: an identical replay is a no-op, and a different document under the
         # same identifier is refused before any row is written.
-        stored = self._existing(scope, record.snapshot.id)
+        stored = self._existing(scope, captured.snapshot.id)
         if stored is not None:
-            if stored == record:
+            if stored == captured:
                 return False
-            raise _immutable_source(record.snapshot.id)
+            raise _immutable_source(captured.snapshot.id)
         try:
             self._records.put(
-                scope, record.snapshot.id, record, created_at=created_at, expected_version=None
+                scope, captured.snapshot.id, captured, created_at=created_at, expected_version=None
             )
         except ConflictFailure as error:
             # Two preparations raced to capture the same snapshot. The loser re-reads the winner;
             # identical content is the same commit, different content is the immutability refusal.
-            replayed = self._existing(scope, record.snapshot.id)
-            if replayed is not None and replayed == record:
+            replayed = self._existing(scope, captured.snapshot.id)
+            if replayed is not None and replayed == captured:
                 return False
-            raise _immutable_source(record.snapshot.id) from error
+            raise _immutable_source(captured.snapshot.id) from error
         return True
 
     def packs(self, scope: Scope) -> tuple[LessonSourcePack, ...]:
@@ -450,6 +459,30 @@ class SqliteNotebookLibrary:
         except NotFoundFailure:
             return None
         return _captured_source(stored)
+
+
+def _engine_form(record: CapturedSourceRecord) -> CapturedSourceRecord:
+    """Return the captured record with its content hash in the engine's bare hexadecimal form.
+
+    The frozen evaluation registry records a snapshot digest as `sha256:<hex>` for readability,
+    while the engine stores and re-verifies the bare form, so this is the write boundary that makes
+    a committed fixture source storable and indexable without rewriting the fixture. Only the
+    snapshot's content hash changes: every other field, and every already-bare digest, is returned
+    exactly as proposed, so an ingested source's stored payload is untouched.
+
+    Args:
+        record: Captured source document exactly as the caller or a fixture proposed it.
+
+    Returns:
+        The record with `snapshot.content_hash` normalised, or the same record when it is already
+        in the engine form.
+    """
+    snapshot = record.snapshot
+    normalised = normalise_content_hash(snapshot.content_hash)
+    if normalised == snapshot.content_hash:
+        return record
+    normalised_snapshot = snapshot.model_copy(update={"content_hash": normalised})
+    return record.model_copy(update={"snapshot": normalised_snapshot})
 
 
 def _require_captured_sources(
