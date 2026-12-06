@@ -44,17 +44,30 @@ that module. The journal append therefore passes a session-scoped value whose `.
 documented step name; the journal writes the same text and applies the same canonical encoding,
 scope check and duplicate detection to it.
 
+Exposure events
+---------------
+I3.11 records a completed reading, a viewed hint and a viewed direct solution as append-only
+`events` rows of aggregate type `activity` whose event type is `exposure_recorded` (plan §7.2; T16).
+The payload names the session, the lesson and objective versions and the assistance the next attempt
+carries; the row's `occurred_at` is the recorded time. This adapter appends the event and the replay
+guard in the one write transaction and offers no update, delete or supersede path, because the only
+legal change to an event is a later event. `pending_assistance` folds the activity's events with the
+engine's `strongest_assistance`, so a later reading cannot erase an earlier hint. Exposure rows are
+selected with the same scope predicates as turns: a foreign exposure is invisible rather than
+fetched and discarded.
+
 What this adapter does not do
 -----------------------------
-It does not read a clock, mint a session or event identifier, choose a lesson version, rank
+It does not read a clock, mint a session, event or run identifier, choose a lesson version, rank
 passages, validate citations or call a model: the operation supplies the session payload, both
-turns, their identifiers and the commit instant. It never updates or deletes a session row, and
-it never rewrites a journal event.
+turns, the exposure payload, their identifiers and the commit instant. It never updates or deletes
+a session row, and it never rewrites a journal event.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from enum import StrEnum
 from typing import Final, cast
 
@@ -67,6 +80,7 @@ from roleward.adapters.persistence.sqlite.metadata import EVENTS, IDEMPOTENCY_KE
 from roleward.adapters.persistence.sqlite.store import (
     SqliteRecordStore,
     _current_record,  # pyright: ignore[reportPrivateUsage]
+    _parse_timestamp,  # pyright: ignore[reportPrivateUsage]
     _timestamp_text,  # pyright: ignore[reportPrivateUsage]
     read_transaction,
     write_record_version,
@@ -74,7 +88,8 @@ from roleward.adapters.persistence.sqlite.store import (
 )
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode
-from roleward.engine.contracts.ids import ActivityId, EventId, SessionId
+from roleward.engine.contracts.evidence import AssistanceLevel
+from roleward.engine.contracts.ids import ActivityId, EventId, RunId, SessionId
 from roleward.engine.contracts.notebook import StudySession, StudySessionStatus, TutorTurn
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import (
@@ -87,14 +102,22 @@ from roleward.engine.ports.store import (
     StoredRecord,
 )
 from roleward.engine.runtime.errors import ConflictFailure
-from roleward.engine.runtime.operation_registry import TUTOR_TURN
+from roleward.engine.runtime.operation_registry import RECORD_EXPOSURE, TUTOR_TURN
 from roleward.engine.runtime.projection import JourneyMilestone
 from roleward.engine.runtime.session import (
+    EXPOSURE_AGGREGATE_TYPE,
+    EXPOSURE_EVENT_TYPE,
     SESSION_TURN_AGGREGATE_TYPE,
     SESSION_TURN_EVENT_TYPE,
+    ExposureCommit,
+    ExposureCommitResult,
+    ExposurePayload,
     SessionCommit,
+    StoredExposure,
+    StoredExposureReceipt,
     StoredSession,
     StoredTurn,
+    strongest_assistance,
 )
 from roleward.engine.runtime.tutor import (
     DraftCommit,
@@ -121,6 +144,18 @@ INVALID_RECEIPT_MESSAGE: Final[str] = (
     "pointer, so the original turn cannot be replayed"
 )
 
+#: Safe text a stored exposure event that is not one recorded exposure carries.
+INVALID_EXPOSURE_MESSAGE: Final[str] = (
+    "the stored exposure event does not decode as one recorded exposure of an activity's lesson, "
+    "so it cannot be read as the exposure it claims"
+)
+
+#: Safe text a stored exposure replay guard that cannot be followed carries.
+INVALID_EXPOSURE_RECEIPT_MESSAGE: Final[str] = (
+    "the stored exposure replay guard does not carry a readable request digest and event pointer, "
+    "so the original exposure cannot be replayed"
+)
+
 #: Adapter that validates a stored event identifier against the `event:<uuid7>` grammar.
 _EVENT_ID_ADAPTER: Final[TypeAdapter[EventId]] = TypeAdapter(EventId)
 
@@ -137,6 +172,18 @@ class _SessionMessageSaved(StrEnum):
     SESSION_MESSAGE_SAVED = SESSION_TURN_EVENT_TYPE
 
 
+class _ExposureRecorded(StrEnum):
+    """The journal step one recorded exposure writes, named locally for the same reason.
+
+    C3's projection vocabulary folds only the three journey steps a progress list shows, and neither
+    this card nor I3.08 may edit that module, so the append passes a value whose `.value` is the
+    documented exposure event type. `append` reads only `.value` and applies its own scope,
+    duplicate and canonical-encoding rules to the payload.
+    """
+
+    EXPOSURE_RECORDED = EXPOSURE_EVENT_TYPE
+
+
 #: Columns one turn read selects, written out rather than `SELECT *` so a metadata change cannot
 #: silently widen what this adapter decodes.
 _TURN_SELECT: Final = select(
@@ -148,6 +195,19 @@ _TURN_SELECT: Final = select(
     EVENTS.c.aggregate_type,
     EVENTS.c.aggregate_id,
     EVENTS.c.payload,
+)
+
+#: Columns one exposure read selects, written out rather than `SELECT *` so a metadata change cannot
+#: silently widen what this adapter decodes.
+_EXPOSURE_SELECT: Final = select(
+    EVENTS.c.event_id,
+    EVENTS.c.owner_id,
+    EVENTS.c.journey_id,
+    EVENTS.c.event_type,
+    EVENTS.c.aggregate_type,
+    EVENTS.c.aggregate_id,
+    EVENTS.c.payload,
+    EVENTS.c.occurred_at,
 )
 
 
@@ -266,7 +326,7 @@ class SqliteSessionStore:
         """
         statement = (
             _TURN_SELECT.where(
-                *_turn_scope(scope),
+                *_event_scope(scope),
                 EVENTS.c.event_type == SESSION_TURN_EVENT_TYPE,
                 EVENTS.c.aggregate_type == SESSION_TURN_AGGREGATE_TYPE,
                 EVENTS.c.aggregate_id == session.id,
@@ -326,7 +386,7 @@ class SqliteSessionStore:
             raise ValueError("a recent-turn read needs a positive limit")
         statement = (
             _TURN_SELECT.where(
-                *_turn_scope(scope),
+                *_event_scope(scope),
                 EVENTS.c.event_type == SESSION_TURN_EVENT_TYPE,
                 EVENTS.c.aggregate_type == SESSION_TURN_AGGREGATE_TYPE,
                 EVENTS.c.aggregate_id == session.id,
@@ -337,6 +397,64 @@ class SqliteSessionStore:
         with read_transaction(self._engine) as connection:
             rows = connection.execute(statement).mappings().all()
         return tuple(_stored_turn(row, session) for row in rows)
+
+    def stored_exposure_receipt(
+        self, scope: Scope, replay_key: str
+    ) -> StoredExposureReceipt | None:
+        """Read the receipt one replay key already committed for `record_exposure`.
+
+        Args:
+            scope: Owner and optional journey the key is bound to. The frozen key is
+                `(owner, operation, key)`.
+            replay_key: Caller-chosen key the exposure was asked under.
+
+        Returns:
+            The receipt the key committed, or `None` when this key committed nothing. A key another
+            owner used is the same `None` as an unused key.
+
+        Raises:
+            InvalidDocumentFailure: If the stored row does not carry a usable digest and pointer.
+            ValueError: If the replay key is blank.
+        """
+        _require_replay_key(replay_key)
+        with read_transaction(self._engine) as connection:
+            return _stored_exposure_receipt(connection, scope, replay_key)
+
+    def stored_exposure(self, scope: Scope, event_id: EventId) -> StoredExposure:
+        """Read one committed exposure event by its identifier.
+
+        Args:
+            scope: Owner and optional journey the caller is authorised for.
+            event_id: `event:<uuid7>` identifier the receipt points at.
+
+        Returns:
+            The committed exposure with its validated payload and recorded instant.
+
+        Raises:
+            NotFoundFailure: If no exposure event is visible under that identifier; a foreign event
+                and an unknown one raise the identical failure.
+            InvalidDocumentFailure: If the payload is not one coherent exposure, or the row is filed
+                under another aggregate than the payload names.
+        """
+        with read_transaction(self._engine) as connection:
+            return _read_exposure_by_event(connection, scope, event_id)
+
+    def pending_assistance(self, scope: Scope, activity_id: ActivityId) -> AssistanceLevel | None:
+        """Read the assistance the next attempt on one activity must carry.
+
+        Args:
+            scope: Owner and optional journey the caller is authorised for.
+            activity_id: `activity:<uuid7>` activity whose exposures are folded.
+
+        Returns:
+            The strongest assistance any exposure of the activity recorded in this scope, or `None`
+            when the activity holds no exposure. A foreign or unknown activity is the same `None`.
+
+        Raises:
+            InvalidDocumentFailure: If a stored exposure payload does not decode as one exposure.
+        """
+        with read_transaction(self._engine) as connection:
+            return _pending_assistance(connection, scope, activity_id)
 
     def stored_turn_receipt(self, scope: Scope, replay_key: str) -> StoredTurnReceipt | None:
         """Read the receipt one replay key already committed for `tutor_turn`.
@@ -453,9 +571,86 @@ class SqliteSessionStore:
                 _turn_event(request.tutor_event_id, request.tutor_turn),
                 occurred_at=request.created_at,
             )
-            _insert_receipt(connection, scope, request)
+            _insert_receipt(
+                connection,
+                scope,
+                operation=TUTOR_TURN,
+                replay_key=request.replay_key,
+                request_hash=request.request_hash,
+                run_id=request.run_id,
+                pointer=request.tutor_event_id,
+                created_at=request.created_at,
+            )
             return TurnCommitResult(
                 stored=StoredTurn(event_id=request.tutor_event_id, turn=request.tutor_turn),
+                replayed=False,
+            )
+
+    def commit_exposure(self, scope: Scope, request: ExposureCommit) -> ExposureCommitResult:
+        """Append one exposure event and its replay guard in the repository's write transaction.
+
+        The order inside the one transaction is the replay lookup, the event append and the guard;
+        the committed row is then read back and the activity's assistance folded, all under the
+        write lock, so the assistance this call reports includes the exposure it just wrote.
+
+        Args:
+            scope: Owner and journey-scoped authorisation; the row's scope columns come from here.
+            request: The prepared event, payload, replay key, digest, run and commit instant.
+
+        Returns:
+            The committed exposure, the assistance the next attempt carries, and whether the key
+            already committed this request. A replay appends nothing.
+
+        Raises:
+            ConflictFailure: `IDEMPOTENCY_CONFLICT` when the key committed another request.
+            NotFoundFailure: If the scope names a journey this owner does not have.
+            InvalidDocumentFailure: If the committed row cannot be read back as the exposure
+                written, or the activity's events do not decode.
+            ValueError: If the request is malformed; a caller defect, not a learner outcome.
+        """
+        if type(request) is not ExposureCommit:
+            raise ValueError("commit_exposure needs one ExposureCommit")
+        with write_transaction(self._engine) as connection:
+            previous = _stored_exposure_receipt(connection, scope, request.replay_key)
+            if previous is not None:
+                if previous.request_hash != request.request_hash:
+                    raise ConflictFailure(
+                        ErrorCode.IDEMPOTENCY_CONFLICT,
+                        f"replay key {request.replay_key} already committed a different exposure "
+                        f"for {request.payload.session_id}; one key is one recorded exposure.",
+                        details={"operation": RECORD_EXPOSURE, "field": "replay_key"},
+                    )
+                stored = _read_exposure_by_event(connection, scope, previous.event_id)
+                return ExposureCommitResult(
+                    stored=stored,
+                    pending_assistance=_require_pending_assistance(
+                        connection, scope, stored.payload.activity_id, stored.event_id
+                    ),
+                    replayed=True,
+                )
+
+            append(
+                connection,
+                scope,
+                _exposure_event(request),
+                occurred_at=request.occurred_at,
+            )
+            _insert_receipt(
+                connection,
+                scope,
+                operation=RECORD_EXPOSURE,
+                replay_key=request.replay_key,
+                request_hash=request.request_hash,
+                run_id=request.run_id,
+                pointer=request.event_id,
+                created_at=request.occurred_at,
+            )
+            stored = _read_exposure_by_event(connection, scope, request.event_id)
+            return ExposureCommitResult(
+                stored=stored,
+                pending_assistance=_require_pending_assistance(
+                    connection, scope, stored.payload.activity_id, stored.event_id
+                ),
                 replayed=False,
             )
 
@@ -500,15 +695,15 @@ class SqliteSessionStore:
             )
 
 
-def _turn_scope(scope: Scope) -> tuple[ColumnElement[bool], ...]:
-    """Return the predicates that confine a turn read to its authorised scope.
+def _event_scope(scope: Scope) -> tuple[ColumnElement[bool], ...]:
+    """Return the predicates that confine an event read to its authorised scope.
 
     Args:
         scope: Owner and optional journey-scoped authorisation.
 
     Returns:
         The owner predicate and, when the scope names one, the journey predicate. They run inside
-        the statement, so a foreign turn is never fetched and discarded.
+        the statement, so a foreign event is never fetched and discarded.
     """
     predicates: list[ColumnElement[bool]] = [EVENTS.c.owner_id == scope.owner_id]
     if scope.journey_id is not None:
@@ -654,7 +849,7 @@ def _newest_turn_index(connection: Connection, scope: Scope, session_id: Session
     statement = (
         select(EVENTS.c.payload["index"].as_integer())
         .where(
-            *_turn_scope(scope),
+            *_event_scope(scope),
             EVENTS.c.event_type == SESSION_TURN_EVENT_TYPE,
             EVENTS.c.aggregate_type == SESSION_TURN_AGGREGATE_TYPE,
             EVENTS.c.aggregate_id == session_id,
@@ -695,7 +890,7 @@ def _read_turn_by_event(
             session.
     """
     statement = _TURN_SELECT.where(
-        *_turn_scope(scope),
+        *_event_scope(scope),
         EVENTS.c.event_id == event_id,
         EVENTS.c.event_type == SESSION_TURN_EVENT_TYPE,
         EVENTS.c.aggregate_type == SESSION_TURN_AGGREGATE_TYPE,
@@ -705,6 +900,187 @@ def _read_turn_by_event(
     if row is None:
         raise NotFoundFailure()
     return _stored_turn(row, session)
+
+
+def _stored_exposure(row: RowMapping) -> StoredExposure:
+    """Decode one stored journal row into the exposure event it claims to be.
+
+    Args:
+        row: Mapping of the selected exposure columns, whose JSON is untrusted until validated.
+
+    Returns:
+        The exposure with its validated payload and recorded instant.
+
+    Raises:
+        InvalidDocumentFailure: If the identifier is outside the `event:<uuid7>` grammar, the
+            payload is not a JSON object, the payload is not one coherent exposure, the aggregate
+            names another activity than the payload, or the timestamp is malformed. The message
+            names the failed check and never quotes stored text.
+    """
+    try:
+        event_id = _EVENT_ID_ADAPTER.validate_python(row["event_id"])
+    except ValidationError as error:
+        raise InvalidDocumentFailure(
+            "the stored exposure event carries an identifier outside the event:<uuid7> grammar",
+            field="event_id",
+        ) from error
+    payload = row["payload"]
+    if not isinstance(payload, Mapping):
+        raise InvalidDocumentFailure(
+            "the stored exposure event payload is not a JSON object",
+            record_id=event_id,
+            field="payload",
+        )
+    document = cast("Mapping[str, object]", payload)
+    try:
+        decoded = ExposurePayload.model_validate(dict(document))
+    except ValidationError as error:
+        raise InvalidDocumentFailure(
+            INVALID_EXPOSURE_MESSAGE,
+            record_id=event_id,
+            field="payload",
+        ) from error
+    if row["aggregate_id"] != decoded.activity_id:
+        raise InvalidDocumentFailure(
+            "the stored exposure event is filed under another aggregate than its payload names",
+            record_id=event_id,
+            field="aggregate_id",
+        )
+    occurred_at = _parse_timestamp(row["occurred_at"], field="occurred_at", record_id=event_id)
+    return StoredExposure(event_id=event_id, payload=decoded, occurred_at=occurred_at)
+
+
+def _read_exposure_by_event(
+    connection: Connection, scope: Scope, event_id: EventId
+) -> StoredExposure:
+    """Read one committed exposure event by its identifier inside the caller's scope.
+
+    Args:
+        connection: Connection inside the caller's read or write transaction.
+        scope: Owner and optional journey the caller is authorised for.
+        event_id: `event:<uuid7>` identifier the receipt points at.
+
+    Returns:
+        The committed exposure with its validated payload.
+
+    Raises:
+        NotFoundFailure: If no exposure event is visible under that identifier; a foreign event
+            and an unknown one are the same answer (D-06).
+        InvalidDocumentFailure: If the stored payload is not one coherent exposure.
+    """
+    statement = _EXPOSURE_SELECT.where(
+        *_event_scope(scope),
+        EVENTS.c.event_id == event_id,
+        EVENTS.c.event_type == EXPOSURE_EVENT_TYPE,
+        EVENTS.c.aggregate_type == EXPOSURE_AGGREGATE_TYPE,
+    ).limit(1)
+    row = connection.execute(statement).mappings().one_or_none()
+    if row is None:
+        raise NotFoundFailure()
+    return _stored_exposure(row)
+
+
+def _pending_assistance(
+    connection: Connection, scope: Scope, activity_id: ActivityId
+) -> AssistanceLevel | None:
+    """Fold one activity's exposure events into the assistance its next attempt must carry.
+
+    Args:
+        connection: Connection inside the caller's read or write transaction.
+        scope: Owner and optional journey the events are read in.
+        activity_id: Activity whose exposure events are folded.
+
+    Returns:
+        The strongest assistance the activity's exposures recorded, or `None` when it holds none.
+        A foreign or unknown activity reads no row, so the answer is the same `None`.
+
+    Raises:
+        InvalidDocumentFailure: If a stored exposure payload does not decode as one exposure.
+    """
+    statement = _EXPOSURE_SELECT.where(
+        *_event_scope(scope),
+        EVENTS.c.event_type == EXPOSURE_EVENT_TYPE,
+        EVENTS.c.aggregate_type == EXPOSURE_AGGREGATE_TYPE,
+        EVENTS.c.aggregate_id == activity_id,
+    ).order_by(EVENTS.c.event_seq)
+    rows = connection.execute(statement).mappings().all()
+    levels = [_stored_exposure(row).payload.assistance for row in rows]
+    return strongest_assistance(levels)
+
+
+def _require_pending_assistance(
+    connection: Connection, scope: Scope, activity_id: ActivityId, event_id: EventId
+) -> AssistanceLevel:
+    """Read one activity's pending assistance and refuse an empty fold after an append.
+
+    Args:
+        connection: Connection inside the commit's write transaction, after the event row.
+        scope: Owner and journey the event was written in.
+        activity_id: Activity the just-written exposure belongs to.
+        event_id: Identifier of the just-written event, used only in the failure detail.
+
+    Returns:
+        The assistance the next attempt on the activity carries.
+
+    Raises:
+        InvalidDocumentFailure: If the activity holds no exposure after one was appended. Exposure
+            events are append-only, so that is a stored-content defect rather than an empty scope.
+    """
+    pending = _pending_assistance(connection, scope, activity_id)
+    if pending is None:
+        raise InvalidDocumentFailure(
+            "the exposure just appended is not among the activity's exposure events",
+            record_id=event_id,
+            field="assistance",
+        )
+    return pending
+
+
+def _stored_receipt(
+    connection: Connection,
+    scope: Scope,
+    *,
+    operation: str,
+    replay_key: str,
+    message: str,
+) -> tuple[str, EventId] | None:
+    """Read one owner's replay guard for one operation and key, or report that none exists.
+
+    Args:
+        connection: Connection inside the caller's read or write transaction.
+        scope: Owner the key is bound to. The frozen key is `(owner, operation, key)`.
+        operation: Registered operation name the key belongs to.
+        replay_key: Caller-chosen replay key.
+        message: Safe text a malformed guard reports, so the failure names the operation family.
+
+    Returns:
+        The stored request digest and result pointer, or `None` when this key committed nothing in
+        this scope.
+
+    Raises:
+        InvalidDocumentFailure: If the stored pointer is not an `event:<uuid7>` identifier or the
+            stored digest is not a lowercase SHA-256 value, because the receipt could not be
+            followed.
+    """
+    statement = select(
+        IDEMPOTENCY_KEYS.c.request_hash,
+        IDEMPOTENCY_KEYS.c.response_hash,
+    ).where(
+        IDEMPOTENCY_KEYS.c.owner_id == scope.owner_id,
+        IDEMPOTENCY_KEYS.c.operation == operation,
+        IDEMPOTENCY_KEYS.c.key == replay_key,
+    )
+    row = connection.execute(statement).one_or_none()
+    if row is None:
+        return None
+    request_hash = _require_text(row[0], field="request_hash", message=message)
+    pointer_value = row[1]
+    if pointer_value is None:
+        raise InvalidDocumentFailure(message, field="response_hash")
+    event_id = _require_event_id(
+        _require_text(pointer_value, field="response_hash", message=message), message=message
+    )
+    return request_hash, event_id
 
 
 def _stored_turn_receipt(
@@ -725,35 +1101,80 @@ def _stored_turn_receipt(
             stored digest is not a lowercase SHA-256 value, because the receipt could not be
             followed.
     """
-    statement = select(
-        IDEMPOTENCY_KEYS.c.request_hash,
-        IDEMPOTENCY_KEYS.c.response_hash,
-    ).where(
-        IDEMPOTENCY_KEYS.c.owner_id == scope.owner_id,
-        IDEMPOTENCY_KEYS.c.operation == TUTOR_TURN,
-        IDEMPOTENCY_KEYS.c.key == replay_key,
+    stored = _stored_receipt(
+        connection,
+        scope,
+        operation=TUTOR_TURN,
+        replay_key=replay_key,
+        message=INVALID_RECEIPT_MESSAGE,
     )
-    row = connection.execute(statement).one_or_none()
-    if row is None:
+    if stored is None:
         return None
-    request_hash = _require_text(row[0], field="request_hash")
-    pointer_value = row[1]
-    if pointer_value is None:
-        raise InvalidDocumentFailure(INVALID_RECEIPT_MESSAGE, field="response_hash")
-    event_id = _require_event_id(_require_text(pointer_value, field="response_hash"))
+    request_hash, event_id = stored
     try:
         return StoredTurnReceipt(request_hash=request_hash, event_id=event_id)
     except ValueError as error:
         raise InvalidDocumentFailure(INVALID_RECEIPT_MESSAGE, field="request_hash") from error
 
 
-def _insert_receipt(connection: Connection, scope: Scope, request: TurnCommit) -> None:
-    """Insert the replay guard row that binds one key to one committed tutor turn.
+def _stored_exposure_receipt(
+    connection: Connection, scope: Scope, replay_key: str
+) -> StoredExposureReceipt | None:
+    """Read one owner's exposure replay guard for one key, or report that none exists.
 
     Args:
-        connection: Connection inside the commit's write transaction, after both events.
+        connection: Connection inside the caller's read or write transaction.
+        scope: Owner the key is bound to. The frozen key is `(owner, operation, key)`.
+        replay_key: Caller-chosen replay key.
+
+    Returns:
+        The decoded receipt, or `None` when this key committed nothing in this scope.
+
+    Raises:
+        InvalidDocumentFailure: If the stored pointer is not an `event:<uuid7>` identifier or the
+            stored digest is not a lowercase SHA-256 value, because the receipt could not be
+            followed.
+    """
+    stored = _stored_receipt(
+        connection,
+        scope,
+        operation=RECORD_EXPOSURE,
+        replay_key=replay_key,
+        message=INVALID_EXPOSURE_RECEIPT_MESSAGE,
+    )
+    if stored is None:
+        return None
+    request_hash, event_id = stored
+    try:
+        return StoredExposureReceipt(request_hash=request_hash, event_id=event_id)
+    except ValueError as error:
+        raise InvalidDocumentFailure(
+            INVALID_EXPOSURE_RECEIPT_MESSAGE, field="request_hash"
+        ) from error
+
+
+def _insert_receipt(
+    connection: Connection,
+    scope: Scope,
+    *,
+    operation: str,
+    replay_key: str,
+    request_hash: str,
+    run_id: RunId,
+    pointer: str,
+    created_at: datetime,
+) -> None:
+    """Insert the replay guard row that binds one key to one committed operation result.
+
+    Args:
+        connection: Connection inside the commit's write transaction, after the events.
         scope: Owner the key is bound to; the row's owner column comes from here.
-        request: The committed turns, their digest, run and commit instant.
+        operation: Registered operation name the key belongs to.
+        replay_key: Caller-chosen replay key.
+        request_hash: Digest of the request the key commits.
+        run_id: `run:<uuid7>` operation run that produced the result.
+        pointer: `event:<uuid7>` identifier of the committed event the guard points at.
+        created_at: Commit instant from the caller's clock, timezone-aware.
 
     Raises:
         RuntimeError: If the insert collides despite the lookup under the same write lock. That is
@@ -763,19 +1184,19 @@ def _insert_receipt(connection: Connection, scope: Scope, request: TurnCommit) -
         connection.execute(
             insert(IDEMPOTENCY_KEYS).values(
                 owner_id=scope.owner_id,
-                operation=TUTOR_TURN,
-                key=request.replay_key,
-                request_hash=request.request_hash,
-                run_id=request.run_id,
-                # The frozen column is the guard's pointer to the operation's result; the turn
-                # event carries the full payload and its own content hashes.
-                response_hash=request.tutor_event_id,
-                created_at=_timestamp_text(request.created_at),
+                operation=operation,
+                key=replay_key,
+                request_hash=request_hash,
+                run_id=run_id,
+                # The frozen column is the guard's pointer to the operation's result; the event
+                # carries the full payload and its own content hashes.
+                response_hash=pointer,
+                created_at=_timestamp_text(created_at),
             )
         )
     except IntegrityError as error:
         raise RuntimeError(
-            "the tutor-turn replay guard collided inside BEGIN IMMEDIATE; the lookup under the "
+            f"the {operation} replay guard collided inside BEGIN IMMEDIATE; the lookup under the "
             "same write lock should have been the only decision about this key"
         ) from error
 
@@ -802,6 +1223,27 @@ def _turn_event(event_id: EventId, turn: TutorTurn) -> NewEvent:
     )
 
 
+def _exposure_event(request: ExposureCommit) -> NewEvent:
+    """Build the journal event one recorded exposure is written as.
+
+    Args:
+        request: The prepared exposure, whose payload names the activity, session and versions.
+
+    Returns:
+        The journal event, whose corpus is the exposure's canonical JSON document, whose aggregate
+        is the activity and whose milestone is the documented `exposure_recorded` step.
+    """
+    milestone = cast(JourneyMilestone, _ExposureRecorded.EXPOSURE_RECORDED)
+    return NewEvent(
+        event_id=request.event_id,
+        event_type=milestone,
+        aggregate_type=EXPOSURE_AGGREGATE_TYPE,
+        aggregate_id=request.payload.activity_id,
+        payload=request.payload.model_dump(mode="json"),
+        aggregate_version=None,
+    )
+
+
 def _require_replay_key(replay_key: str) -> None:
     """Check that one replay key is non-blank text.
 
@@ -812,15 +1254,16 @@ def _require_replay_key(replay_key: str) -> None:
         ValueError: If the key is blank, which is a caller defect rather than a domain outcome.
     """
     if not replay_key.strip():
-        raise ValueError("a tutor-turn replay key is non-blank text")
+        raise ValueError("a replay key is non-blank text")
 
 
-def _require_text(value: object, *, field: str) -> str:
+def _require_text(value: object, *, field: str, message: str) -> str:
     """Check that one stored column holds non-empty text.
 
     Args:
         value: Column value the adapter read.
         field: Column name, used as the allowlisted `field` detail.
+        message: Safe text the failure carries, naming the operation family.
 
     Returns:
         The text.
@@ -830,24 +1273,25 @@ def _require_text(value: object, *, field: str) -> str:
             written outside the documented shape.
     """
     if not isinstance(value, str) or not value.strip():
-        raise InvalidDocumentFailure(INVALID_RECEIPT_MESSAGE, field=field)
+        raise InvalidDocumentFailure(message, field=field)
     return value
 
 
-def _require_event_id(value: str) -> EventId:
+def _require_event_id(value: str, *, message: str) -> EventId:
     """Prove one stored pointer is a D-04 `event:<uuid7>` identifier.
 
     Args:
         value: Stored pointer text.
+        message: Safe text the failure carries, naming the operation family.
 
     Returns:
         The validated identifier.
 
     Raises:
         InvalidDocumentFailure: If the text is not an event identifier, so the receipt cannot be
-            followed to the turn it claims to point at.
+            followed to the result it claims to point at.
     """
     try:
         return _EVENT_ID_ADAPTER.validate_python(value)
     except ValidationError as error:
-        raise InvalidDocumentFailure(INVALID_RECEIPT_MESSAGE, field="response_hash") from error
+        raise InvalidDocumentFailure(message, field="response_hash") from error

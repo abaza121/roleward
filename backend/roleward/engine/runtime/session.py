@@ -40,25 +40,65 @@ reported as the last completed turn. Only a committed turn event in the journal 
 interrupted stream or an unsent learner message cannot be mistaken for validated content (Engine
 Spec §4.4; S4-01).
 
+Exposure is exposure, not evidence
+---------------------------------
+I3.11 adds `record_exposure`: a completed reading, a viewed hint and a viewed direct solution. The
+event is append-only and scoped, and it carries the session, the activity, the exact lesson and
+objective versions the learner saw and the time. Plan §7.2 keeps exposure out of `records` for the
+same reason it keeps tutor turns there: `events` is the one append-only journal, so no exposure
+table, no rewritten row and no second write path exist. `ExposurePayload.kind` distinguishes the
+three cases and `EXPOSURE_ASSISTANCE` states what each one means for the answer that follows.
+
+Exposure never grades. It records no criterion result, no aggregate, no evidence record and no
+observation (T16; IDD §5.2 row 7), so `record_exposure` is a journal append and nothing else. The
+one state an exposure may support is `familiar`, and that ceiling belongs to the skill projection
+(`roleward.engine.runtime.evidence.METHOD_CEILINGS`), not to this operation: this module states the
+assistance the next attempt carries and stops there.
+
+Assistance carries forward
+--------------------------
+A reading is the activity's normal study step, so it records `unassisted`; a viewed hint records
+`hints` and a viewed direct solution records `direct_solution` (Engine Spec §5.3). The attempt after
+an exposure must carry that assistance, so `assistance_for_next_attempt` reads the strongest
+exposure recorded for the activity: a hint or a solution is never erased by a later reading, because
+assistance already received cannot be un-received, and an assisted answer must not be treated as
+independent mastery (IDD §5.2). Exposure never mutates an earlier attempt or evaluation.
+
 What this module does not do
 ----------------------------
 It opens no connection, runs no SQL, reads no clock of its own and imports no adapter. Records come
-through `RecordStore`, lesson rows through `LessonStore`, and session rows and committed turns
-through `SessionStore`. It writes exactly one record — a brand-new session — and only when no
-session of the activity is resumable; turns stay append-only events owned by I3.08, so no
-conversation table and no second write path exist here.
+through `RecordStore`, lesson rows through `LessonStore`, session rows and committed turns
+through `SessionStore`, and exposure events through `ExposureSessionStore`. It writes exactly one
+record — a brand-new session — and only when no session of the activity is resumable; turns and
+exposures stay append-only events owned by I3.08 and I3.11, so no conversation or exposure table and
+no second write path exist here.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Final, Protocol, runtime_checkable
+from types import MappingProxyType
+from typing import Final, Protocol, Self, runtime_checkable
 
-from roleward.engine.contracts.ids import ActivityId, EventId, SessionId
+from pydantic import model_validator
+
+from roleward.engine.contracts.base import StrictModel
+from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.contracts.envelope import RecordVersion
+from roleward.engine.contracts.evidence import AssistanceLevel
+from roleward.engine.contracts.ids import (
+    ActivityId,
+    EventId,
+    ObjectiveId,
+    ResourceId,
+    RunId,
+    SessionId,
+    SourceId,
+)
 from roleward.engine.contracts.notebook import (
     SessionDraft,
     SourcePackRef,
@@ -68,7 +108,12 @@ from roleward.engine.contracts.notebook import (
 )
 from roleward.engine.contracts.planning import Activity, Rubric
 from roleward.engine.contracts.scope import Scope
-from roleward.engine.ports.store import InvalidDocumentFailure, RecordStore
+from roleward.engine.ports.store import (
+    InvalidDocumentFailure,
+    RecordStore,
+    payload_content_hash,
+)
+from roleward.engine.runtime.errors import ConflictFailure, ValidationFailure
 
 # I3.05 already implements the scope-first activity read, the one-rubric-per-activity read and the
 # exact-version pack read, and this card's allowlist excludes `lesson.py` so they cannot be promoted
@@ -81,6 +126,7 @@ from roleward.engine.runtime.lesson import (
     _activity_rubric,  # pyright: ignore[reportPrivateUsage]
     _pinned_pack,  # pyright: ignore[reportPrivateUsage]
 )
+from roleward.engine.runtime.operation_registry import RECORD_EXPOSURE
 
 #: First version of a session record; `records.put` assigns the successor of the stored version.
 FIRST_SESSION_VERSION: Final[int] = 1
@@ -93,6 +139,18 @@ SESSION_TURN_EVENT_TYPE: Final[str] = "session_message_saved"
 #: Journal `aggregate_type` of a committed session turn. The aggregate is the session, so
 #: `aggregate_id` is the `session:<uuid7>` identifier the turn belongs to.
 SESSION_TURN_AGGREGATE_TYPE: Final[str] = "session"
+
+#: Journal `event_type` one recorded exposure is stored under (plan §7.2; I3.11).
+#:
+#: The telemetry vocabulary names the same domain event `exposure_recorded`, and the journal keeps
+#: the exposure beside the turns it is about rather than in a table of its own.
+EXPOSURE_EVENT_TYPE: Final[str] = "exposure_recorded"
+
+#: Journal `aggregate_type` of a recorded exposure. The aggregate is the activity, so
+#: `aggregate_id` is the `activity:<uuid7>` identifier the exposure is about; the session travels in
+#: the payload as provenance, because the next attempt on that activity is what the assistance is
+#: read for.
+EXPOSURE_AGGREGATE_TYPE: Final[str] = "activity"
 
 
 class SessionResumption(StrEnum):
@@ -762,4 +820,858 @@ def _clock_value(clock: object) -> datetime:
     instant = clock()
     if not isinstance(instant, datetime) or instant.utcoffset() is None:
         raise ValueError("the session clock must return a timezone-aware datetime")
+    return instant
+
+
+# -------------------------------------------------------------------------------------------------
+# I3.11: exposure events and the assistance they carry forward.
+# -------------------------------------------------------------------------------------------------
+
+#: Assistance levels an exposure may record, weakest first.
+#:
+#: A hint is stronger help than a reading, and a direct solution is stronger still, so the strongest
+#: recorded exposure is the assistance the next attempt must carry. `AssistanceLevel.UNKNOWN` is
+#: deliberately absent: an exposure always states what it gave the learner, and a stored exposure
+#: claiming unrecorded assistance is a document defect rather than a conservative default.
+ASSISTANCE_STRENGTH: Final[tuple[AssistanceLevel, ...]] = (
+    AssistanceLevel.UNASSISTED,
+    AssistanceLevel.HINTS,
+    AssistanceLevel.DIRECT_SOLUTION,
+)
+
+
+class ExposureKind(StrEnum):
+    """The three exposures one activity can record (I3.11; T16; IDD §5.2 row 7).
+
+    IDD §5.2 row 7 says a checked-off lesson or a viewed answer "updates activity progress only and
+    never a skill state", and Engine Spec §5.3 keeps hints, direct solutions and unassisted answers
+    distinguishable. The members are exactly the three cases the card names, and each one states
+    what the next attempt carries through `EXPOSURE_ASSISTANCE`.
+
+    Attributes:
+        READING_COMPLETED: The learner finished reading the lesson (IDD §5.2 "completed reading";
+            Engine Spec §5.2 "activity exposure").
+        HINT_VIEWED: The learner revealed a hint (Engine Spec §5.3 "Hints").
+        SOLUTION_VIEWED: The learner revealed the direct solution (Engine Spec §5.3 "direct
+            solutions"; IDD §5.3 "a skip or revealed answer updates ... assistance metadata").
+    """
+
+    READING_COMPLETED = "reading_completed"  # IDD §5.2 "completed reading"; T16.
+    HINT_VIEWED = "hint_viewed"  # Engine Spec §5.3 "Hints".
+    SOLUTION_VIEWED = "solution_viewed"  # Engine Spec §5.3 "direct solutions".
+
+
+#: Assistance one exposure records for the next attempt on the activity (Engine Spec §5.3).
+#:
+#: A reading is the activity's normal study step rather than help with the answer, so it records
+#: `unassisted` and leaves an attempt independent. A viewed hint records `hints` and a viewed direct
+#: solution records `direct_solution`, which is what keeps an assisted answer distinguishable from
+#: an independent one. The mapping is total over `ExposureKind`, so a new kind cannot be added
+#: without stating what the attempt after it carries.
+EXPOSURE_ASSISTANCE: Final[Mapping[ExposureKind, AssistanceLevel]] = MappingProxyType(
+    {
+        ExposureKind.READING_COMPLETED: AssistanceLevel.UNASSISTED,
+        ExposureKind.HINT_VIEWED: AssistanceLevel.HINTS,
+        ExposureKind.SOLUTION_VIEWED: AssistanceLevel.DIRECT_SOLUTION,
+    }
+)
+
+
+class ExposurePayload(StrictModel):
+    """The append-only payload one recorded exposure event carries (I3.11; plan §7.2).
+
+    The event type and the aggregate identify an exposure; this payload is everything a reader or a
+    projection needs without a second table. It names the exact lesson and objective versions the
+    learner saw, the session it happened in, the activity it advances and the assistance the next
+    attempt on that activity must carry. It carries no criterion result, no aggregate and no
+    evidence identifier, because an exposure never grades (IDD §5.2 row 7).
+
+    Attributes:
+        session_id: `session:<uuid7>` session the exposure happened in; the event's aggregate is the
+            activity, so the session travels here as provenance.
+        activity_id: `activity:<uuid7>` activity the exposed lesson teaches.
+        lesson_version: Exact lesson version the learner read, hinted or solved.
+        objective_id: Objective the lesson pins (LKRES §3 "activity/objective IDs and versions").
+        objective_version: Exact objective version the lesson was materialised against, so a later
+            objective revision cannot describe an earlier exposure.
+        kind: Which of the three exposures this event records.
+        assistance: Assistance the next attempt on this activity carries; the mapping from `kind` is
+            `EXPOSURE_ASSISTANCE`, and the validator refuses a stored payload that contradicts it.
+        source_ids: Captured sources the learner was exposed to, each once.
+        resource_ids: Canonical resources involved, each once.
+    """
+
+    session_id: SessionId
+    activity_id: ActivityId
+    lesson_version: RecordVersion
+    objective_id: ObjectiveId
+    objective_version: RecordVersion
+    kind: ExposureKind
+    assistance: AssistanceLevel
+    source_ids: tuple[SourceId, ...] = ()
+    resource_ids: tuple[ResourceId, ...] = ()
+
+    @model_validator(mode="after")
+    def _one_kind_with_its_assistance(self) -> Self:
+        """Require the assistance and references to describe one coherent exposure.
+
+        Returns:
+            The validated payload unchanged.
+
+        Raises:
+            ValueError: If the assistance contradicts the kind, or one source or resource repeats.
+                An exposure that recorded `unassisted` after revealing a solution would misstate the
+                answer that follows, and a repeated reference would count one observation twice
+                (IDD §5.1).
+        """
+        expected = EXPOSURE_ASSISTANCE[self.kind]
+        if self.assistance is not expected:
+            raise ValueError(
+                f"a {self.kind.value} exposure records {expected.value} assistance for the next "
+                f"attempt, but this payload says {self.assistance.value}; IDD §5.2 keeps an "
+                "assisted answer distinguishable from an independent one."
+            )
+        for label, identifiers in (
+            ("source", self.source_ids),
+            ("resource", self.resource_ids),
+        ):
+            if len(set(identifiers)) != len(identifiers):
+                raise ValueError(
+                    f"an exposure lists each of its {label}s once; a repeated reference would "
+                    "count one observation twice (IDD §5.1)."
+                )
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class ExposureRequest:
+    """One exposure a caller asks the runtime to record, prepared before anything is read.
+
+    The request names no owner and no journey: the `Scope` supplies authorisation, and the session
+    it names must be visible in that scope. It carries no aggregate or evidence identifier, because
+    the event is exposure rather than a judged result (T16).
+
+    Attributes:
+        session_id: `session:<uuid7>` session the exposure happened in.
+        lesson_version: Exact lesson version the learner saw; it must be the version the session
+            works through, so an exposure cannot attach itself to a lesson the learner never read.
+        objective_id: Objective the learner was exposed to, which must be the one the lesson pins.
+        kind: Which of the three exposures is recorded.
+        replay_key: Caller-chosen key for this exposure; the same key with the same request replays
+            the original event and writes no second one.
+        source_ids: Captured sources the learner was exposed to, each once.
+        resource_ids: Canonical resources involved, each once.
+    """
+
+    session_id: SessionId
+    lesson_version: int
+    objective_id: ObjectiveId
+    kind: ExposureKind
+    replay_key: str
+    source_ids: tuple[SourceId, ...] = ()
+    resource_ids: tuple[ResourceId, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Refuse a request that could not identify one exposure.
+
+        Raises:
+            ValueError: If the lesson version is not positive, the kind is not one of the three
+                exposures, the replay key is blank, or a source or resource repeats. Each is a
+                caller defect, refused before anything is read.
+        """
+        if type(self.lesson_version) is not int or self.lesson_version < 1:
+            raise ValueError("an exposure request names one positive lesson version")
+        if type(self.kind) is not ExposureKind:
+            raise ValueError("an exposure request names one ExposureKind")
+        if type(self.replay_key) is not str or not self.replay_key.strip():
+            raise ValueError("an exposure request names one non-blank replay key")
+        for label, identifiers in (
+            ("source", self.source_ids),
+            ("resource", self.resource_ids),
+        ):
+            if len(set(identifiers)) != len(identifiers):
+                raise ValueError(f"an exposure request lists each of its {label}s once")
+
+
+@dataclass(frozen=True, slots=True)
+class StoredExposure:
+    """One exposure event as the append-only journal holds it.
+
+    The payload is decoded and validated when the adapter reads it, so a reader sees the exposure
+    the event claims rather than a JSON document it must interpret. `occurred_at` is the event's own
+    column, which is the time the caller recorded for the exposure.
+
+    Attributes:
+        event_id: `event:<uuid7>` identifier of the exposure event.
+        payload: The validated exposure payload.
+        occurred_at: Time the caller's clock recorded for the exposure, timezone-aware.
+    """
+
+    event_id: EventId
+    payload: ExposurePayload
+    occurred_at: datetime
+
+    def __post_init__(self) -> None:
+        """Prove the stored event describes one exposure at one instant.
+
+        Raises:
+            ValueError: If the timestamp is naive or the payload is not an `ExposurePayload`, which
+                would mean a stored row was decoded as another event type.
+        """
+        if self.occurred_at.utcoffset() is None:
+            raise ValueError("a stored exposure carries a timezone-aware instant")
+        if type(self.payload) is not ExposurePayload:
+            raise ValueError("a stored exposure carries one ExposurePayload")
+
+
+@dataclass(frozen=True, slots=True)
+class StoredExposureReceipt:
+    """The replay guard's pointer to one committed exposure event.
+
+    The frozen `idempotency_keys` row stores the digest of the request and one pointer to the
+    operation's result; for `record_exposure` that pointer is the committed event identifier, so a
+    replay returns the original exposure without a second append.
+
+    Attributes:
+        request_hash: Lowercase SHA-256 digest of the request the key committed.
+        event_id: `event:<uuid7>` identifier of the committed exposure.
+    """
+
+    request_hash: str
+    event_id: EventId
+
+    def __post_init__(self) -> None:
+        """Refuse a receipt this operation could not have written.
+
+        Raises:
+            ValueError: If the digest is not a lowercase SHA-256 value. A stored receipt that cannot
+                be compared with a request is a document defect rather than a replay.
+        """
+        if len(self.request_hash) != 64 or any(
+            character not in "0123456789abcdef" for character in self.request_hash
+        ):
+            raise ValueError("a stored exposure digest is a lowercase SHA-256 value")
+
+
+@dataclass(frozen=True, slots=True)
+class ExposureCommit:
+    """One exposure event a caller asks storage to append, prepared before the transaction opens.
+
+    It holds validated values only: no connection and no clock. The adapter verifies the replay key
+    inside the one write transaction that appends the event and writes the guard, so a replay and a
+    concurrent duplicate cannot both append.
+
+    Attributes:
+        event_id: `event:<uuid7>` identifier the caller minted for this exposure.
+        payload: The validated exposure payload.
+        replay_key: Caller-chosen key the event is bound to.
+        request_hash: Digest of the request, which the guard compares on a replay.
+        run_id: `run:<uuid7>` operation run that recorded the exposure, stored on the guard.
+        occurred_at: Commit instant from the caller's clock, timezone-aware.
+    """
+
+    event_id: EventId
+    payload: ExposurePayload
+    replay_key: str
+    request_hash: str
+    run_id: RunId
+    occurred_at: datetime
+
+    def __post_init__(self) -> None:
+        """Refuse a commit whose values could not be stored coherently.
+
+        Raises:
+            ValueError: If the payload is not an `ExposurePayload`, the replay key is blank, the
+                digest is not a lowercase SHA-256 value, or the instant is naive. Each would make
+                the appended event or its guard unreadable.
+        """
+        if type(self.payload) is not ExposurePayload:
+            raise ValueError("an exposure commit carries one ExposurePayload")
+        if type(self.replay_key) is not str or not self.replay_key.strip():
+            raise ValueError("an exposure commit names one non-blank replay key")
+        if len(self.request_hash) != 64 or any(
+            character not in "0123456789abcdef" for character in self.request_hash
+        ):
+            raise ValueError("an exposure commit carries a lowercase SHA-256 request digest")
+        if self.occurred_at.utcoffset() is None:
+            raise ValueError("an exposure commit needs a timezone-aware instant")
+
+
+@dataclass(frozen=True, slots=True)
+class ExposureCommitResult:
+    """The outcome of one exposure append: the event and the assistance the next attempt carries.
+
+    Attributes:
+        stored: The committed event, read back and decoded inside the same transaction.
+        pending_assistance: Strongest assistance recorded for the activity, including this event,
+            which is what the next attempt on it must carry.
+        replayed: True when the replay key already committed this exact request, so nothing was
+            appended.
+    """
+
+    stored: StoredExposure
+    pending_assistance: AssistanceLevel
+    replayed: bool
+
+    def __post_init__(self) -> None:
+        """Refuse a result whose assistance is not one an exposure could record.
+
+        Raises:
+            ValueError: If the pending assistance is outside `ASSISTANCE_STRENGTH`, which would let
+                an exposure claim a level this operation never writes.
+        """
+        if self.pending_assistance not in ASSISTANCE_STRENGTH:
+            raise ValueError("an exposure result carries a recorded assistance level")
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedExposure:
+    """The result of one `record_exposure` call: the appended event and what it means next.
+
+    `assistance` is what this exposure itself recorded, while `next_attempt_assistance` is the
+    strongest exposure of the activity including this one. They differ for a reading that follows a
+    viewed hint: the reading is unassisted, and the next attempt is still assisted.
+
+    Attributes:
+        stored: The committed exposure event.
+        next_attempt_assistance: Assistance the next attempt on the activity must carry.
+        replayed: True when the replay key already committed this exposure, so no second event was
+            appended.
+    """
+
+    stored: StoredExposure
+    next_attempt_assistance: AssistanceLevel
+    replayed: bool
+
+    @property
+    def event_id(self) -> EventId:
+        """Return the committed exposure's event identifier.
+
+        Returns:
+            The `event:<uuid7>` identifier the replay guard points at.
+        """
+        return self.stored.event_id
+
+    @property
+    def session_id(self) -> SessionId:
+        """Return the session the exposure happened in.
+
+        Returns:
+            The `session:<uuid7>` identifier the event payload carries.
+        """
+        return self.stored.payload.session_id
+
+    @property
+    def activity_id(self) -> ActivityId:
+        """Return the activity the exposed lesson teaches.
+
+        Returns:
+            The `activity:<uuid7>` identifier the event is aggregated under.
+        """
+        return self.stored.payload.activity_id
+
+    @property
+    def lesson_version(self) -> int:
+        """Return the exact lesson version the learner saw.
+
+        Returns:
+            The positive lesson version the event payload pins.
+        """
+        return self.stored.payload.lesson_version
+
+    @property
+    def objective_id(self) -> ObjectiveId:
+        """Return the objective the exposed lesson pins.
+
+        Returns:
+            The `objective:<slug>` identifier from the lesson row.
+        """
+        return self.stored.payload.objective_id
+
+    @property
+    def objective_version(self) -> int:
+        """Return the exact objective version the exposed lesson was materialised against.
+
+        Returns:
+            The positive objective version from the lesson row.
+        """
+        return self.stored.payload.objective_version
+
+    @property
+    def kind(self) -> ExposureKind:
+        """Return which of the three exposures this event records.
+
+        Returns:
+            The reading, hint or solution view the caller recorded.
+        """
+        return self.stored.payload.kind
+
+    @property
+    def assistance(self) -> AssistanceLevel:
+        """Return the assistance this exposure itself recorded.
+
+        Returns:
+            `unassisted` for a reading, `hints` for a viewed hint and `direct_solution` for a viewed
+            solution.
+        """
+        return self.stored.payload.assistance
+
+    @property
+    def observed_at(self) -> datetime:
+        """Return the time the exposure was recorded.
+
+        Returns:
+            The event's own `occurred_at` instant, timezone-aware.
+        """
+        return self.stored.occurred_at
+
+    def __post_init__(self) -> None:
+        """Prove the result never lowers the assistance this exposure recorded.
+
+        Raises:
+            ValueError: If the next-attempt assistance is outside `ASSISTANCE_STRENGTH` or weaker
+                than the exposure's own level. A hint that the next attempt would not carry is
+                exactly the false independence IDD §5.2 forbids.
+        """
+        if self.next_attempt_assistance not in ASSISTANCE_STRENGTH:
+            raise ValueError("a recorded exposure states a recorded assistance level")
+        if ASSISTANCE_STRENGTH.index(self.next_attempt_assistance) < ASSISTANCE_STRENGTH.index(
+            self.assistance
+        ):
+            raise ValueError(
+                "the assistance the next attempt carries is at least the assistance this exposure "
+                "recorded; a weaker value would let an assisted answer look independent."
+            )
+
+
+@runtime_checkable
+class ExposureSessionStore(Protocol):
+    """The session read and the exposure reads and append `record_exposure` needs.
+
+    The adapter owns the SQL. Every method takes the caller's `Scope` first and applies it inside
+    the statement, so another owner's session or event is invisible rather than fetched and
+    discarded (D-06). Exposure events are append-only journal rows: this protocol offers no update,
+    delete or supersede path, because the only legal change to an event is a later event.
+    """
+
+    def stored_session(self, scope: Scope, session_id: SessionId) -> StoredSession:
+        """Read one session row inside the caller's scope.
+
+        Args:
+            scope: Owner and optional journey the caller is authorised for.
+            session_id: `session:<uuid7>` session the exposure names.
+
+        Returns:
+            The decoded session with its record version and stored provenance.
+
+        Raises:
+            NotFoundFailure: If the session is not visible in the scope; a foreign and an unknown
+                identifier raise the identical failure.
+            InvalidDocumentFailure: If the stored row does not decode as one session, its content
+                hash no longer describes it, or its payload names another identifier.
+        """
+        ...
+
+    def stored_exposure_receipt(
+        self, scope: Scope, replay_key: str
+    ) -> StoredExposureReceipt | None:
+        """Read the receipt one replay key already committed for `record_exposure`.
+
+        Args:
+            scope: Owner and optional journey the key is bound to. The frozen key is
+                `(owner, operation, key)`.
+            replay_key: Caller-chosen key the exposure was asked under.
+
+        Returns:
+            The receipt the key committed, or `None` when this key committed nothing. A key another
+            owner used is the same `None` as an unused key.
+
+        Raises:
+            InvalidDocumentFailure: If the stored row does not carry a usable digest and pointer.
+            ValueError: If the replay key is blank.
+        """
+        ...
+
+    def stored_exposure(self, scope: Scope, event_id: EventId) -> StoredExposure:
+        """Read one committed exposure event by its identifier.
+
+        Args:
+            scope: Owner and optional journey the caller is authorised for.
+            event_id: `event:<uuid7>` identifier the receipt points at.
+
+        Returns:
+            The committed exposure with its validated payload and recorded instant.
+
+        Raises:
+            NotFoundFailure: If no exposure event is visible under that identifier; a foreign event
+                and an unknown one raise the identical failure.
+            InvalidDocumentFailure: If the payload is not one coherent exposure, or the row is filed
+                under another aggregate than the payload names.
+        """
+        ...
+
+    def commit_exposure(self, scope: Scope, request: ExposureCommit) -> ExposureCommitResult:
+        """Append one exposure event and its replay guard in the repository's write transaction.
+
+        Args:
+            scope: Owner and journey-scoped authorisation; the row's scope columns come from here.
+            request: The prepared event, payload, replay key, digest, run and commit instant.
+
+        Returns:
+            The committed event, the assistance the next attempt carries, and whether the key
+            already committed this request. A replay appends nothing.
+
+        Raises:
+            ConflictFailure: `IDEMPOTENCY_CONFLICT` when the key committed another request.
+            NotFoundFailure: If the scope names a journey this owner does not have.
+            InvalidDocumentFailure: If the committed row cannot be read back as the exposure
+                written.
+            ValueError: If the request is malformed; a caller defect, not a learner outcome.
+        """
+        ...
+
+    def pending_assistance(self, scope: Scope, activity_id: ActivityId) -> AssistanceLevel | None:
+        """Read the assistance the next attempt on one activity must carry.
+
+        Args:
+            scope: Owner and optional journey the caller is authorised for.
+            activity_id: `activity:<uuid7>` activity whose exposures are folded.
+
+        Returns:
+            The strongest assistance recorded by any exposure of the activity in this scope, or
+            `None` when the activity holds no exposure. A foreign or unknown activity is the same
+            `None`, so the read is no existence oracle.
+
+        Raises:
+            InvalidDocumentFailure: If a stored exposure payload does not decode as one exposure.
+        """
+        ...
+
+
+def exposure_request_hash(scope: Scope, request: ExposureRequest) -> str:
+    """Digest the one request a replay key is bound to, without storing its text.
+
+    The digest covers the authorised scope and every request field that decides which event is
+    appended. The frozen `idempotency_keys` key is `(owner, operation, key)` with no journey column,
+    so including the journey stops one key from replaying another journey's exposure.
+
+    Args:
+        scope: Owner and journey the exposure is authorised for.
+        request: The validated exposure request.
+
+    Returns:
+        Lowercase hexadecimal SHA-256 of the canonical encoding of the request's facts.
+    """
+    return payload_content_hash(
+        {
+            "journey_id": scope.journey_id,
+            "owner_id": scope.owner_id,
+            "session_id": request.session_id,
+            "lesson_version": request.lesson_version,
+            "objective_id": request.objective_id,
+            "kind": request.kind.value,
+            "source_ids": list(request.source_ids),
+            "resource_ids": list(request.resource_ids),
+        }
+    )
+
+
+def strongest_assistance(levels: Sequence[AssistanceLevel]) -> AssistanceLevel | None:
+    """Return the strongest recorded assistance, or `None` when nothing was recorded.
+
+    The rule is a fold, not last-write: a later reading cannot erase an earlier hint, because the
+    learner still received the hint and IDD §5.2 forbids treating an assisted answer as independent
+    mastery. The function is pure and total over the exposure vocabulary, so the engine and the
+    adapter share one definition rather than two.
+
+    Args:
+        levels: Assistance levels recorded by one activity's exposures, in any order.
+
+        Returns:
+            The strongest level on `ASSISTANCE_STRENGTH`, or `None` for an empty sequence.
+
+        Raises:
+            InvalidDocumentFailure: If a level is outside the exposure vocabulary, for example
+                `unknown`. A stored exposure always states what it gave the learner.
+    """
+    strongest: AssistanceLevel | None = None
+    for level in levels:
+        if level not in ASSISTANCE_STRENGTH:
+            raise InvalidDocumentFailure(
+                "a recorded exposure carries an assistance level this operation never writes",
+                field="assistance",
+            )
+        if strongest is None or ASSISTANCE_STRENGTH.index(level) > ASSISTANCE_STRENGTH.index(
+            strongest
+        ):
+            strongest = level
+    return strongest
+
+
+def mint_exposure_event_id() -> EventId:
+    """Mint one journal event identifier in D-04's instance grammar.
+
+    Returns:
+        `event:` followed by a lowercase UUIDv7, so stored events sort in creation order.
+    """
+    return f"event:{uuid.uuid7()}"
+
+
+def mint_exposure_run_id() -> RunId:
+    """Mint one correlation run identifier for the exposure's replay guard.
+
+    Returns:
+        `run:` followed by a lowercase UUIDv7. This operation records no operation run of its own,
+        so the value only correlates the frozen idempotency row with the exposure event.
+    """
+    return f"run:{uuid.uuid7()}"
+
+
+def assistance_for_next_attempt(
+    scope: Scope, activity_id: ActivityId, *, exposures: ExposureSessionStore
+) -> AssistanceLevel | None:
+    """Read the assistance the next attempt on one activity must carry.
+
+    The attempt submission calls this before it classifies its own assistance: a viewed hint or a
+    viewed direct solution is assistance the learner already received, so the next attempt on that
+    activity carries it rather than reporting an independent answer (Engine Spec §5.3; IDD §5.2).
+    Reading the strongest exposure is deliberate — a later reading does not erase a hint.
+
+    Args:
+        scope: Journey-scoped authorisation.
+        activity_id: `activity:<uuid7>` activity the next attempt answers.
+        exposures: Scope-filtered exposure events.
+
+    Returns:
+        `unassisted` when only readings are recorded, `hints` or `direct_solution` when a hint or a
+        solution was viewed, and `None` when no exposure of the activity was recorded, in which case
+        the submission's own level stands.
+
+    Raises:
+        ValueError: If the scope is not journey-scoped. A caller defect, refused before anything is
+            read.
+        InvalidDocumentFailure: If a stored exposure payload does not decode as one exposure.
+    """
+    if scope.journey_id is None:
+        raise ValueError("assistance_for_next_attempt needs a journey-scoped Scope")
+    return exposures.pending_assistance(scope, activity_id)
+
+
+def record_exposure(
+    scope: Scope,
+    request: ExposureRequest,
+    *,
+    lessons: LessonStore,
+    exposures: ExposureSessionStore,
+    clock: object,
+    new_event_id: Callable[[], EventId] = mint_exposure_event_id,
+    new_run_id: Callable[[], RunId] = mint_exposure_run_id,
+) -> RecordedExposure:
+    """Record one completed reading, viewed hint or viewed direct solution.
+
+    The order is observable and is the card's contract: the replay guard first, so a retry returns
+    the original event without reading anything else; then the session and the exact lesson version,
+    both through scope-filtered reads, so a foreign session or lesson is refused before any append;
+    then one append and one guard in the same write transaction. The event it writes carries no
+    criterion result, aggregate, evidence record or observation: exposure never grades (T16).
+
+    Args:
+        scope: Journey-scoped authorisation; an exposure belongs to the journey's session.
+        request: The session, exact lesson version, objective, kind and replay key.
+        lessons: Scope-filtered lesson rows the exact lesson version is read from.
+        exposures: Scope-filtered session rows, exposure events and the replay guard.
+        clock: Callable returning the commit instant; it must be timezone-aware.
+        new_event_id: Source of the `event:<uuid7>` identifier. Injected so a test can fix it; the
+            default mints one per exposure.
+        new_run_id: Source of the `run:<uuid7>` correlation identifier on the replay guard.
+
+    Returns:
+        The appended event with the assistance the next attempt on the activity must carry, and
+        whether this call replayed an earlier exposure.
+
+    Raises:
+        ValueError: If the scope is not journey-scoped, the request or a callable source is not its
+            contract type, or the clock is not callable. Caller defects, refused before anything is
+            read.
+        NotFoundFailure: If the session or the requested lesson version is not visible in the scope.
+            A foreign and an unknown identifier raise the identical failure.
+        ConflictFailure: `STALE_VERSION` when the session works through another lesson version than
+            the request names, or `IDEMPOTENCY_CONFLICT` when the replay key committed a different
+            exposure. Both name the allowlisted fields and neither writes an event.
+        ValidationFailure: `INVALID_DOCUMENT` when the request names an objective the lesson does
+            not teach. Exposure records an objective version it actually saw.
+        InvalidDocumentFailure: If a stored session, lesson or exposure no longer decodes, or the
+            committed event cannot be read back as the exposure written.
+    """
+    if scope.journey_id is None:
+        raise ValueError("record_exposure needs a journey-scoped Scope")
+    if type(request) is not ExposureRequest:
+        raise ValueError("record_exposure needs one ExposureRequest")
+    if not callable(new_event_id):
+        raise ValueError("record_exposure needs a callable event-identifier source")
+    if not callable(new_run_id):
+        raise ValueError("record_exposure needs a callable run-identifier source")
+    instant = _exposure_clock_value(clock)
+    digest = exposure_request_hash(scope, request)
+
+    # The guard is read before anything else: a retry answers with the original event even after the
+    # activity moved on, and a different request under that key is a conflict rather than a second
+    # append.
+    previous = exposures.stored_exposure_receipt(scope, request.replay_key)
+    if previous is not None:
+        if previous.request_hash != digest:
+            raise ConflictFailure(
+                ErrorCode.IDEMPOTENCY_CONFLICT,
+                f"replay key {request.replay_key} already committed a different exposure for "
+                f"{request.session_id}; one key is one recorded exposure, so a changed request "
+                "needs a new key (Engine Spec §4.4).",
+                details={"operation": RECORD_EXPOSURE, "field": "replay_key"},
+            )
+        replayed = exposures.stored_exposure(scope, previous.event_id)
+        return _recorded_exposure(
+            replayed,
+            exposures.pending_assistance(scope, replayed.payload.activity_id),
+            replayed=True,
+        )
+
+    # Authorise the session and the exact lesson version next. Both statements apply the scope
+    # predicates inside the query, so a foreign session, a foreign lesson row under this activity
+    # identifier and an unknown version are one identical not-found, and nothing is appended.
+    session = exposures.stored_session(scope, request.session_id).session
+    lesson = lessons.stored_lesson(scope, session.activity_id, request.lesson_version)
+    _require_session_lesson(session, lesson)
+    _require_requested_objective(request, lesson)
+
+    payload = ExposurePayload(
+        session_id=session.id,
+        activity_id=session.activity_id,
+        lesson_version=lesson.lesson.version,
+        objective_id=lesson.lesson.objective_id,
+        objective_version=lesson.lesson.objective_version,
+        kind=request.kind,
+        assistance=EXPOSURE_ASSISTANCE[request.kind],
+        source_ids=request.source_ids,
+        resource_ids=request.resource_ids,
+    )
+    committed = exposures.commit_exposure(
+        scope,
+        ExposureCommit(
+            event_id=new_event_id(),
+            payload=payload,
+            replay_key=request.replay_key,
+            request_hash=digest,
+            run_id=new_run_id(),
+            occurred_at=instant,
+        ),
+    )
+    return _recorded_exposure(
+        committed.stored, committed.pending_assistance, replayed=committed.replayed
+    )
+
+
+def _require_session_lesson(session: StudySession, lesson: StoredLesson) -> None:
+    """Refuse an exposure against a lesson version the session does not work through.
+
+    Args:
+        session: The exposure's session, already read in scope.
+        lesson: The lesson row at the requested version, already read in scope.
+
+    Raises:
+        ConflictFailure: `STALE_VERSION` naming both versions. A session pins the lesson it opened
+            (LKRES §3), so an exposure against another version would attach itself to a lesson the
+            learner never saw.
+    """
+    if session.lesson_version == lesson.lesson.version:
+        return
+    raise ConflictFailure(
+        ErrorCode.STALE_VERSION,
+        f"session {session.id} works through lesson version {session.lesson_version} but the "
+        f"exposure names lesson version {lesson.lesson.version}; LKRES §3 makes a lesson "
+        "revision a new version, so an exposure belongs to the lesson the learner actually saw.",
+        details={
+            "field": "lesson_version",
+            "expected_version": lesson.lesson.version,
+            "actual_version": session.lesson_version,
+        },
+        retryable=True,
+    )
+
+
+def _require_requested_objective(request: ExposureRequest, lesson: StoredLesson) -> None:
+    """Refuse an exposure that names an objective the lesson does not teach.
+
+    Args:
+        request: The caller's exposure request.
+        lesson: The lesson row at the requested version, already read in scope.
+
+    Raises:
+        ValidationFailure: `INVALID_DOCUMENT` naming the requested objective. The objective version
+            the event carries is the lesson's, so an exposure naming another objective would record
+            an observation the learner never made (IDD §5.1).
+    """
+    if request.objective_id == lesson.lesson.objective_id:
+        return
+    raise ValidationFailure(
+        ErrorCode.INVALID_DOCUMENT,
+        f"the exposure names {request.objective_id} but lesson version "
+        f"{lesson.lesson.version} of {lesson.lesson.activity_id} teaches "
+        f"{lesson.lesson.objective_id}; an exposure records the objective version the learner saw.",
+        details={"field": "objective_id", "record_id": request.objective_id},
+    )
+
+
+def _recorded_exposure(
+    stored: StoredExposure,
+    pending: AssistanceLevel | None,
+    *,
+    replayed: bool,
+) -> RecordedExposure:
+    """Build the result of one exposure, refusing a pending value that cannot describe it.
+
+    Args:
+        stored: The committed event, read back from the journal.
+        pending: Strongest assistance of the activity's exposures, or `None` when a read returned
+            nothing.
+        replayed: Whether the replay key already committed this event.
+
+    Returns:
+        The recorded exposure with the assistance the next attempt carries.
+
+    Raises:
+        InvalidDocumentFailure: If no exposure of the activity was found after one was committed or
+            replayed. Exposure events are append-only, so that is a stored-content defect rather
+            than an empty activity.
+    """
+    if pending is None:
+        raise InvalidDocumentFailure(
+            "the exposure just recorded is not among the activity's exposure events",
+            record_id=stored.event_id,
+            field="assistance",
+        )
+    return RecordedExposure(
+        stored=stored,
+        next_attempt_assistance=pending,
+        replayed=replayed,
+    )
+
+
+def _exposure_clock_value(clock: object) -> datetime:
+    """Read the injected clock once and prove it returned a usable instant.
+
+    Args:
+        clock: Callable returning the commit instant, or any value a caller supplied by mistake.
+
+    Returns:
+        The timezone-aware instant the exposure records.
+
+    Raises:
+        ValueError: If `clock` is not callable, or the instant it returned is naive. Both are caller
+            defects; a naive instant would be recorded as local time on one machine and UTC on
+            another.
+    """
+    if not callable(clock):
+        raise ValueError("record_exposure needs a callable clock")
+    instant = clock()
+    if not isinstance(instant, datetime) or instant.utcoffset() is None:
+        raise ValueError("the exposure clock must return a timezone-aware datetime")
     return instant
