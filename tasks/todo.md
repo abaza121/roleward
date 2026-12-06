@@ -914,12 +914,16 @@ and its evidence is recorded in the ledger.
   activities or rubrics; a direct visit shows the honest open-from-the-lesson state, and the review-note
   version is the contract's own 0/1.
 
-- [ ] **W.06 · Build the progress dashboard** · lane C · est 1.0 · deps: W.05
+- [x] **W.06 · Build the progress dashboard** · lane C · est 1.0 · deps: W.05
   Separate activity completion from skill evidence, show study time, attempts and skill states, link
   every `demonstrated` state to its evidence and rubric, show `needs_review` distinctly, and keep
   skipped/completed activities from implying mastery.
   Acceptance: `npm run test -- --run src/features/progress/ProgressPage.test.tsx && npm run typecheck`.
   Allowlist: `frontend/src/features/progress/**`, `frontend/src/api/progress.ts`.
+  **Done:** `c3d2062` (merge `322c162`). Verified in the integration tree: 28 tests passed, typecheck and
+  lint clean. The progress read publishes only the next-action report, so the page renders the
+  recommendation and a distinct preparation-evidence region and names the unpublished fields in a
+  limitation panel (F-WEB-05); a null next action is never read as readiness.
 
 - [x] **W.07 · Build the readiness page** · lane D · est 1.0 · deps: I4.05, X.10
   Group actual requirements by `adequate`/`partial`/`missing` with a review flag, show evidence IDs,
