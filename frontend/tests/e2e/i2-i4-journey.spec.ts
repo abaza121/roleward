@@ -120,7 +120,7 @@ const AUDITED_ROUTES: readonly AuditedRoute[] = [
     path: "/journey/notebook",
     label: "Notebook and tutor",
     readyText: "The notebook could not be built",
-    firstControl: "Try the four steps again",
+    firstControl: "Try the five steps again",
   },
   {
     path: "/journey/assessment",

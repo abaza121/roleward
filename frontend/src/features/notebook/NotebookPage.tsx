@@ -163,7 +163,7 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
               : bootstrap.state.preparation.pack.unresolved_facets.join(", ")}
           </p>
           <button className={styles.button} onClick={bootstrap.restart} type="button">
-            Try the four steps again
+            Try the five steps again
           </button>
         </div>
       ) : null}
@@ -261,7 +261,7 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
           <PanelFailure
             failure={bootstrap.state.failure}
             onRetry={bootstrap.restart}
-            retryLabel="Try the four steps again"
+            retryLabel="Try the five steps again"
             title={FAILURE_TITLES[bootstrap.state.step]}
           />
         </section>
