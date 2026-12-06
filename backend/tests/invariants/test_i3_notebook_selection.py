@@ -17,7 +17,10 @@ Every test proves one clause of the card:
 * an excluded source leaves future retrieval while its historical citation reports the honest
   unavailable state rather than disappearing or resolving to different text;
 * every read and write filters by owner and journey, and a foreign journey is refused exactly as a
-  journey that does not exist.
+  journey that does not exist;
+* every snapshot a revision names is resolved inside the caller's owner and journey scope before the
+  row is written, so a snapshot another journey captured and a snapshot nothing holds are refused
+  identically and neither can write a version.
 
 The data is synthetic and fixed: identifiers, texts and the clock are literals, so no test reads a
 real clock, calls a model or a search adapter, or depends on the seed corpus. Databases are real
@@ -101,6 +104,16 @@ BREAKER_TEXT: Final[str] = "A circuit breaker fails fast while its dependency re
 #: The claim a historical citation is attached to, and the facet its pack covers.
 CLAIM_TEXT: Final[str] = "A circuit breaker fails fast."
 FACET: Final[str] = "a circuit breaker fails fast"
+
+#: Well-formed snapshot identifier no scope in this module stores.
+UNKNOWN_SOURCE: Final[str] = "source:0190f3a0-0000-7000-8000-0000000002d9"
+
+#: The captured source documents the selection tests store: one triple per snapshot identifier.
+CAPTURED_SOURCES: Final[tuple[tuple[str, str, str], ...]] = (
+    (RETRY_SOURCE, "Retry jitter", RETRY_TEXT),
+    (DEADLINE_SOURCE, "Request deadline", DEADLINE_TEXT),
+    (BREAKER_SOURCE, "Circuit breaker", BREAKER_TEXT),
+)
 
 
 @pytest.fixture()
@@ -635,6 +648,7 @@ def test_a_first_revision_writes_version_one_with_both_halves(
     engine: Engine, scope: Scope, library: SqliteNotebookLibrary
 ) -> None:
     """Prove one call writes the selected and excluded sets together as notebook version 1."""
+    _capture(library, scope, CAPTURED_SOURCES)
     revision = _select(
         scope,
         _request(selected=(RETRY_SOURCE, DEADLINE_SOURCE), excluded=(BREAKER_SOURCE,)),
@@ -671,6 +685,7 @@ def test_one_journey_holds_one_notebook_updated_by_version(
     engine: Engine, scope: Scope, library: SqliteNotebookLibrary
 ) -> None:
     """Prove a second notebook for the journey is refused and a revision updates the same row."""
+    _capture(library, scope, CAPTURED_SOURCES)
     first = _select(scope, _request(selected=(RETRY_SOURCE,)), library=library)
     assert first.notebook_version == 1
 
@@ -694,6 +709,7 @@ def test_one_call_adds_and_excludes_in_one_new_version(
     engine: Engine, scope: Scope, library: SqliteNotebookLibrary
 ) -> None:
     """Prove one revision selects a new source and drops another, leaving the sets disjoint."""
+    _capture(library, scope, CAPTURED_SOURCES)
     first = _select(
         scope,
         _request(selected=(RETRY_SOURCE, DEADLINE_SOURCE)),
@@ -719,8 +735,11 @@ def test_one_call_adds_and_excludes_in_one_new_version(
     assert stored["excluded_snapshot_ids"] == [RETRY_SOURCE]
 
 
-def test_a_selection_commits_once_and_reads_no_pack(engine: Engine, scope: Scope) -> None:
+def test_a_selection_commits_once_and_reads_no_pack(
+    engine: Engine, scope: Scope, library: SqliteNotebookLibrary
+) -> None:
     """Prove one revision is one write, built from one read, with no pack or source read."""
+    _capture(library, scope, CAPTURED_SOURCES)
     recorder = _RecordingLibrary(SqliteNotebookLibrary(engine))
 
     _select(
@@ -743,6 +762,7 @@ def test_a_stale_expected_version_is_refused_and_writes_nothing(
     engine: Engine, scope: Scope, library: SqliteNotebookLibrary
 ) -> None:
     """Prove a stale expectation names both versions and leaves the whole row unchanged."""
+    _capture(library, scope, CAPTURED_SOURCES)
     _select(scope, _request(selected=(RETRY_SOURCE,)), library=library)
     _select(scope, _request(expected=1, selected=(DEADLINE_SOURCE,)), library=library)
     before = _notebook_row(engine)
@@ -766,6 +786,7 @@ def test_the_adapter_refuses_a_stale_commit_inside_its_guarded_statement(
     engine: Engine, scope: Scope, library: SqliteNotebookLibrary
 ) -> None:
     """Prove the stored version guard refuses a stale write even when the operation is bypassed."""
+    _capture(library, scope, CAPTURED_SOURCES)
     _select(scope, _request(selected=(RETRY_SOURCE,)), library=library)
     _select(scope, _request(expected=1, selected=(DEADLINE_SOURCE,)), library=library)
     before = _notebook_row(engine)
@@ -788,6 +809,7 @@ def test_selecting_sources_never_refreshes_a_pinned_pack(
     engine: Engine, scope: Scope, library: SqliteNotebookLibrary
 ) -> None:
     """Prove a selection pins the pack version it read and adds, rewrites or reindexes no pack."""
+    _capture(library, scope, CAPTURED_SOURCES)
     pack = _pack(selected=(RETRY_SOURCE, BREAKER_SOURCE), passage_ids=(BREAKER_SPAN,))
     library.commit_pack(scope, pack, expected_version=None, created_at=FIXED_TIME)
     library.commit_notebook(
@@ -932,6 +954,7 @@ def test_a_foreign_journey_is_refused_exactly_as_a_missing_one(
     engine: Engine, scope: Scope, library: SqliteNotebookLibrary
 ) -> None:
     """Prove every read and write filters by owner and journey before anything is fetched."""
+    _capture(library, scope, CAPTURED_SOURCES)
     _select(scope, _request(selected=(RETRY_SOURCE,)), library=library)
     foreign = Scope(owner_id=FOREIGN_OWNER, journey_id=JOURNEY)
     missing = Scope(owner_id=FOREIGN_OWNER, journey_id=UNKNOWN_JOURNEY)
@@ -969,6 +992,7 @@ def test_a_foreign_owner_cannot_create_a_notebook_on_another_owners_journey(
     engine: Engine, scope: Scope, library: SqliteNotebookLibrary
 ) -> None:
     """Prove a first revision binds only a journey the authorised owner holds."""
+    _capture(library, scope, CAPTURED_SOURCES)
     foreign = Scope(owner_id=FOREIGN_OWNER, journey_id=JOURNEY)
     missing = Scope(owner_id=FOREIGN_OWNER, journey_id=UNKNOWN_JOURNEY)
 
@@ -992,6 +1016,7 @@ def test_a_contradictory_or_empty_revision_is_refused_before_it_is_stored(
     engine: Engine, scope: Scope, library: SqliteNotebookLibrary
 ) -> None:
     """Prove a duplicate, overlapping or empty change is a caller defect, not a stored version."""
+    _capture(library, scope, CAPTURED_SOURCES)
     with pytest.raises(ValueError, match="once"):
         _request(selected=(RETRY_SOURCE, RETRY_SOURCE))
     with pytest.raises(ValueError, match="cannot select and exclude"):
@@ -1067,3 +1092,118 @@ def test_a_journey_scoped_write_is_required(
         )
     assert _notebook_row_count(engine, JOURNEY) == 0
     assert _notebook_row_count(engine, FOREIGN_JOURNEY) == 0
+
+
+def test_a_foreign_snapshot_is_refused_exactly_as_an_unknown_one(
+    engine: Engine, scope: Scope, library: SqliteNotebookLibrary
+) -> None:
+    """Prove a selection resolves each named snapshot in the caller's scope before capture state.
+
+    A snapshot actor A captured is invisible inside actor B's store, so naming it in B's revision
+    must answer exactly what a well-formed identifier nothing holds answers: a selection can
+    therefore not be used to learn whether a snapshot exists in another journey (D-06/T22). The
+    caller's own captured snapshot still selects, both refusals write no version, and the stored row
+    keeps its bytes afterwards.
+    """
+    foreign = Scope(owner_id=FOREIGN_OWNER, journey_id=FOREIGN_JOURNEY)
+    _capture(library, scope, ((RETRY_SOURCE, "Retry jitter", RETRY_TEXT),))
+    _capture(library, foreign, ((DEADLINE_SOURCE, "Request deadline", DEADLINE_TEXT),))
+
+    first = _select(scope, _request(selected=(RETRY_SOURCE,)), library=library)
+    assert first.notebook_version == 1
+    assert first.selected_snapshot_ids == (RETRY_SOURCE,)
+    before = _notebook_row(engine)
+    assert _notebook_row_count(engine, JOURNEY) == 1
+    assert _notebook_row_count(engine, FOREIGN_JOURNEY) == 0
+
+    refused: list[NotFoundFailure] = []
+    for snapshot in (DEADLINE_SOURCE, UNKNOWN_SOURCE):
+        with pytest.raises(NotFoundFailure) as failure:
+            _select(scope, _request(expected=1, selected=(snapshot,)), library=library)
+        refused.append(failure.value)
+
+    assert refused[0].code is refused[1].code is ErrorCode.NOT_FOUND
+    assert refused[0].message == refused[1].message
+    assert dict(refused[0].details) == dict(refused[1].details) == {}
+    assert refused[0].retryable is refused[1].retryable is False
+    assert _notebook_row(engine) == before
+    assert _notebook_row_count(engine, JOURNEY) == 1
+    assert _notebook_row_count(engine, FOREIGN_JOURNEY) == 0
+    # The captured snapshot still selects after the refusals, so the guard is about scope and
+    # capture state rather than about any revision that follows a refusal.
+    assert (
+        _select(
+            scope, _request(expected=1, selected=(RETRY_SOURCE,)), library=library
+        ).notebook_version
+        == 2
+    )
+
+
+def test_a_foreign_exclusion_is_refused_exactly_as_an_unknown_one(
+    engine: Engine, scope: Scope, library: SqliteNotebookLibrary
+) -> None:
+    """Prove the exclusion half of one revision is resolved in the caller's scope as well.
+
+    Both lists commit together, so an exclusion naming a snapshot another journey captured must be
+    refused by the identical not-found an unknown identifier raises, and neither half of the stored
+    version may move.
+    """
+    foreign = Scope(owner_id=FOREIGN_OWNER, journey_id=FOREIGN_JOURNEY)
+    _capture(library, scope, ((BREAKER_SOURCE, "Circuit breaker", BREAKER_TEXT),))
+    _capture(library, foreign, ((DEADLINE_SOURCE, "Request deadline", DEADLINE_TEXT),))
+
+    first = _select(scope, _request(selected=(BREAKER_SOURCE,)), library=library)
+    assert first.notebook_version == 1
+    before = _notebook_row(engine)
+
+    refused: list[NotFoundFailure] = []
+    for snapshot in (DEADLINE_SOURCE, UNKNOWN_SOURCE):
+        with pytest.raises(NotFoundFailure) as failure:
+            _select(
+                scope,
+                _request(expected=1, selected=(BREAKER_SOURCE,), excluded=(snapshot,)),
+                library=library,
+            )
+        refused.append(failure.value)
+
+    assert refused[0].code is refused[1].code is ErrorCode.NOT_FOUND
+    assert refused[0].message == refused[1].message
+    assert dict(refused[0].details) == dict(refused[1].details) == {}
+    assert _notebook_row(engine) == before
+    assert _notebook_row_count(engine, JOURNEY) == 1
+
+
+def test_an_uncaptured_snapshot_is_refused_by_the_scope_without_a_version(
+    engine: Engine, scope: Scope, library: SqliteNotebookLibrary
+) -> None:
+    """Prove a snapshot this journey never captured is refused and no version is written.
+
+    The capture state is only observable after the scope resolution has run, so a well-formed
+    identifier the caller's own journey holds no captured source for answers the same not-found an
+    unknown identifier raises: distinguishing the two would be the existence oracle the store
+    forbids, and the selection writes neither half of the revision. The stored row is unchanged and
+    a later revision over a captured snapshot still advances the version.
+    """
+    _capture(library, scope, ((RETRY_SOURCE, "Retry jitter", RETRY_TEXT),))
+    first = _select(scope, _request(selected=(RETRY_SOURCE,)), library=library)
+    assert first.notebook_version == 1
+    before = _notebook_row(engine)
+
+    refused: list[NotFoundFailure] = []
+    for snapshot in (DEADLINE_SOURCE, UNKNOWN_SOURCE):
+        with pytest.raises(NotFoundFailure) as failure:
+            _select(scope, _request(expected=1, selected=(snapshot,)), library=library)
+        refused.append(failure.value)
+
+    assert refused[0].code is refused[1].code is ErrorCode.NOT_FOUND
+    assert refused[0].message == refused[1].message
+    assert dict(refused[0].details) == dict(refused[1].details) == {}
+    assert _notebook_row(engine) == before
+    assert _notebook_row_count(engine, JOURNEY) == 1
+    assert _notebook_row_count(engine, UNKNOWN_JOURNEY) == 0
+    assert (
+        _select(
+            scope, _request(expected=1, selected=(RETRY_SOURCE,)), library=library
+        ).notebook_version
+        == 2
+    )
