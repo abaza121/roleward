@@ -1,10 +1,15 @@
-"""Hard, journey-scoped deletion of one journey and every derived row it owns (I4.07; D-18).
+"""Hard journey- and account-scoped deletion of owned rows (I4.07 and I4.09; D-18/D-22).
 
 `delete_journey` is the engine seam an application service or the API calls. It takes the
 authenticated `Scope` first, so the journey being deleted is the scope's journey and never a value
 from a payload, and it takes the version the learner was looking at, so a journey that changed after
 the decision is refused instead of removed. It performs no I/O itself: the one transactional
 implementation is a storage port, which X.10 and I4.09 supply.
+
+`delete_account` is the owner-scoped sibling: it removes every journey of the authenticated owner
+and each journey's derived inventory, then the credential, the sessions and the retained receipts,
+and writes one hashed account receipt. An account deletion names no journey, so an owner scope is
+required and a journey-scoped request is refused before storage is called.
 
 What one deletion must leave behind
 -----------------------------------
@@ -90,18 +95,40 @@ JOURNEY_DELETION_TABLES: Final[tuple[str, ...]] = (
     "journeys",
 )
 
+#: One count per store family an account deletion removes, in the order a receipt records them.
+#:
+#: It is the journey inventory followed by the account-owned families: the credential row, every
+#: session row and the receipts written before this deletion. `owners` is deliberately absent: the
+#: principal anchor stays so the account receipt written in the same transaction remains readable
+#: and scoped to the owner it describes (see `delete_account`).
+ACCOUNT_DELETION_TABLES: Final[tuple[str, ...]] = (
+    *JOURNEY_DELETION_TABLES,
+    "accounts",
+    "sessions",
+    "deletion_receipts",
+)
+
 #: Safe text a receipt returned by an adapter that does not verify its own contents carries.
 INVALID_RECEIPT_MESSAGE: Final[str] = (
     "the journey deletion receipt does not describe the deletion this scope requested, so it "
     "cannot be reported as evidence that the journey was removed"
 )
 
+#: Safe text an account receipt that does not describe the requested deletion carries.
+INVALID_ACCOUNT_RECEIPT_MESSAGE: Final[str] = (
+    "the account deletion receipt does not describe the deletion this scope requested, so it "
+    "cannot be reported as evidence that the account was removed"
+)
+
 #: The target a journey deletion receipt must state; account deletion is I4.09's own operation.
 JOURNEY_DELETION_TARGET: Final[DeletionTarget] = DeletionTarget.JOURNEY
 
+#: The target an account deletion receipt must state.
+ACCOUNT_DELETION_TARGET: Final[DeletionTarget] = DeletionTarget.ACCOUNT
+
 
 def receipt_counts(counts: Mapping[str, int]) -> tuple[DeletionCount, ...]:
-    """Turn measured row counts into the receipt's ordered, complete count list.
+    """Turn measured journey row counts into the receipt's ordered, complete count list.
 
     Args:
         counts: Rows removed per store family, keyed by the table names of
@@ -116,15 +143,52 @@ def receipt_counts(counts: Mapping[str, int]) -> tuple[DeletionCount, ...]:
             errors in the adapter: a receipt that silently omits a family would understate what was
             removed.
     """
-    inventory = frozenset(JOURNEY_DELETION_TABLES)
-    missing = tuple(name for name in JOURNEY_DELETION_TABLES if name not in counts)
-    unexpected = tuple(sorted(name for name in counts if name not in inventory))
+    return _ordered_counts(counts, inventory=JOURNEY_DELETION_TABLES, operation="journey")
+
+
+def account_receipt_counts(counts: Mapping[str, int]) -> tuple[DeletionCount, ...]:
+    """Turn measured account row counts into the receipt's ordered, complete count list.
+
+    Args:
+        counts: Rows removed per store family, keyed by the table names of
+            `ACCOUNT_DELETION_TABLES`. A family with no row is present with `0`, never omitted.
+
+    Returns:
+        One `DeletionCount` per family, in `ACCOUNT_DELETION_TABLES` order, so two account
+        deletions that removed the same rows produce the same receipt bytes.
+
+    Raises:
+        ValueError: If a family is missing or a name is not in the inventory. A receipt that
+            silently omits a family would understate what was removed.
+    """
+    return _ordered_counts(counts, inventory=ACCOUNT_DELETION_TABLES, operation="account")
+
+
+def _ordered_counts(
+    counts: Mapping[str, int], *, inventory: tuple[str, ...], operation: str
+) -> tuple[DeletionCount, ...]:
+    """Order the measured families of one deletion inventory and refuse an incomplete list.
+
+    Args:
+        counts: Rows removed per stored table name.
+        inventory: The one ordered family list this deletion states.
+        operation: Operation name a programming error names, `journey` or `account`.
+
+    Returns:
+        One `DeletionCount` per inventory family, in inventory order.
+
+    Raises:
+        ValueError: If a family is missing or a name is not in the inventory.
+    """
+    known = frozenset(inventory)
+    missing = tuple(name for name in inventory if name not in counts)
+    unexpected = tuple(sorted(name for name in counts if name not in known))
     if missing or unexpected:
         raise ValueError(
-            "a journey deletion receipt states every inventory table exactly once; missing "
+            f"a {operation} deletion receipt states every inventory table exactly once; missing "
             f"{missing!r}, unexpected {unexpected!r}"
         )
-    return tuple(DeletionCount(table=name, rows=counts[name]) for name in JOURNEY_DELETION_TABLES)
+    return tuple(DeletionCount(table=name, rows=counts[name]) for name in inventory)
 
 
 class JourneyDeletionStore(Protocol):
@@ -163,6 +227,47 @@ class JourneyDeletionStore(Protocol):
                 `expected_version`; nothing is written.
             ValidationFailure: If the storage layer refuses a row and rolls the transaction back;
                 the journey and all its data remain.
+        """
+        ...
+
+
+class AccountDeletionStore(Protocol):
+    """The one transactional account-deletion seam (I4.09 implements it over storage).
+
+    One method checks the expected account version inside its own write transaction, removes every
+    journey of the owner with the full journey inventory, the credential, the sessions and the
+    receipts written before it, and writes one account receipt. Every implementation must apply the
+    caller's `Scope` inside every statement, must delete all or nothing, and must begin no
+    transaction around an external call — the deletion makes none.
+    """
+
+    def delete_account(
+        self, scope: Scope, expected_version: RecordVersion, *, deleted_at: datetime
+    ) -> DeletionReceipt:
+        """Delete one account's owned data, then write its hashed account receipt.
+
+        Args:
+            scope: Owner authorisation. `scope.journey_id` is `None`: an account deletion names no
+                journey and removes every journey of this owner.
+            expected_version: Account generation the caller last saw. It is compared with the value
+                derived from the stored journeys under the write lock, so a changed account is
+                refused.
+            deleted_at: Commit instant supplied by the caller's clock; it must carry a timezone and
+                is the instant the receipt records.
+
+        Returns:
+            The account receipt written in the same transaction, with one count per account
+            inventory family and the hash of its own contents.
+
+        Raises:
+            ValueError: If the scope names a journey, `expected_version` is not positive or
+                `deleted_at` is naive. All three are programmer errors, not domain outcomes.
+            NotFoundFailure: If the scope names an account this application does not hold. A
+                foreign account and a missing one raise the identical argument-less failure.
+            ConflictFailure: `STALE_VERSION` if the stored account generation is not
+                `expected_version`; nothing is written.
+            ValidationFailure: If the storage layer refuses a row and rolls the transaction back;
+                the account and all its data remain.
         """
         ...
 
@@ -217,6 +322,95 @@ def delete_journey(
         )
     receipt = store.delete_journey(scope, expected_version, deleted_at=deleted_at)
     return _require_receipt(receipt, journey_id=journey_id, deleted_at=deleted_at)
+
+
+def delete_account(
+    scope: Scope,
+    expected_version: RecordVersion,
+    *,
+    store: AccountDeletionStore,
+    deleted_at: datetime,
+) -> DeletionReceipt:
+    """Delete one account's journeys and retained data through the supplied store.
+
+    The account comes from the authorisation scope and never from a payload, so this function cannot
+    be asked to delete one account while acting under another. `owners` is deliberately not part of
+    the transaction: the principal anchor remains to scope the account receipt this deletion writes,
+    while the credential row, every session and every journey-scoped row are removed.
+
+    Args:
+        scope: Owner authorisation. It must name no journey; a journey-scoped request is the
+            separate `delete_journey` operation.
+        expected_version: Account generation the caller last saw, compared with the value derived
+            from the owner's stored journeys under the write lock.
+        store: Transactional account-deletion port, implemented by the SQLite adapter.
+        deleted_at: Commit instant from the caller's clock; it must carry a timezone.
+
+    Returns:
+        The verified account receipt the store wrote, with one count per inventory family and the
+        hash of exactly those contents.
+
+    Raises:
+        ValueError: If the scope names a journey, `expected_version` is not positive, or
+            `deleted_at` is naive.
+        NotFoundFailure: If the scope names an account this application does not hold. A foreign
+            account and one that never existed raise the identical argument-less failure.
+        ConflictFailure: `STALE_VERSION` if the stored account generation is not
+            `expected_version`; the store writes nothing.
+        ValidationFailure: If the store refused a row and rolled back, or returned a receipt that
+            does not describe this requested deletion.
+    """
+    if scope.journey_id is not None:
+        raise ValueError(
+            "an account deletion needs an owner-scoped authorisation; a journey-scoped scope is "
+            "delete_journey (I4.07), not this operation."
+        )
+    if expected_version < 1:
+        raise ValueError("an account version is positive; expected_version must be at least 1")
+    if deleted_at.utcoffset() is None:
+        raise ValueError(
+            "deleted_at must carry a timezone; a naive instant would be stored as local time on "
+            "one machine and UTC on another"
+        )
+    receipt = store.delete_account(scope, expected_version, deleted_at=deleted_at)
+    return _require_account_receipt(receipt, deleted_at=deleted_at)
+
+
+def _require_account_receipt(receipt: DeletionReceipt, *, deleted_at: datetime) -> DeletionReceipt:
+    """Prove a returned receipt describes exactly the account deletion this call requested.
+
+    Args:
+        receipt: Receipt the store returned after committing the deletion.
+        deleted_at: Commit instant the caller supplied.
+
+    Returns:
+        The receipt unchanged, so the caller receives the value the store wrote.
+
+    Raises:
+        ValidationFailure: If the target is not an account, the receipt names a journey, its count
+            list is not the full inventory in order, its instant is not the commit instant, or its
+            hash no longer describes its contents. Each case is an adapter defect that must not be
+            reported as a successful deletion.
+    """
+    if (
+        receipt.target is not ACCOUNT_DELETION_TARGET
+        or receipt.journey_id is not None
+        or tuple(count.table for count in receipt.counts) != ACCOUNT_DELETION_TABLES
+        or receipt.deleted_at != deleted_at
+        or receipt.receipt_hash
+        != deletion_receipt_hash(
+            target=receipt.target,
+            journey_id=receipt.journey_id,
+            counts=receipt.counts,
+            deleted_at=receipt.deleted_at,
+        )
+    ):
+        raise ValidationFailure(
+            ErrorCode.INVALID_DOCUMENT,
+            INVALID_ACCOUNT_RECEIPT_MESSAGE,
+            details={"field": "deletion_receipt"},
+        )
+    return receipt
 
 
 def _require_receipt(

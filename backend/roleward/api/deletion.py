@@ -30,10 +30,10 @@ reuses everything this module states: the same confirmation model (an expected a
 `confirmed: true`), the same router with the `/api/v1` prefix so its `/account` path joins the same
 mounted surface, the same `DeletionConfirmationBody`, the same body bound and the same typed
 refusals, and the same `DeletionResult` document because the receipt's own target says whether a
-journey or an account was removed. I4.09 adds one method to `DeletionSurface` (`delete_account`) and
-one route to this router; it does not need a second protocol, a second body reader or a second tag.
-`ACCOUNT_DELETION_PATH` and `ACCOUNT_DELETION_OPERATION` name where that route and operation will
-sit, so the two cards cannot invent different spellings of the same thing.
+journey or an account was removed. I4.09 adds `delete_account` to this protocol and one route to
+this router; it needs no second protocol, body reader or tag. `ACCOUNT_DELETION_PATH` and
+`ACCOUNT_DELETION_OPERATION` name the route and operation, so the two cards cannot invent
+different spellings of the same thing.
 """
 
 from __future__ import annotations
@@ -175,6 +175,34 @@ class DeletionSurface(Protocol):
                 journey and a missing one raise the identical argument-less failure.
             ConflictFailure: `STALE_VERSION` if the stored journey version is not the expected one;
                 nothing is removed.
+            ValidationFailure: `INVALID_DOCUMENT` if storage refused a row and rolled the
+                transaction back, so no partial deletion is ever reported as success.
+        """
+        ...
+
+    def delete_account(self, scope: Scope, *, expected_version: RecordVersion) -> DeletionResult:
+        """Delete one account's journeys and retained data, then return the receipt it wrote.
+
+        The implementation calls the engine's `roleward.engine.runtime.deletion.delete_account`
+        over the store the repository supplies and stamps the commit instant from its own clock, so
+        the inventory, the expected-version guard, the single transaction and the self-describing
+        receipt are the engine's own.
+
+        Args:
+            scope: Owner authorisation. It must name no journey; the account is the session's owner
+                and every journey of that owner is removed.
+            expected_version: Account generation the caller last saw, compared with the value
+                derived from the stored journeys under the write lock.
+
+        Returns:
+            The verified receipt, with the deletion's run and one count per account inventory
+            family. The receipt's target is `account` and it names no journey.
+
+        Raises:
+            NotFoundFailure: If the scope names an account this application does not hold. A foreign
+                account and a missing one raise the identical argument-less failure.
+            ConflictFailure: `STALE_VERSION` if the stored account generation is not the expected
+                one; nothing is removed.
             ValidationFailure: `INVALID_DOCUMENT` if storage refused a row and rolled the
                 transaction back, so no partial deletion is ever reported as success.
         """
