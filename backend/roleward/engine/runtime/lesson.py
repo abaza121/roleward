@@ -43,11 +43,15 @@ Structural citations only
 `validate_lesson_citations` runs the existing E3 structural validator for every proposal citation.
 It answers whether the citation resolves: the pack and version match, the claim span is inside the
 body, the passage exists, belongs to the named snapshot, the snapshot is one the pack version
-selected, and the stored text still holds the passage's exact slice. It never answers whether the
-passage entails the claim: LKRES §7 states that "structural validity alone does not imply
-entailment", so a committed lesson citation keeps `support=None` and `validation=validated` means
-only that it resolves. A refusal raises `LessonCitationFailure`, which names the `CitationCheck`
-that failed.
+selected, and the stored text still holds the passage's exact slice. A caller re-validating a stored
+citation set also names the lesson version it belongs to, so a citation carried over from a
+superseded lesson version is refused with both versions named rather than attached to the new one. A
+lesson is materialised from its pack's permitted passages and not from a tutor turn, so there is no
+retrieval manifest to check here; LKRES §3 records one per tutor turn and I3.07 checks it on that
+path. The validator never answers whether the passage entails the claim: LKRES §7 states that
+"structural validity alone does not imply entailment", so a committed lesson citation keeps
+`support=None` and `validation=validated` means only that it resolves. A refusal raises
+`LessonCitationFailure`, which names the `CitationCheck` that failed.
 
 Determinism and replay
 ----------------------
@@ -154,16 +158,21 @@ FIRST_LESSON_VERSION: Final[int] = 1
 #: Error code a citation refusal carries, per failed structural check.
 #:
 #: The mapping keeps the D-06 vocabulary honest: a reference that does not resolve is
-#: `UNKNOWN_REFERENCE`, an unavailable source is `SOURCE_UNAVAILABLE`, and a citation whose own
-#: fields disagree with the pinned records is `INVALID_DOCUMENT`. The `CitationCheck` itself is
-#: carried on the exception, so the rule is never inferred from prose.
+#: `UNKNOWN_REFERENCE` — including a passage the turn never retrieved — an unavailable source is
+#: `SOURCE_UNAVAILABLE`, and a citation whose own fields or versions disagree with the pinned
+#: records is `INVALID_DOCUMENT`. The `CitationCheck` itself is carried on the exception, so the
+#: rule is never inferred from prose.
 _CITATION_ERROR_CODES: Final[Mapping[CitationCheck, ErrorCode]] = {
     CitationCheck.PACK_ID: ErrorCode.INVALID_DOCUMENT,
+    CitationCheck.LESSON_VERSION: ErrorCode.INVALID_DOCUMENT,
     CitationCheck.PACK_VERSION: ErrorCode.INVALID_DOCUMENT,
     CitationCheck.CLAIM_SPAN: ErrorCode.INVALID_DOCUMENT,
     CitationCheck.SPAN_EXISTS: ErrorCode.UNKNOWN_REFERENCE,
     CitationCheck.SPAN_SNAPSHOT: ErrorCode.UNKNOWN_REFERENCE,
     CitationCheck.SNAPSHOT_SELECTED: ErrorCode.UNKNOWN_REFERENCE,
+    CitationCheck.NOT_RETRIEVED: ErrorCode.UNKNOWN_REFERENCE,
+    CitationCheck.MANIFEST_PACK: ErrorCode.INVALID_DOCUMENT,
+    CitationCheck.MANIFEST_SNAPSHOT: ErrorCode.INVALID_DOCUMENT,
     CitationCheck.SNAPSHOT_RETRIEVABLE: ErrorCode.SOURCE_UNAVAILABLE,
     CitationCheck.TEXT_RETRIEVABLE: ErrorCode.SOURCE_UNAVAILABLE,
     CitationCheck.OFFSETS: ErrorCode.INVALID_DOCUMENT,
@@ -590,6 +599,7 @@ def validate_lesson_citations(
     passages: Mapping[SpanId, SourceSpan],
     snapshots: Mapping[SourceId, SourceSnapshot],
     source_texts: Mapping[SourceId, str],
+    lesson: Lesson | None = None,
 ) -> tuple[Citation, ...]:
     """Structurally validate every proposed lesson citation against the pinned pack version.
 
@@ -598,6 +608,12 @@ def validate_lesson_citations(
     checked that they resolve, and LKRES §7 forbids reading that as entailment. A proposal's own
     `support` value is discarded rather than trusted.
 
+    A lesson is materialised from its pack's permitted passages rather than from a tutor turn, so
+    there is no retrieval manifest to check and the E3 validator is called without one (LKRES §3
+    records a manifest per tutor turn, I3.07). A caller that re-validates a stored citation set for
+    a specific lesson version passes that lesson, so a citation carried over from a superseded
+    lesson version is refused with both versions named instead of being attached to the new one.
+
     Args:
         citations: Proposed citations, in display order.
         claim_text: The lesson body the claim offsets address.
@@ -605,13 +621,16 @@ def validate_lesson_citations(
         passages: Permitted passages of that pack version, keyed by `span:<uuid7>`.
         snapshots: Snapshot records the passages were read from, keyed by `source:<uuid7>`.
         source_texts: Stored source text keyed by `source:<uuid7>`, normalised here.
+        lesson: The lesson version the citation set belongs to, or `None` when the caller validates
+            a proposal before the lesson record exists.
 
     Returns:
         The validated citations, with structural outcomes recorded and no support claim.
 
     Raises:
         LessonCitationFailure: Naming the `CitationCheck` that failed. The detail reports
-            identifiers, offsets and lengths only, never an excerpt or the claim text (D-06).
+            identifiers, offsets, versions and lengths only, never an excerpt or the claim text
+            (D-06).
     """
     validated: list[Citation] = []
     for citation in citations:
@@ -622,6 +641,7 @@ def validate_lesson_citations(
             passages=passages,
             snapshots=snapshots,
             source_texts=source_texts,
+            lesson=lesson,
         )
         if result.outcome is not CitationValidationState.VALIDATED:
             if result.check is None:
