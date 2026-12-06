@@ -5,7 +5,9 @@ visibility state (LKRES §3, Engine Spec §3.1). It is *not* a shared knowledge 
 contracts share no field set, both reject unknown fields, and neither has an owner or journey field
 of its own — the authorisation scope is carried separately. That difference is what T08 relies on: a
 private CV or job text cannot be written as a `Skill`, and a shared entity cannot be written as a
-snapshot.
+snapshot. `SourceSnapshot.content_hash` keeps the value exactly as it was recorded, and
+`normalise_content_hash` is the one boundary that turns the registry's `sha256:<hex>` display form
+into the bare hexadecimal form the engine compares, so no committed fixture has to be rewritten.
 
 `SourceSpan` fixes the citation invariant of Engine Spec §3.2. Offsets are zero-based Unicode
 code-point indices into the *normalised* text with an exclusive end; `start < end`; the excerpt is
@@ -18,7 +20,7 @@ caller can persist an unverified or re-typed passage.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Final, Self
 
 from pydantic import AwareDatetime, Field, StringConstraints, model_validator
 
@@ -53,6 +55,13 @@ SourceExcerpt = Annotated[str, StringConstraints(min_length=1)]
 
 #: Zero-based Unicode code-point offset into normalised text (Engine Spec §3.2).
 SourceOffset = Annotated[int, Field(ge=0)]
+
+#: Prefix the frozen evaluation registry writes before a source's bare SHA-256 digest.
+#:
+#: The registry records it for readability, while the engine stores, compares and verifies the bare
+#: lowercase hexadecimal digest of the exact stored UTF-8 bytes. `normalise_content_hash` is the one
+#: place the two forms meet, so the committed fixtures never have to be rewritten.
+CONTENT_HASH_PREFIX: Final[str] = "sha256:"
 
 
 class SourceAccessState(StrEnum):
@@ -200,6 +209,31 @@ class CapturedPreviewLineage(StrictModel):
                 "address the previewed offsets, not the saved text."
             )
         return self
+
+
+def normalise_content_hash(recorded: str) -> str:
+    """Return the engine form of one recorded snapshot content hash.
+
+    The frozen evaluation registry writes a source's digest as `sha256:<hex>` for readability, while
+    the engine compares and re-verifies the bare lowercase hexadecimal SHA-256 of the exact stored
+    UTF-8 bytes. This helper is the single boundary between those two forms: it drops exactly
+    `CONTENT_HASH_PREFIX` and changes nothing else, so a recorded value that is already bare hex is
+    returned unchanged and a value in any other form stays unchanged — and therefore cannot pass a
+    comparison against a text's own digest.
+
+    Args:
+        recorded: Content hash exactly as a snapshot recorded it: the registry form, bare hex, or
+            any other opaque value the contract accepted.
+
+    Returns:
+        The bare hexadecimal digest the engine compares, or the recorded value unchanged when it
+        carries no recognised prefix or nothing beyond the prefix — the normaliser never turns a
+        non-empty recording into an empty digest.
+    """
+    bare = recorded.removeprefix(CONTENT_HASH_PREFIX)
+    # The contract requires a non-empty content hash, so a recording of exactly the prefix is
+    # not a registry form and is left alone; a comparison against a text digest then fails.
+    return bare if bare else recorded
 
 
 def normalise_source_text(text: str) -> str:

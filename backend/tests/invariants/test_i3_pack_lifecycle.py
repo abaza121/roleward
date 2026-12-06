@@ -15,24 +15,30 @@ Every test proves one clause of the card:
   proposed and indexed, and a fixture run opens no socket;
 * `METADATA_ONLY`, unreadable and hash-mismatched sources keep their metadata and contribute no
   excerpt, and every evaluated source records authority, relevance, applicable technology, access
-  state and permitted reuse.
+  state and permitted reuse;
+* a committed scenario snapshot, whose recorded content hash carries the registry's `sha256:`
+  prefix, captures and indexes through the same path as a corpus source: the store normalises the
+  recorded digest to the engine form, a tampered text is still refused by verification, and an
+  identical re-capture and re-index reproduces the same passages, hashes and boundaries.
 
-The data is the reviewed X.07 corpus under `evaluations/scenarios/i2-i4`: its objectives, its
-snapshots and its synthetic source documents. Nothing here fetches, calls a model, reads a
-credential or opens a socket; the network guard from `tests/conftest.py` stays in force. Databases
-are real migrated files copied from the session template, so the record store, the passage index and
-the notebook read run under the same WAL, foreign-key and FTS5 settings as the demo deployment.
-Timestamps and identifiers are fixed, so a rerun cannot change a stored value.
+The data is the reviewed X.07 corpus under `evaluations/scenarios/i2-i4`, plus the frozen
+`backend-01` scenario for the committed-snapshot capture proof: its objectives, its snapshots and
+its synthetic source documents. Nothing here fetches, calls a model, reads a credential or opens a
+socket; the network guard from `tests/conftest.py` stays in force. Databases are real migrated files
+copied from the session template, so the record store, the passage index and the notebook read run
+under the same WAL, foreign-key and FTS5 settings as the demo deployment. Timestamps and identifiers
+are fixed, so a rerun cannot change a stored value.
 """
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final
 
 import pytest
@@ -65,21 +71,26 @@ from roleward.engine.contracts.notebook import (
 from roleward.engine.contracts.planning import LearningObjective, Rubric, RubricCriterion
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
+    CONTENT_HASH_PREFIX,
     SourceAccessState,
     SourceReusePolicy,
     SourceSnapshot,
     SourceSpan,
+    normalise_content_hash,
     normalise_source_text,
 )
 from roleward.engine.library.citations import validate_citation
-from roleward.engine.ports.passages import PassageQuery
+from roleward.engine.ports.passages import PassageQuery, plan_passages
 from roleward.engine.ports.store import CapturedSourceRecord, RecordType
 from roleward.engine.runtime import notebook as pack
-from roleward.engine.runtime.errors import ProviderFailure
-from roleward.engine.runtime.input_text import NormalisedText
+from roleward.engine.runtime.errors import ProviderFailure, ValidationFailure
+from roleward.engine.runtime.input_text import NormalisedText, verify_text_hash
 
 #: The scenario directory X.07 seeds, and the two objectives these tests prepare.
 SCENARIO_ID: Final[str] = "i2-i4"
+
+#: The frozen I1 golden scenario: its signed-off snapshot and passages are committed fixture data.
+GOLDEN_SCENARIO_ID: Final[str] = "backend-01"
 API_OBJECTIVE: Final[str] = "objective:api-reliability-under-retry"
 IDEMPOTENCY_OBJECTIVE: Final[str] = "objective:request-idempotency"
 
@@ -313,47 +324,100 @@ def _captured(
 ) -> CapturedSourceRecord:
     """Build the captured source document a corpus snapshot stores.
 
+    The snapshot is exactly the one the corpus recorded, including the registry's `sha256:<hex>`
+    content hash: the capture path normalises that display form to the engine's bare digest, so no
+    helper and no fixture byte is rewritten here.
+
     Args:
         scenario: Loaded scenario inputs.
         stem: Source file name without its `.md` suffix.
         text: Exact text to store, or `None` for the document the corpus ships.
 
     Returns:
-        The snapshot with the text's own hash beside the exact text, so the store and the passage
-        index can both verify it.
+        The recorded snapshot beside the exact text, so the store and the passage index can both
+        verify it after capture.
     """
     stored_text = _corpus_text(scenario, stem) if text is None else normalise_source_text(text)
-    snapshot = _snapshot_for(scenario, stem).model_copy(
-        update={"content_hash": NormalisedText(stored_text).content_hash}
-    )
-    return CapturedSourceRecord(snapshot=snapshot, text=stored_text)
+    return CapturedSourceRecord(snapshot=_snapshot_for(scenario, stem), text=stored_text)
+
+
+def _source_text_for(scenario: ScenarioInputs, snapshot: SourceSnapshot) -> str:
+    """Return the exact text of the source document one recorded snapshot captured.
+
+    Args:
+        scenario: Loaded scenario inputs.
+        snapshot: Snapshot whose locator names the source document.
+
+    Returns:
+        The normalised document text the loader verified.
+
+    Raises:
+        AssertionError: If the loader typed no source document for the snapshot's locator.
+    """
+    stem = PurePosixPath(snapshot.locator.replace("\\", "/")).stem
+    text = scenario.sources.get(stem)
+    assert text is not None, f"the scenario carries sources/{stem}.md"
+    return normalise_source_text(text)
+
+
+def _frozen_passage_for(scenario: ScenarioInputs, snapshot: SourceSnapshot) -> SourceSpan:
+    """Return one committed passage the scenario's citation manifest recorded.
+
+    Args:
+        scenario: Loaded scenario inputs.
+        snapshot: Snapshot whose committed passage is wanted.
+
+    Returns:
+        The first passage recorded for that snapshot.
+
+    Raises:
+        AssertionError: If the citation manifest recorded no passage of the snapshot.
+    """
+    for passage in scenario.passages.values():
+        if passage.snapshot_id == snapshot.id:
+            return passage
+    raise AssertionError(f"the citation manifest records a passage of {snapshot.id}")
+
+
+def _library_sources(
+    library: SqliteNotebookLibrary, scope: Scope
+) -> dict[str, CapturedSourceRecord]:
+    """Return the captured sources of one scope as the notebook library reads them.
+
+    Args:
+        library: Notebook storage to read.
+        scope: Owner and journey the sources are scoped to.
+
+    Returns:
+        The stored documents keyed by snapshot identifier; the store has re-verified each hash.
+    """
+    return {record.snapshot.id: record for record in library.source_records(scope)}
 
 
 def _seed_sources(
-    engine: Engine, scope: Scope, scenario: ScenarioInputs, stems: Sequence[str]
+    library: SqliteNotebookLibrary,
+    scope: Scope,
+    scenario: ScenarioInputs,
+    stems: Sequence[str],
 ) -> tuple[SourceSnapshot, ...]:
-    """Store one captured source per source document through the real record store.
+    """Capture one source per source document through the real notebook library.
 
     Args:
-        engine: This test's engine.
+        library: Notebook storage the sources are captured through.
         scope: Owner and journey the sources belong to.
         scenario: Loaded scenario inputs.
         stems: Source documents to capture.
 
     Returns:
-        The snapshots that were stored, in the order the stems were given.
+        The corpus snapshots that were captured, in the order the stems were given. Their recorded
+        content hash is the registry form; the stored rows carry the engine form the index verifies.
     """
-    records = [_captured(scenario, stem) for stem in stems]
-    store = SqliteRecordStore(engine)
-    for record in records:
-        store.put(
-            scope,
-            record.snapshot.id,
-            record,
-            created_at=FIXED_TIME,
-            expected_version=None,
-        )
-    return tuple(record.snapshot for record in records)
+    snapshots: list[SourceSnapshot] = []
+    for stem in stems:
+        record = _captured(scenario, stem)
+        library.store_source(scope, record, created_at=FIXED_TIME)
+        snapshots.append(record.snapshot)
+    return tuple(snapshots)
 
 
 def _seed_notebook(engine: Engine, *, excluded: Sequence[str]) -> None:
@@ -585,22 +649,20 @@ def _offering(
         authority: Authority tier to propose.
         access: Access state to propose.
         reuse: Reuse policy to propose.
-        content_hash: Content hash to propose instead of the supplied text's own hash.
+        content_hash: Content hash to propose instead of the snapshot's recorded one; the runtime
+            normalises it to the engine's bare hexadecimal form before comparing it with the text.
         technologies: Applicable canonical technologies.
 
     Returns:
         The offering a scripted adapter returns.
     """
     stored_text = _corpus_text(scenario, stem) if text is None else text
-    snapshot = _snapshot_for(scenario, stem).model_copy(
+    recorded = _snapshot_for(scenario, stem)
+    snapshot = recorded.model_copy(
         update={
             "access_state": access,
             "reuse_policy": reuse,
-            "content_hash": (
-                NormalisedText(normalise_source_text(stored_text)).content_hash
-                if content_hash is None
-                else content_hash
-            ),
+            "content_hash": recorded.content_hash if content_hash is None else content_hash,
         }
     )
     return _Offering(
@@ -749,7 +811,7 @@ def test_adequate_library_pack_is_published_ready_without_research(
     """Prove that full library coverage publishes `ready` and never calls the research adapter."""
     entry = _corpus_pack(scenario, API_OBJECTIVE)
     rubric = _rubric(entry.pack.activity_id, entry.objective.evidence_criteria)
-    stored = _seed_sources(engine, scope, scenario, (RETRY_NOTE, DEADLINE_NOTE, BREAKER_NOTE))
+    stored = _seed_sources(library, scope, scenario, (RETRY_NOTE, DEADLINE_NOTE, BREAKER_NOTE))
     research = _NeverCalledResearch()
 
     preparation = _prepare(
@@ -790,7 +852,7 @@ def test_second_preparation_reuses_the_adequate_pack_version(
     """Prove that an unchanged adequate selection is reused rather than versioned again."""
     entry = _corpus_pack(scenario, API_OBJECTIVE)
     rubric = _rubric(entry.pack.activity_id, entry.objective.evidence_criteria)
-    _seed_sources(engine, scope, scenario, (RETRY_NOTE, DEADLINE_NOTE, BREAKER_NOTE))
+    _seed_sources(library, scope, scenario, (RETRY_NOTE, DEADLINE_NOTE, BREAKER_NOTE))
     request = _request(entry, rubric=rubric)
 
     first = _prepare(scope, request, library=library, index=index, research=_NeverCalledResearch())
@@ -820,7 +882,7 @@ def test_missing_facet_publishes_limited_with_its_reason(
             "for example a unique constraint or a serialised transaction.",
         ),
     )
-    _seed_sources(engine, scope, scenario, (KEY_NOTE, OUTCOME_NOTE))
+    _seed_sources(library, scope, scenario, (KEY_NOTE, OUTCOME_NOTE))
     research = _ScriptedResearch()
 
     preparation = _prepare(
@@ -908,7 +970,7 @@ def test_refresh_writes_a_new_version_and_keeps_the_previous_citable(
     """Prove a changed input creates version 2 while version 1 stays readable and citable."""
     entry = _corpus_pack(scenario, API_OBJECTIVE)
     first_rubric = _rubric(entry.pack.activity_id, entry.objective.evidence_criteria)
-    _seed_sources(engine, scope, scenario, (RETRY_NOTE, DEADLINE_NOTE))
+    _seed_sources(library, scope, scenario, (RETRY_NOTE, DEADLINE_NOTE))
     breaker = _offering(scenario, BREAKER_NOTE, (BREAKER_FACET,), technologies=())
     research = _ScriptedResearch({BREAKER_FACET: (breaker,)})
 
@@ -980,7 +1042,7 @@ def test_excluded_source_leaves_the_pack_but_its_citation_stays_addressable(
     entry = _corpus_pack(scenario, API_OBJECTIVE)
     rubric = _rubric(entry.pack.activity_id, entry.objective.evidence_criteria)
     retry_snapshot, deadline_snapshot, breaker_snapshot = _seed_sources(
-        engine, scope, scenario, (RETRY_NOTE, DEADLINE_NOTE, BREAKER_NOTE)
+        library, scope, scenario, (RETRY_NOTE, DEADLINE_NOTE, BREAKER_NOTE)
     )
     first = _prepare(
         scope,
@@ -1123,7 +1185,7 @@ def test_metadata_only_unreadable_and_hash_mismatched_sources_keep_metadata_only
 ) -> None:
     """Prove rights and integrity refusals keep metadata, drop text and contribute no passage."""
     entry = _corpus_pack(scenario, API_OBJECTIVE)
-    _seed_sources(engine, scope, scenario, (RETRY_NOTE,))
+    _seed_sources(library, scope, scenario, (RETRY_NOTE,))
     hash_mismatch = _offering(
         scenario,
         DEADLINE_NOTE,
@@ -1502,3 +1564,205 @@ def test_fixture_research_never_offers_a_source_that_may_not_be_indexed(
     assert preparation.pack.selected_snapshot_ids == ()
     assert _records(engine, scope) == ()
     assert index.search(scope, PassageQuery(text=jitter.terms[0], limit=8)) == ()
+
+
+def test_a_committed_golden_snapshot_captures_and_indexes(
+    engine: Engine,
+    scope: Scope,
+    library: SqliteNotebookLibrary,
+    index: SqlitePassageIndex,
+) -> None:
+    """Prove the frozen `backend-01` snapshot captures and indexes with its recorded hash."""
+    scenario = load_scenario(GOLDEN_SCENARIO_ID)
+    snapshot = scenario.snapshots[0]
+    text = _source_text_for(scenario, snapshot)
+    recorded = snapshot.content_hash
+    # The fixture records the registry's display form, and the document really is that digest.
+    assert recorded == f"{CONTENT_HASH_PREFIX}{hashlib.sha256(text.encode('utf-8')).hexdigest()}"
+    assert normalise_content_hash(recorded) != recorded
+
+    written = library.store_source(
+        scope,
+        CapturedSourceRecord(snapshot=snapshot, text=text),
+        created_at=FIXED_TIME,
+    )
+    assert written is True
+    stored = _library_sources(library, scope)[snapshot.id]
+    assert stored.text == text
+    assert stored.snapshot.content_hash == NormalisedText(text).content_hash
+    assert stored.snapshot.content_hash == normalise_content_hash(recorded)
+    assert (
+        verify_text_hash(text=stored.text, content_hash=stored.snapshot.content_hash).text == text
+    )
+
+    receipt = index.rebuild(scope)
+    assert receipt.source_count == 1
+    assert receipt.current
+    expected_chunks = plan_passages(snapshot.id, snapshot.version, snapshot.locator, text)
+    assert receipt.written == len(expected_chunks)
+
+    # The derivation index holds the stored text as exact slices, and the committed passage is one
+    # exact slice at the offsets the citation manifest froze.
+    produced = sorted(
+        index.search(scope, PassageQuery(text="replays", limit=8)),
+        key=lambda record: record.chunk_index,
+    )
+    assert len(produced) == 1
+    passage = produced[0]
+    assert passage.source_id == snapshot.id
+    assert passage.source_version == snapshot.version
+    assert passage.text == text[passage.span_start : passage.span_end]
+    assert passage.content_hash == hashlib.sha256(passage.text.encode("utf-8")).hexdigest()
+    frozen = _frozen_passage_for(scenario, snapshot)
+    assert passage.span_start <= frozen.start and frozen.end <= passage.span_end
+    start = frozen.start - passage.span_start
+    end = frozen.end - passage.span_start
+    assert passage.text[start:end] == frozen.excerpt
+
+
+def test_the_seed_corpus_sources_capture_and_index_through_the_same_path(
+    scenario: ScenarioInputs,
+    scope: Scope,
+    library: SqliteNotebookLibrary,
+    index: SqlitePassageIndex,
+) -> None:
+    """Prove every pinned seed-corpus source captures and indexes through the one capture path."""
+    sources = research_corpus(SCENARIO_ID)
+    assert sources
+    for source in sources:
+        digest = hashlib.sha256(source.text.encode("utf-8")).hexdigest()
+        assert source.snapshot.content_hash == f"{CONTENT_HASH_PREFIX}{digest}"
+        written = library.store_source(
+            scope,
+            CapturedSourceRecord(snapshot=source.snapshot, text=source.text),
+            created_at=FIXED_TIME,
+        )
+        assert written is True
+
+    stored = _library_sources(library, scope)
+    assert set(stored) == {source.snapshot.id for source in sources}
+    for source in sources:
+        document = stored[source.snapshot.id]
+        assert document.text == source.text
+        assert document.snapshot.content_hash == NormalisedText(source.text).content_hash
+        assert (
+            verify_text_hash(text=document.text, content_hash=document.snapshot.content_hash).text
+            == source.text
+        )
+        # Every committed passage is still the exact slice of that stored text at its own offsets.
+        for span in scenario.passages.values():
+            if span.snapshot_id == source.snapshot.id:
+                assert document.text[span.start : span.end] == span.excerpt
+
+    receipt = index.rebuild(scope)
+    assert receipt.source_count == len(sources)
+    assert receipt.current
+    expected_chunks = sum(
+        len(
+            plan_passages(
+                source.snapshot.id,
+                source.snapshot.version,
+                source.snapshot.locator,
+                source.text,
+            )
+        )
+        for source in sources
+    )
+    assert receipt.written == expected_chunks
+    assert index.verify(scope).current is True
+
+
+def test_a_tampered_committed_text_still_fails_verification(
+    scenario: ScenarioInputs,
+    engine: Engine,
+    scope: Scope,
+    library: SqliteNotebookLibrary,
+    index: SqlitePassageIndex,
+) -> None:
+    """Prove the recorded-hash normalisation does not weaken the check it lets through."""
+    source = research_corpus(SCENARIO_ID)[0]
+    recorded = source.snapshot.content_hash
+    digest = normalise_content_hash(recorded)
+    # The normaliser drops exactly the registry's prefix: bare hex is a no-op, another algorithm's
+    # prefix is opaque, and the prefix alone is not a recording to empty out.
+    assert digest == hashlib.sha256(source.text.encode("utf-8")).hexdigest()
+    assert normalise_content_hash(digest) == digest
+    assert normalise_content_hash("sha256:") == "sha256:"
+    assert normalise_content_hash(f"md5:{digest}") == f"md5:{digest}"
+    tampered = source.text[:-1] + ("X" if source.text[-1] != "X" else "Y")
+    assert tampered != source.text
+    with pytest.raises(ValidationFailure):
+        verify_text_hash(text=tampered, content_hash=digest)
+
+    # The runtime's capture decision refuses a candidate whose text its recorded hash cannot prove.
+    entry = _corpus_pack(scenario, API_OBJECTIVE)
+    facet = pack.derive_coverage_facets(entry.objective, None)[0]
+    stem = PurePosixPath(source.snapshot.locator.replace("\\", "/")).stem
+    offering = _offering(scenario, stem, (facet.label,), text=tampered)
+    preparation = _prepare(
+        scope,
+        _request(entry),
+        library=library,
+        index=index,
+        research=_ScriptedResearch({facet.label: (offering,)}),
+    )
+    evaluated = {card.snapshot.id: card for card in preparation.sources}
+    assert evaluated[source.snapshot.id].stored is False
+    assert evaluated[source.snapshot.id].excerpt_available is False
+    assert _records(engine, scope) == ()
+    assert index.search(scope, PassageQuery(text=facet.terms[0], limit=8)) == ()
+
+    # A stored row whose text the recorded hash no longer describes cannot be indexed at all.
+    library.store_source(
+        scope,
+        CapturedSourceRecord(snapshot=source.snapshot, text=tampered),
+        created_at=FIXED_TIME,
+    )
+    with pytest.raises(ValidationFailure):
+        index.rebuild(scope)
+
+
+def test_reindexing_a_captured_committed_source_reproduces_its_passages(
+    scope: Scope,
+    library: SqliteNotebookLibrary,
+    index: SqlitePassageIndex,
+) -> None:
+    """Prove an identical re-capture and re-index yields the same passages and hashes."""
+    source = research_corpus(SCENARIO_ID)[0]
+    document = CapturedSourceRecord(snapshot=source.snapshot, text=source.text)
+    assert library.store_source(scope, document, created_at=FIXED_TIME) is True
+
+    first = index.rebuild(scope)
+    assert first.current
+    assert first.written == len(
+        plan_passages(
+            source.snapshot.id,
+            source.snapshot.version,
+            source.snapshot.locator,
+            source.text,
+        )
+    )
+    before = sorted(
+        index.search(scope, PassageQuery(text="retry", limit=8)),
+        key=lambda record: (record.source_id, record.chunk_index),
+    )
+    assert before
+
+    # The same source proposed a second time is a replay: no second row and no rewritten content.
+    assert library.store_source(scope, document, created_at=FIXED_TIME) is False
+    second = index.rebuild(scope)
+    assert second.current
+    assert (second.written, second.updated, second.removed) == (0, 0, 0)
+    assert second.unchanged == first.written
+    assert second.stored_digest == first.stored_digest
+
+    after = sorted(
+        index.search(scope, PassageQuery(text="retry", limit=8)),
+        key=lambda record: (record.source_id, record.chunk_index),
+    )
+    assert [(entry.passage_id, entry.text, entry.content_hash) for entry in after] == [
+        (entry.passage_id, entry.text, entry.content_hash) for entry in before
+    ]
+    assert index.verify(scope).current is True
+    stored = _library_sources(library, scope)[source.snapshot.id]
+    assert stored.snapshot.content_hash == NormalisedText(source.text).content_hash

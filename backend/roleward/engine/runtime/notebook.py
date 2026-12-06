@@ -273,6 +273,7 @@ from roleward.engine.contracts.sources import (
     SourceSnapshot,
     SourceSpan,
     SourceVisibility,
+    normalise_content_hash,
     normalise_source_text,
 )
 from roleward.engine.library.citations import validate_citation
@@ -1188,16 +1189,6 @@ class CorpusSource:
             raise ValueError("a corpus source carries non-empty exact text")
         object.__setattr__(self, "text", normalised)
 
-    @property
-    def content_hash(self) -> str:
-        """Return the engine-form content hash of the exact text this record pins.
-
-        Returns:
-            The lowercase hexadecimal SHA-256 of the stored UTF-8 bytes, which is the form a
-            `SourceSnapshot.content_hash` must equal before the runtime may index the text.
-        """
-        return NormalisedText(self.text).content_hash
-
 
 @dataclass(frozen=True, slots=True)
 class _FacetRule:
@@ -1338,9 +1329,7 @@ class FixturePackResearch:
             provider=self.provider,
             sources=tuple(
                 ResearchCandidate(
-                    snapshot=entry.source.snapshot.model_copy(
-                        update={"content_hash": entry.source.content_hash}
-                    ),
+                    snapshot=entry.source.snapshot,
                     text=entry.source.text,
                     authority=SourceAuthority.PRIMARY,
                     matched_facets=entry.labels,
@@ -2608,7 +2597,11 @@ def _capture_candidate(
             rejection="the adapter supplied no exact text, so the source cannot be indexed",
         )
     text = normalise_source_text(candidate.text)
-    if NormalisedText(text).content_hash != snapshot.content_hash:
+    # A committed snapshot records its digest in the registry's `sha256:<hex>` display form, so the
+    # recorded value is normalised to the engine's bare hexadecimal form before it is compared with
+    # the one hash of the exact text. The recorded snapshot itself is left untouched; the store
+    # applies the same normalisation when it writes the captured row.
+    if NormalisedText(text).content_hash != normalise_content_hash(snapshot.content_hash):
         return _CandidateOutcome(
             candidate,
             stored=False,
