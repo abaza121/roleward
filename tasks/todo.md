@@ -26,6 +26,19 @@ untouched. Five active I5 lanes; the integration checkout and an inactive owner-
 not lanes. The first four are on old I1 branches today. X5.02 resets the four and resolves lane E
 after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
 
+## Carried over from I2–I4
+
+- [x] **P.04-ROUTE · Mount the plan revision surface** · merged as `89f716a` (lane `de65975`).
+  `POST /journeys/{id}/plans/{version}/revisions` plus the SQLite revision store, the surface
+  binding and regenerated artefacts; 97 tests in the three named modules, then 3131 backend and 536
+  Vitest / 57 Playwright at the merged head. One accepted mechanical deviation: `test_i2_plans.py`
+  route count and its `_Surface` double (boundary-change rule, `c935286` precedent).
+- [ ] **LIVE.07 · Bounded live golden-path harness** · lane D `ctx_1c7f3f12c08f` still in flight; the
+  orchestrator runs it once at the merged head with `DEPLOY_API_KEY` and the ledger copy.
+- [ ] **P.07 · Revision-diff UI** · queued behind `P.04-ROUTE`; `W5.08` reuses its component.
+- [x] **P.02 · `gameplay-01`** · parked by owner decision (F-GOLDEN-11); its still-live dispatch was
+  stopped and the work belongs to `L5.05`. Not restarted.
+
 ## Entry and foundation
 
 - [x] **X5.01 · Verify the I2–I4 tail and record the I5 dispatch** · orchestrator · est 0.5 · deps: owner instruction
