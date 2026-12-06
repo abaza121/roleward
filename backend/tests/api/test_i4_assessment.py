@@ -50,9 +50,11 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
+from roleward.adapters.llm.scripted import ScriptedGateway
+from roleward.adapters.persistence.lessons import SqliteLessonStore
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import ACCOUNTS, JOURNEYS, OWNERS, SESSIONS
-from roleward.adapters.persistence.sqlite.store import write_transaction
+from roleward.adapters.persistence.sqlite.store import SqliteRecordStore, write_transaction
 from roleward.api.app import create_app
 from roleward.api.assessment import (
     ASSESSMENT_SURFACE_ATTRIBUTE,
@@ -86,17 +88,33 @@ from roleward.engine.contracts.assessment import (
     EvaluatorProvenance,
     ResponseExcerpt,
 )
-from roleward.engine.contracts.enums import ErrorCode, RubricOutcome
+from roleward.engine.contracts.enums import CoverageState, ErrorCode, RubricOutcome
 from roleward.engine.contracts.evidence import AssistanceLevel, EvidenceMethod
 from roleward.engine.contracts.ids import ActivityId, AttemptId, EvaluationId, RubricId, RunId
-from roleward.engine.contracts.planning import RubricCriterionId
+from roleward.engine.contracts.notebook import (
+    CoverageFacet,
+    CoverageReport,
+    Lesson,
+    LessonSourcePack,
+    LessonSourcePackStatus,
+    SourcePackRef,
+)
+from roleward.engine.contracts.planning import (
+    Activity,
+    LearningObjective,
+    PlanProposal,
+    Rubric,
+    RubricCriterionId,
+)
 from roleward.engine.contracts.scope import Scope
+from roleward.engine.ports.model_gateway import GenerationLimits
 from roleward.engine.runtime.assessment import AssistanceClassification
 from roleward.engine.runtime.errors import (
     ConflictFailure,
     NotFoundFailure,
     ProviderFailure,
 )
+from roleward.engine.runtime.lesson import LessonCommit
 
 #: Environment the fixture application reports. `test` is not `dev`, so no dev route is mounted.
 TEST_ENVIRONMENT: Final[str] = "test"
@@ -1280,3 +1298,281 @@ def test_no_private_content_reaches_a_log_or_a_failure(
     rendered = chr(10).join(f"{record.getMessage()} {record.__dict__}" for record in caplog.records)
     for sentinel in (ATTEMPT_SENTINEL, EXCERPT_SENTINEL, RATIONALE_SENTINEL):
         assert sentinel not in rendered
+
+
+# -- The mounted surface and the scripted assessor family ---------------------------------------
+
+#: Repository root, resolved from this file so no working directory is assumed.
+REPOSITORY_ROOT: Final[Path] = Path(__file__).resolve().parents[3]
+
+#: The frozen `backend-01` answers the committed assessor responses quote.
+ANSWERS_ROOT: Final[Path] = REPOSITORY_ROOT / "evaluations" / "scenarios" / "backend-01" / "answers"
+
+#: The five frozen criterion identifiers every committed assessor response judges.
+FROZEN_ASSESSOR_CRITERIA: Final[tuple[str, ...]] = (
+    "rubric:idempotency-durable-key",
+    "rubric:idempotency-atomic-coordination",
+    "rubric:idempotency-stored-outcome",
+    "rubric:idempotency-conflict-retry",
+    "rubric:idempotency-failure-boundary",
+)
+
+#: The mounted journey's assessment world: one activity, one objective, one rubric, one pack.
+MOUNTED_OBJECTIVE: Final[str] = "objective:api-idempotency"
+MOUNTED_PACK: Final[str] = "pack:0190f3a0-9000-7000-8000-000000000471"
+MOUNTED_PACK_VERSION: Final[int] = 1
+
+#: The three attempts the mounted route judges, in the order the scripted family registers them.
+MOUNTED_ATTEMPTS: Final[tuple[tuple[str, AssistanceLevel], ...]] = (
+    ("in-memory-flag", AssistanceLevel.UNASSISTED),
+    ("assisted-persistent-key", AssistanceLevel.HINTS),
+    ("independent-cross-instance", AssistanceLevel.UNASSISTED),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Mounted:
+    """The served application factory and the engine the assessment world is seeded through."""
+
+    client: httpx.Client
+    engine: Engine
+
+
+def _frozen_answer(name: str) -> str:
+    """Read one frozen scenario answer by its file name.
+
+    Args:
+        name: Answer file name without its suffix.
+
+    Returns:
+        The exact text the committed assessor responses quote.
+    """
+    return (ANSWERS_ROOT / f"{name}.txt").read_text(encoding="utf-8")
+
+
+def _frozen_assessor_rubric(activity_id: ActivityId) -> Rubric:
+    """Return the idempotency rubric the frozen plan freezes, bound to the seeded activity.
+
+    Args:
+        activity_id: Activity the rubric judges.
+
+    Returns:
+        The rubric whose criteria the committed assessor responses name.
+    """
+    limits = GenerationLimits(max_output_tokens=1_024, max_context_tokens=4_096)
+    plan = ScriptedGateway().generate("planner", "", PlanProposal, limits).output
+    for proposed in plan.activities:
+        if (
+            proposed.rubric is not None
+            and proposed.rubric.id == "rubric:api-idempotency-written-answer"
+        ):
+            return proposed.rubric.bind(activity_id)
+    raise AssertionError("the frozen plan must propose the idempotency written-answer rubric")
+
+
+def _seed_assessment_world(engine: Engine) -> Lesson:
+    """Seed the activity, objective, rubric, pack and lesson the mounted assessor reads.
+
+    Args:
+        engine: The application's engine.
+
+    Returns:
+        The exact lesson version an attempt names.
+    """
+    scope = Scope(owner_id=LEARNER_OWNER, journey_id=LEARNER_JOURNEY)
+    records = SqliteRecordStore(engine)
+    rubric = _frozen_assessor_rubric(ACTIVITY)
+    objective = LearningObjective(
+        id=MOUNTED_OBJECTIVE,
+        target_id="skill:api-idempotency",
+        observable_action=(
+            "Design a write path that answers a repeated request from a stored outcome."
+        ),
+        depth="apply",
+        essential=True,
+        evidence_criteria=(
+            "The request key survives a restart and is visible to more than one instance.",
+            "A duplicate request receives the stored outcome instead of a second effect.",
+        ),
+        version=1,
+    )
+    activity = Activity(
+        id=ACTIVITY,
+        title="Design the idempotent write path",
+        activity_type="project",
+        objective_ids=(objective.id,),
+        minutes=90,
+        deliverable="A written design of the request key, transaction boundary and replay.",
+        rationale="Idempotency is the largest documented gap in the reviewed analysis.",
+    )
+    pack = LessonSourcePack(
+        id=MOUNTED_PACK,
+        version=MOUNTED_PACK_VERSION,
+        activity_id=ACTIVITY,
+        objective_id=objective.id,
+        objective_version=objective.version,
+        coverage=CoverageReport(
+            facets=(CoverageFacet(facet="durable request key", status=CoverageState.MISSING),)
+        ),
+        policy_version="source-selection/v1",
+        status=LessonSourcePackStatus.READY,
+    )
+    lesson = Lesson(
+        activity_id=ACTIVITY,
+        version=1,
+        pack=SourcePackRef(pack_id=pack.id, version=pack.version),
+        objective_id=objective.id,
+        objective_version=objective.version,
+        rubric_version=rubric.version,
+        body="A duplicate request must replay the stored outcome.\n",
+        exercise="Explain how your write path answers a duplicate request from two instances.",
+        citations=(),
+    )
+    for record in (objective, activity, rubric, pack):
+        records.put(scope, record.id, record, created_at=SEEDED_AT, expected_version=None)
+    SqliteLessonStore(engine).commit_lesson(
+        scope,
+        LessonCommit(
+            lesson=lesson,
+            rubric_id=rubric.id,
+            pack_status=LessonSourcePackStatus.READY,
+            accepted_limited_pack=False,
+            limited_objective_ids=(),
+            expected_version=None,
+            created_at=SEEDED_AT,
+        ),
+    )
+    return lesson
+
+
+def _mounted_submission(
+    lesson: Lesson, *, answer: str, assistance: AssistanceLevel
+) -> dict[str, object]:
+    """Build one attempt body for the mounted route.
+
+    Args:
+        lesson: The exact lesson version the learner worked through.
+        answer: Exact submitted text.
+        assistance: Assistance level the submission records.
+
+    Returns:
+        The JSON-shaped body the mounted submission declares.
+    """
+    return {
+        "activity_id": ACTIVITY,
+        "session_id": None,
+        "lesson_version": lesson.version,
+        "rubric_id": "rubric:api-idempotency-written-answer",
+        "rubric_version": lesson.rubric_version,
+        "response": answer,
+        "assistance": assistance.value,
+    }
+
+
+@contextmanager
+def _serve_mounted(database_path: Path) -> Generator[_Mounted]:
+    """Serve the real application factory over the assessment world this section seeds.
+
+    Args:
+        database_path: Migrated SQLite file the application should use.
+
+    Yields:
+        The served application and the one signed-in learner whose journey holds the records.
+    """
+    settings = _settings(database_path)
+    application = create_app(settings)
+    try:
+        with TestClient(application, base_url=BASE_URL) as client:
+            _seed_account(application.state.engine, LEARNER)
+            yield _Mounted(client=cast("httpx.Client", client), engine=application.state.engine)
+    finally:
+        application.state.engine.dispose()
+
+
+def test_the_mounted_assessment_route_judges_each_attempt_with_its_own_case(
+    migrated_db_path: Path,
+) -> None:
+    """Drive three attempts and their judgements through the mounted routes, in order.
+
+    This is the F-GOLDEN-05 proof: the assessment surface asks for `AssessorProposal` for every
+    attempt, and the scripted family answers the ordinal the request states. The three aggregates
+    are the ones the committed rubric rules produce for the three recorded cases.
+    """
+    expected: tuple[RubricOutcome, ...] = (
+        RubricOutcome.NOT_MET,
+        RubricOutcome.PARTIALLY_MET,
+        RubricOutcome.MET,
+    )
+
+    with _serve_mounted(migrated_db_path) as mounted:
+        lesson = _seed_assessment_world(mounted.engine)
+        attempt_ids: list[str] = []
+        for ordinal, (answer_name, assistance) in enumerate(MOUNTED_ATTEMPTS, start=1):
+            submitted = mounted.client.post(
+                _attempts_path(LEARNER_JOURNEY),
+                json=_mounted_submission(
+                    lesson, answer=_frozen_answer(answer_name), assistance=assistance
+                ),
+                headers=LEARNER.write_headers(f"synthetic.mounted.submit.{ordinal}"),
+            )
+            assert submitted.status_code == 201, submitted.text
+            stored = AttemptSubmissionResult.model_validate(submitted.json()["result"]).attempt
+            assert stored.attempt_number == ordinal
+            assert stored.assistance is assistance
+            attempt_ids.append(stored.id)
+
+        judged: list[Evaluation] = []
+        for ordinal, attempt_id in enumerate(attempt_ids, start=1):
+            assessed = mounted.client.post(
+                _assessment_path(LEARNER_JOURNEY, attempt_id),
+                json={},
+                headers=LEARNER.write_headers(f"synthetic.mounted.assess.{ordinal}"),
+            )
+            assert assessed.status_code == 200, assessed.text
+            evaluation = AttemptAssessmentResult.model_validate(
+                assessed.json()["result"]
+            ).evaluation
+            assert evaluation.attempt_id == attempt_id
+            assert evaluation.rubric_id == "rubric:api-idempotency-written-answer"
+            assert evaluation.rubric_version == lesson.rubric_version
+            judged.append(evaluation)
+
+        for (answer_name, _), evaluation, aggregate in zip(
+            MOUNTED_ATTEMPTS, judged, expected, strict=True
+        ):
+            assert evaluation.aggregate is aggregate
+            # Every judgement covers the five frozen criteria exactly once, and its excerpt is the
+            # exact slice of the answer that attempt stored.
+            assert {result.criterion_id for result in evaluation.criterion_results} == set(
+                FROZEN_ASSESSOR_CRITERIA
+            )
+            answer = _frozen_answer(answer_name)
+            for result in evaluation.criterion_results:
+                verified = result.response_excerpt.verify(answer)
+                assert verified.excerpt == answer[verified.start : verified.end]
+
+        # A fourth assessment of an already-judged attempt is the replay of that judgement, and the
+        # key already used for one attempt cannot name another.
+        replayed = mounted.client.post(
+            _assessment_path(LEARNER_JOURNEY, attempt_ids[0]),
+            json={},
+            headers=LEARNER.write_headers("synthetic.mounted.assess.1"),
+        )
+        assert replayed.status_code == 200, replayed.text
+        assert (
+            AttemptAssessmentResult.model_validate(replayed.json()["result"]).evaluation
+            == judged[0]
+        )
+        conflicting = mounted.client.post(
+            _assessment_path(LEARNER_JOURNEY, attempt_ids[1]),
+            json={},
+            headers=LEARNER.write_headers("synthetic.mounted.assess.1"),
+        )
+        assert conflicting.status_code == 409
+        assert _error_code(conflicting) is ErrorCode.IDEMPOTENCY_CONFLICT
+
+        feedback = mounted.client.get(
+            _feedback_path(LEARNER_JOURNEY, attempt_ids[2]), headers=LEARNER.headers()
+        )
+        assert feedback.status_code == 200
+        assert feedback.json()["result"]["evaluation"] == judged[2].model_dump(mode="json")
