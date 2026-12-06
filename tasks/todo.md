@@ -965,7 +965,7 @@ and its evidence is recorded in the ledger.
   Acceptance: `npm run test -- --run src/features/settings/AccountData.test.tsx && npm run typecheck`.
   Allowlist: `frontend/src/features/settings/**`, `frontend/src/api/account.ts`.
 
-- [ ] **W.09 · Wire the core-path shell** · orchestrator/lane B · est 0.5 · deps: W.01, W.04
+- [x] **W.09 · Wire the core-path shell** · orchestrator/lane B · est 0.5 · deps: W.01, W.04
   Add the plan and notebook routes behind the session guard; one top-level heading per page;
   navigation and skip link updated; focus moves on route change; no layout rewrite. This is the only
   web card that edits `routes.tsx` and `Layout.tsx` for the core path. It can run as soon as W.01 and
@@ -973,6 +973,12 @@ and its evidence is recorded in the ledger.
   Acceptance: `npm run test -- --run src/app/App.test.tsx && npm run typecheck && npm run lint`.
   Allowlist: `frontend/src/app/routes.tsx`, `frontend/src/components/Layout.tsx`,
   `frontend/src/app/App.test.tsx`, `frontend/src/components/Layout.test.tsx`.
+  **Done:** `f3da3af` (merge `bf19279`). Verified in the integration tree: 27 tests passed, typecheck and
+  lint clean. `/journey/plan` and `/journey/notebook` sit behind the session guard and resolve the
+  journey from the account's own list rather than a guessed id; focus moves to the new h1 on navigation
+  and not on first load, so the skip link stays the first stop; no existing route or landmark changed.
+  One scoped `react-refresh` disable is stated in a JSDoc rationale because the route table can never be
+  a Fast Refresh boundary and the card's allowlist forbids a new module.
 
 - [ ] **W.10 · Wire the assessment, progress, readiness, export and account routes** · lane B · est 0.5 · deps: W.05, W.06, W.07, W.08, W.11, W.09
   Add the remaining workspace routes, navigation entries and focus handling; keep the shell's existing
