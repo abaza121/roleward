@@ -9,7 +9,10 @@ from roleward.dev.provider_probe import ProbeCase, build_matrix, render_request,
 
 
 def test_matrix_pairs_one_format_trial_with_the_largest_plain_call() -> None:
-    """Both prompt sizes use the same fixed ceilings, with one matched JSON comparison."""
+    """Pair both prompt sizes at the owner-approved ADR-013 ceiling.
+
+    The largest plain request and the JSON-format request share the ceiling verified live.
+    """
     cases = build_matrix()
 
     assert len(cases) == len(set(cases)) == 9
@@ -17,15 +20,15 @@ def test_matrix_pairs_one_format_trial_with_the_largest_plain_call() -> None:
         512,
         2_048,
         8_192,
-        16_384,
+        32_768,
     ]
     assert [case.max_tokens for case in cases if case.prompt == "large" and not case.json_mode] == [
         512,
         2_048,
         8_192,
-        16_384,
+        32_768,
     ]
-    assert [case for case in cases if case.json_mode] == [ProbeCase("large", 16_384, True)]
+    assert [case for case in cases if case.json_mode] == [ProbeCase("large", 32_768, True)]
 
 
 def test_only_allowlisted_metadata_leaves_the_response_renderer() -> None:

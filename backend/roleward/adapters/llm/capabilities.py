@@ -49,8 +49,8 @@ LIVE_PROVIDER_NAME: Final[str] = "deploy"
 #: Deploy's documented context window in tokens (D-19). A published fact, not a measurement.
 DOCUMENTED_DEPLOY_CONTEXT_TOKENS: Final[int] = 1_000_000
 
-#: Deploy's documented completion-token ceiling (D-19). A published fact, not a measurement.
-DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS: Final[int] = 16_384
+DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS: Final[int] = 32_768
+"""Owner-approved Deploy completion ceiling (ADR-013), verified by a live call on 2026-12-06."""
 
 
 class ProbeFinding(StrEnum):
