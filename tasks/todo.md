@@ -144,7 +144,12 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
 
 ## Knowledge content and corpus
 
-- [ ] **L5.01 · Author the reviewed prerequisite graph** · lane B · est 1.5 · deps: X5.02
+- [x] **L5.01 · Author the reviewed prerequisite graph** · lane B · est 1.5 · deps: X5.02
+  <sub>Done at `983ba5c` (lane `3b70b05`): 37 edges (32 `HAS_PREREQUISITE`, 5
+  `IS_SPECIALISATION_OF`; 2 explicit, 35 inferred; 13 backend, 12 CUDA/GPU, 12 game), a read-only
+  loader over `validate_relation_graph`, the pinned manifest and 17 invariant tests; the orchestrator
+  reviewed the conditional acceptance and it holds (no dangling endpoint, duplicate, cycle or missing
+  provenance; seed bytes unchanged). 3108 backend tests pass at the merge.</sub>
   Write `knowledge_graph.v1.json` beside the frozen seed: reviewed `HAS_PREREQUISITE` and
   `IS_SPECIALISATION_OF` edges over the 45 entries, each with basis (`sourced`/`inferred`), provenance,
   a condition where the IDD requires one, and a document version. Add a read-only loader and hash it
