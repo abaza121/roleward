@@ -1065,13 +1065,24 @@ backend proof. G.03–G.06 follow the web cards.
   unchanged and now proves the refusal, so finding 3 is closed by `478d2ea` rather than by a test
   edit; the module docstring records findings 1–3 as closed.
 
-- [ ] **G.03 · Run the browser journey** · lane C · est 1.2 · deps: W.10, G.01
+- [x] **G.03 · Run the browser journey** · lane C · est 1.2 · deps: W.10, G.01
   Playwright against the built app and fixture API: sign in, review, generate/approve plan, open the
   idempotency lesson, inspect a citation, submit the three attempts, see the evidence change, read
   readiness, download the export, reload/resume, delete and confirm no retrieval. Add axe checks at
   every new route at every impact and a keyboard-only pass.
   Acceptance: `npm run test:e2e -- tests/e2e/i2-i4-journey.spec.ts && npm run build`.
   Allowlist: `frontend/tests/e2e/i2-i4-journey.spec.ts`, `frontend/tests/e2e/fixtures/**`.
+  **Done:** `d3f7032` (merge `be824dc`). Verified in the integration tree: the whole browser suite passes
+  **36 tests** and the build is green. Every step runs against the real mounted API the suite starts from
+  a temporary migrated database: the gap decision, plan generation and approval, the pack, lesson,
+  rubric and session on the assessable activity with the reading recommendation named but not taught, the
+  citation's exact passage, three attempts with per-criterion judgements and no aggregate grade, the
+  evidence and readiness, a reload that reuses the pack and resumes the session with its last turn, the
+  export download read as non-empty UTF-8 Markdown with the eight sections, and the account deletion with
+  its no-retrieval proof. **axe 0 at every impact on all seven routes** and a keyboard-only pass.
+  **F-WEB-16:** the downloaded file is the server's `journey-export-plan-v2.md` while the page copy and
+  the plan call it `obsidian.md`; the test asserts the server's exact name, and the copy needs correcting
+  or the name reconciling at CP13.
   **First pass:** `7483554` (merge `3ea81e8`). 9 tests in 15.1s against the real fixture-mode API the
   suite starts from a temporary migrated database; **axe 0 at every impact on all seven new routes**,
   keyboard-only pass green, register → journey → frozen intake → three analyses → gap read → account
