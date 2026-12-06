@@ -82,3 +82,30 @@ result: the comparison could not fairly judge prompts whose cases the model cann
 An investigation is running to answer why the provider returns empty visible content at the ceiling and
 what the options are (reasoning-token accounting, a different model or mode, a larger ceiling, or accepting
 a limited live output). Its report will be added here when it lands.
+
+## Addendum — 2026-12-06: re-measured at the 32,768 ceiling
+
+LIVE.05 established that the provider's reasoning channel consumes the completion budget, so LIVE.06 raised
+the live ceiling to 32,768 (owner decision; ADR-013 amendment) after Deploy accepted `max_tokens: 32768`
+with HTTP 200. The labelled set was re-measured at that ceiling into
+[`prompt-optimization-32768.json`](prompt-optimization-32768.json); the first report above stays
+byte-unchanged.
+
+| Variant | Cases | Passed at 32,768 | Passed at 16,384 | Spend at 32,768 (µUSD) |
+|---|---|---|---|---|
+| `v1` baseline | 9 | **8** | 6 | 26,757 |
+| `v2` candidate | 9 | **6** | 5 | 31,621 |
+
+**Nothing is promoted.** The baseline gained two cases and the candidate one, so the ceiling was the binding
+constraint — not the prompt wording — and `v1` remains the pin. The candidate is still worse and costlier.
+
+Spend and accounting: this card charged **64,266 µUSD** across the whole card (58,605 for the labelled
+re-measurement plus both synthetic probe calls), leaving **29,841,490 µUSD** of the $30 ledger. The
+ledger's *cumulative charge* line reads 158,510 µUSD because the ten earlier unknown-cost rows were
+re-valued from a 3,186 to a 5,971 µUSD per-call ceiling; that re-valuation adds 27,850 µUSD to the
+accounting balance and is not new spend. Actual spend is the sum of the ledger deltas, 130,660 µUSD
+($0.131) since the milestone opened.
+
+One synthetic prompt still returns empty visible content at 32,768 while all ten labelled planner and
+lesson requests answered, so the provider-contract risk is narrowed, not eliminated: the largest synthetic
+request remains a reported limitation.
