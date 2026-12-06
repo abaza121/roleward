@@ -473,7 +473,7 @@ and its evidence is recorded in the ledger.
   `backend/tests/invariants/test_i3_session.py`.
   Backlog: S4-01 · T15.
 
-- [ ] **I3.07 · Extend citation validation to the retrieval manifest** · lane C · est 0.7 · deps: I3.04
+- [x] **I3.07 · Extend citation validation to the retrieval manifest** · lane C · est 0.7 · deps: I3.04
   Extend the existing structural validator so a citation must name a passage that was retrieved for
   this turn, belongs to the pack/lesson version, resolves to the exact snapshot version and offsets,
   and carries an exact excerpt. Add the typed support verdict (`supported`, `unsupported`,
@@ -484,6 +484,14 @@ and its evidence is recorded in the ledger.
   `backend/roleward/engine/runtime/lesson.py`,
   `backend/tests/invariants/test_i3_citations.py`.
   Backlog: L3-02 · LK-04/05/07.
+  **Done 2026-12-05:** `721c6cf` (merge `9adeb81`). The existing `validate_citation` was extended, not
+  duplicated: it now also checks the lesson-version pin and the turn's retrieval manifest (not
+  retrieved, manifest pack version, snapshot identity, snapshot version). A closed
+  `CitationVerdict`/`SupportVerdict` layer adds `parse_support_verdicts`, `review_citation` with
+  exactly one bounded repair, and `answer_with_qualifications` for qualify-or-omit. 29 new tests plus
+  37 pre-existing citation/lesson tests. **Vocabulary note:** the frozen contract spells the
+  contradiction as `contradictory` while the runtime says `contradicts`; `CitationVerdict.support_status`
+  maps them rather than editing the contract.
 
 - [ ] **I3.08 · Answer a tutor turn with provisional streaming** · lane C · est 1.0 · deps: I3.06, I3.07, X.06
   Implement `tutor_turn`: bounded context (current objective, lesson, rubric, latest relevant
