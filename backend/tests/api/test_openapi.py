@@ -163,8 +163,7 @@ def test_the_pdf_preview_publishes_the_metadata_it_reads_from_the_query() -> Non
         "post"
     ]
     parameters = {
-        (parameter["in"], parameter["name"]): parameter
-        for parameter in operation["parameters"]
+        (parameter["in"], parameter["name"]): parameter for parameter in operation["parameters"]
     }
 
     # The path parameter the dependency declares survives the hand-written query declarations.

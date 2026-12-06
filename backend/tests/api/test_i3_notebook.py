@@ -1760,9 +1760,7 @@ def test_pdf_preview_refuses_metadata_outside_the_published_bounds(harness: _Har
 
 def test_the_passage_read_returns_the_exact_stored_excerpt(harness: _Harness) -> None:
     """Prove a citation read answers the stored excerpt itself, with no second derivation."""
-    response = harness.client.get(
-        _passage_path(LEARNER_JOURNEY), headers=LEARNER.headers()
-    )
+    response = harness.client.get(_passage_path(LEARNER_JOURNEY), headers=LEARNER.headers())
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     result = response.json()["result"]
