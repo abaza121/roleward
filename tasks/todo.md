@@ -1104,14 +1104,16 @@ are green. Live work is explicitly opt-in, never in CI, and stops at the $30 led
   `backend/tests/invariants/test_prompt_optimization.py`.
 
 - [ ] **LIVE.04 · Run live optimization and version the winners** · lane C/orchestrator · est 1.5 · deps: LIVE.03, G.01
-  Run the harness against Deploy/GLM 5.3 Flash with the $30 cap, compare variants, and promote only a
-  variant that improves the pass rate at acceptable cost. Iterate within the cap, recording each run
-  and stopping at the cap or a clear plateau. A promoted prompt is a new version directory with a
-  manifest entry, compatibility note and evidence; v1 stays readable. If a promoted version is used
-  by the offline suite, add its exact-key scripted responses so the default suite stays deterministic;
-  otherwise record it as live-only with the reason. Then run one bounded live journey smoke (plan →
-  lesson → tutor → assessment) with the winning prompts and record actual cost.
-  Acceptance: `uv run python -m roleward.dev optimize-prompts --budget-usd 30 --report
+  Run the harness against Deploy/GLM 5.3 Flash with the **$5 optimization cap** (owner, 2026-12-06;
+  ADR-013 amendment — the shared $30 ledger cap is unchanged and still stops every live call), compare
+  variants, and promote only a variant that improves the pass rate at acceptable cost. Iterate within
+  the cap, recording each run and stopping at the cap or a clear plateau. A promoted prompt is a new
+  version directory with a manifest entry, compatibility note and evidence; v1 stays readable. If a
+  promoted version is used by the offline suite, add its exact-key scripted responses so the default
+  suite stays deterministic; otherwise record it as live-only with the reason. Then run one bounded
+  live journey smoke (plan → lesson → tutor → assessment) with the winning prompts and record actual
+  cost.
+  Acceptance: `uv run python -m roleward.dev optimize-prompts --budget-usd 5 --report
   docs/evidence/i2/cp13/prompt-optimization.json` plus the offline prompt-asset suite; no key or prompt
   text in the report.
   Allowlist: `backend/roleward/prompts/tasks/**`, `evaluations/live/**`,

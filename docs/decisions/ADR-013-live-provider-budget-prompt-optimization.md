@@ -65,3 +65,18 @@ Revisit if Deploy publishes a provider-enforced hard limit or a different price,
 endpoint changes, if a promoted prompt needs a scripted counterpart that the determinism tests cannot
 express, or if the $30 cap is raised or lowered by the owner. Every one of those is a recorded
 decision, not a configuration tweak.
+
+## Amendment — 2026-12-06: the optimization cycle is capped at $5
+
+The owner lowered the cap for the prompt-optimization cycle only: LIVE.04 runs with
+`roleward.dev optimize-prompts --budget-usd 5`, so one optimization pass costs at most five US dollars.
+The reasoning is that a short measured pass is enough to prove D-21's harness and promote a variant if
+one wins; a longer search can be approved later on this record's revisit trigger.
+
+What does **not** change: the milestone's shared ledger cap stays $30 (D-20) and remains the stop for
+every live call, including the smoke and the live journey; the pre-call reserve, the integer micro-USD
+ledger, `BUDGET_EXCEEDED` and the "unknown usage is never zero" rule are unchanged. The optimization
+command can never spend more than the ledger holds, and it stops at whichever is lower: its $5
+argument or the remaining balance.
+
+The CP13 live report states this cap, the actual optimization spend and the remaining balance.

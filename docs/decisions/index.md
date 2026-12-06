@@ -116,6 +116,12 @@ each decision to its record. No specification was edited to accommodate them.
 | D-24 | Search is request-budgeted and rights-first | [ADR-011](ADR-011-derived-retrieval-deletion-search.md) | 9 queries, 10 results, 5 sources, 2 MiB and 30 s caps; citation-only excerpts with attribution and licence. |
 | D-25 | AI proposes queries, runtime approves | [ADR-011](ADR-011-derived-retrieval-deletion-search.md) | A versioned planner proposes public-safe queries; the runtime validates, caps and dedupes, and never lets the model fetch a URL. |
 
+### Owner amendments after CP11
+
+| Date | Amendment | Record |
+|---|---|---|
+| 2026-12-06 | The prompt-optimization cycle is capped at **$5 USD** instead of the $30 stated in O-3. The milestone's shared live ledger cap stays $30 and remains the stop for every live call; only the optimization pass is narrowed. | [ADR-013](ADR-013-live-provider-budget-prompt-optimization.md) amendment; LIVE.04 runs `optimize-prompts --budget-usd 5` and the CP13 report states the cap and the actual spend. |
+
 **Gate record.** CP11 passed 2026-12-05 on the owner's signature after the baseline and lane
 synchronisation were recorded. The I1 CP10 pass is the entry condition (O-1).
 
