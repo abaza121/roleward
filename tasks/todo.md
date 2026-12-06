@@ -907,12 +907,17 @@ and its evidence is recorded in the ledger.
   Acceptance: `npm run test -- --run src/features/progress/ProgressPage.test.tsx && npm run typecheck`.
   Allowlist: `frontend/src/features/progress/**`, `frontend/src/api/progress.ts`.
 
-- [ ] **W.07 · Build the readiness page** · lane D · est 1.0 · deps: I4.05, X.10
+- [x] **W.07 · Build the readiness page** · lane D · est 1.0 · deps: I4.05, X.10
   Group actual requirements by `adequate`/`partial`/`missing` with a review flag, show evidence IDs,
   assessment method and remaining work, separate inferred preparation topics, explain each
   recommendation, and state that readiness is preparation evidence, not a hiring prediction.
   Acceptance: `npm run test -- --run src/features/readiness/ReadinessPage.test.tsx && npm run typecheck`.
   Allowlist: `frontend/src/features/readiness/**`, `frontend/src/api/readiness.ts`.
+  **Done:** `48a874f` (merge `1db41c3`). Verified in the integration tree: 20 tests passed, typecheck and
+  lint clean. The published report carries requirement identifiers, coverage, evidence and objective
+  ids, the runtime reason and the next action; it does not carry requirement wording, a per-row
+  assessment method or the inferred topics (F-WEB-01), so the page renders the published fields and
+  says so rather than inventing them.
 
 - [ ] **W.08 · Build the export page** · lane D · est 0.8 · deps: I4.06, X.10
   Preview the generated `obsidian.md`, show warnings and section presence, download as UTF-8
