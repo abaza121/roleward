@@ -1108,6 +1108,23 @@ backend proof. G.03–G.06 follow the web cards.
   activity answers `null` for both rubric members while the five assessed activities carry the rubric
   the generation froze; a foreign and an unknown version answer identically 404 with no-store.
 
+- [x] **F-WEB-10 · Freeze the one rubric the scripted corpus can judge** · lane D · deps: none
+  The browser journey's step 8 hit `502 INVALID_MODEL_OUTPUT`: the scripted assessor holds one case per
+  output schema and every recorded judgement addresses the idempotency criteria, while the planner froze
+  rubrics for five activities. Keeps criteria only on `idempotent-write-design`, so the committed
+  scenario freezes exactly one rubric and the page's choice is judgeable, with activities, order, weeks,
+  minutes, capacity, uncovered objectives and the eight-section document unchanged.
+  Acceptance: `uv run pytest tests/adapters/test_i2_i4_assets.py tests/invariants/test_i2_i4_golden.py
+  tests/invariants/test_i2_plan_generation.py tests/invariants/test_i2_plan_proposal.py -q` plus
+  `check-fixtures`.
+  Allowlist: the planner response asset and the three test modules.
+  **Done:** `7d63273` (merge `d316b72`). Verified in the integration tree: 125 focused tests passed and
+  `check-fixtures` is clean; the worker measured before and after with the real generator (one rubric
+  record instead of five, the six activities, eight weeks, 585 minutes, 4800 capacity, uncovered
+  objectives and the Markdown hash `de7731d5` identical) and the golden journey still judges
+  NOT_MET/PARTIALLY_MET/MET. The phrase-rule test now proves itself with its own forbidding criterion
+  (F-WEB-10-PROPOSAL-TEST).
+
 - [ ] **G.04 · Run the full regression and drift gates** · lane D · est 0.8 · deps: G.01, G.02, G.03
   Run every backend and frontend command in plan §10 from a clean shell and a temporary database;
   record the exact counts, skips, advisories and exit codes; re-run the bundle secret scan against the
@@ -1156,7 +1173,7 @@ are green. Live work is explicitly opt-in, never in CI, and stops at the $30 led
   No live call was made. The offline replay answers both variants from one recording per case because no
   v2 candidate assets exist yet — authoring them is LIVE.04's work.
 
-- [ ] **LIVE.04 · Run live optimization and version the winners** · lane C/orchestrator · est 1.5 · deps: LIVE.03, G.01
+- [x] **LIVE.04 · Run live optimization and version the winners** · lane B · est 1.5 · deps: LIVE.03, G.01
   Run the harness against Deploy/GLM 5.3 Flash with the **$5 optimization cap** (owner, 2026-12-06;
   ADR-013 amendment — the shared $30 ledger cap is unchanged and still stops every live call), compare
   variants, and promote only a variant that improves the pass rate at acceptable cost. Iterate within
@@ -1169,6 +1186,18 @@ are green. Live work is explicitly opt-in, never in CI, and stops at the $30 led
   Acceptance: `uv run python -m roleward.dev optimize-prompts --budget-usd 5 --report
   docs/evidence/i2/cp13/prompt-optimization.json` plus the offline prompt-asset suite; no key or prompt
   text in the report.
+  **Done:** O-3 amendment applied — the cycle is capped at **$5**, not $30 (ADR-013 amendment,
+  2026-12-06). Candidates `7cbc45b` (four v2 prompts) and the harness repair `e87713f` (a provider
+  failure is scored per case with an unknown ledger row instead of aborting; the per-case completion
+  ceiling is the provider's documented 16,384 after the diagnostic showed the reasoning channel spending
+  the old 2,000); merged as `6fcc1dd`. Live pass at `--budget-usd 4`: **baseline v1 passed 6 of 9 at
+  19,201 micro-USD; candidate v2 passed 5 at 20,206 — nothing promoted**, v1 remains the offline pin and
+  v2 stays an unpromoted measured candidate. Report `docs/evidence/i2/cp13/prompt-optimization.json`
+  records 58,681 micro-USD cumulative ledger spend inside a 4,018,948 micro-USD cumulative ceiling
+  ($0.0587 spent of the $5 cycle), 10 unknown rows charged at the 3,185 per-call ceiling, and no key or
+  provider text. **F-LIVE-02:** the pinned model still answers the largest planner prompt with empty
+  visible content at `finish_reason=length` even at 16,384 tokens, because its reasoning channel consumes
+  the completion budget; that risk now applies to the live smoke and the live golden path.
   Allowlist: `backend/roleward/prompts/tasks/**`, `evaluations/live/**`,
   `docs/evidence/i2/cp13/prompt-optimization.json`, `backend/tests/adapters/test_i2_i4_assets.py`.
 
