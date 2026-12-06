@@ -80,6 +80,15 @@ const REVIEWED_PROFILE_ID = "profile:0190f3a0-b000-7000-8000-abcdefabcdef";
 /** UUID shape a replay key must have; the server accepts any URL-safe identifier of that length. */
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/**
+ * The contract's `profile:<uuid7>` grammar, exactly as the backend publishes it.
+ *
+ * The version nibble `7` and the `0b10` variant digits are part of the pattern, so a version 4
+ * identifier, which `crypto.randomUUID()` returns, does not match it.
+ */
+const PROFILE_ID_PATTERN =
+  /^profile:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 /** One persisted run status, as the status route publishes it. */
 type RunStatus =
   operations["readJourneyAnalysisStatus"]["responses"][200]["content"]["application/json"]["result"];
@@ -1157,6 +1166,58 @@ describe("AnalysisReviewPage", () => {
       /^profile:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(profileId),
     ).toBe(true);
     expect(body.note).toBe(note);
+  });
+
+  it("mints the first decision's profile in the contract's uuid7 grammar and keeps it", async () => {
+    // Arrange: no review of either mapping exists yet, so the page must name the profile its own
+    // first decision creates, in the one layout the `profile:` grammar accepts.
+    const note = "Synthetic first decision on a fresh account.";
+    const recorder = serve();
+    renderRoute("/journey/review");
+    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    await screen.findByRole("region", { name: "Candidate mappings" });
+
+    // Act: open a mapping whose saved review reports no profile and send the first decision.
+    fireEvent.click(screen.getByRole("button", { name: `Review this mapping for ${SKILL_ID}` }));
+    const form = await screen.findByRole("region", { name: "Your review of this mapping" });
+    fireEvent.change(within(form).getByLabelText("Your reason"), { target: { value: note } });
+    fireEvent.click(within(form).getByRole("button", { name: "Send this decision" }));
+
+    // Assert: the body asserts no profile version and carries an identifier the grammar accepts.
+    await waitFor(() => {
+      expect(recorder.reviewWrites).toHaveLength(1);
+    });
+    const body = bodyOf(recorder.reviewWrites[0]);
+    expect(body.expected_profile_version).toBeNull();
+    const profileId = body.profile_id;
+    if (typeof profileId !== "string") {
+      throw new Error("the first decision carried no profile identifier");
+    }
+    expect(profileId).toMatch(PROFILE_ID_PATTERN);
+    // The two digits the grammar fixes are where the layout puts them, which a version 4 cannot be.
+    // The type prefix shifts every offset, so the UUID is read without it first.
+    const uuid = profileId.slice("profile:".length);
+    expect(uuid.charAt(14)).toBe("7");
+    expect("89ab").toContain(uuid.charAt(19));
+
+    // Act: state the first decision of the other mapping, which is the same page session.
+    fireEvent.click(
+      screen.getByRole("button", { name: `Review this mapping for ${SELF_SKILL_ID}` }),
+    );
+    const otherForm = await screen.findByRole("region", { name: "Your review of this mapping" });
+    fireEvent.change(within(otherForm).getByLabelText("Your reason"), {
+      target: { value: note },
+    });
+    fireEvent.click(within(otherForm).getByRole("button", { name: "Send this decision" }));
+
+    // Assert: the mint is the page session's, so the second first decision names the same profile.
+    await waitFor(() => {
+      expect(recorder.reviewWrites).toHaveLength(2);
+    });
+    const second = bodyOf(recorder.reviewWrites[1]);
+    expect(second.gap_id).toBe(SELF_GAP_ID);
+    expect(second.expected_profile_version).toBeNull();
+    expect(second.profile_id).toBe(profileId);
   });
 
   it("shows an idempotency conflict distinctly and keeps the decision on the form", async () => {
