@@ -14,19 +14,13 @@ route or store discloses whether a record exists in another owner's journey. Ref
 write assertions: every table's row count and every record version count must be unchanged, and the
 owner's own read of the same material must return the identical bytes before and after.
 
-Reachability and the two seeded material families
--------------------------------------------------
-Two product defects block the mounted routes from creating the plan and the pack, so both are
-seeded through the real SQLite stores and engine runtimes instead (and reported as findings rather
-than hidden):
-
-* a journey created through `POST /api/v1/journeys` writes its authoritative `Journey` record with
-  `records.journey_id = NULL`, while `PlanGenerator._freeze` reads it through a journey-scoped store
-  filter, so `POST /journeys/{id}/plans` answers `NOT_FOUND` for every own journey;
-* the mount never supplies `_NotebookSurface._fixture_research`: `_compose_surfaces` builds the
-  surface without the committed `FixturePackResearch` adapter that now exists, so
-  `POST /journeys/{id}/activities/{activity}/prepare` still answers `POLICY_REJECTED` for every
-  own journey.
+Reachability and the seeded material families
+---------------------------------------------
+Plan and pack material are still built through the scoped record store, the passage table and the
+engine runtime rather than through the two routes that now create them, so this evidence module does
+not move when those routes change. The two defects that once blocked those routes were found here
+and fixed in the repair wave (F-GOLDEN-01, `5ba6f4d`; F-GOLDEN-02-WIRE, `6c206e6`), and the golden
+suite exercises both routes end to end.
 
 Each material family was reached as follows. Plan and pack material (with the source
 snapshots and passage rows they select) are seeded through the scoped record store and the passage
@@ -35,25 +29,22 @@ committed scripted responses pin one fixed activity, pack, snapshot and span, an
 cannot store those same globally-keyed identifiers. Every other material family is created through
 the mounted routes, and every isolation assertion on a route boundary runs against that route.
 
-Findings recorded by this suite
--------------------------------
-Three product defects were found while building the material; all three are reported rather than
-worked around silently:
+Findings this suite reported
+----------------------------
+Three product defects were found while building the material, and each was reported rather than
+worked around silently. All three are closed:
 
-1. **Plan generation cannot read the route-created journey.** `POST /journeys` writes the
-   authoritative `Journey` record with `records.journey_id = NULL`, while `PlanGenerator._freeze`
-   reads it through a journey-scoped store filter, so `POST /journeys/{id}/plans` answers
-   `NOT_FOUND` for an own journey. The plan material is therefore seeded through the store.
-2. **Fixture pack preparation is still unwired at the mount.** The committed
-   `FixturePackResearch` adapter exists, but `_compose_surfaces` constructs `_NotebookSurface`
-   without it and never assigns `_fixture_research`, so the route still answers
-   `POLICY_REJECTED` for an own journey. The pack material is therefore seeded through the store.
-3. **Notebook selection accepts an uncaptured snapshot.** The selection route writes the caller's
-   `selected_snapshot_ids` without proving the journey captured them, so B can commit A's snapshot
-   identifier into B's notebook (200) while a snapshot nothing holds is refused only because the
-   first write moved B's notebook version (409). The dedicated assertion at the end of the module
-   stays raised until both are refused identically; it runs last because the defect writes B's
-   notebook and would otherwise corrupt the shared material the earlier probes read.
+1. **Plan generation could not read the route-created journey** (F-GOLDEN-01, fixed in
+   `5ba6f4d`). `POST /journeys` wrote the authoritative `Journey` record with
+   `records.journey_id = NULL` while `PlanGenerator._freeze` read it through a journey-scoped
+   filter, so `POST /journeys/{id}/plans` answered `NOT_FOUND`. The plan material stays seeded.
+2. **Fixture pack preparation was unwired at the mount** (F-GOLDEN-02-WIRE, fixed in `6c206e6`).
+   `_compose_surfaces` constructed `_NotebookSurface` without the committed `FixturePackResearch`
+   adapter, so the prepare route answered `POLICY_REJECTED`. The pack material stays seeded.
+3. **Notebook selection accepted an uncaptured snapshot** (F-GOLDEN-07, fixed in `478d2ea`).
+   The selection route now resolves the listed snapshots inside the caller's scope, so a foreign
+   snapshot and an unknown one are refused identically. The dedicated assertion at the end of the
+   module enforces exactly that refusal; it runs last because it writes B's notebook.
 
 The suite is deterministic and offline: the database is a copy of the migrated session template,
 the texts are the frozen synthetic `backend-01` scenario, the model is the committed scripted
@@ -4220,14 +4211,13 @@ def test_journey_and_account_deletion_leave_the_other_actor_rows_byte_identical(
 def test_notebook_selection_refuses_an_uncaptured_snapshot(
     workspace: Workspace, capture: RecordingHandler
 ) -> None:
-    """Finding: the selection route must refuse a snapshot the journey did not capture.
+    """A snapshot the journey did not capture is refused like one nothing holds.
 
-    The route writes the caller's listed snapshot identifiers without proving the scope holds them.
-    B can therefore commit A's snapshot identifier into B's notebook (200) while a well-formed
-    snapshot nothing holds is refused only because the first write moved B's notebook version. The
-    assertion below stays raised until the product refuses both identically; it is not weakened into
-    an accepted write. It runs last because the current defect writes B's notebook and would
-    otherwise corrupt the shared material the earlier probes read.
+    The route resolves the caller's listed snapshot identifiers inside the scope it already
+    authorised, so B cannot commit A's snapshot identifier into B's notebook and an unknown
+    identifier is not distinguished from a foreign one. The assertion below is the closed form of
+    the F-GOLDEN-07 finding: both requests must answer the same refusal, and it is not weakened into
+    an accepted write. It runs last because it writes B's notebook.
     """
     client = workspace.client
     a = workspace.a
