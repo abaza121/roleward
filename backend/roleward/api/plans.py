@@ -1,10 +1,10 @@
 """The plan surface's wire documents and the one seam X.10 binds.
 
 This module owns everything a plan route says on the wire and nothing about how a plan is stored.
-Six transport paths reach it — generate, list, read one version, read one version's activities,
-approve, read one run's status — and the response and request models here are the contract
-`routes/plans.py` publishes, so the mount card's `export-openapi` regeneration is mechanical: no
-route builds a document of its own and no schema is declared in two places.
+Seven transport paths reach it — generate, list, read one version, read one version's activities,
+approve, propose a revision, read one run's status — and the response and request models here are
+the contract `routes/plans.py` publishes, so the mount card's `export-openapi` regeneration is
+mechanical: no route builds a document of its own and no schema is declared in two places.
 
 **The seam, and why it is a protocol.** Plan generation and approval already exist in
 `roleward.engine.runtime.planning` (I2.03, I2.04) and the eight-section projection in
@@ -50,6 +50,14 @@ which resolves it inside the caller's owner and journey, so a version of another
 journey and a version that does not exist are the same `NOT_FOUND` a scoped statement raises.
 `PlanVersionSummary` reports the plan's own identifier, so a client learns it from the response it
 already received rather than from a path segment that would have to be guessed.
+
+**A revision carries content, never authority.** `PlanRevisionProposal` is the part of a proposed
+version the learner decides: the objectives, the weeks, the capacities and the declared omissions.
+The plan identifier, the version number, the approval state and the frozen input pin are all taken
+from the base version the route resolved, so a body cannot revise another plan, write a later
+version than the base's successor, claim to be approved, or change the inputs an approved plan was
+scheduled against. The diff the response publishes is the engine's own `PlanRevisionDiff` rather
+than a second wire shape, so the plan revision and the I5 path change read one vocabulary (D-40).
 """
 
 from __future__ import annotations
@@ -65,6 +73,7 @@ from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.contracts.envelope import RecordVersion
 from roleward.engine.contracts.evidence import RubricVersion
 from roleward.engine.contracts.ids import ActivityId, ObjectiveId, PlanId, RubricId, RunId
+from roleward.engine.contracts.journey import TotalCapMinutes, WeeklyCapacityMinutes
 from roleward.engine.contracts.planning import (
     Activity,
     ActivityDeliverable,
@@ -75,13 +84,15 @@ from roleward.engine.contracts.planning import (
     PlanApprovalState,
     PlanDocument,
     PlanInputVersion,
+    PlanRevisionDiff,
     PlanVersion,
+    PlanWeek,
     Rubric,
     UncoveredObjective,
     WeekNumber,
 )
 from roleward.engine.contracts.scope import Scope
-from roleward.engine.runtime.planning import PlanApproval, PlanDraft
+from roleward.engine.runtime.planning import PlanApproval, PlanDraft, PlanRevision
 from roleward.engine.runtime.runner import RunSnapshot
 
 #: Application-state attribute the composed plan surface is published under.
@@ -103,6 +114,14 @@ MISSING_PLAN_SURFACE_MESSAGE: Final[str] = (
 
 #: One non-blank wire string; every rendered operation name uses it.
 NonBlankText = Annotated[str, StringConstraints(min_length=1)]
+
+#: Longest learner-stated reason a revision may carry, in characters.
+#:
+#: The reason is recorded with every change the diff lists and is shown beside the revision, so
+#: it is one sentence or two rather than a document. The ceiling keeps a revision body bounded even
+#: when the proposal itself is large, and 500 characters admits a specific reason without admitting
+#: an essay the learner did not mean as one.
+MAX_REVISION_REASON_LENGTH: Final[int] = 500
 
 
 class PlanGenerationRequest(StrictModel):
@@ -141,6 +160,61 @@ class PlanApprovalDecision(StrictModel):
 
     expected_version: RecordVersion
     acknowledge_uncovered: bool = False
+
+
+class PlanRevisionProposal(StrictModel):
+    """The proposed content of one plan revision: everything the learner decides, and nothing more.
+
+    The body carries no plan identifier, no version number, no approval state and no input pin. The
+    route resolves the plan from the path and the base version it revises, the engine writes exactly
+    that base's successor, the state is always `PROPOSED`, and the pin is the base version's own: a
+    learner who could state any of them could revise a plan they did not read, or claim an approval
+    they never gave. `StrictModel` refuses every unknown key, so a body cannot smuggle a scope, a
+    reason for the engine or a model instruction past these fields either.
+
+    Attributes:
+        objective_ids: Objectives the revision targets, in the plan's own order. A revision keeps
+            identifiers stable (IDD §7.2), so this is the set the base version declares.
+        weeks: The revised study weeks, numbered 1..n in order. A week may be empty when its
+            approved capacity is spent elsewhere.
+        week_capacity_minutes: Effective capacity of each revised week, one entry per week.
+        total_cap_minutes: Hard total ceiling for the plan, when it declares one.
+        uncovered_objectives: Objectives the revision deliberately does not cover, each with the
+            reason the learner is shown. A dropped essential objective must appear here, which is
+            what keeps an omission from being silent (Engine Spec §5.2 step 9).
+    """
+
+    objective_ids: tuple[ObjectiveId, ...] = Field(min_length=1)
+    weeks: tuple[PlanWeek, ...] = Field(min_length=1)
+    week_capacity_minutes: tuple[WeeklyCapacityMinutes, ...] = Field(min_length=1)
+    total_cap_minutes: TotalCapMinutes | None = None
+    uncovered_objectives: tuple[UncoveredObjective, ...] = ()
+
+
+class PlanRevisionRequest(StrictModel):
+    """One learner request to revise an approved plan version.
+
+    The path names the journey and the base version, the header names the replay key, and this body
+    states only the revised content and the learner's reason. Nothing here can name an owner, a
+    journey, a plan, a version, an approval state or a pin, which is what makes the route's own
+    resolution of those facts the only source of them.
+
+    Attributes:
+        revised: The proposed content, validated as a schedule by the engine before it is written.
+        reason: Why the learner asked for this revision, at most `MAX_REVISION_REASON_LENGTH`
+            characters. It is recorded with every change the diff lists, so a later reader can tell
+            what the revision was for without re-deriving it.
+    """
+
+    revised: PlanRevisionProposal
+    reason: Annotated[
+        str,
+        StringConstraints(
+            min_length=1,
+            max_length=MAX_REVISION_REASON_LENGTH,
+            strip_whitespace=True,
+        ),
+    ]
 
 
 class PlanVersionSummary(StrictModel):
@@ -313,6 +387,53 @@ class PlanApprovalReceipt(StrictModel):
     replayed: bool
 
 
+class PlanRevisionReceipt(StrictModel):
+    """What one revision commit recorded: which version it revised, and why.
+
+    Every member is an identifier, a version or the learner's own stated reason. There is no
+    `run_id` because a revision makes no model call, and no second copy of the diff: the diff
+    travels once, under the result.
+
+    Attributes:
+        receipt_id: Identifier the commit filed its receipt under, stable across a replay.
+        plan_id: `plan:<uuid7>` identifier the revision wrote a version of.
+        base_version: Approved version the learner revised.
+        revised_version: Proposed version the commit wrote, always `base_version + 1`.
+        reason: The learner's stated reason, exactly as it was recorded.
+    """
+
+    receipt_id: Annotated[str, StringConstraints(min_length=1)]
+    plan_id: PlanId
+    base_version: RecordVersion
+    revised_version: RecordVersion
+    reason: Annotated[str, StringConstraints(min_length=1)]
+
+
+class PlanRevisionResult(StrictModel):
+    """One proposed revision: the committed version, its recorded diff and the active plan version.
+
+    The diff is the engine's own `PlanRevisionDiff`, published unchanged rather than re-shaped here,
+    so the plan revision and the I5 path change read one vocabulary of added, removed, moved and
+    resized activities with exact minutes (D-40). `active_plan_version` is read after the commit and
+    is what proves the proposal did not activate anything: it stays the version the learner is
+    working through until they approve the revision.
+
+    Attributes:
+        plan: The committed version's summary, whose `approval_state` is always `proposed`.
+        diff: The recorded difference between the base version and this revision.
+        receipt: The revision receipt naming both versions and the learner's reason.
+        active_plan_version: Version the journey works through after the commit, or `None` while it
+            has no approved plan.
+        replayed: True when this call returned a stored receipt instead of writing a revision.
+    """
+
+    plan: PlanVersionSummary
+    diff: PlanRevisionDiff
+    receipt: PlanRevisionReceipt
+    active_plan_version: RecordVersion | None = None
+    replayed: bool
+
+
 class PlanRunStatusDocument(StrictModel):
     """One plan operation run as a status read reports it: identity, state and counts only.
 
@@ -393,6 +514,22 @@ class StoredPlanVersion:
 
     plan: PlanVersion
     document: PlanDocument | None
+
+
+@dataclass(frozen=True, slots=True)
+class StoredPlanRevision:
+    """One committed revision with the pointer that proves it stayed a proposal.
+
+    Attributes:
+        revision: The proposed version, its receipt and the recorded diff, read back from the exact
+            version the receipt names.
+        active_plan_version: Version the journey works through after the commit, or `None` while it
+            has none. Read after the commit, so a revision that had moved the pointer could not
+            hide behind the value read before it.
+    """
+
+    revision: PlanRevision
+    active_plan_version: RecordVersion | None
 
 
 class PlanSurface(Protocol):
@@ -532,6 +669,50 @@ class PlanSurface(Protocol):
                 scope.
             RolewardError: `AMBIGUOUS_ENTITY` if more than one body of plan records in the journey
                 holds that version; an activation never picks one of them.
+        """
+        ...
+
+    def propose_revision(
+        self,
+        scope: Scope,
+        *,
+        version: RecordVersion,
+        revised: PlanRevisionProposal,
+        reason: str,
+        replay_key: str,
+    ) -> StoredPlanRevision:
+        """Propose one revision of an approved plan version, without activating it.
+
+        The implementation resolves the exact base version through the same scoped read an approval
+        uses, builds the proposed version from that base and the body's content, reads the
+        objectives the content declares so the schedule can be validated against them, and commits
+        the revision with its diff under the replay key. It writes no journey pointer: the
+        revision stays `PROPOSED` until `approve` activates it.
+
+        Args:
+            scope: Owner and journey the plan and the revision belong to.
+            version: Exact approved version the learner is revising.
+            revised: The proposed content. The plan identifier, version, approval state and frozen
+                input pin come from the base version, never from this value.
+            reason: The learner's stated reason for the revision.
+            replay_key: `Idempotency-Key` value that makes the proposal replayable.
+
+        Returns:
+            The proposed version read back from the record its receipt names, with the receipt, the
+            recorded diff and the version the journey still works through.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` with both versions when the base moved on, and
+                `IDEMPOTENCY_CONFLICT` when the key already recorded another revision; nothing is
+                written either way.
+            PermissionFailure: `POLICY_REJECTED` when the base is not approved or the revised
+                content is not schedulable against the objectives it declares.
+            ValidationFailure: `INVALID_DOCUMENT` when the two versions are not one revision of one
+                plan, the revision changes nothing, it drops an objective without a reason, or it
+                declares an objective this scope does not hold.
+            NotFoundFailure: If the plan or the journey is not visible in the scope.
+            RolewardError: `AMBIGUOUS_ENTITY` if more than one body of plan records in the journey
+                holds that version; a revision never picks one of them.
         """
         ...
 
@@ -694,6 +875,32 @@ def approval_receipt(approval: PlanApproval) -> PlanApprovalReceipt:
     )
 
 
+def revision_result(stored: StoredPlanRevision) -> PlanRevisionResult:
+    """Render one stored revision as the result the revision route returns.
+
+    Args:
+        stored: Revision and the journey pointer read after the commit, both already scoped.
+
+    Returns:
+        The result: the committed version's summary, the engine's own recorded diff, the receipt
+        naming both versions and the version the journey still works through.
+    """
+    receipt = stored.revision.receipt
+    return PlanRevisionResult(
+        plan=summarise_plan(stored.revision.plan),
+        diff=stored.revision.diff,
+        receipt=PlanRevisionReceipt(
+            receipt_id=receipt.receipt_id,
+            plan_id=receipt.plan_id,
+            base_version=receipt.base_version,
+            revised_version=receipt.revised_version,
+            reason=receipt.reason,
+        ),
+        active_plan_version=stored.active_plan_version,
+        replayed=stored.revision.replayed,
+    )
+
+
 def run_status_document(snapshot: RunSnapshot) -> PlanRunStatusDocument:
     """Render one stored run as the allowlisted status document the status route returns.
 
@@ -722,6 +929,7 @@ def run_status_document(snapshot: RunSnapshot) -> PlanRunStatusDocument:
 
 
 __all__ = [
+    "MAX_REVISION_REASON_LENGTH",
     "PLAN_SURFACE_ATTRIBUTE",
     "PlanActivitiesDocument",
     "PlanActivityEntry",
@@ -730,18 +938,24 @@ __all__ = [
     "PlanCollection",
     "PlanGenerationReceipt",
     "PlanGenerationRequest",
+    "PlanRevisionProposal",
+    "PlanRevisionReceipt",
+    "PlanRevisionRequest",
+    "PlanRevisionResult",
     "PlanRunStatusDocument",
     "PlanSurface",
     "PlanVersionRead",
     "PlanVersionSummary",
     "ScheduledPlanActivity",
     "StoredPlanActivities",
+    "StoredPlanRevision",
     "StoredPlanVersion",
     "application_plan_surface",
     "approval_receipt",
     "generation_receipt",
     "plan_activities",
     "plan_read",
+    "revision_result",
     "run_status_document",
     "summarise_plan",
 ]
