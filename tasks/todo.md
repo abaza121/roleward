@@ -1108,6 +1108,23 @@ backend proof. G.03–G.06 follow the web cards.
   activity answers `null` for both rubric members while the five assessed activities carry the rubric
   the generation froze; a foreign and an unknown version answer identically 404 with no-store.
 
+- [x] **F-WEB-10 · Freeze the one rubric the scripted corpus can judge** · lane D · deps: none
+  The browser journey's step 8 hit `502 INVALID_MODEL_OUTPUT`: the scripted assessor holds one case per
+  output schema and every recorded judgement addresses the idempotency criteria, while the planner froze
+  rubrics for five activities. Keeps criteria only on `idempotent-write-design`, so the committed
+  scenario freezes exactly one rubric and the page's choice is judgeable, with activities, order, weeks,
+  minutes, capacity, uncovered objectives and the eight-section document unchanged.
+  Acceptance: `uv run pytest tests/adapters/test_i2_i4_assets.py tests/invariants/test_i2_i4_golden.py
+  tests/invariants/test_i2_plan_generation.py tests/invariants/test_i2_plan_proposal.py -q` plus
+  `check-fixtures`.
+  Allowlist: the planner response asset and the three test modules.
+  **Done:** `7d63273` (merge `d316b72`). Verified in the integration tree: 125 focused tests passed and
+  `check-fixtures` is clean; the worker measured before and after with the real generator (one rubric
+  record instead of five, the six activities, eight weeks, 585 minutes, 4800 capacity, uncovered
+  objectives and the Markdown hash `de7731d5` identical) and the golden journey still judges
+  NOT_MET/PARTIALLY_MET/MET. The phrase-rule test now proves itself with its own forbidding criterion
+  (F-WEB-10-PROPOSAL-TEST).
+
 - [ ] **G.04 · Run the full regression and drift gates** · lane D · est 0.8 · deps: G.01, G.02, G.03
   Run every backend and frontend command in plan §10 from a clean shell and a temporary database;
   record the exact counts, skips, advisories and exit codes; re-run the bundle secret scan against the
