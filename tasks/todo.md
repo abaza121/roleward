@@ -621,7 +621,15 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Acceptance: `docs/evidence/i5/cp15/operations.md` linked from the CP15 README.
   Allowlist: `docs/evidence/i5/cp15/**`, `docs/privacy/**`, `README.md` (direct run instructions only).
 
-- [ ] **B5.10 · Build the grounding benchmark harness** · lane E · est 1.2 · deps: none (build against the current corpus; L5.04 extends it)
+- [x] **B5.10 · Build the grounding benchmark harness** · lane E · est 1.2 · deps: none (build against the current corpus; L5.04 extends it)
+  <sub>Done at `2cd4c9f` (lane `2758296`): `Metric`/`BenchmarkReport`, seven pure scorers across
+  eight metric rows, the atomic writer and `python -m roleward.dev.benchmark`. The smoke run reports
+  12 reviewed / 1 pending labels, seven of eight metrics measured with denominators
+  (retrieval.recall_at_5 19/19 with 5 excluded, plan.feasibility 8/8, extraction 4/4, provenance 4/4,
+  citation structure 1/1, assessment agreement 2/3, critical false pass 3/3) and `citation.support`
+  honestly unmeasured (0/0, one unjudged). Two findings for CP14: F-I5-BENCH-01 (the aggregate rule
+  and one pending label disagree) and F-I5-BENCH-02 (no reviewed support judgement exists). Repair
+  `43ffaa4` kept the harness off the annotations path and took pyright to 0.</sub>
   Add deterministic scorers for requirement extraction precision/recall, provenance coverage,
   retrieval recall@5, citation structural validity/support, plan feasibility, assessment agreement
   and critical false passes. Read the reviewed and pending labels separately; report denominators,
