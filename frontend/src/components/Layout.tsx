@@ -13,6 +13,31 @@ const CHECKING = "checking";
 /** Text a badge shows when the metadata read failed; it never implies a value the build did not report. */
 const UNKNOWN = "unknown";
 
+/** One signed-in destination the navigation lists. */
+type NavDestination = {
+  /** Address the entry opens. */
+  readonly to: string;
+  /** Label of the entry, which is the top-level heading the destination's page states. */
+  readonly label: string;
+};
+
+/**
+ * Destinations the navigation offers a signed-in learner, in the order it lists them.
+ *
+ * The label is the page's own `h1` so a reader who follows an entry is named the same thing by the
+ * page they reach. The journey form comes first, because every other destination reports on the
+ * journey it saves.
+ */
+const JOURNEY_DESTINATIONS: readonly NavDestination[] = [
+  { to: "/journey", label: "Journey" },
+  { to: "/journey/plan", label: "Plan" },
+  { to: "/journey/notebook", label: "Notebook and tutor" },
+  { to: "/journey/assessment", label: "Assess your work" },
+  { to: "/journey/progress", label: "Progress" },
+  { to: "/journey/readiness", label: "Readiness" },
+  { to: "/journey/export", label: "Export" },
+];
+
 /**
  * The shell around every route: skip link, banner, navigation, metadata badges, session controls
  * and main landmark.
@@ -28,10 +53,10 @@ const UNKNOWN = "unknown";
  * not publish one.
  *
  * The session controls are rendered from the in-memory session view. Anonymous visitors see one
- * "Sign in" entry; a signed-in learner sees the journey and a sign-out control. A failed session
- * read is shown as a retryable alert in the banner instead of being treated as a sign-out, so a
- * network failure cannot look like a lost account, and the email is the only identity text the
- * shell renders.
+ * "Sign in" entry; a signed-in learner sees every journey destination and a sign-out control. A
+ * failed session read is shown as a retryable alert in the banner instead of being treated as a
+ * sign-out, so a network failure cannot look like a lost account, and the email is the only identity
+ * text the shell renders.
  *
  * A navigation that keeps the shell mounted changes the address inside the same document, so the
  * browser leaves focus where the previous page's control was. When the path changes, focus is
@@ -161,27 +186,15 @@ export function Layout(): JSX.Element {
                 Data and privacy
               </NavLink>
             </li>
-            {authenticated ? (
-              <li>
-                <NavLink className={styles.navLink} to="/journey">
-                  Journey
-                </NavLink>
-              </li>
-            ) : null}
-            {authenticated ? (
-              <li>
-                <NavLink className={styles.navLink} to="/journey/plan">
-                  Plan
-                </NavLink>
-              </li>
-            ) : null}
-            {authenticated ? (
-              <li>
-                <NavLink className={styles.navLink} to="/journey/notebook">
-                  Notebook and tutor
-                </NavLink>
-              </li>
-            ) : null}
+            {authenticated
+              ? JOURNEY_DESTINATIONS.map((destination) => (
+                  <li key={destination.to}>
+                    <NavLink className={styles.navLink} to={destination.to}>
+                      {destination.label}
+                    </NavLink>
+                  </li>
+                ))
+              : null}
             {status === "anonymous" ? (
               <li>
                 <NavLink className={styles.navLink} to="/signin">
