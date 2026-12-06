@@ -686,10 +686,10 @@ PLAN_NOT_APPROVED_MESSAGE: Final[str] = (
     "learner activates a version before the surface reads it."
 )
 
-#: Fixed message a plan version that no current plan of the journey carries is reported with.
+#: Fixed message a plan version that more than one plan of the journey holds is reported with.
 PLAN_VERSION_AMBIGUOUS_MESSAGE: Final[str] = (
-    "more than one current plan of this journey carries the requested version, so the read cannot "
-    "say which lineage the caller meant; it names the ambiguity instead of choosing one."
+    "more than one plan of this journey holds the requested version, so the read cannot say which "
+    "lineage the caller meant; it names the ambiguity instead of choosing one."
 )
 
 
@@ -831,10 +831,14 @@ def _stored_plan(records: RecordStore, scope: Scope, plan_id: PlanId, version: i
 
 
 def _plan_at_version(records: RecordStore, scope: Scope, version: int) -> PlanVersion:
-    """Read the one current plan version of the scope's journey that carries `version`.
+    """Read the plan version the scope's journey holds at `version`, current or superseded.
+
+    A version stays readable after a later version supersedes it: the record is immutable history,
+    so an approval that superseded the draft the learner reviewed must not make that draft
+    unreadable, and a retried approval still finds the version it is replaying.
 
     Args:
-        records: Scope-filtered record store the plan records are listed through.
+        records: Scope-filtered record store the plan lineages are listed and read through.
         scope: Owner and journey the plan belongs to.
         version: Exact plan version the caller named.
 
@@ -842,11 +846,15 @@ def _plan_at_version(records: RecordStore, scope: Scope, version: int) -> PlanVe
         The stored plan version at that version.
 
     Raises:
-        NotFoundFailure: If no current plan of the journey carries that version.
-        InvalidDocumentFailure: If more than one plan does, or a stored payload is not a plan.
-            The read names the ambiguity rather than choosing a lineage the caller did not mean.
+        NotFoundFailure: If no plan of the journey holds that version.
+        ValidationFailure: `AMBIGUOUS_ENTITY` if more than one plan of the journey holds it. The
+            read names the ambiguity rather than choosing a lineage the caller did not mean.
+        InvalidDocumentFailure: If a stored payload is not a plan version.
     """
     candidates: list[PlanVersion] = []
+    # A current version stands for one lineage; a version it superseded is reached by an exact read
+    # of the same record identifier. Listing only current versions is what made a superseded draft
+    # unreadable, so every lineage a current version represents is asked for the named version.
     for record in records.list(scope, RecordType.PLAN):
         if not isinstance(record.payload, PlanVersion):
             raise InvalidDocumentFailure(
@@ -854,12 +862,31 @@ def _plan_at_version(records: RecordStore, scope: Scope, version: int) -> PlanVe
                 record_id=record.record_id,
                 field="payload",
             )
-        if record.payload.version == version:
+        if record.version == version:
             candidates.append(record.payload)
+            continue
+        if record.version < version:
+            # The lineage never reached this version, so it cannot hold it.
+            continue
+        try:
+            superseded = records.read(scope, record.record_id, version)
+        except NotFoundFailure:
+            continue
+        if not isinstance(superseded.payload, PlanVersion):
+            raise InvalidDocumentFailure(
+                "the stored plan payload is not a PlanVersion",
+                record_id=superseded.record_id,
+                field="payload",
+            )
+        candidates.append(superseded.payload)
     if not candidates:
         raise NotFoundFailure()
     if len(candidates) > 1:
-        raise InvalidDocumentFailure(PLAN_VERSION_AMBIGUOUS_MESSAGE, field="version")
+        raise ValidationFailure(
+            ErrorCode.AMBIGUOUS_ENTITY,
+            PLAN_VERSION_AMBIGUOUS_MESSAGE,
+            details={"field": "version"},
+        )
     return candidates[0]
 
 
