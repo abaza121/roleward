@@ -1709,7 +1709,7 @@ class EvaluationReviewRequest:
                 fails the registered `ReviewEvaluationPayload` contract. Both are caller defects,
                 refused before anything is read or written.
         """
-        if isinstance(self.expected_version, bool) or not isinstance(self.expected_version, int):
+        if type(self.expected_version) is not int:
             raise ValueError(
                 "a review names the integer review-note version it expects, 0 asserting none exists"
             )
@@ -1770,7 +1770,7 @@ class EvaluationReviewResolutionRequest:
         _ATTEMPT_ID_ADAPTER.validate_python(self.resolving_attempt_id)
         if type(self.kind) is not EvaluationReviewKind:
             raise ValueError("a resolution names one EvaluationReviewKind member")
-        if isinstance(self.expected_version, bool) or not isinstance(self.expected_version, int):
+        if type(self.expected_version) is not int:
             raise ValueError("a resolution names the integer review-note version it read")
         if self.expected_version < FIRST_REVIEW_VERSION:
             raise ValueError(

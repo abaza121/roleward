@@ -763,6 +763,34 @@ def test_a_refused_operation_reports_the_slot_the_window_frees() -> None:
     assert dict(refused.value.details)["retry_after_seconds"] == 600
 
 
+def _record_field[T](record: logging.LogRecord, name: str, expected: type[T]) -> T:
+    """Read one structured attribute the budget ledger attached to a log record.
+
+    Args:
+        record: Captured record the ledger wrote through its own logger.
+        name: Field name the call passed with `extra`. `logging.LogRecord` declares no such
+        attribute, so the record's `__dict__` is the only place the value lives.
+        expected: Type the assertion needs the value to have.
+
+    Returns:
+        The attached value, narrowed to `expected`.
+
+    Raises:
+        AssertionError: If the record carries no such field or the value is not of `expected`.
+            A missing field would otherwise compare `None` against an expected value and fail for
+            a reason that names nothing about the logging contract.
+    """
+    fields = vars(record)
+    if name not in fields:
+        raise AssertionError(f"the budget decision record carries no {name!r} field")
+    value = fields[name]
+    if not isinstance(value, expected):
+        raise AssertionError(
+            f"the budget decision record's {name!r} field is not a {expected.__name__}"
+        )
+    return value
+
+
 def test_the_budget_decision_log_carries_operation_decision_and_ceiling_only(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -780,17 +808,17 @@ def test_the_budget_decision_log_carries_operation_decision_and_ceiling_only(
     records = [
         record for record in caplog.records if record.getMessage() == "operation_budget_decision"
     ]
-    assert [record.decision for record in records] == [
+    assert [_record_field(record, "decision", str) for record in records] == [
         "admitted",
         "replayed",
         "refused",
     ]
     for record in records:
-        assert record.operation == GENERATE_PLAN
-        assert record.limit == 1
-        assert record.family == OperationFamily.PLAN_GENERATION.value
-        assert record.count >= 1
-        assert record.window_seconds == 3600
+        assert _record_field(record, "operation", str) == GENERATE_PLAN
+        assert _record_field(record, "limit", int) == 1
+        assert _record_field(record, "family", str) == OperationFamily.PLAN_GENERATION.value
+        assert _record_field(record, "count", int) >= 1
+        assert _record_field(record, "window_seconds", int) == 3600
         assert not hasattr(record, "owner_id")
         assert not hasattr(record, "journey_id")
         assert not hasattr(record, "run_id")
