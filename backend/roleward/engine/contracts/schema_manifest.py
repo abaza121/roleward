@@ -131,6 +131,7 @@ from .planning import (
 )
 from .profile import CandidateProfileVersion, Experience, ProfileCorrection
 from .requirements import GapRecord, JobSnapshot, Requirement
+from .research import ProposedResearchQuery, ResearchQueryProposal
 from .scope import Scope
 from .sources import SourceSnapshot, SourceSpan
 
@@ -370,6 +371,9 @@ SCHEMA_I2_I4_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     DeletionCount,
     DeletionReceipt,
     DeletionRequest,
+    # Research planning: the public queries a model proposes for the runtime to approve.
+    ProposedResearchQuery,
+    ResearchQueryProposal,
 )
 
 
