@@ -47,7 +47,10 @@
 }
 
 .input {
+  box-sizing: border-box;
   width: 100%;
+  /* A field is a 44px target on a phone: the box itself carries it, so no overlay is needed. */
+  min-block-size: var(--roleward-target-min);
   padding: 0.5rem 0.625rem;
   border: 1px solid var(--roleward-border);
   border-radius: 0.25rem;
@@ -125,6 +128,8 @@
 }
 
 .button {
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
   padding: 0.5rem 0.875rem;
   border: 1px solid var(--roleward-text);
   border-radius: 0.25rem;
@@ -147,6 +152,8 @@
 }
 
 .secondaryButton {
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
   padding: 0.5rem 0.875rem;
   border: 1px solid var(--roleward-border);
   border-radius: 0.25rem;
@@ -166,7 +173,14 @@
   line-height: 1.6;
 }
 
+/*
+ * A sentence-shaped link is a 44px row, so the padding that makes it tappable is the visible link
+ * box itself and no invisible area reaches over the text beside it.
+ */
 .link {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--roleward-target-min);
   color: var(--roleward-focus);
   text-underline-offset: 0.15em;
 }

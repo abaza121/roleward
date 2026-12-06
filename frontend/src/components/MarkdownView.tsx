@@ -52,8 +52,8 @@ const REMARK_PLUGINS = [remarkGfm];
  */
 const REHYPE_PLUGINS = [rehypeSanitize, rehypeExternalLinkRel];
 
-/** The two elements the renderer substitutes; every other element renders as Markdown produced it. */
-const MARKDOWN_COMPONENTS: Components = { pre: MarkdownPre };
+/** The three elements the renderer substitutes; every other element renders as Markdown produced it. */
+const MARKDOWN_COMPONENTS: Components = { pre: MarkdownPre, table: MarkdownTable };
 
 /** Props of the Markdown renderer. */
 export type MarkdownViewProps = {
@@ -252,6 +252,28 @@ function MarkdownPre({
     <pre {...rest} tabIndex={0}>
       {children}
     </pre>
+  );
+}
+
+/**
+ * Renders one table inside its own horizontal scroll container.
+ *
+ * A plan's weekly capacity table is published by the server and can be wider than a phone. Left as a
+ * bare table it widens the document, so the whole page scrolls sideways and every other control
+ * moves out of reach; inside this wrapper only the table scrolls, and the table keeps its own
+ * semantics — no role is added to the wrapper, so a screen reader still reaches a real table.
+ *
+ * The wrapper is a tab stop because it scrolls: content that only a pointer can reveal would
+ * otherwise be unreachable by keyboard. It carries no name of its own because the table inside it
+ * does; the focus ring is what tells a sighted keyboard user where that stop went.
+ * @param props The sanitised table's attributes and children.
+ * @returns The table wrapped in a focusable horizontal scroll container.
+ */
+function MarkdownTable({ children, ...rest }: ComponentProps<"table">): JSX.Element {
+  return (
+    <div className={styles.tableScroll} tabIndex={0}>
+      <table {...rest}>{children}</table>
+    </div>
   );
 }
 

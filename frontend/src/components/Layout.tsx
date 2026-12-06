@@ -6,6 +6,7 @@ import { getMeta } from "../api/client";
 import { useSession } from "../features/auth/sessionContext";
 import sessionStyles from "../features/auth/ShellSession.module.css";
 import styles from "./Layout.module.css";
+import { PrimaryNavigation } from "./PrimaryNavigation";
 
 /** Text a badge shows while the metadata read is still in flight. */
 const CHECKING = "checking";
@@ -64,6 +65,11 @@ const JOURNEY_DESTINATIONS: readonly NavDestination[] = [
  * to the main landmark if the page has no heading. The first render moves nothing: nothing changed
  * position yet, and taking focus at load would skip past the skip link the shell invites. No
  * transition is animated, so the move holds under `prefers-reduced-motion` as it is.
+ *
+ * The destinations themselves are rendered by `PrimaryNavigation`, which keeps this landmark and its
+ * list on a wide viewport and replaces the long column with one opener and a panel on a narrow one.
+ * The entries are handed to it as its children, so the shell still decides what a session offers and
+ * only the shape the rail takes depends on the viewport.
  * @returns The layout element with the active route inside its main landmark.
  */
 export function Layout(): JSX.Element {
@@ -169,48 +175,46 @@ export function Layout(): JSX.Element {
         ) : null}
       </header>
       <div className={styles.body}>
-        <nav className={styles.nav} aria-label="Main">
-          <ul className={styles.navList}>
+        <PrimaryNavigation>
+          <li>
+            <NavLink className={styles.navLink} to="/" end>
+              Start
+            </NavLink>
+          </li>
+          <li>
+            <NavLink className={styles.navLink} to="/contracts">
+              Contracts preview
+            </NavLink>
+          </li>
+          <li>
+            <NavLink className={styles.navLink} to="/settings/data">
+              Data and privacy
+            </NavLink>
+          </li>
+          {authenticated
+            ? JOURNEY_DESTINATIONS.map((destination) => (
+                <li key={destination.to}>
+                  <NavLink className={styles.navLink} to={destination.to}>
+                    {destination.label}
+                  </NavLink>
+                </li>
+              ))
+            : null}
+          {status === "anonymous" ? (
             <li>
-              <NavLink className={styles.navLink} to="/" end>
-                Start
+              <NavLink className={styles.navLink} to="/signin">
+                Sign in
               </NavLink>
             </li>
+          ) : null}
+          {authenticated ? (
             <li>
-              <NavLink className={styles.navLink} to="/contracts">
-                Contracts preview
-              </NavLink>
+              <button className={sessionStyles.navButton} onClick={handleSignOut} type="button">
+                Sign out
+              </button>
             </li>
-            <li>
-              <NavLink className={styles.navLink} to="/settings/data">
-                Data and privacy
-              </NavLink>
-            </li>
-            {authenticated
-              ? JOURNEY_DESTINATIONS.map((destination) => (
-                  <li key={destination.to}>
-                    <NavLink className={styles.navLink} to={destination.to}>
-                      {destination.label}
-                    </NavLink>
-                  </li>
-                ))
-              : null}
-            {status === "anonymous" ? (
-              <li>
-                <NavLink className={styles.navLink} to="/signin">
-                  Sign in
-                </NavLink>
-              </li>
-            ) : null}
-            {authenticated ? (
-              <li>
-                <button className={sessionStyles.navButton} onClick={handleSignOut} type="button">
-                  Sign out
-                </button>
-              </li>
-            ) : null}
-          </ul>
-        </nav>
+          ) : null}
+        </PrimaryNavigation>
         <main id="main-content" className={styles.main} ref={mainRef} tabIndex={-1}>
           <Outlet />
         </main>

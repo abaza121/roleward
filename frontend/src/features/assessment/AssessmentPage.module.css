@@ -351,7 +351,11 @@
   background-color: var(--roleward-surface-muted);
 }
 
+/* A sentence-shaped link is a 44px row, so its own visible box is the target. */
 .link {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--roleward-target-min);
   color: var(--roleward-focus);
   text-underline-offset: 0.15em;
 }
