@@ -974,6 +974,25 @@ and its evidence is recorded in the ledger.
   Allowlist: `frontend/src/app/routes.tsx`, `frontend/src/components/Layout.tsx`,
   `frontend/src/app/App.test.tsx`, `frontend/src/components/Layout.test.tsx`.
 
+- [x] **X.12 · Publish the three contract seams the web cards need** · lane A · deps: X.10b, I3.02
+  The PDF preview already reads four query parameters, the tutor stream already emits three frame
+  documents and the passage index already holds the excerpt a citation quotes, but none reached the
+  generated client, so three web cards were blocked by the exported contract rather than by behaviour.
+  Declares the PDF query metadata, publishes `TutorTurnStreamFrame` (`text_delta` / `completed` /
+  `error`), and adds `GET /journeys/{journey_id}/passages/{span_id}` through a new scoped
+  `LessonStore.stored_passage`. Owner-approved 2026-12-06 for the regenerated artifacts.
+  Acceptance: the focused API and persistence suites, `export-openapi --check`, `export-schemas
+  --check`, `check-migrations`, the isolation suite, `gen:api` idempotent, typecheck and lint.
+  Allowlist: `backend/roleward/api/routes/{notebook,sessions}.py`, `backend/roleward/api/{notebook,sessions,app}.py`,
+  `backend/roleward/engine/runtime/lesson.py`, `backend/roleward/adapters/persistence/lessons.py`,
+  `backend/openapi.json`, `frontend/src/api/generated.d.ts`, the three API test modules and
+  `backend/tests/persistence/**`.
+  **Done:** `f0ebc17` (merge `d16160a`). Verified in the integration tree: 143 focused backend tests and
+  13 isolation tests passed; `export-openapi --check`, `export-schemas --check` and `check-migrations`
+  clean; `gen:api` produced no diff; typecheck, lint and Pyright 0/0/0 clean. The publisher stays
+  optional because the server accepts a missing one; the four parameters are documented through
+  `openapi_extra` so FastAPI's own 422 cannot replace the shared `INVALID_DOCUMENT` envelope.
+
 - [ ] **Wave 3 checkpoint · Internal** — Typecheck, lint, component tests and build green; axe 0 on
   every new route at every impact; keyboard path through plan → notebook → assessment → progress →
   readiness → export; no console error in the browser run.
