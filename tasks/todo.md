@@ -1103,7 +1103,7 @@ backend proof. G.03–G.06 follow the web cards.
 **Ordering:** only after the offline adapter tests, X.10 mount, G.01/G.02 and the full backend gate
 are green. Live work is explicitly opt-in, never in CI, and stops at the $30 ledger cap.
 
-- [ ] **LIVE.03 · Build the prompt-optimization harness** · lane C · est 1.2 · deps: LIVE.02, X.07, G.01
+- [x] **LIVE.03 · Build the prompt-optimization harness** · lane B · est 1.2 · deps: LIVE.02, X.07, G.01
   Add a dev-only harness and labelled evaluation set for planner, lesson, tutor and assessor prompts.
   Each variant is scored deterministically (schema validity, span/ref exactness, schedule feasibility,
   citation support, criterion coverage) against a held-back case; the report records pass rate,
@@ -1113,6 +1113,13 @@ are green. Live work is explicitly opt-in, never in CI, and stops at the $30 led
   Allowlist: `backend/roleward/dev/optimize.py`, `backend/roleward/dev/cli.py`,
   `backend/roleward/engine/contracts/live.py`, `evaluations/live/**`,
   `backend/tests/invariants/test_prompt_optimization.py`.
+  **Done:** `9cc3dc3` (merge `d2e4437`). Verified in the integration tree: 38 tests passed and
+  `optimize-prompts --help` states the owner's **$5.00 default** (5,000,000 micro-USD). Nine held-back
+  cases (planner 2, lesson 3, tutor 2, assessor 2) built from the frozen corpus; six scorers, each proved
+  to reject a broken response and pass the valid one; budget honesty compares the ledger delta, and an
+  amount above the balance or an envelope that cannot fit refuses with `BUDGET_EXCEEDED` before any call.
+  No live call was made. The offline replay answers both variants from one recording per case because no
+  v2 candidate assets exist yet — authoring them is LIVE.04's work.
 
 - [ ] **LIVE.04 · Run live optimization and version the winners** · lane C/orchestrator · est 1.5 · deps: LIVE.03, G.01
   Run the harness against Deploy/GLM 5.3 Flash with the **$5 optimization cap** (owner, 2026-12-06;
