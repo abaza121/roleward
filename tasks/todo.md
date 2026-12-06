@@ -816,6 +816,18 @@ and its evidence is recorded in the ledger.
   unconsumed because resumption is the idempotency rule; `review_evaluation` maps `expected_version=0`.
   **Not wired:** observation minting from assessments (the assessment returns only the `Evaluation`) and
   the export book manifest (no book store exists).
+  **X.10b done 2026-12-05:** `85198a6` (backend mount) + `014f132` (client), merges `4f2f0b1`/`5d401ab`.
+  Seven routers mounted under `/api/v1/journeys`, `/api/v1/sessions`, `/api/v1/operations` and
+  `/api/v1/account`; seven storage-backed surfaces on `app.state`. Proof: the published 48 operations
+  equal exactly the 48 the mounted routers declare with no duplicate path+method (30 are new), every
+  protected operation is 401 unauthenticated, ten new unsafe routes are 403 without `X-CSRF-Token`, a
+  stranger's and an unknown journey are identical `NOT_FOUND`, and the document carries no synthetic
+  secret, planner-prompt sentence or fixture email. `export-openapi --check` clean, `tests/api` 452,
+  full suite 2857, and **`gen:api` now produces no diff** — the client drift opened at X.04 is closed.
+  **Protocol gap for a follow-up:** `SessionSurface.record_exposure`/`start_turn` carry no session id
+  although the routes name one in the path, so the surface resolves the active session and refuses a
+  journey with several active sessions as an explicit ambiguity. The OpenAPI hoist also now compares
+  inline definitions with published components after relocating nested refs.
 
 - [ ] **X.11 · Enforce operation budgets and rate limits** · lane D · est 0.7 · deps: X.09, X.10
   Wire per-owner counters and ceilings for plan generation, research runs, tutor turns and export;
