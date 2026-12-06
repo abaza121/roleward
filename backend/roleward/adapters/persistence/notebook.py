@@ -484,6 +484,7 @@ def _engine_form(record: CapturedSourceRecord) -> CapturedSourceRecord:
     normalised_snapshot = snapshot.model_copy(update={"content_hash": normalised})
     return record.model_copy(update={"snapshot": normalised_snapshot})
 
+
 def _require_captured_sources(
     connection: Connection, scope: Scope, notebook: LearningNotebook
 ) -> None:

@@ -13,7 +13,9 @@ Three rules shape this module:
   defect that is not a `ModelGatewayError`.
 * **Untrusted text.** Context and fixture text are data (T09). They are never logged, never copied
   into an error and never allowed to change validation or repair behaviour; only closed
-  `FailureKind` values leave the validation path.
+  `FailureKind` values leave the validation path. The one exception is a declared repin
+  placeholder: the adapter reads the named field from the request context it was given, in fixture
+  mode only, and the engine still compares the resolved value exactly (ADR-005 amendment).
 * **Honest usage.** A fixture that recorded no usage yields `Usage(unknown=True)` with a null cost;
   zeros are never substituted (T30).
 
@@ -109,6 +111,22 @@ DELTA_CHARS: Final[int] = 60
 #: model text must never be able to leak it into an error or a log record.
 type BusinessRule = Callable[[StrictModel], None]
 
+#: Key that declares a repin placeholder for an engine-minted identifier (ADR-005 amendment).
+#:
+#: The engine mints the `activity:<uuid7>` and `pack:<uuid7>` identifiers a proposal must echo,
+#: while a committed response is written before the run exists. A scripted response may therefore
+#: write `{"$pin": "<request-field>"}` where such an identifier belongs; this adapter replaces
+#: the object with that field's value from the request it was given, and the engine still compares
+#: the resolved value exactly. Only the fixture adapter resolves one: the live path and the
+#: engine's contract models never read the placeholder.
+PIN_KEY: Final[str] = "$pin"
+
+#: Grammar of the request field a placeholder may echo, because it is a rendered context label.
+PIN_FIELD_PATTERN: Final[str] = r"^[a-z][a-z0-9_]*$"
+
+#: A rendered request context writes one field per line as `name: value`.
+REQUEST_FIELD_SEPARATOR: Final[str] = ": "
+
 
 class MissingFixtureError(LookupError):
     """A required fixture asset is absent: a test-setup defect, never model output.
@@ -120,6 +138,17 @@ class MissingFixtureError(LookupError):
     It is deliberately not a `ModelGatewayError`: the runtime facade must let it propagate as a
     defect, because reporting it to a learner as a model failure would hide a broken test fixture
     behind a product-level message.
+    """
+
+
+class PinResolutionError(MissingFixtureError):
+    """A scripted response declared a repin placeholder the request cannot answer.
+
+    A placeholder is authored, not generated: the fixture asserts it only for a field the request
+    carries, in the one shape the rule defines. A malformed placeholder, an unknown field name or a
+    field the request renders twice is therefore a defect in the committed fixture set rather than
+    model output. It subclasses `MissingFixtureError` so the runtime facade propagates it as a setup
+    defect, exactly as it does for an absent response file.
     """
 
 
@@ -310,32 +339,198 @@ def _require_strict_model_subclass(output_schema: object) -> None:
         raise TypeError("output_schema must be a StrictModel subclass")
 
 
+def _declares_pin(document: Mapping[str, object]) -> bool:
+    """Report whether one JSON object carries the repin placeholder marker.
+
+    Args:
+        document: A decoded JSON object.
+
+    Returns:
+        True when any key starts with `$`. This adapter reserves that prefix for placeholder
+        syntax, so a response that writes one declares a placeholder instead of a value that could
+        be kept silently.
+    """
+    return any(key.startswith("$") for key in document)
+
+
+def _contains_pin(value: object) -> bool:
+    """Report whether one decoded response declares a repin placeholder anywhere.
+
+    Args:
+        value: JSON-decoded value to inspect, at any depth.
+
+    Returns:
+        True when some object in the value carries a `$`-prefixed key. The request context is
+        read only for a response that declares one, so every other family is untouched.
+    """
+    if isinstance(value, dict):
+        document = cast("dict[str, object]", value)
+        if _declares_pin(document):
+            return True
+        return any(_contains_pin(item) for item in document.values())
+    if isinstance(value, list):
+        return any(_contains_pin(item) for item in cast("list[object]", value))
+    return False
+
+
+def _request_fields(context: str) -> Mapping[str, str]:
+    """Read the top-level `field: value` lines one rendered request context carries.
+
+    The adapter reads the request only to answer a declared placeholder, so it reads what the engine
+    rendered and nothing else: a heading, a list item, an indented continuation and a field without
+    a value are not fields. The value is kept exactly as rendered — no stripping and no case
+    change — because the resolved text must equal the engine's pin exactly for the comparison to
+    pass.
+
+    Args:
+        context: Prompt-ready request context the engine rendered. Untrusted text: a value is
+            never logged or echoed in an error, and it only ever reaches the proposal field one
+            reviewed fixture placeholder named.
+
+    Returns:
+        The rendered fields keyed by name. A field the context does not carry is absent rather
+        than defaulted.
+
+    Raises:
+        PinResolutionError: If the request renders the same field twice. A committed response
+            cannot say which copy it meant, and choosing one would be a silent default.
+    """
+    fields: dict[str, str] = {}
+    for line in context.splitlines():
+        # A heading, a list item and an indented continuation are not top-level fields: a passage
+        # excerpt is rendered indented and JSON-quoted precisely so its text cannot open one.
+        if not line or line[0] in {" ", "\t", "-", "#"}:
+            continue
+        name, separator, value = line.partition(REQUEST_FIELD_SEPARATOR)
+        if not separator or re.fullmatch(PIN_FIELD_PATTERN, name) is None:
+            continue
+        if name in fields:
+            raise PinResolutionError(
+                f"the request renders field {name!r} more than once, so a repin placeholder "
+                "cannot name one value"
+            )
+        fields[name] = value
+    return fields
+
+
+def _placeholder_name(placeholder: Mapping[str, object]) -> str:
+    """Validate one placeholder object's shape and return the request field it names.
+
+    Args:
+        placeholder: JSON object the response wrote where an engine-owned value belongs.
+
+    Returns:
+        The field name, which matches `PIN_FIELD_PATTERN`.
+
+    Raises:
+        PinResolutionError: If the object is not exactly `{"$pin": "<field>"}`. The rule has
+            one shape, so a fallback value, a second `$` key or a non-string name is refused instead
+            of guessed at; the refusal never echoes the untrusted value it saw.
+    """
+    if set(placeholder) != {PIN_KEY}:
+        raise PinResolutionError(
+            f"a repin placeholder declares exactly the {PIN_KEY!r} key and nothing beside it"
+        )
+    name = placeholder.get(PIN_KEY)
+    if not isinstance(name, str) or re.fullmatch(PIN_FIELD_PATTERN, name) is None:
+        raise PinResolutionError(
+            f"a repin placeholder's {PIN_KEY!r} value must name a request field matching "
+            f"{PIN_FIELD_PATTERN}"
+        )
+    return name
+
+
+def _pinned_text(placeholder: Mapping[str, object], fields: Mapping[str, str]) -> str:
+    """Return the exact request text one placeholder names, or refuse when the request lacks it.
+
+    Args:
+        placeholder: Validated-shape placeholder object from the response.
+        fields: Top-level fields the request rendered.
+
+    Returns:
+        The field's value, unchanged.
+
+    Raises:
+        PinResolutionError: If the request does not carry the named field. There is no fallback to
+            another field, to the fixture's own literal or to an empty value.
+    """
+    name = _placeholder_name(placeholder)
+    value = fields.get(name)
+    if value is None:
+        raise PinResolutionError(
+            f"the response pins request field {name!r}, but the request does not carry it"
+        )
+    return value
+
+
+def _resolve_pins(payload: object, context: str) -> object:
+    """Replace every declared repin placeholder with the value the request carries.
+
+    Args:
+        payload: JSON-decoded response body, before strict schema validation.
+        context: Prompt-ready request context the engine rendered.
+
+    Returns:
+        The value with each placeholder object replaced by the named request field's exact text. A
+        response without a placeholder is returned unchanged, so no other family is affected.
+
+    Raises:
+        PinResolutionError: If a placeholder is malformed or ambiguous, or names a field the request
+            does not carry.
+    """
+    if not _contains_pin(payload):
+        return payload
+    fields = _request_fields(context)
+
+    def repin(value: object) -> object:
+        if isinstance(value, dict):
+            document = cast("dict[str, object]", value)
+            if _declares_pin(document):
+                return _pinned_text(document, fields)
+            return {key: repin(item) for key, item in document.items()}
+        if isinstance(value, list):
+            return [repin(item) for item in cast("list[object]", value)]
+        return value
+
+    return repin(payload)
+
+
 def _validate[ProposalT: StrictModel](
     output_schema: type[ProposalT],
     response_text: str,
     rule: BusinessRule | None,
+    context: str,
 ) -> ProposalT | FailureKind:
     """Run one response text through the documented validation path.
 
-    The path is parse JSON, validate the strict output model, then apply the task's business rule
-    (plan section 7). Only a closed failure kind is reported: the text is untrusted (T09), so no
-    exception message derived from it may reach a caller.
+    The path is parse JSON, resolve any declared repin placeholder from the request, validate the
+    strict output model, then apply the task's business rule (plan section 7). Only a closed failure
+    kind is reported: the text is untrusted (T09), so no exception message derived from it may reach
+    a caller.
 
     Args:
         output_schema: Strict proposal model the response must satisfy.
         response_text: Raw fixture text standing in for provider output.
         rule: Business rule for the task, or `None` when the task has none.
+        context: Prompt-ready request context, read only to answer a declared placeholder.
 
     Returns:
         The validated proposal, or the kind of the first step that failed.
+
+    Raises:
+        PinResolutionError: If a declared placeholder cannot be resolved from the request. It
+            propagates rather than becoming a `FailureKind`, because it is a fixture defect.
     """
     try:
         payload: object = json.loads(response_text)
     except ValueError:
         # The decode error is reduced to a kind, so neither its message nor the text propagates.
         return "json_syntax"
+    # Resolution runs before schema validation: the placeholder stands where an engine-owned
+    # identifier belongs, and the resolved value is what the strict model must accept exactly.
+    resolved = _resolve_pins(payload, context)
     try:
-        proposal = output_schema.model_validate(payload)
+        proposal = output_schema.model_validate(resolved)
     except ValidationError:
         # Pydantic's error echoes input values, so it is reduced to a kind and discarded.
         return "schema"
@@ -629,8 +824,9 @@ class ScriptedGateway:
         Args:
             task: Task slug; only `tutor` has a recorded stream, because it is the engine's one
                 streamed surface.
-            context: Prompt-ready engine context. Untrusted data (T09): never parsed, logged or
-                echoed, and text inside it cannot change the stream or its validation.
+            context: Prompt-ready engine context. Untrusted data (T09): never logged or echoed, and
+                read only to answer a repin placeholder a recorded answer declares (ADR-005
+                amendment); text inside it cannot change the stream or any other validation.
             limits: Generation budget; `max_repairs` bounds the validation attempts exactly as it
                 does for `generate`.
 
@@ -650,7 +846,7 @@ class ScriptedGateway:
                 f"the scripted gateway has no recorded stream for task {task!r}; the tutor stream "
                 "contract is S4-02 and the recorded streamed task is 'tutor'"
             )
-        generation = self._generate(task, TutorProposal, limits)
+        generation = self._generate(task, TutorProposal, limits, context)
         # The deltas come from the first consulted response, so a repaired answer can differ from
         # the provisional text exactly as ADR-010 warns; only the terminal result is authoritative.
         provisional = _provisional_answer_text(generation.responses[0])
@@ -670,8 +866,11 @@ class ScriptedGateway:
 
         Args:
             task: Fixture task slug, for example `contract-probe`.
-            context: Prompt-ready engine context. Untrusted data (T09): the gateway never parses,
-                logs or echoes it, and text inside it cannot change validation or repair behaviour.
+            context: Prompt-ready engine context. Untrusted data (T09): it is never logged or
+                echoed, and it is read only to answer a repin placeholder a recorded response
+                declares (ADR-005 amendment). Resolving one reproduces a value the prompt already
+                stated, and the engine still compares it exactly, so no context text can relax a
+                check.
             output_schema: Strict proposal model the response must satisfy; its `__name__` is part
                 of the resolution key.
             limits: Generation budget. `max_repairs` bounds the attempts; the token limits are
@@ -684,6 +883,8 @@ class ScriptedGateway:
 
         Raises:
             MissingFixtureError: If no entry, prompt asset or response file answers the exact key.
+            PinResolutionError: If a response declares a repin placeholder the request cannot
+                answer; that is a fixture defect, not model output.
             ModelGatewayError: `ErrorCode.INVALID_MODEL_OUTPUT` when the response and the single
                 permitted repair both fail the validation path.
             TypeError: If `output_schema` is not a `StrictModel` subclass, which is a programming
@@ -691,7 +892,7 @@ class ScriptedGateway:
         """
         # A bad request type is a programming error, so it is rejected before any fixture is read.
         _require_strict_model_subclass(output_schema)
-        generation = self._generate(task, output_schema, limits)
+        generation = self._generate(task, output_schema, limits, context)
         return self._result(task, generation.output, generation.reported, generation.repairs)
 
     def _generate[ProposalT: StrictModel](
@@ -699,6 +900,7 @@ class ScriptedGateway:
         task: str,
         output_schema: type[ProposalT],
         limits: GenerationLimits,
+        context: str,
     ) -> _Generation[ProposalT]:
         """Run the documented validation path for one exact key, with at most one repair.
 
@@ -710,6 +912,7 @@ class ScriptedGateway:
             task: Fixture task slug; selects the business rule and the error details.
             output_schema: Strict proposal model the response must satisfy.
             limits: Generation budget; `max_repairs` bounds the attempts.
+            context: Prompt-ready request context, read only to resolve a declared placeholder.
 
         Returns:
             The validated proposal, the usage of every consulted call, the repair count and the
@@ -717,6 +920,7 @@ class ScriptedGateway:
 
         Raises:
             MissingFixtureError: If no entry, prompt asset or response file answers an exact key.
+            PinResolutionError: If a declared placeholder cannot be resolved from the request.
             ModelGatewayError: When every permitted attempt fails validation.
         """
         rule = self._business_rules.get(task)
@@ -730,7 +934,7 @@ class ScriptedGateway:
             reported.append(_recorded_usage(entry))
             response_text = self._response_text(entry)
             responses.append(response_text)
-            outcome = _validate(output_schema, response_text, rule)
+            outcome = _validate(output_schema, response_text, rule, context)
             if isinstance(outcome, StrictModel):
                 return _Generation(
                     output=outcome,

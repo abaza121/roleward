@@ -30,18 +30,27 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, cast
 
 import pytest
+from pydantic import ValidationError
+from sqlalchemy import Engine, insert
 
 from roleward.adapters.llm.scripted import (
     PROMPTS_ROOT,
     ManifestEntry,
     MissingFixtureError,
+    PinResolutionError,
     ScriptedGateway,
     load_prompt_manifest,
 )
+from roleward.adapters.persistence.lessons import SqliteLessonStore
+from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
+from roleward.adapters.persistence.sqlite.metadata import JOURNEYS, OWNERS, PASSAGES
+from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
 from roleward.dev.fixtures import ScenarioInputs, load_scenario
 from roleward.engine.contracts.assessment import (
     AssessorProposal,
@@ -50,20 +59,33 @@ from roleward.engine.contracts.assessment import (
 )
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, RubricOutcome
+from roleward.engine.contracts.ids import ActivityId, ObjectiveId, PackId, SourceId
 from roleward.engine.contracts.knowledge import ContractValidationError
 from roleward.engine.contracts.notebook import (
     CitationSupportStatus,
     CitationValidationState,
     Lesson,
     LessonSourcePack,
+    LessonSourcePackStatus,
     SessionDraft,
+    SourcePackRef,
     TurnRole,
     TutorProposal,
     validate_pack_citations,
 )
-from roleward.engine.contracts.planning import PlanProposal, PlanSection, ProposedActivity, Rubric
+from roleward.engine.contracts.planning import (
+    Activity,
+    LearningObjective,
+    PlanProposal,
+    PlanSection,
+    ProposedActivity,
+    Rubric,
+)
+from roleward.engine.contracts.scope import Scope
+from roleward.engine.contracts.sources import SourceSnapshot, normalise_source_text
 from roleward.engine.ports.model_gateway import (
     GenerationLimits,
+    ModelGateway,
     ModelGatewayError,
     ModelResult,
     TutorStream,
@@ -71,13 +93,22 @@ from roleward.engine.ports.model_gateway import (
     TutorStreamResult,
     TutorTextDelta,
 )
+from roleward.engine.ports.passages import passage_content_hash
+from roleward.engine.ports.store import CapturedSourceRecord
 from roleward.engine.ports.topic_research import (
     PublicTopicQuery,
     TopicDomain,
     TopicResearchRequest,
     build_public_query,
 )
+from roleward.engine.runtime.errors import ProviderFailure
+from roleward.engine.runtime.input_text import NormalisedText
 from roleward.engine.runtime.knowledge_seed import SeedCatalog, load_committed_seed
+from roleward.engine.runtime.lesson import (
+    LessonMaterialisationRequest,
+    MaterialisedLesson,
+    materialise_lesson,
+)
 
 #: Backend root, resolved from this file so no working directory is assumed.
 BACKEND_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
@@ -660,9 +691,352 @@ def test_the_planner_rubric_names_the_frozen_idempotency_criteria() -> None:
     assert all(criterion.required for criterion in rubric.criteria)
 
 
+#: Synthetic engine-minted identifiers, in the UUIDv7 layout D-04 fixes.
+#:
+#: A committed lesson response cannot know them, and they differ from the asset's literals, so a
+#: resolved proposal proves the placeholder echoed the request rather than the fixture.
+MINTED_ACTIVITY_ID: Final[ActivityId] = "activity:0192c0de-4000-7000-8000-000000000001"
+MINTED_DI_ACTIVITY_ID: Final[ActivityId] = "activity:0192c0de-4000-7000-8000-000000000002"
+MINTED_PACK_ID: Final[PackId] = "pack:0192c0de-4000-7000-8000-000000000003"
+WRONG_ACTIVITY_ID: Final[str] = "activity:0192c0de-4000-7000-8000-0000000000ff"
+WRONG_PACK_ID: Final[str] = "pack:0192c0de-4000-7000-8000-0000000000ff"
+
+#: Synthetic owner and journey the seeded lesson world belongs to.
+LESSON_OWNER: Final[str] = "owner:i2-i4-asset-lesson"
+LESSON_JOURNEY: Final[str] = "journey:0192c0de-4000-7000-8000-000000000004"
+
+#: Fixed commit instant, so a seeded lesson cannot depend on the wall clock.
+LESSON_INSTANT: Final[datetime] = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
+
+
+@dataclass(frozen=True, slots=True)
+class LessonWorld:
+    """The records one lesson materialisation reads, seeded under minted identifiers.
+
+    Attributes:
+        engine: This test's migrated database engine.
+        scope: Owner and journey the records belong to.
+        records: Scoped record store the runtime reads.
+        lessons: Scoped lesson store the runtime reads and commits through.
+        activity_id: Idempotency activity identifier, in the minted form a plan route writes.
+        di_activity_id: DI-lifetimes activity identifier, minted the same way.
+        pack_id: Pack identifier of the prepared version, minted rather than the asset's literal.
+        snapshot_id: Snapshot of the frozen operations note the citation quotes.
+    """
+
+    engine: Engine
+    scope: Scope
+    records: SqliteRecordStore
+    lessons: SqliteLessonStore
+    activity_id: ActivityId
+    di_activity_id: ActivityId
+    pack_id: PackId
+    snapshot_id: SourceId
+
+
+@pytest.fixture()
+def lesson_world(migrated_db_path: Path) -> Iterator[LessonWorld]:
+    """Seed the frozen scenario under engine-minted identifiers for one lesson materialisation.
+
+    A route-created journey mints its activity and pack identifiers during the run, which a
+    committed response cannot know. This fixture binds the planner fixture's reviewed objectives,
+    activities and rubrics to such identifiers, captures the frozen operations note, inserts its
+    two frozen passage rows and commits the prepared pack under a minted identifier, so every
+    runtime read is the one a route would have produced and only the identifiers are new.
+
+    Args:
+        migrated_db_path: Copy of the session's upgraded database template.
+
+    Yields:
+        The world; the engine is disposed afterwards so the file and its WAL sidecar are released.
+
+    Raises:
+        AssertionError: If the frozen scenario or plan proposal lacks a record this seed reads.
+    """
+    engine = create_sqlite_engine(migrated_db_path)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                insert(OWNERS).values(owner_id=LESSON_OWNER, created_at=LESSON_INSTANT)
+            )
+            connection.execute(
+                insert(JOURNEYS).values(
+                    journey_id=LESSON_JOURNEY,
+                    owner_id=LESSON_OWNER,
+                    mode="career_transition",
+                    status="active",
+                    title="Synthetic repin lesson journey",
+                    target_date=None,
+                    hours_per_week=6,
+                    capacity_minutes=[360, 360],
+                    updated_at=LESSON_INSTANT,
+                    version=1,
+                )
+            )
+        scope = Scope(owner_id=LESSON_OWNER, journey_id=LESSON_JOURNEY)
+        records = SqliteRecordStore(engine)
+        lessons = SqliteLessonStore(engine)
+        plan = _generate(PLANNER_TASK, PlanProposal).output
+        _put_lesson_records(records, scope, plan)
+        snapshot = _frozen_note_snapshot()
+        _put_lesson_source(records, engine, scope, snapshot)
+        yield LessonWorld(
+            engine=engine,
+            scope=scope,
+            records=records,
+            lessons=lessons,
+            activity_id=MINTED_ACTIVITY_ID,
+            di_activity_id=MINTED_DI_ACTIVITY_ID,
+            pack_id=MINTED_PACK_ID,
+            snapshot_id=snapshot.id,
+        )
+    finally:
+        engine.dispose()
+
+
+def _put_lesson_records(records: SqliteRecordStore, scope: Scope, plan: PlanProposal) -> None:
+    """Store the two activities, objectives and rubrics one lesson run reads.
+
+    The proposal supplies the reviewed content; this helper binds it to the identifiers a plan route
+    mints, because the committed response's placeholders must echo those and not the fixture's.
+
+    Args:
+        records: Scoped record store to write through.
+        scope: Owner and journey the records belong to.
+        plan: Planner proposal whose objectives, activities and rubrics are reviewed fixture
+            content.
+
+    Raises:
+        AssertionError: If the proposal does not carry the objective, activity or rubric this seed
+            reads, which would mean the fixture changed under the test.
+    """
+    objectives: dict[str, ObjectiveId] = {}
+    for proposed in plan.objectives:
+        objective_id: ObjectiveId = f"objective:{proposed.key}"
+        objectives[proposed.key] = objective_id
+        objective = LearningObjective(
+            id=objective_id,
+            target_id=proposed.target_id,
+            observable_action=proposed.observable_action,
+            depth=proposed.depth,
+            essential=proposed.essential,
+            evidence_criteria=proposed.criteria,
+            version=1,
+        )
+        records.put(
+            scope, objective.id, objective, created_at=LESSON_INSTANT, expected_version=None
+        )
+
+    for key, activity_id in (
+        ("idempotent-write-design", MINTED_ACTIVITY_ID),
+        ("di-lifetime-exercise", MINTED_DI_ACTIVITY_ID),
+    ):
+        activity_proposal = _proposed_activity(plan, key)
+        activity = Activity(
+            id=activity_id,
+            title=activity_proposal.title,
+            activity_type=activity_proposal.activity_type,
+            objective_ids=tuple(objectives[item] for item in activity_proposal.objective_keys),
+            minutes=activity_proposal.minutes,
+            deliverable=activity_proposal.deliverable,
+            rationale=activity_proposal.rationale,
+        )
+        records.put(scope, activity.id, activity, created_at=LESSON_INSTANT, expected_version=None)
+        rubric = activity_proposal.rubric
+        assert rubric is not None, f"{key} carries the rubric its lesson is judged against"
+        records.put(
+            scope,
+            rubric.id,
+            rubric.bind(activity_id),
+            created_at=LESSON_INSTANT,
+            expected_version=None,
+        )
+    # The frozen pack is limited and was prepared for the frozen activity; renaming its identifiers
+    # is the one change, and a limited pack may be attached to another activity when accepted.
+    pack = _frozen_pack().model_copy(
+        update={"id": MINTED_PACK_ID, "activity_id": MINTED_ACTIVITY_ID}
+    )
+    records.put(scope, pack.id, pack, created_at=LESSON_INSTANT, expected_version=None)
+
+
+def _proposed_activity(plan: PlanProposal, key: str) -> ProposedActivity:
+    """Return the one proposed activity of a plan by its call-scoped key.
+
+    Args:
+        plan: Validated planner proposal.
+        key: Proposal key the activity declares.
+
+    Returns:
+        The proposed activity, with the rubric it is judged against.
+
+    Raises:
+        AssertionError: If the proposal carries no activity with that key, which would mean the
+            fixture changed under this test.
+    """
+    for activity in plan.activities:
+        if activity.key == key:
+            return activity
+    raise AssertionError(f"the planner proposal must propose the {key} activity")
+
+
+def _frozen_note_snapshot() -> SourceSnapshot:
+    """Return the frozen operations-note snapshot the committed lesson cites.
+
+    Returns:
+        The scenario snapshot whose locator names the operations note.
+
+    Raises:
+        AssertionError: If the scenario carries no operations note, which would make the committed
+            citation unresolvable.
+    """
+    for candidate in _scenario().snapshots:
+        if candidate.locator.endswith("request-idempotency.md"):
+            return candidate
+    raise AssertionError("backend-01 must freeze the operations note")
+
+
+def _put_lesson_source(
+    records: SqliteRecordStore, engine: Engine, scope: Scope, snapshot: SourceSnapshot
+) -> None:
+    """Capture the frozen operations note and insert the two passage rows it cites.
+
+    The passage index mints identifiers for a fresh capture, so the committed asset's frozen
+    `span:<uuid7>` reference would not exist in a route-prepared pack. The frozen citation manifest
+    is the reviewed source of those boundaries, exactly as the I3.05 suite seeds them.
+
+    Args:
+        records: Scoped record store to write through.
+        engine: This test's engine, used for the two passage rows.
+        scope: Owner and journey the source belongs to.
+        snapshot: Frozen operations-note snapshot the citation names.
+    """
+    note_text = normalise_source_text(_scenario().sources["request-idempotency"])
+    # The engine stores and re-verifies the bare hexadecimal digest the frozen manifest prefixes.
+    captured = CapturedSourceRecord(
+        snapshot=snapshot.model_copy(
+            update={"content_hash": NormalisedText(note_text).content_hash}
+        ),
+        text=note_text,
+    )
+    records.put(scope, snapshot.id, captured, created_at=LESSON_INSTANT, expected_version=None)
+    with engine.begin() as connection:
+        for chunk_index, passage_id in enumerate((SPAN_REPLAY, SPAN_SUPERSEDED), start=100):
+            span = _scenario().passages[passage_id]
+            assert span.snapshot_id == snapshot.id
+            connection.execute(
+                insert(PASSAGES).values(
+                    passage_id=passage_id,
+                    owner_id=scope.owner_id,
+                    journey_id=scope.journey_id,
+                    source_id=snapshot.id,
+                    source_version=snapshot.version,
+                    chunk_index=chunk_index,
+                    span_start=span.start,
+                    span_end=span.end,
+                    locator=span.locator,
+                    text=span.excerpt,
+                    content_hash=passage_content_hash(span.excerpt),
+                    created_at=LESSON_INSTANT,
+                )
+            )
+
+
+def _lesson_request_context(*, activity_id: str = ACTIVITY_ID, pack_id: str = PACK_ID) -> str:
+    """Render the request field lines a lesson repin placeholder echoes.
+
+    The engine renders the whole lesson context; the adapter reads only the fields a placeholder
+    names, so this test context carries the two engine-owned identifiers and nothing else. Values
+    are exact, because the engine compares the resolved value exactly.
+
+    Args:
+        activity_id: Activity identifier the request pins.
+        pack_id: Pack identifier the request pins.
+
+    Returns:
+        A request context in the engine's `name: value` field form.
+    """
+    return f"activity_id: {activity_id}\npack_id: {pack_id}\n"
+
+
+def _lesson_payload() -> dict[str, object]:
+    """Return the committed idempotency response as a mutable JSON document.
+
+    Returns:
+        The recorded response, whose engine-owned identifiers are repin placeholders by default.
+    """
+    return _response_document(LESSON_TASK, "response-backend-01-idempotency.json")
+
+
+def _write_lesson_prompt_tree(root: Path, payload: Mapping[str, object]) -> Path:
+    """Write a throwaway lesson prompt tree so one specific proposal can be provoked.
+
+    Args:
+        root: Temporary directory that becomes the prompt root.
+        payload: JSON-shaped response the one registered key answers.
+
+    Returns:
+        The temporary prompt root, ready for `ScriptedGateway`.
+    """
+    directory = root / "tasks" / LESSON_TASK / PROMPT_VERSION
+    directory.mkdir(parents=True)
+    (directory / "prompt.md").write_text("# synthetic lesson prompt\n", encoding="utf-8")
+    (directory / "response.json").write_text(
+        json.dumps(dict(payload), indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    entries: list[dict[str, object]] = [
+        {
+            "task": LESSON_TASK,
+            "prompt_version": PROMPT_VERSION,
+            "output_schema": Lesson.__name__,
+            "call_index": 0,
+            "response_file": f"tasks/{LESSON_TASK}/{PROMPT_VERSION}/response.json",
+        }
+    ]
+    document: dict[str, object] = {
+        "manifest_version": 1,
+        "description": "Synthetic lesson manifest written by a throwaway prompt-tree test.",
+        "entries": entries,
+    }
+    (root / "manifest.json").write_text(json.dumps(document, indent=2), encoding="utf-8")
+    return root
+
+
+def _materialise_seeded_lesson(
+    world: LessonWorld,
+    gateway: ModelGateway,
+    *,
+    activity_id: ActivityId = MINTED_ACTIVITY_ID,
+    proposal_model: type[StrictModel] = Lesson,
+) -> MaterialisedLesson:
+    """Materialise one lesson through the real runtime over the seeded world.
+
+    Args:
+        world: Seeded records and stores the runtime reads.
+        gateway: Model gateway, scripted or a throwaway tree's scripted gateway.
+        activity_id: Activity the lesson teaches.
+        proposal_model: Strict output model the gateway must satisfy.
+
+    Returns:
+        The operation result.
+    """
+    return materialise_lesson(
+        world.scope,
+        LessonMaterialisationRequest(
+            activity_id=activity_id,
+            pack=SourcePackRef(pack_id=world.pack_id, version=PACK_VERSION),
+            accept_limited_pack=True,
+        ),
+        records=world.records,
+        lessons=world.lessons,
+        gateway=gateway,
+        clock=lambda: LESSON_INSTANT,
+        proposal_model=proposal_model,
+    )
+
+
 def test_the_idempotency_lesson_cites_the_frozen_replay_passage() -> None:
     """The lesson pins the frozen pack version, and its citation resolves to a selected passage."""
-    lesson = _generate(LESSON_TASK, Lesson).output
+    lesson = _generate(LESSON_TASK, Lesson, _lesson_request_context()).output
     pack = _frozen_pack()
     passages = _scenario().passages
 
@@ -690,7 +1064,7 @@ def test_the_idempotency_lesson_cites_the_frozen_replay_passage() -> None:
 
 def test_the_di_lifetimes_lesson_states_that_no_selected_passage_covers_it() -> None:
     """The second lesson is honest: no passage covers the objective, so it cites none."""
-    lesson = _generate(LESSON_TASK, LessonDiLifetimes).output
+    lesson = _generate(LESSON_TASK, LessonDiLifetimes, _lesson_request_context()).output
     pack = _frozen_pack()
 
     assert lesson.objective_id == "objective:di-lifetimes"
@@ -700,6 +1074,166 @@ def test_the_di_lifetimes_lesson_states_that_no_selected_passage_covers_it() -> 
     assert "no permitted passage" in lesson.body
     assert "rubric:di-lifetimes-registration" in lesson.exercise
     assert "No passage is cited for this lesson" in lesson.exercise
+
+
+def test_a_lesson_placeholder_resolves_to_the_request_identifier() -> None:
+    """The two lesson assets echo the request's identifiers instead of the frozen literals."""
+    lesson = _generate(
+        LESSON_TASK,
+        Lesson,
+        _lesson_request_context(activity_id=MINTED_ACTIVITY_ID, pack_id=MINTED_PACK_ID),
+    ).output
+    recorded = _response_document(LESSON_TASK, "response-backend-01-idempotency.json")
+
+    assert lesson.activity_id == MINTED_ACTIVITY_ID
+    assert lesson.pack.pack_id == MINTED_PACK_ID
+    assert len(lesson.citations) == 1
+    assert lesson.citations[0].pack_id == MINTED_PACK_ID
+    # Only the two identifiers move: the body, exercise, rubric reference and citation stay put.
+    assert lesson.body == recorded["body"]
+    assert lesson.exercise == recorded["exercise"]
+    assert lesson.rubric_version == "1"
+    assert lesson.citations[0].span_id == SPAN_REPLAY
+    assert lesson.citations[0].claim_start == 293
+    assert lesson.citations[0].claim_end == 389
+
+
+def test_a_literal_activity_id_is_still_refused_by_the_engine(
+    lesson_world: LessonWorld, tmp_path: Path
+) -> None:
+    """Resolution must not become tautological: a wrong literal activity id is still refused."""
+    payload = _lesson_payload()
+    payload["activity_id"] = WRONG_ACTIVITY_ID
+    gateway = ScriptedGateway(prompts_root=_write_lesson_prompt_tree(tmp_path, payload))
+
+    with pytest.raises(ProviderFailure) as refused:
+        _materialise_seeded_lesson(lesson_world, gateway)
+
+    assert refused.value.code is ErrorCode.INVALID_MODEL_OUTPUT
+    assert refused.value.details["field"] == "activity_id"
+    assert lesson_world.lessons.current_lesson(lesson_world.scope, MINTED_ACTIVITY_ID) is None
+
+
+def test_a_literal_pack_id_is_still_refused_by_the_engine(
+    lesson_world: LessonWorld, tmp_path: Path
+) -> None:
+    """The pack pin keeps biting too: a wrong literal pack id is refused by name."""
+    payload = _lesson_payload()
+    # The contract requires a citation to name the lesson's own pack, so a schema-valid proposal
+    # that was written for another pack names it in both places; the engine must still refuse it.
+    payload["pack"] = {"pack_id": WRONG_PACK_ID, "version": 1}
+    citations = cast("list[dict[str, object]]", payload["citations"])
+    citations[0]["pack_id"] = WRONG_PACK_ID
+    gateway = ScriptedGateway(prompts_root=_write_lesson_prompt_tree(tmp_path, payload))
+
+    with pytest.raises(ProviderFailure) as refused:
+        _materialise_seeded_lesson(lesson_world, gateway)
+
+    assert refused.value.code is ErrorCode.INVALID_MODEL_OUTPUT
+    assert refused.value.details["field"] == "pack.pack_id"
+    assert lesson_world.lessons.current_lesson(lesson_world.scope, MINTED_ACTIVITY_ID) is None
+
+
+def test_a_repinned_lesson_materialises_under_minted_identifiers(
+    lesson_world: LessonWorld,
+) -> None:
+    """The resolved proposal passes the exact comparison, so a lesson is committed."""
+    materialised = _materialise_seeded_lesson(lesson_world, ScriptedGateway())
+    lesson = materialised.lesson
+    recorded = _response_document(LESSON_TASK, "response-backend-01-idempotency.json")
+
+    assert materialised.replayed is False
+    assert materialised.prompt_version == PROMPT_VERSION
+    assert lesson.activity_id == MINTED_ACTIVITY_ID
+    assert lesson.pack.pack_id == MINTED_PACK_ID
+    assert lesson.objective_id == "objective:api-idempotency"
+    assert lesson.body == recorded["body"]
+    assert lesson.exercise == recorded["exercise"]
+    assert len(lesson.citations) == 1
+    citation = lesson.citations[0]
+    assert citation.pack_id == MINTED_PACK_ID
+    assert citation.pack_version == PACK_VERSION
+    assert citation.snapshot_id == lesson_world.snapshot_id
+    assert citation.span_id == SPAN_REPLAY
+    assert citation.validation is CitationValidationState.VALIDATED
+
+
+def test_the_limited_lesson_materialises_through_the_proposal_model(
+    lesson_world: LessonWorld,
+) -> None:
+    """The DI-lifetimes schema name still selects its recorded limited-mode lesson."""
+    materialised = _materialise_seeded_lesson(
+        lesson_world,
+        ScriptedGateway(),
+        activity_id=MINTED_DI_ACTIVITY_ID,
+        proposal_model=LessonDiLifetimes,
+    )
+    lesson = materialised.lesson
+
+    assert materialised.replayed is False
+    assert materialised.pack.status is LessonSourcePackStatus.LIMITED
+    assert lesson.activity_id == MINTED_DI_ACTIVITY_ID
+    assert lesson.pack.pack_id == MINTED_PACK_ID
+    assert lesson.objective_id == "objective:di-lifetimes"
+    assert lesson.citations == ()
+    assert "limited mode" in lesson.body
+
+
+def test_a_placeholder_the_request_cannot_answer_is_a_typed_refusal(tmp_path: Path) -> None:
+    """A valid placeholder name the request does not carry is refused, never defaulted."""
+    payload = _lesson_payload()
+    payload["activity_id"] = {"$pin": "objective_version"}
+    gateway = ScriptedGateway(prompts_root=_write_lesson_prompt_tree(tmp_path, payload))
+
+    with pytest.raises(PinResolutionError) as refused:
+        gateway.generate(LESSON_TASK, _lesson_request_context(), Lesson, LIMITS)
+
+    assert "objective_version" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "placeholder",
+    (
+        {"$pin": "Activity Id"},
+        {"$pin": 7},
+        {"$pin": "activity_id", "fallback": MINTED_ACTIVITY_ID},
+    ),
+)
+def test_a_malformed_placeholder_is_a_typed_refusal(
+    placeholder: Mapping[str, object], tmp_path: Path
+) -> None:
+    """The placeholder shape has one form, so an unknown name or extra key is refused."""
+    payload = _lesson_payload()
+    payload["activity_id"] = dict(placeholder)
+    gateway = ScriptedGateway(prompts_root=_write_lesson_prompt_tree(tmp_path, payload))
+
+    with pytest.raises(PinResolutionError) as refused:
+        gateway.generate(LESSON_TASK, _lesson_request_context(), Lesson, LIMITS)
+
+    assert "placeholder" in str(refused.value)
+
+
+def test_a_placeholder_outside_fixture_mode_is_refused_by_the_contract() -> None:
+    """The placeholder is a fixture construct; the live path's strict schema has no resolver."""
+    document = _response_document(LESSON_TASK, "response-backend-01-idempotency.json")
+
+    with pytest.raises(ValidationError) as refused:
+        Lesson.model_validate(document)
+
+    locations = {error["loc"] for error in refused.value.errors()}
+    assert ("activity_id",) in locations
+    assert ("pack", "pack_id") in locations
+    assert ("citations", 0, "pack_id") in locations
+
+
+def test_a_request_that_renders_one_pin_twice_cannot_answer_a_placeholder() -> None:
+    """An ambiguous request field is refused rather than resolved to either copy."""
+    context = _lesson_request_context() + f"activity_id: {MINTED_ACTIVITY_ID}\n"
+
+    with pytest.raises(PinResolutionError) as refused:
+        ScriptedGateway().generate(LESSON_TASK, context, Lesson, LIMITS)
+
+    assert "activity_id" in str(refused.value)
 
 
 def test_the_supported_tutor_answer_cites_a_passage_the_turn_retrieved() -> None:

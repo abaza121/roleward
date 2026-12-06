@@ -1,8 +1,12 @@
 {
-  "activity_id": "activity:01a24276-7600-71e9-a083-f934820f105d",
+  "activity_id": {
+    "$pin": "activity_id"
+  },
   "version": 1,
   "pack": {
-    "pack_id": "pack:01a24276-7600-71e9-a083-f9311c22d389",
+    "pack_id": {
+      "$pin": "pack_id"
+    },
     "version": 1
   },
   "objective_id": "objective:di-lifetimes",
