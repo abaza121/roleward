@@ -702,6 +702,104 @@ async function openNotebook(page: Page): Promise<void> {
   await reachLesson(page);
 }
 
+/** The pack, lesson and session facts the notebook bootstrap's three commits carry. */
+type NotebookChain = {
+  /** Identifier of the pack the prepare response carried. */
+  readonly packId: string;
+  /** Version of that pack, which a reuse answers unchanged. */
+  readonly packVersion: number;
+  /** Whether the prepare reported the current pack as reused instead of researched again. */
+  readonly reused: boolean;
+  /** Version of the lesson the materialisation committed or replayed. */
+  readonly lessonVersion: number;
+  /** Pack version the lesson pins, which must be the pack the prepare answered. */
+  readonly lessonPackVersion: number;
+  /** Whether the lesson materialisation replayed its stored version instead of minting one. */
+  readonly lessonReplayed: boolean;
+  /** Identifier of the session the start created or resumed. */
+  readonly sessionId: string;
+  /** Whether the session start reported a resumed session. */
+  readonly resumed: boolean;
+  /** Index of the last committed turn the start reported, or null when there is none. */
+  readonly lastTurnIndex: number | null;
+};
+
+/**
+ * Loads the notebook while capturing the prepare, lesson and session responses it commits.
+ *
+ * The page's own reports are compared against these bodies rather than against a rendered heading, so
+ * a reload that researched again or minted a new version is caught from the wire even when the page
+ * looks the same.
+ * @param page Page under test.
+ * @param load The load to run with the three waiters attached, usually a notebook open.
+ * @returns The three commits' identifiers and versions.
+ * @throws Error If a response is not the documented envelope or lacks a member this test compares.
+ */
+async function readNotebookChain(
+  page: Page,
+  load: () => Promise<void>,
+): Promise<NotebookChain> {
+  const prepare = page.waitForResponse(
+    (response) => response.request().method() === "POST" && response.url().endsWith("/prepare"),
+    { timeout: 180_000 },
+  );
+  const lesson = page.waitForResponse(
+    (response) => response.request().method() === "POST" && response.url().endsWith("/lessons"),
+    { timeout: 180_000 },
+  );
+  const session = page.waitForResponse(
+    (response) => response.request().method() === "POST" && response.url().endsWith("/sessions"),
+    { timeout: 180_000 },
+  );
+  await load();
+  const [prepared, materialised, started] = await Promise.all([prepare, lesson, session]);
+  const preparation = resultOf((await prepared.json()) as unknown);
+  const pack = preparation["pack"];
+  if (!isRecord(pack) || typeof pack["id"] !== "string" || typeof pack["version"] !== "number") {
+    throw new Error("The prepare response published no pack identifier and version");
+  }
+  const reused = preparation["reused"];
+  if (typeof reused !== "boolean") {
+    throw new Error("The prepare response published no reuse flag");
+  }
+  const materialisedBody = resultOf((await materialised.json()) as unknown);
+  const lessonBody = materialisedBody["lesson"];
+  if (!isRecord(lessonBody) || typeof lessonBody["version"] !== "number") {
+    throw new Error("The lesson response published no lesson version");
+  }
+  const lessonPack = lessonBody["pack"];
+  if (!isRecord(lessonPack) || typeof lessonPack["version"] !== "number") {
+    throw new Error("The lesson response published no pack version");
+  }
+  const replayed = materialisedBody["replayed"];
+  if (typeof replayed !== "boolean") {
+    throw new Error("The lesson response published no replay flag");
+  }
+  const startedBody = resultOf((await started.json()) as unknown);
+  const sessionBody = startedBody["session"];
+  if (!isRecord(sessionBody) || typeof sessionBody["id"] !== "string") {
+    throw new Error("The session start published no session identifier");
+  }
+  const resumed = startedBody["resumed"];
+  if (typeof resumed !== "boolean") {
+    throw new Error("The session start published no resumption flag");
+  }
+  const lastTurn = startedBody["last_turn"];
+  const lastTurnIndex =
+    isRecord(lastTurn) && typeof lastTurn["index"] === "number" ? lastTurn["index"] : null;
+  return {
+    packId: pack["id"],
+    packVersion: pack["version"],
+    reused,
+    lessonVersion: lessonBody["version"],
+    lessonPackVersion: lessonPack["version"],
+    lessonReplayed: replayed,
+    sessionId: sessionBody["id"],
+    resumed,
+    lastTurnIndex,
+  };
+}
+
 /**
  * Waits for the notebook's lesson, accepting the limited pack when the page offers it.
  *
@@ -1001,7 +1099,12 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   // Step 6: the notebook read the plan's activities, named the runtime recommendation and left the
   // reading activity without a lesson, then prepared the pack, materialised the lesson and started
   // the session for the assessable activity it chose.
-  await openNotebook(page);
+  const firstChain = await readNotebookChain(page, async () => {
+    await openNotebook(page);
+  });
+  expect(firstChain.reused, "the first prepare researches a new pack").toBe(false);
+  expect(firstChain.lessonReplayed, "the first lesson materialises a new version").toBe(false);
+  expect(firstChain.resumed, "the first load starts a new session").toBe(false);
   const activities = page.getByRole("region", { name: "Plan activities" });
   await expect(activities).toBeVisible();
   const recommended = activities
@@ -1174,8 +1277,32 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
     "No evidence identifier is cited in this report.",
   );
 
-  // Step 10: the notebook reloads and the session resumes with its last committed exchange.
-  await openNotebook(page);
+  // Step 10: the notebook reloads and resumes without spending research, a pack version or a
+  // lesson version; the three commits the page makes are compared with the first load's own.
+  const reloadedChain = await readNotebookChain(page, async () => {
+    await openNotebook(page);
+  });
+  expect(reloadedChain.packId, "the reload prepares the same pack").toBe(firstChain.packId);
+  expect(reloadedChain.packVersion, "the reload answers the same pack version").toBe(
+    firstChain.packVersion,
+  );
+  expect(reloadedChain.reused, "the prepare reports the unchanged pack as reused").toBe(true);
+  expect(reloadedChain.lessonVersion, "the lesson keeps the version it already had").toBe(
+    firstChain.lessonVersion,
+  );
+  expect(reloadedChain.lessonPackVersion, "the lesson still pins the first pack version").toBe(
+    firstChain.packVersion,
+  );
+  expect(reloadedChain.lessonReplayed, "the lesson answers from its stored version").toBe(true);
+  expect(reloadedChain.sessionId, "the same session resumes").toBe(firstChain.sessionId);
+  expect(reloadedChain.resumed, "the session start reports a resumed session").toBe(true);
+  expect(reloadedChain.lastTurnIndex, "the resumed session carries its last turn").not.toBeNull();
+  // The page states the versions the responses carried, and renders the restored exchange.
+  const reloadedLesson = page.getByRole("region", { name: "Lesson" });
+  expect(await factOf(reloadedLesson, "Lesson version")).toBe(
+    String(firstChain.lessonVersion),
+  );
+  expect(await factOf(reloadedLesson, "Pack")).toContain(String(firstChain.packVersion));
   await expect(page.getByText(/restored from your session/u).first()).toBeVisible({
     timeout: 180_000,
   });
@@ -1189,6 +1316,11 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   ).toBeVisible({ timeout: 180_000 });
   const sections = page.getByRole("region", { name: "The eight sections of the note" });
   await expect(sections.getByText("Present in this artefact")).toHaveCount(SECTION_COUNT);
+  const downloadPanel = page.getByRole("region", { name: "Download the note" });
+  // The control and the page name the artefact the reader receives.
+  await expect(
+    downloadPanel.getByText(/it is the obsidian\.md artefact for this plan version/u),
+  ).toBeVisible();
   const downloadEvent = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download the obsidian.md note" }).click();
   const download = await downloadEvent;
@@ -1197,6 +1329,7 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
     downloadName,
     "the download carries the server's own attachment name for the approved version",
   ).toMatch(/^journey-export-plan-v[0-9]+\.md$/u);
+  await expect(downloadPanel.getByText(downloadName)).toBeVisible();
   const downloadPath = await download.path();
   if (downloadPath === null) {
     throw new Error(`The download ${downloadName} was not saved`);
@@ -1207,6 +1340,15 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
     [...markdown.matchAll(NUMBERED_SECTION_HEADING)],
     "the note carries the eight numbered curriculum sections",
   ).toHaveLength(SECTION_COUNT);
+  const sectionNames = await sections
+    .locator("li")
+    .evaluateAll((rows) => rows.map((row) => row.querySelector("span")?.textContent?.trim() ?? ""));
+  expect(sectionNames, "the page lists the contract's eight section names").toHaveLength(
+    SECTION_COUNT,
+  );
+  for (const name of sectionNames) {
+    expect(markdown, `the downloaded note carries the ${name} section`).toContain(name);
+  }
   const versionMatch = /^journey-export-plan-v([0-9]+)\.md$/u.exec(downloadName);
   if (versionMatch === null || versionMatch[1] === undefined) {
     throw new Error(`The download name ${downloadName} carries no plan version`);
