@@ -43,7 +43,7 @@ import json
 from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Final, cast
 
@@ -100,6 +100,7 @@ from roleward.engine.contracts.gap_analysis import (
     RequirementVersionRef,
 )
 from roleward.engine.contracts.ids import ActivityId, ObjectiveId, PlanId, RunId
+from roleward.engine.contracts.journey import Journey, JourneyConstraints, JourneyMode
 from roleward.engine.contracts.knowledge import KnowledgeStatus
 from roleward.engine.contracts.planning import (
     Activity,
@@ -160,6 +161,10 @@ ROUTE_GAP: Final[str] = "gap:0190f3a0-9000-7000-8000-000000000701"
 ROUTE_REQUIREMENT: Final[str] = "requirement:0190f3a0-9000-7000-8000-000000000702"
 ROUTE_SKILL: Final[str] = "skill:api-idempotency"
 
+#: The second journey's reviewed input, under identifiers only that journey's scope may hold.
+ROUTE_STRANGER_GAP: Final[str] = "gap:0190f3a0-9000-7000-8000-000000000703"
+ROUTE_STRANGER_REQUIREMENT: Final[str] = "requirement:0190f3a0-9000-7000-8000-000000000704"
+
 #: The US-04 form the create route accepts: eight weeks at ten hours a week.
 ROUTE_JOURNEY_FORM: Final[Mapping[str, object]] = {
     "mode": "career_transition",
@@ -174,6 +179,14 @@ ROUTE_STRANGER_JOURNEY_KEY: Final[str] = "route-plan.journey.stranger"
 ROUTE_PLAN_KEY: Final[str] = "route-plan.generate.learner"
 ROUTE_FOREIGN_PLAN_KEY: Final[str] = "route-plan.generate.foreign"
 ROUTE_UNKNOWN_PLAN_KEY: Final[str] = "route-plan.generate.unknown"
+
+#: F-GOLDEN-08's replay key, the version no plan of the fixture journeys ever held, and the two
+#: plan identifiers it files directly: the other journey's lineage, and a second lineage of the
+#: caller's own so one version can be held twice.
+ROUTE_APPROVAL_KEY: Final[str] = "route-plan.approve.learner"
+UNKNOWN_PLAN_VERSION: Final[int] = 9
+SECOND_PLAN: Final[PlanId] = "plan:0190f3a0-9000-7000-8000-000000000602"
+STRANGER_PLAN: Final[PlanId] = "plan:0190f3a0-9000-7000-8000-000000000603"
 
 #: Owner and session identifiers of the two seeded principals.
 LEARNER_OWNER: Final[str] = "owner:0190f3a0-9000-7000-8000-000000000011"
@@ -2022,3 +2035,373 @@ def test_a_foreign_or_unknown_journey_is_the_same_not_found_for_a_generation(
         assert _headers_without_request_id(foreign) == _headers_without_request_id(unknown)
         # Both were refused before a run was pinned, a key recorded or a record written.
         assert _counts(mounted.engine) == before
+
+
+# --- F-GOLDEN-08: an approval must not hide the draft it superseded -------------------------
+
+#: The journey F-GOLDEN-08's proofs plan from: the US-04 shape, eight weeks of ten hours.
+PLAN_JOURNEY_START: Final[date] = date(2026, 1, 5)
+PLAN_JOURNEY_WEEKS: Final[int] = 8
+PLAN_JOURNEY_WEEK_MINUTES: Final[int] = 600
+
+#: The one journey each F-GOLDEN-08 principal owns, so a rerun seeds the same identifiers.
+LEARNER_PLAN_JOURNEY: Final[str] = "journey:0190f3a0-9000-7000-8000-000000000003"
+STRANGER_PLAN_JOURNEY: Final[str] = "journey:0190f3a0-9000-7000-8000-000000000004"
+
+
+def _seed_plan_journey(engine: Engine, principal: _Principal, journey: str) -> Scope:
+    """Seed one journey the plan routes can generate from and approve into.
+
+    The journey is written twice, as the create route writes it: one `Journey` contract record and
+    the `journeys` projection row the route reads the stated version from. The contract record is
+    scoped to the journey here, because the approval's pinned-constraint check reads it in the
+    journey scope; seeding it owner-scoped instead would make this proof depend on how a route-
+    created journey's contract is visible, which is another finding.
+
+    Args:
+        engine: This test's engine.
+        principal: Owner the journey belongs to.
+        journey: `journey:<uuid7>` identifier to seed.
+
+    Returns:
+        The owner and journey scope the plan routes run in.
+    """
+    constraints = JourneyConstraints(
+        mode=JourneyMode.CAREER_TRANSITION,
+        starts_on=PLAN_JOURNEY_START,
+        duration_weeks=PLAN_JOURNEY_WEEKS,
+        week_capacity_minutes=(PLAN_JOURNEY_WEEK_MINUTES,) * PLAN_JOURNEY_WEEKS,
+    )
+    issued_at = SEEDED_AT.isoformat()
+    with write_transaction(engine) as connection:
+        connection.execute(
+            sa.insert(JOURNEYS).values(
+                journey_id=journey,
+                owner_id=principal.owner_id,
+                mode=constraints.mode.value,
+                status="active",
+                title="Synthetic approval journey",
+                target_date=None,
+                hours_per_week=PLAN_JOURNEY_WEEK_MINUTES // 60,
+                capacity_minutes=[PLAN_JOURNEY_WEEK_MINUTES] * PLAN_JOURNEY_WEEKS,
+                updated_at=issued_at,
+                version=1,
+            )
+        )
+    SqliteRecordStore(engine).put(
+        Scope(owner_id=principal.owner_id, journey_id=journey),
+        journey,
+        Journey(id=journey, constraints=constraints, created_at=SEEDED_AT),
+        created_at=SEEDED_AT,
+        expected_version=None,
+    )
+    return Scope(owner_id=principal.owner_id, journey_id=journey)
+
+
+def _generate_draft(
+    mounted: _Mounted,
+    principal: _Principal,
+    journey: str,
+    *,
+    journey_version: int,
+    key: str,
+) -> tuple[PlanId, int]:
+    """Generate one draft through the mounted route and return what it committed.
+
+    Args:
+        mounted: The served application.
+        principal: Signed-in owner the generation runs as.
+        journey: Journey the path names.
+        journey_version: Journey version the body states the plan is made from.
+        key: `Idempotency-Key` value the generation is committed under.
+
+    Returns:
+        The minted plan identifier and the draft version the receipt names.
+
+    Raises:
+        AssertionError: If the route refused the generation.
+    """
+    response = mounted.client.post(
+        _collection_path(journey),
+        content=json.dumps(_generation_body(journey_version)),
+        headers=principal.write_headers(key),
+    )
+    assert response.status_code == 201, response.text
+    receipt = response.json()["result"]
+    return cast("PlanId", receipt["plan_id"]), cast("int", receipt["plan_version"])
+
+
+def _read_version(
+    mounted: _Mounted, principal: _Principal, journey: str, version: int
+) -> httpx.Response:
+    """Read one plan version through the mounted route.
+
+    Args:
+        mounted: The served application.
+        principal: Signed-in owner the read is made as.
+        journey: Journey the path names.
+        version: Exact version to read.
+
+    Returns:
+        The response.
+    """
+    return mounted.client.get(_version_path(journey, version), headers=principal.headers())
+
+
+def _approve_version(
+    mounted: _Mounted, principal: _Principal, journey: str, version: int, *, key: str
+) -> httpx.Response:
+    """Approve one draft version through the mounted route.
+
+    Args:
+        mounted: The served application.
+        principal: Signed-in owner the decision is made by.
+        journey: Journey the path names.
+        version: Draft version the path names; the body states the same one.
+        key: `Idempotency-Key` value the decision is committed under.
+
+    Returns:
+        The response. The acknowledgement is always stated, so a plan with no omission is approved
+        without the engine having to read the objectives to decide.
+    """
+    return mounted.client.post(
+        _approve_path(journey, version),
+        content=json.dumps(_approval_body(version, acknowledge=True)),
+        headers=principal.write_headers(key),
+    )
+
+
+def _stored_pointer(engine: Engine, principal: _Principal, journey: str) -> tuple[object, object]:
+    """Read the journey's approved-plan pointer from its projection row.
+
+    Args:
+        engine: This test's engine.
+        principal: Owner the journey belongs to.
+        journey: Journey whose pointer is read.
+
+    Returns:
+        The `active_plan_id` and `active_plan_version` columns, unchanged and untyped, so a test
+        compares the stored pair rather than a decoded one.
+    """
+    statement = select(JOURNEYS.c.active_plan_id, JOURNEYS.c.active_plan_version).where(
+        JOURNEYS.c.journey_id == journey,
+        JOURNEYS.c.owner_id == principal.owner_id,
+    )
+    with read_transaction(engine) as connection:
+        row = connection.execute(statement).one()
+    return row[0], row[1]
+
+
+def test_the_superseded_draft_still_reads_the_document_it_served(
+    migrated_db_path: Path,
+) -> None:
+    """After approval, version 1 still answers with the draft document it answered before."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        journey_id = LEARNER_PLAN_JOURNEY
+        scope = _seed_plan_journey(mounted.engine, ROUTE_LEARNER, journey_id)
+        _seed_reviewed_analysis(mounted.engine, scope)
+        plan_id, draft_version = _generate_draft(
+            mounted,
+            ROUTE_LEARNER,
+            journey_id,
+            journey_version=1,
+            key=ROUTE_PLAN_KEY,
+        )
+
+        before = _read_version(mounted, ROUTE_LEARNER, journey_id, draft_version)
+        assert before.status_code == 200, before.text
+
+        approved = _approve_version(
+            mounted, ROUTE_LEARNER, journey_id, draft_version, key=ROUTE_APPROVAL_KEY
+        )
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["result"]["plan_version"] == draft_version + 1
+
+        after = _read_version(mounted, ROUTE_LEARNER, journey_id, draft_version)
+        assert after.status_code == 200, after.text
+        # The read answers the same bytes it answered before approval: the document, its hash and
+        # the draft's own proposed state are unchanged, because a superseded version is history.
+        assert after.content == before.content
+        result = after.json()["result"]
+        assert result["plan"]["plan_id"] == plan_id
+        assert result["plan"]["version"] == draft_version
+        assert result["plan"]["approval_state"] == PlanApprovalState.PROPOSED.value
+        assert result["document"]["plan_version"] == draft_version
+        # The approved successor is readable too, and the journey now points at it.
+        successor = _read_version(mounted, ROUTE_LEARNER, journey_id, draft_version + 1)
+        assert successor.status_code == 200, successor.text
+        assert successor.json()["result"]["plan"]["approval_state"] == (
+            PlanApprovalState.APPROVED.value
+        )
+        assert _stored_pointer(mounted.engine, ROUTE_LEARNER, journey_id) == (
+            plan_id,
+            draft_version + 1,
+        )
+
+
+def test_an_approval_replay_returns_the_original_receipt_not_a_not_found(
+    migrated_db_path: Path,
+) -> None:
+    """A retried approval answers the stored receipt, even though it superseded its own draft."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        journey_id = LEARNER_PLAN_JOURNEY
+        scope = _seed_plan_journey(mounted.engine, ROUTE_LEARNER, journey_id)
+        _seed_reviewed_analysis(mounted.engine, scope)
+        _, draft_version = _generate_draft(
+            mounted,
+            ROUTE_LEARNER,
+            journey_id,
+            journey_version=1,
+            key=ROUTE_PLAN_KEY,
+        )
+
+        first = _approve_version(
+            mounted, ROUTE_LEARNER, journey_id, draft_version, key=ROUTE_APPROVAL_KEY
+        )
+        replay = _approve_version(
+            mounted, ROUTE_LEARNER, journey_id, draft_version, key=ROUTE_APPROVAL_KEY
+        )
+
+        assert first.status_code == 200, first.text
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["result"]["replayed"] is True
+        assert first.json()["result"]["replayed"] is False
+        # The replay is the first attempt's receipt, run and acknowledgement included.
+        receipt = {**replay.json()["result"], "replayed": False}
+        assert receipt == first.json()["result"]
+
+
+def test_a_never_existing_version_and_a_foreign_lineage_read_the_same_not_found(
+    migrated_db_path: Path,
+) -> None:
+    """The wider lookup stays inside the scope: absence and another journey are one `NOT_FOUND`."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        _seed_field_principal(mounted.engine, ROUTE_STRANGER)
+        journey_id = LEARNER_PLAN_JOURNEY
+        scope = _seed_plan_journey(mounted.engine, ROUTE_LEARNER, journey_id)
+        stranger_journey = STRANGER_PLAN_JOURNEY
+        _seed_reviewed_analysis(mounted.engine, scope)
+        stranger_scope = _seed_plan_journey(mounted.engine, ROUTE_STRANGER, stranger_journey)
+        # The other journey holds its own draft at the same version, so the refusal below is the
+        # scope gate and not an empty journey. Its plan is filed directly: a second route
+        # generation would re-mint the objective identifiers the first one already created, which
+        # is a commit conflict rather than the read this test measures.
+        SqliteRecordStore(mounted.engine).put(
+            stranger_scope,
+            STRANGER_PLAN,
+            _plan().model_copy(update={"id": STRANGER_PLAN}),
+            created_at=SEEDED_AT,
+            expected_version=None,
+        )
+        _, draft_version = _generate_draft(
+            mounted,
+            ROUTE_LEARNER,
+            journey_id,
+            journey_version=1,
+            key=ROUTE_PLAN_KEY,
+        )
+        approved = _approve_version(
+            mounted, ROUTE_LEARNER, journey_id, draft_version, key=ROUTE_APPROVAL_KEY
+        )
+        assert approved.status_code == 200, approved.text
+
+        absent = _read_version(mounted, ROUTE_LEARNER, journey_id, UNKNOWN_PLAN_VERSION)
+        foreign = _read_version(mounted, ROUTE_LEARNER, stranger_journey, draft_version)
+
+        for response in (absent, foreign):
+            assert response.status_code == 404, response.text
+            assert _failure_code(response) == ErrorCode.NOT_FOUND.value
+            assert SENTINEL not in response.text
+        assert absent.content == foreign.content
+        assert _headers_without_request_id(absent) == _headers_without_request_id(foreign)
+
+
+def test_a_version_read_leaves_the_current_version_and_the_pointer_unchanged(
+    migrated_db_path: Path,
+) -> None:
+    """Reading a superseded draft is a read: no row, no key, no run and no pointer move."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        journey_id = LEARNER_PLAN_JOURNEY
+        scope = _seed_plan_journey(mounted.engine, ROUTE_LEARNER, journey_id)
+        _seed_reviewed_analysis(mounted.engine, scope)
+        plan_id, draft_version = _generate_draft(
+            mounted,
+            ROUTE_LEARNER,
+            journey_id,
+            journey_version=1,
+            key=ROUTE_PLAN_KEY,
+        )
+        approved = _approve_version(
+            mounted, ROUTE_LEARNER, journey_id, draft_version, key=ROUTE_APPROVAL_KEY
+        )
+        assert approved.status_code == 200, approved.text
+
+        counts_before = _counts(mounted.engine)
+        pointer_before = _stored_pointer(mounted.engine, ROUTE_LEARNER, journey_id)
+        listed_before = mounted.client.get(
+            _collection_path(journey_id), headers=ROUTE_LEARNER.headers()
+        )
+        assert pointer_before == (plan_id, draft_version + 1)
+        assert listed_before.status_code == 200, listed_before.text
+        # The collection lists current versions only, so the approved successor is the one row.
+        assert [entry["version"] for entry in listed_before.json()["result"]["plans"]] == [
+            draft_version + 1
+        ]
+
+        read = _read_version(mounted, ROUTE_LEARNER, journey_id, draft_version)
+
+        assert read.status_code == 200, read.text
+        assert _counts(mounted.engine) == counts_before
+        assert _stored_pointer(mounted.engine, ROUTE_LEARNER, journey_id) == pointer_before
+        listed_after = mounted.client.get(
+            _collection_path(journey_id), headers=ROUTE_LEARNER.headers()
+        )
+        assert listed_after.content == listed_before.content
+
+
+def test_a_version_two_lineages_share_is_refused_as_ambiguous(
+    migrated_db_path: Path,
+) -> None:
+    """A version is resolved to one lineage or named ambiguous, never silently given to one."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        journey_id = LEARNER_PLAN_JOURNEY
+        scope = _seed_plan_journey(mounted.engine, ROUTE_LEARNER, journey_id)
+        _seed_reviewed_analysis(mounted.engine, scope)
+        _, first_draft = _generate_draft(
+            mounted,
+            ROUTE_LEARNER,
+            journey_id,
+            journey_version=1,
+            key=ROUTE_PLAN_KEY,
+        )
+        approved = _approve_version(
+            mounted, ROUTE_LEARNER, journey_id, first_draft, key=ROUTE_APPROVAL_KEY
+        )
+        assert approved.status_code == 200, approved.text
+        # A second lineage is filed at the same version, so version 1 is now held twice: once as
+        # the first lineage's superseded draft and once as the second lineage's current draft. It
+        # is filed directly because a second route generation would re-mint the objectives the
+        # first one already created, which is a commit conflict rather than version resolution.
+        SqliteRecordStore(mounted.engine).put(
+            scope,
+            SECOND_PLAN,
+            _plan().model_copy(update={"id": SECOND_PLAN}),
+            created_at=SEEDED_AT,
+            expected_version=None,
+        )
+
+        ambiguous = _read_version(mounted, ROUTE_LEARNER, journey_id, first_draft)
+        unique = _read_version(mounted, ROUTE_LEARNER, journey_id, first_draft + 1)
+
+        assert ambiguous.status_code == 422, ambiguous.text
+        assert _failure_code(ambiguous) == ErrorCode.AMBIGUOUS_ENTITY.value
+        # The approved successor belongs to exactly one lineage, so it still resolves and reads.
+        assert unique.status_code == 200, unique.text
+        assert unique.json()["result"]["plan"]["approval_state"] == (
+            PlanApprovalState.APPROVED.value
+        )
