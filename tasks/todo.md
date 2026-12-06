@@ -788,6 +788,13 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/api/app.py`, `backend/roleward/api/routes/__init__.py`,
   `backend/openapi.json`, `frontend/src/api/generated.d.ts`, `backend/tests/api/test_openapi.py`,
   `backend/tests/api/test_i2_i4_registration.py`.
+  **Orchestrator decision 2026-12-05 — split into two staged cards, both on lane D.** By the close of
+  wave 2 this card had inherited the SQLite committers and handler bindings for sixteen operations
+  (including three contract mismatches to reconcile) as well as four router mounts and two generated
+  artifacts: more than one worker session and more than the five-production-path rule. It is staged as
+  **X.10a** (bind the handlers and stores in `api/composition.py` and the persistence adapters) and
+  **X.10b** (mount the routers and regenerate `openapi.json` and `generated.d.ts`). The output is
+  unchanged, the allowlists do not overlap, and the owner may recombine them. `X.11` depends on both.
 
 - [ ] **X.11 · Enforce operation budgets and rate limits** · lane D · est 0.7 · deps: X.09, X.10
   Wire per-owner counters and ceilings for plan generation, research runs, tutor turns and export;
