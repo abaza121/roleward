@@ -136,6 +136,32 @@ CORPUS_MANIFEST_DOCUMENT: Final[Literal["roleward.objective-corpus-manifest"]] =
 #: Per-corpus manifest schema, versioned by file name so a second format needs a new file.
 CORPUS_SCHEMA_FILENAME: Final[str] = "corpus.v1.json"
 
+#: Reviewed knowledge-document manifest under `manifests/` that pins the graph document (I5).
+GRAPH_MANIFEST_FILENAME: Final[str] = "knowledge_graph.v1.json"
+
+#: Reviewed knowledge-document manifest under `manifests/` that pins the goal templates (I5).
+GOAL_TEMPLATES_MANIFEST_FILENAME: Final[str] = "goal_templates.v1.json"
+
+#: The two reviewed knowledge-document manifests, each with the field naming its document file.
+#:
+#: Ordered so a run reports the graph before the templates, and so the count of manifests this pass
+#: verifies is one value rather than a number kept in step by hand.
+KNOWLEDGE_DOCUMENT_MANIFESTS: Final[tuple[tuple[str, str], ...]] = (
+    (GRAPH_MANIFEST_FILENAME, "graph_file"),
+    (GOAL_TEMPLATES_MANIFEST_FILENAME, "templates_file"),
+)
+
+#: Directory a knowledge document is committed in: beside the `roleward.engine` package.
+ENGINE_DOCUMENT_DIRECTORY: Final[Path] = Path(__file__).resolve().parents[1] / "engine"
+
+#: Document type markers the two knowledge documents declare, mirrored from their own loaders.
+#:
+#: Repeated here as literals rather than imported, because `roleward.dev` reads the documents as
+#: frozen bytes: importing a loader to compare a marker would parse the document twice and let a
+#: loader change silence a manifest drift.
+GRAPH_DOCUMENT: Final[str] = "roleward.knowledge-graph"
+GOAL_TEMPLATES_DOCUMENT: Final[str] = "roleward.goal-templates"
+
 #: A corpus registry file name: `corpus.<scenario>.v<version>.json` under `manifests/`.
 #:
 #: The schema file `corpus.v1.json` deliberately does not match: a registry names the scenario it
@@ -732,6 +758,25 @@ class FixtureCheck:
 
 
 @dataclass(frozen=True, slots=True)
+class KnowledgeDocumentCheck:
+    """Outcome of verifying the reviewed knowledge-document manifests under one root.
+
+    Attributes:
+        manifests: Number of knowledge-document manifests found, whether or not they verified.
+        problems: Sorted problem descriptions; empty when each manifest pins the exact bytes and
+            counts of the document it registers.
+    """
+
+    manifests: int
+    problems: tuple[str, ...]
+
+    @property
+    def status(self) -> str:
+        """Return `"clean"` or `"drift"` for the machine-readable summary line."""
+        return "drift" if self.problems else "clean"
+
+
+@dataclass(frozen=True, slots=True)
 class CorpusCheck:
     """Outcome of verifying every corpus registry under one evaluations root.
 
@@ -795,15 +840,15 @@ def check_fixtures(root: Path | None = None) -> FixtureCheck:
     Returns:
         The number of scenario directories found and every problem found, sorted. An empty
         `problems` tuple means each scenario's manifest shape, path safety, file set and hashes all
-        hold.
+        hold, and that the reviewed knowledge-document manifests pin their documents.
 
     Notes:
         One failing scenario does not stop the walk: each scenario is loaded independently, so one
         run reports every scenario that drifted. A file directly under `scenarios/` — `.gitkeep`
         included — is a problem, because that directory holds scenario directories only. Corpus
-        registries under `manifests/` are verified in the same pass, after their scenario, and a
-        registry failure is reported as a problem rather than raised: a drifted corpus register
-        must fail the command, not abort the rest of the verification.
+        registries and the reviewed graph and goal-template manifests under `manifests/` are
+        verified in the same pass, and a failure there is reported as a problem rather than raised:
+        a drifted manifest must fail the command, not abort the rest of the verification.
     """
     scenarios_root = scenarios_directory(root)
     names = discover_scenarios(root) if scenarios_root.is_dir() else ()
@@ -818,7 +863,387 @@ def check_fixtures(root: Path | None = None) -> FixtureCheck:
             if not path.is_dir():
                 problems.append(f"{SCENARIOS_DIRECTORY}/{path.name}: is not a scenario directory")
     problems.extend(check_corpus_manifests(root).problems)
+    problems.extend(check_knowledge_document_manifests(root).problems)
     return FixtureCheck(scenarios=len(names), problems=tuple(sorted(problems)))
+
+
+def check_knowledge_document_manifests(root: Path | None = None) -> KnowledgeDocumentCheck:
+    """Verify the reviewed knowledge-document manifests under one evaluations root.
+
+    Two I5 documents are reviewed data a start-up path serves: the prerequisite and specialisation
+    graph, and the goal templates. Each is pinned by a manifest under `manifests/` that records the
+    document's exact bytes and the counts it holds, so this pass answers one question per document:
+    are the bytes the ones a reviewer hashed, and does the manifest still describe what they say?
+
+    Args:
+        root: Evaluations root holding `manifests/`; `None` means this checkout's `evaluations/`.
+            An absent `manifests/` directory is no manifests rather than an error.
+
+    Returns:
+        The number of knowledge-document manifests found and every problem, sorted. Empty problems
+        mean each named document exists, its byte count and SHA-256 match the committed bytes
+        exactly, and its total, per-type and per-basis-or-priority counts agree with the document.
+
+    Notes:
+        Nothing is written, repaired or recomputed into a file: a mismatch is reported, and
+        refreshing a pinned hash after an approved change stays a reviewed edit to the manifest.
+        An absent `manifests/` directory is zero manifests rather than an error, exactly as the
+        corpus pass treats it, so a synthetic root that carries no reviewed manifests is clean; once
+        that directory exists, a manifest it lacks is reported, because a reviewed document nothing
+        pins has no byte record at all.
+    """
+    manifests_root = (DEFAULT_EVALUATIONS_ROOT if root is None else root) / MANIFESTS_DIRECTORY
+    if not manifests_root.is_dir():
+        return KnowledgeDocumentCheck(manifests=0, problems=())
+    problems: list[str] = []
+    for name, field in KNOWLEDGE_DOCUMENT_MANIFESTS:
+        try:
+            _verify_knowledge_document_manifest(manifests_root, name, field)
+        except FixtureError as error:
+            problems.append(str(error))
+    return KnowledgeDocumentCheck(
+        manifests=len(KNOWLEDGE_DOCUMENT_MANIFESTS), problems=tuple(sorted(problems))
+    )
+
+
+def _verify_knowledge_document_manifest(manifests_root: Path, name: str, field: str) -> None:
+    """Prove one knowledge-document manifest still pins the document it registers.
+
+    Args:
+        manifests_root: `evaluations/manifests` of the root under verification.
+        name: Manifest file name, for example `knowledge_graph.v1.json`.
+        field: Manifest field naming the document file that manifest pins.
+
+    Raises:
+        FixtureError: If the manifest is missing, unreadable, not a JSON object, lacks the file,
+            byte-count, digest or count fields this pass reads, names a document file that is absent
+            or named in another directory, records a byte count or digest that differs from the
+            committed document, or records counts that disagree with the document's own totals.
+
+    Notes:
+        The document is located beside the `roleward.engine` package rather than beside the
+        evaluations root, because that is where the reviewer committed it and where the engine's
+        own loader reads it. The manifest's own `version` and `notes` are review metadata this pass
+        does not interpret; the document's content decides the counts.
+    """
+    label = f"{MANIFESTS_DIRECTORY}/{name}"
+    document_path = _knowledge_document_path(manifests_root, name, field, label)
+    if not document_path.is_file():
+        # A manifest for a document that is not in the tree is drift in both directions: the bytes
+        # it pins do not exist, so nothing it records can be checked.
+        raise FixtureError(
+            f"{label}: names {document_path.name}, which no committed engine document provides"
+        )
+    manifest = _knowledge_manifests_json(manifests_root / name, label)
+    data = document_path.read_bytes()
+    recorded_bytes = _manifest_integer(manifest, "bytes", label)
+    if recorded_bytes != len(data):
+        raise FixtureError(
+            f"{label}: records {recorded_bytes} bytes but {document_path.name} is {len(data)} bytes"
+        )
+    recorded_digest = _manifest_text(manifest, "sha256", label)
+    digest = hashlib.sha256(data).hexdigest()
+    if recorded_digest != digest:
+        raise FixtureError(
+            f"{label}: sha256 mismatch; manifest records {recorded_digest} but "
+            f"{document_path.name} is {digest}"
+        )
+    counts = _document_counts(name, label, document_path.name, data)
+    recorded_counts = manifest.get("counts")
+    if not isinstance(recorded_counts, dict):
+        raise FixtureError(f"{label}: counts is not a JSON object; the manifest pins none")
+    _require_recorded_counts(label, cast("dict[str, object]", recorded_counts), counts)
+
+
+def _knowledge_document_path(manifests_root: Path, name: str, field: str, label: str) -> Path:
+    """Resolve the engine document one knowledge-document manifest pins.
+
+    Args:
+        manifests_root: `evaluations/manifests` of the root under verification.
+        name: Manifest file name, whose field names the document file.
+        field: Manifest field naming the document file.
+        label: Manifest path used in every message.
+
+    Returns:
+        The path of the committed document beside the `roleward.engine` package.
+
+    Raises:
+        FixtureError: If the manifest is unreadable or not a JSON object, or its file field is not a
+            plain file name inside `roleward/engine`. A path in the field is refused so a manifest
+            cannot point the check at a document outside the reviewed tree.
+    """
+    manifest = _knowledge_manifests_json(manifests_root / name, label)
+    document_name = _manifest_text(manifest, field, label)
+    parts = PurePosixPath(document_name.replace("\\", "/")).parts
+    if len(parts) != 1 or document_name in {".", ".."}:
+        raise FixtureError(
+            f"{label}: {field} is {document_name!r}, which is not one file name; a reviewed "
+            "document is committed beside the engine package."
+        )
+    return ENGINE_DOCUMENT_DIRECTORY / document_name
+
+
+def _knowledge_manifests_json(path: Path, label: str) -> dict[str, object]:
+    """Read one knowledge-document manifest as a JSON object.
+
+    Args:
+        path: Manifest path under `evaluations/manifests/`.
+        label: Manifest path used in every message.
+
+    Returns:
+        The parsed manifest object, so the pass can read the fields it pins.
+
+    Raises:
+        FixtureError: If the file is missing or unreadable, a symbolic link, not UTF-8 JSON, or not
+            a JSON object. A link is refused for the same reason a scenario refuses one: the hashed
+            bytes would otherwise live outside the reviewed tree.
+    """
+    if path.is_symlink():
+        raise FixtureError(f"{label}: symbolic links are not allowed in a frozen fixture set")
+    try:
+        raw = path.read_bytes()
+    except OSError as error:
+        raise FixtureError(f"{label}: cannot be read: {error}") from error
+    try:
+        parsed: object = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise FixtureError(f"{label}: is not valid UTF-8 JSON: {error}") from error
+    if not isinstance(parsed, dict):
+        raise FixtureError(f"{label}: is not a JSON object")
+    return cast("dict[str, object]", parsed)
+
+
+def _manifest_integer(manifest: Mapping[str, object], field: str, label: str) -> int:
+    """Read one integer field a knowledge-document manifest pins.
+
+    Args:
+        manifest: Parsed manifest object.
+        field: Field name to read.
+        label: Manifest path used in every message.
+
+    Returns:
+        The pinned value.
+
+    Raises:
+        FixtureError: If the field is absent or is not an integer. A count recorded as text or as a
+            float cannot be compared with the document's own total.
+    """
+    value = manifest.get(field)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise FixtureError(f"{label}: {field} is not an integer; the manifest pins no usable value")
+    return value
+
+
+def _manifest_text(manifest: Mapping[str, object], field: str, label: str) -> str:
+    """Read one non-empty text field a knowledge-document manifest pins.
+
+    Args:
+        manifest: Parsed manifest object.
+        field: Field name to read.
+        label: Manifest path used in every message.
+
+    Returns:
+        The pinned text.
+
+    Raises:
+        FixtureError: If the field is absent, not text, or blank.
+    """
+    value = manifest.get(field)
+    if not isinstance(value, str) or not value.strip():
+        raise FixtureError(
+            f"{label}: {field} is not non-empty text; the manifest pins no usable value"
+        )
+    return value
+
+
+def _document_counts(name: str, label: str, filename: str, data: bytes) -> Mapping[str, int]:
+    """Recompute the counts one knowledge-document manifest must record, from its document.
+
+    Args:
+        name: Manifest file name, which decides which document and count shape this is.
+        label: Manifest path used in every message.
+        filename: Document file name, used in every message.
+        data: The document's committed bytes.
+
+    Returns:
+        The flattened count map a manifest records: the document's own total, plus one count per
+        relation type and basis for the graph, or per goal type and priority for the templates. The
+        keys are the document's own keys, so this function turns the document's own flattened count
+        map into the nested map the manifest writes.
+
+    Raises:
+        FixtureError: If the bytes are not UTF-8 JSON, are not the document type this manifest
+            registers, or are not a valid reviewed document as its own loader reads it.
+    """
+    document = _knowledge_manifests_json_bytes(filename, data)
+    expected_document = (
+        GRAPH_DOCUMENT if name == GRAPH_MANIFEST_FILENAME else GOAL_TEMPLATES_DOCUMENT
+    )
+    if document.get("document") != expected_document:
+        raise FixtureError(
+            f"{label}: {filename} declares document {document.get('document')!r}, not "
+            f"{expected_document!r}; the manifest registers another document."
+        )
+    return _flattened_counts(name, label, filename, document)
+
+
+def _knowledge_manifests_json_bytes(filename: str, data: bytes) -> dict[str, object]:
+    """Parse one committed knowledge document as a JSON object.
+
+    Args:
+        filename: Document file name, used in every message.
+        data: The document's committed bytes.
+
+    Returns:
+        The parsed document object.
+
+    Raises:
+        FixtureError: If the bytes are not UTF-8 JSON or are not a JSON object.
+    """
+    try:
+        parsed: object = json.loads(data)
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise FixtureError(f"{filename}: is not valid UTF-8 JSON: {error}") from error
+    if not isinstance(parsed, dict):
+        raise FixtureError(f"{filename}: is not a JSON object")
+    return cast("dict[str, object]", parsed)
+
+
+def _flattened_counts(
+    name: str, label: str, filename: str, document: Mapping[str, object]
+) -> Mapping[str, int]:
+    """Count the edges of a graph document, or the templates and targets of a template document.
+
+    Args:
+        name: Manifest file name, which decides which document type this is.
+        label: Manifest path used in every message.
+        filename: Document file name, used in every message.
+        document: Parsed knowledge document.
+
+    Returns:
+        The flattened counts: `edges`, `by_type.<type>`, `by_basis.<basis>` for the graph, or
+        `templates`, `by_type.<type>`, `targets` and `by_priority.<priority>` for the templates.
+
+    Raises:
+        FixtureError: If the list the document is counted over is absent or is not a JSON array, or
+            an item is not a JSON object carrying the fields that are counted.
+    """
+    if name == GRAPH_MANIFEST_FILENAME:
+        items = _document_list(document, "edges", label, filename)
+        # Each edge contributes one count for its relation type and one for its basis, so a reviewer
+        # reading the manifest sees how many structural edges of each kind are served.
+        counts: dict[str, int] = {"edges": len(items)}
+        for position, edge in enumerate(items):
+            relation = _manifest_text(edge, "type", f"{label}: edge {position}")
+            basis = _manifest_text(edge, "basis", f"{label}: edge {position}")
+            counts[f"by_type.{relation}"] = counts.get(f"by_type.{relation}", 0) + 1
+            counts[f"by_basis.{basis}"] = counts.get(f"by_basis.{basis}", 0) + 1
+        return MappingProxyType(dict(sorted(counts.items())))
+    templates = _document_list(document, "templates", label, filename)
+    template_counts: dict[str, int] = {"templates": len(templates), "targets": 0}
+    for position, template in enumerate(templates):
+        goal_type = _manifest_text(template, "type", f"{label}: template {position}")
+        template_counts[f"by_type.{goal_type}"] = template_counts.get(f"by_type.{goal_type}", 0) + 1
+        targets = _document_list(template, "targets", f"{label}: template {position}", filename)
+        for target_position, target in enumerate(targets):
+            priority = _manifest_text(
+                target, "priority", f"{label}: template {position} target {target_position}"
+            )
+            template_counts[f"by_priority.{priority}"] = (
+                template_counts.get(f"by_priority.{priority}", 0) + 1
+            )
+            template_counts["targets"] += 1
+    return MappingProxyType(dict(sorted(template_counts.items())))
+
+
+def _document_list(
+    container: Mapping[str, object], field: str, label: str, filename: str
+) -> tuple[dict[str, object], ...]:
+    """Read one list of JSON objects a knowledge document is counted over.
+
+    Args:
+        container: Parsed document or template object holding the list.
+        field: Field name of the list.
+        label: Manifest path or position description used in every message.
+        filename: Document file name, used in every message.
+
+    Returns:
+        The list items, each narrowed to a JSON object.
+
+    Raises:
+        FixtureError: If the field is absent or is not a JSON array, or an item is not a JSON
+            object.
+    """
+    value = container.get(field)
+    if not isinstance(value, list):
+        raise FixtureError(f"{label}: {filename} {field} is not a JSON array")
+    items: list[dict[str, object]] = []
+    for position, item in enumerate(cast("list[object]", value)):
+        if not isinstance(item, dict):
+            raise FixtureError(f"{label}: {filename} {field} item {position} is not a JSON object")
+        items.append(cast("dict[str, object]", item))
+    return tuple(items)
+
+
+def _require_recorded_counts(
+    label: str, recorded: Mapping[str, object], actual: Mapping[str, int]
+) -> None:
+    """Require a manifest's recorded counts to be exactly the document's own counts.
+
+    Args:
+        label: Manifest path used in every message.
+        recorded: The `counts` object the manifest records, whose group values nest one level.
+        actual: The flattened counts the document holds.
+
+    Raises:
+        FixtureError: If a recorded total, group count or nested count differs from the document's
+            own value, or the manifest records no count for one the document holds. A missing count
+            is drift in the same way a wrong one is: the manifest would then pin less than the
+            document states.
+    """
+    flattened = _flatten(recorded, label)
+    missing = sorted(set(actual) - set(flattened))
+    if missing:
+        raise FixtureError(
+            f"{label}: records no {missing[0]} count; the document holds "
+            f"{actual[missing[0]]}, so the manifest pins less than the document states"
+        )
+    for key in sorted(flattened):
+        if flattened[key] != actual.get(key):
+            raise FixtureError(
+                f"{label}: records {flattened[key]} for {key} but the document holds "
+                f"{actual.get(key)}"
+            )
+
+
+def _flatten(recorded: Mapping[str, object], label: str) -> Mapping[str, int]:
+    """Flatten a manifest's nested count groups into the loader's own count keys.
+
+    Args:
+        recorded: The `counts` object a manifest records; a group value is a nested object.
+        label: Manifest path used in every message.
+
+    Returns:
+        Read-only map from a `by_<group>.<value>` key, or a plain total key, to its integer count.
+        A group is already named `by_<kind>` in the manifest, so a nested count keeps that name and
+        gains only the member it counts.
+
+    Raises:
+        FixtureError: If a count is not an integer or a group is not a JSON object, which would make
+            the pinned value uncomparable with the document's own total.
+    """
+    flattened: dict[str, int] = {}
+    for key, value in recorded.items():
+        if isinstance(value, dict):
+            for nested_key, nested in cast("dict[str, object]", value).items():
+                if isinstance(nested, bool) or not isinstance(nested, int):
+                    raise FixtureError(f"{label}: counts.{key}.{nested_key} is not an integer")
+                flattened[f"{key}.{nested_key}"] = nested
+            continue
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise FixtureError(f"{label}: counts.{key} is not an integer")
+        flattened[key] = value
+    return MappingProxyType(dict(sorted(flattened.items())))
 
 
 def corpus_manifest_paths(root: Path | None = None) -> tuple[Path, ...]:
