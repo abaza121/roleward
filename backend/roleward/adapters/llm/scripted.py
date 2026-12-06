@@ -10,7 +10,10 @@ Three rules shape this module:
 * **Exact resolution.** A response is chosen by the tuple
   `(task, prompt_version, output_schema name, call_index)`. Nothing is matched fuzzily, no nearby
   call index or prompt version is borrowed and a miss raises `MissingFixtureError`, a test-setup
-  defect that is not a `ModelGatewayError`.
+  defect that is not a `ModelGatewayError`. A task whose recorded cases differ only by the attempt
+  they judge does not gain a task or schema name per case: `REQUEST_SELECTED_FAMILIES` names the
+  request fact that selects the registered case, and a request that states no registered value is
+  refused rather than defaulted (ADR-005 amendment).
 * **Untrusted text.** Context and fixture text are data (T09). They are never logged, never copied
   into an error and never allowed to change validation or repair behaviour; only closed
   `FailureKind` values leave the validation path. The one exception is a declared repin
@@ -121,19 +124,109 @@ type BusinessRule = Callable[[StrictModel], None]
 #: engine's contract models never read the placeholder.
 PIN_KEY: Final[str] = "$pin"
 
-#: Grammar of the request field a placeholder may echo, because it is a rendered context label.
-PIN_FIELD_PATTERN: Final[str] = r"^[a-z][a-z0-9_]*$"
+#: Grammar of a request field name, because such a name is a rendered context label.
+#:
+#: A repin placeholder echoes one field by this name and a response family is selected by one, so
+#: both rules read the same `name: value` lines the engine rendered.
+REQUEST_FIELD_PATTERN: Final[str] = r"^[a-z][a-z0-9_]*$"
 
 #: A rendered request context writes one field per line as `name: value`.
 REQUEST_FIELD_SEPARATOR: Final[str] = ": "
+
+
+@dataclass(frozen=True, slots=True)
+class RequestSelectedCase:
+    """One recorded case a request fact selects (ADR-005 amendment).
+
+    Attributes:
+        value: Exact rendered request value that selects this case, compared as text like a repin
+            pin. Expected values are authored, so a refusal may name them; the value the request
+            states is never echoed.
+        output_schema: Output model class name the case's response is registered under, which is
+            part of the exact resolution key.
+    """
+
+    value: str
+    output_schema: str
+
+
+@dataclass(frozen=True, slots=True)
+class RequestSelectedFamily:
+    """Recorded cases of one task, selected by a fact the engine states about the request.
+
+    A prompt version holds one response per exact key, so recording several judgements of several
+    attempts would need a task slug, a prompt version or an output-schema name per attempt. This
+    states the narrowing factor instead: the case whose `value` equals the field the engine
+    rendered answers the request, and the requested schema name is replaced by that case's own
+    registered name before resolution. The response is still validated against the schema the
+    caller asked for, and the engine still compares every resolved value exactly, so nothing here
+    relaxes a check: it only decides which recorded file is read.
+
+    Attributes:
+        field: Request field the family is selected by, matching `REQUEST_FIELD_PATTERN`.
+        base_schema: Output model class name the engine asks for, which the family replaces with
+            the selected case's name. A caller that names one of the case schemas itself is
+            resolved exactly as it asked, because that name is already the case selector.
+        cases: Every recorded case, in selected-value order and registered under distinct names.
+    """
+
+    field: str
+    base_schema: str
+    cases: tuple[RequestSelectedCase, ...]
+
+    def selected(self, stated: str | None) -> RequestSelectedCase | None:
+        """Return the one case the request value selects.
+
+        Args:
+            stated: Exact rendered value, or `None` when the request states no such field.
+
+        Returns:
+            The single matching case, or `None` when no registered case answers the value.
+        """
+        return next((case for case in self.cases if case.value == stated), None)
+
+    @property
+    def registered_values(self) -> str:
+        """Return the authored values a refusal may name.
+
+        Returns:
+            The registered values in selected-value order, comma separated.
+        """
+        return ", ".join(case.value for case in self.cases)
+
+
+#: Tasks whose recorded cases are selected by a request fact rather than by a schema name.
+#:
+#: The assessor judges the attempts of one activity against one frozen rubric, so its recorded cases
+#: differ only by the attempt they address. The mounted assessment surface always asks for
+#: `AssessorProposal`, which is why the registered ordinal must select the case: the attempt
+#: ordinal is a fact the engine states about the operation, while assistance cannot decide the
+#: family on its own because the first and third attempts are both unassisted. A learner's answer
+#: text is never consulted; `_stated_field` reads only the first occurrence of the field, which the
+#: engine renders above the answer it did not author. The recorded proposals quote only the frozen
+#: rubric's own criterion identifiers and a catalogue skill identifier, so this family has no
+#: engine-minted identifier to echo and needs no repin placeholder: it reuses the same request-field
+#: reader the lesson family's placeholders use.
+REQUEST_SELECTED_FAMILIES: Final[Mapping[str, RequestSelectedFamily]] = {
+    "assessor": RequestSelectedFamily(
+        field="attempt_number",
+        base_schema="AssessorProposal",
+        cases=(
+            RequestSelectedCase(value="1", output_schema="AssessorProposal"),
+            RequestSelectedCase(value="2", output_schema="AssessorAssistedProposal"),
+            RequestSelectedCase(value="3", output_schema="AssessorRetryProposal"),
+        ),
+    ),
+}
 
 
 class MissingFixtureError(LookupError):
     """A required fixture asset is absent: a test-setup defect, never model output.
 
     Resolution is exact and total (plan section 7). Anything that leaves the key unanswered — no
-    manifest entry, no prompt asset, no response file — raises this error, so a broken fixture set
-    fails loudly instead of yielding an empty or plausible result.
+    manifest entry, no prompt asset, no response file, or no case of a request-selected family for
+    the value the request states — raises this error, so a broken fixture set fails loudly rather
+    than yielding an empty or plausible result.
 
     It is deliberately not a `ModelGatewayError`: the runtime facade must let it propagate as a
     defect, because reporting it to a learner as a model failure would hide a broken test fixture
@@ -373,19 +466,39 @@ def _contains_pin(value: object) -> bool:
     return False
 
 
-def _request_fields(context: str) -> Mapping[str, str]:
-    """Read the top-level `field: value` lines one rendered request context carries.
+def _field_lines(context: str) -> Iterator[tuple[str, str]]:
+    """Yield the top-level `field: value` pairs one rendered request context carries, in order.
 
-    The adapter reads the request only to answer a declared placeholder, so it reads what the engine
-    rendered and nothing else: a heading, a list item, an indented continuation and a field without
-    a value are not fields. The value is kept exactly as rendered — no stripping and no case
-    change — because the resolved text must equal the engine's pin exactly for the comparison to
-    pass.
+    The adapter reads the request only to answer a declared placeholder or to select a recorded
+    case, so it reads what the engine rendered and nothing else: a heading, a list item, an
+    indented continuation and a field without a value are not fields. The value is kept exactly as
+    rendered — no stripping and no case change — because a resolved pin must equal the engine's
+    own text for its exact comparison to pass.
 
     Args:
         context: Prompt-ready request context the engine rendered. Untrusted text: a value is
-            never logged or echoed in an error, and it only ever reaches the proposal field one
-            reviewed fixture placeholder named.
+            never logged or echoed in an error.
+
+    Yields:
+        Every field name and its rendered value, in render order.
+    """
+    for line in context.splitlines():
+        # A heading, a list item and an indented continuation are not top-level fields: a passage
+        # excerpt is rendered indented and JSON-quoted precisely so its text cannot open one.
+        if not line or line[0] in {" ", "\t", "-", "#"}:
+            continue
+        name, separator, value = line.partition(REQUEST_FIELD_SEPARATOR)
+        if not separator or re.fullmatch(REQUEST_FIELD_PATTERN, name) is None:
+            continue
+        yield name, value
+
+
+def _request_fields(context: str) -> Mapping[str, str]:
+    """Read the top-level `field: value` lines one rendered request context carries.
+
+    Args:
+        context: Prompt-ready request context the engine rendered. Untrusted text: a value only
+            ever reaches the proposal field one reviewed fixture placeholder named.
 
     Returns:
         The rendered fields keyed by name. A field the context does not carry is absent rather
@@ -396,14 +509,7 @@ def _request_fields(context: str) -> Mapping[str, str]:
             cannot say which copy it meant, and choosing one would be a silent default.
     """
     fields: dict[str, str] = {}
-    for line in context.splitlines():
-        # A heading, a list item and an indented continuation are not top-level fields: a passage
-        # excerpt is rendered indented and JSON-quoted precisely so its text cannot open one.
-        if not line or line[0] in {" ", "\t", "-", "#"}:
-            continue
-        name, separator, value = line.partition(REQUEST_FIELD_SEPARATOR)
-        if not separator or re.fullmatch(PIN_FIELD_PATTERN, name) is None:
-            continue
+    for name, value in _field_lines(context):
         if name in fields:
             raise PinResolutionError(
                 f"the request renders field {name!r} more than once, so a repin placeholder "
@@ -413,6 +519,30 @@ def _request_fields(context: str) -> Mapping[str, str]:
     return fields
 
 
+def _stated_field(context: str, name: str) -> str | None:
+    """Return the first value the engine rendered for one request field, or `None`.
+
+    A recorded case is selected by a fact the engine states about the operation, so the first
+    occurrence is the one that counts: the assessor context states the attempt's ordinal and its
+    assistance level above the submitted answer, and the answer is the only part of that context a
+    learner writes. A later duplicate line can therefore only be answer or passage text, so
+    ignoring it is what stops an answer from choosing which recorded judgement the attempt
+    receives. A family whose context does not keep the engine's own facts ahead of the text it did
+    not author must not be selected this way.
+
+    Args:
+        context: Prompt-ready request context the engine rendered. Untrusted text.
+        name: Request field the family is selected by.
+
+    Returns:
+        The first rendered value, unchanged, or `None` when the request states no such field.
+    """
+    for field, value in _field_lines(context):
+        if field == name:
+            return value
+    return None
+
+
 def _placeholder_name(placeholder: Mapping[str, object]) -> str:
     """Validate one placeholder object's shape and return the request field it names.
 
@@ -420,7 +550,7 @@ def _placeholder_name(placeholder: Mapping[str, object]) -> str:
         placeholder: JSON object the response wrote where an engine-owned value belongs.
 
     Returns:
-        The field name, which matches `PIN_FIELD_PATTERN`.
+        The field name, which matches `REQUEST_FIELD_PATTERN`.
 
     Raises:
         PinResolutionError: If the object is not exactly `{"$pin": "<field>"}`. The rule has
@@ -432,10 +562,10 @@ def _placeholder_name(placeholder: Mapping[str, object]) -> str:
             f"a repin placeholder declares exactly the {PIN_KEY!r} key and nothing beside it"
         )
     name = placeholder.get(PIN_KEY)
-    if not isinstance(name, str) or re.fullmatch(PIN_FIELD_PATTERN, name) is None:
+    if not isinstance(name, str) or re.fullmatch(REQUEST_FIELD_PATTERN, name) is None:
         raise PinResolutionError(
             f"a repin placeholder's {PIN_KEY!r} value must name a request field matching "
-            f"{PIN_FIELD_PATTERN}"
+            f"{REQUEST_FIELD_PATTERN}"
         )
     return name
 
@@ -912,14 +1042,16 @@ class ScriptedGateway:
             task: Fixture task slug; selects the business rule and the error details.
             output_schema: Strict proposal model the response must satisfy.
             limits: Generation budget; `max_repairs` bounds the attempts.
-            context: Prompt-ready request context, read only to resolve a declared placeholder.
+            context: Prompt-ready request context, read only to resolve a declared placeholder or
+                to select the recorded case the request names.
 
         Returns:
             The validated proposal, the usage of every consulted call, the repair count and the
             raw response text of each consulted call in call order.
 
         Raises:
-            MissingFixtureError: If no entry, prompt asset or response file answers an exact key.
+            MissingFixtureError: If no entry, prompt asset or response file answers an exact key, or
+                if a request-selected family records no case the request states.
             PinResolutionError: If a declared placeholder cannot be resolved from the request.
             ModelGatewayError: When every permitted attempt fails validation.
         """
@@ -927,10 +1059,13 @@ class ScriptedGateway:
         reported: list[Usage] = []
         responses: list[str] = []
         failure_kinds: list[FailureKind] = []
+        # The recorded case is selected once per generation: the repair call continues with the same
+        # case's next call index, so the attempt the request states cannot change mid-generation.
+        recorded_case = self._recorded_case(task, output_schema.__name__, context)
         # Index 0 is the first attempt and index 1 the single permitted repair; index 2 is
         # never read, which is why the manifest can index an unreachable tripwire response.
         for call_index in range(limits.max_repairs + 1):
-            entry = self._entry(task, output_schema.__name__, call_index)
+            entry = self._entry(task, recorded_case, call_index)
             reported.append(_recorded_usage(entry))
             response_text = self._response_text(entry)
             responses.append(response_text)
@@ -1014,6 +1149,46 @@ class ScriptedGateway:
             len(failure_kinds),
             ",".join(failure_kinds),
         )
+
+    def _recorded_case(self, task: str, output_schema: str, context: str) -> str:
+        """Return the registered output-schema name whose recorded case this request selects.
+
+        Args:
+            task: Fixture task slug the caller asked for.
+            output_schema: Output model class name the caller asked for.
+            context: Prompt-ready request context the engine rendered. Untrusted text.
+
+        Returns:
+            The caller's own name for a task that selects no case, or the selected case's own
+            registered name when the caller asked for a request-selected family's base schema.
+
+        Raises:
+            MissingFixtureError: If the family records no case for the value the request states, or
+                if the request states none at all. Refusing is the rule: the alternative would
+                judge an attempt with a recorded judgement written for another attempt.
+        """
+        family = REQUEST_SELECTED_FAMILIES.get(task)
+        # A caller that names one of the case schemas asks for that case explicitly, which is how
+        # the I4.02 probe suite resolves the rejection cases; only the family's own base name
+        # selects a case from the request.
+        if family is None or output_schema != family.base_schema:
+            return output_schema
+        stated = _stated_field(context, family.field)
+        if stated is None:
+            raise MissingFixtureError(
+                f"task {task!r} selects its recorded cases by request field {family.field!r}, but "
+                f"the request states no such field at prompt version {self._prompt_version!r}; "
+                f"registered values are {family.registered_values} under {self._prompts_root}"
+            )
+        case = family.selected(stated)
+        if case is None:
+            raise MissingFixtureError(
+                f"no fixture response for task {task!r} prompt_version "
+                f"{self._prompt_version!r} selects request field {family.field!r} at a registered "
+                f"value under {self._prompts_root}; registered values are "
+                f"{family.registered_values}"
+            )
+        return case.output_schema
 
     def _entry(self, task: str, output_schema: str, call_index: int) -> ManifestEntry:
         """Resolve one response by its exact key, without any fallback.
