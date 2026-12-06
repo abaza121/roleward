@@ -11,7 +11,7 @@
     {
       "version": "v2",
       "label": "candidate-v2",
-      "description": "The candidate prompt set: the same four tasks with the output contract stated before the context and the citation rule repeated before the closing output block."
+      "description": "The candidate prompt set: the same four tasks with the output contract stated before the context and the citation rule repeated before the closing output block. The four v2 version directories under backend/roleward/prompts/tasks/ carry the authored assets, and each asset's change record states its one-paragraph rationale for why the change is expected to score better on this labelled set."
     }
   ],
   "cases": [

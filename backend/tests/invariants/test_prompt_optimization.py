@@ -40,6 +40,7 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import Engine, Table, func, select
 
+from roleward.adapters.llm.live import LiveFailureKind, LiveProviderError, MalformedCompletionShape
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import OPERATION_RUNS, SPEND_LEDGER
 from roleward.api.settings import LlmMode, Settings
@@ -60,6 +61,7 @@ from roleward.engine.ports.model_gateway import (
     ModelResult,
     TutorStream,
 )
+from roleward.engine.runtime.errors import ProviderFailure
 from roleward.engine.runtime.live_budget import BudgetRefusedFailure, CallCeiling, LiveBudgetGuard
 
 #: Fixed instant every run's ledger rows carry, so a test proves no wall clock is read.
@@ -440,6 +442,76 @@ class _RefusingGateway:
             max_output_tokens=None,
             probed=False,
         )
+
+
+class _ProviderFailingGateway:
+    """Gateway double that fails one task's first generation, then delegates to the replay.
+
+    A live provider failure happens before any document exists, which is a different condition from
+    a response that failed its contract. The harness must count it as a failed case, charge the
+    possibly billed call as unknown and keep scoring, so one bad response cannot abort a comparison
+    the ledger already paid for.
+    """
+
+    def __init__(self, replay: ModelGateway, *, task: str, error: ProviderFailure) -> None:
+        """Bind the double to the replay answers, the failing task and the typed failure.
+
+        Args:
+            replay: Deterministic gateway the remaining cases are answered from.
+            task: Task slug whose first generation fails.
+            error: Typed provider failure the failing generation raises.
+        """
+        self._replay = replay
+        self._task = task
+        self._error = error
+        self._failed = False
+
+    def generate[ProposalT: StrictModel](
+        self,
+        task: str,
+        context: str,
+        output_schema: type[ProposalT],
+        limits: GenerationLimits,
+    ) -> ModelResult[ProposalT]:
+        """Fail the first generation of the failing task, then answer like the replay gateway.
+
+        Args:
+            task: Prompt task the case exercises.
+            context: Request document the harness rendered.
+            output_schema: Strict proposal model the response would have to satisfy.
+            limits: Generation budget.
+
+        Returns:
+            The replay gateway's validated result for every case after the one failure.
+
+        Raises:
+            ProviderFailure: The bound typed failure, once, on the failing task's first call.
+        """
+        if task == self._task and not self._failed:
+            self._failed = True
+            raise self._error
+        return self._replay.generate(task, context, output_schema, limits)
+
+    def stream(self, task: str, context: str, limits: GenerationLimits) -> TutorStream:
+        """Refuse a stream request, which the harness never makes.
+
+        Args:
+            task: Task slug the caller asked for.
+            context: Prompt-ready request context.
+            limits: Generation budget.
+
+        Raises:
+            NotImplementedError: Always.
+        """
+        raise NotImplementedError("the harness never streams")
+
+    def capabilities(self) -> Capabilities:
+        """Return the replay backend's declared capability record.
+
+        Returns:
+            The record the replay gateway reports, which was never measured against a provider.
+        """
+        return self._replay.capabilities()
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1016,6 +1088,127 @@ def test_a_gateway_refusal_is_a_failed_case_with_an_unknown_charge() -> None:
 # ---------------------------------------------------------------------------------------------
 # No secrets or content in output; the report is the contract model.
 # ---------------------------------------------------------------------------------------------
+
+
+def test_a_live_provider_failure_is_a_failed_case_with_an_unknown_charge(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A refused live completion fails its case, logs structure only and the pass still compares."""
+    cases = _case_set()
+    shape = MalformedCompletionShape(
+        body_bytes=182,
+        body_is_json=True,
+        top_level_keys=("choices", "id", "model", "object", "usage"),
+        top_level_key_count=5,
+        choices_length=1,
+        choice_keys=("finish_reason", "index", "message"),
+        choice_key_count=3,
+        message_keys=("content", "role"),
+        message_key_count=2,
+        content_python_type="NoneType",
+        content_types=(),
+        content_length=None,
+        content_part_count=None,
+        content_item_keys=(),
+        content_item_key_count=0,
+        finish_reason="length",
+    )
+    error = LiveProviderError(
+        ErrorCode.PROVIDER_UNAVAILABLE,
+        "the synthetic provider returned a refused completion",
+        kind=LiveFailureKind.MALFORMED_RESPONSE,
+        status=200,
+        malformed_shape=shape,
+    )
+    context_marker = "SYNTHETIC CASE CONTEXT THAT MUST NOT BE LOGGED"
+
+    def factory(variant: PromptVariant, _guard: LiveBudgetGuard) -> ModelGateway:
+        """Return one failing gateway per variant, replaying every case after the failure.
+
+        Args:
+            variant: Variant whose version the replay records.
+            _guard: The pass's guard, unused by the double.
+
+        Returns:
+            The gateway double.
+        """
+        return _ProviderFailingGateway(
+            optimize.ReplayGateway(cases, prompt_version=variant.version),
+            task=optimize.CaseTask.PLANNER.value,
+            error=error,
+        )
+
+    with caplog.at_level(logging.WARNING, logger="roleward.dev.optimize"):
+        run, ledger = _run(cases, gateway_for=factory)
+
+    assert len(run.outcomes) == 2
+    for outcome in run.outcomes:
+        failed = [
+            score
+            for score in outcome.scores
+            if score.reason is optimize.ScoreReason.PROVIDER_FAILURE
+        ]
+        # The first planner case is the one the double fails; the other eight still score.
+        assert len(failed) == 1
+        assert failed[0].scorer is optimize.Scorer.SCHEDULE_FEASIBILITY
+        assert failed[0].label == "planner-schedule"
+        assert failed[0].passed is False
+        assert outcome.result.cases == 9
+        assert outcome.result.passed == 8
+    assert len(ledger.records) == len(cases.cases) * len(run.outcomes)
+    assert {record.basis.value for record in ledger.records} == {"unknown"}
+    diagnostics = [
+        record.getMessage()
+        for record in caplog.records
+        if "prompt_optimization.provider_failure" in record.getMessage()
+    ]
+    assert len(diagnostics) == 2
+    for message in diagnostics:
+        assert "case=planner-schedule" in message
+        assert "code=PROVIDER_UNAVAILABLE" in message
+        assert "kind=malformed_response" in message
+        assert "status=200" in message
+        assert "content_type=NoneType" in message
+        assert "finish_reason=length" in message
+        assert context_marker not in message
+
+
+def test_a_provider_failure_without_a_shape_logs_its_closed_code_only(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A provider failure that is not a malformed live body logs no body fields and no text."""
+    cases = _case_set()
+    error = ProviderFailure(ErrorCode.PROVIDER_UNAVAILABLE, "the synthetic provider is unavailable")
+
+    def factory(variant: PromptVariant, _guard: LiveBudgetGuard) -> ModelGateway:
+        """Return one generic provider-failing gateway per variant.
+
+        Args:
+            variant: Variant whose version the replay records.
+            _guard: The pass's guard, unused by the double.
+
+        Returns:
+            The gateway double.
+        """
+        return _ProviderFailingGateway(
+            optimize.ReplayGateway(cases, prompt_version=variant.version),
+            task=optimize.CaseTask.PLANNER.value,
+            error=error,
+        )
+
+    with caplog.at_level(logging.WARNING, logger="roleward.dev.optimize"):
+        run, _ledger = _run(cases, gateway_for=factory)
+
+    assert all(outcome.result.passed == 8 for outcome in run.outcomes)
+    diagnostics = [
+        record.getMessage()
+        for record in caplog.records
+        if "prompt_optimization.provider_failure" in record.getMessage()
+    ]
+    assert len(diagnostics) == 2
+    assert all("code=PROVIDER_UNAVAILABLE" in message for message in diagnostics)
+    assert all("body_bytes" not in message for message in diagnostics)
+    assert all("kind=" not in message for message in diagnostics)
 
 
 def test_a_scripted_run_reports_no_case_input_and_no_response_text(

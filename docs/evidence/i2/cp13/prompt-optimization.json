@@ -1,0 +1,37 @@
+{
+  "baseline": {
+    "cases": 9,
+    "passed": 6,
+    "schema_version": 1,
+    "spend_micro_usd": 19201,
+    "variant": {
+      "description": "The committed v1 prompt assets for the planner, the lesson materialiser, the tutor and the assessor, unchanged, as the run's comparison baseline.",
+      "label": "baseline-v1",
+      "schema_version": 1,
+      "version": "v1"
+    }
+  },
+  "budget": {
+    "cap_micro_usd": 4018948,
+    "remaining_micro_usd": 3960267,
+    "schema_version": 1,
+    "spent_micro_usd": 58681
+  },
+  "candidates": [
+    {
+      "cases": 9,
+      "passed": 5,
+      "schema_version": 1,
+      "spend_micro_usd": 20206,
+      "variant": {
+        "description": "The candidate prompt set: the same four tasks with the output contract stated before the context and the citation rule repeated before the closing output block. The four v2 version directories under backend/roleward/prompts/tasks/ carry the authored assets, and each asset's change record states its one-paragraph rationale for why the change is expected to score better on this labelled set.",
+        "label": "candidate-v2",
+        "schema_version": 1,
+        "version": "v2"
+      }
+    }
+  ],
+  "decision": "Nothing is promoted. The baseline passed 6 of 9 labelled cases and the candidate passed 5, so candidate-v2 did not raise the passed-case count, and it spent 20,206 micro-USD against the baseline's 19,201, so the cost story is worse rather than better. The candidate's three lesson-materialiser cases were schema-invalid where the baseline passed two of them and lost the third to a provider failure, so the reordered contract and the copy-exact citation recipe did not make lesson materialisation more schema-stable. The pass ran under a $4 admission on top of the cycle's earlier bounded diagnostics, and this report's ledger state is 58,681 micro-USD cumulative with 3,960,267 remaining against the pass cap; 10 rows are unknown and charged at the 3,185 micro-USD per-call ceiling, so billed cost may be lower but cannot be higher. The pinned provider still returned a 200 completion with empty visible content and finish_reason=length on the baseline's lesson-citations case at the 16,384-token ceiling, so the largest prompts remain a provider-contract risk; v1 stays the offline pin and v2 stays an unpromoted, measured candidate with no scripted responses added.",
+  "promoted": null,
+  "schema_version": 1
+}

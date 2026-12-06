@@ -34,6 +34,9 @@ adapter. The harness records each completion exactly once: a validated result re
 adapter reported, and a call that may already have been billed records an `unknown` row whose
 ledger charge is the conservative per-call ceiling (T30). A gateway that also notified its own
 listener would charge one completion twice, so the factory contract says it must report usage only.
+A provider failure before any document is a failing case rather than an aborted pass: the case is
+scored `provider_failure`, its possibly billed call stays unknown, and the comparison continues so
+one bad response cannot hide the rest of the measurement.
 
 **Nothing sensitive is logged, printed or reported.** The report carries variant versions and
 labels, integer case counts, integer micro-USD and the operator's promotion paragraph. No prompt
@@ -59,6 +62,8 @@ from typing import Annotated, Final, Literal, Self
 
 from pydantic import Field, StringConstraints, ValidationError, model_validator
 
+from roleward.adapters.llm.capabilities import DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS
+from roleward.adapters.llm.live import LiveProviderError
 from roleward.dev.fixtures import CorpusPack, ScenarioInputs, load_scenario
 from roleward.engine.contracts.assessment import AssessorProposal
 from roleward.engine.contracts.base import StrictModel
@@ -93,7 +98,6 @@ from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import SourceSpan
 from roleward.engine.ports.model_gateway import (
     MAX_EXTRACTION_CONTEXT_TOKENS,
-    MAX_EXTRACTION_OUTPUT_TOKENS,
     Capabilities,
     GenerationLimits,
     ModelGateway,
@@ -101,6 +105,7 @@ from roleward.engine.ports.model_gateway import (
     ModelResult,
     TutorStream,
 )
+from roleward.engine.runtime.errors import ProviderFailure
 from roleward.engine.runtime.live_budget import (
     BudgetRefusedFailure,
     CallCeiling,
@@ -146,14 +151,25 @@ EVALUATION_RUN_ID: Final[RunId] = "run:0190f3a0-0000-7000-8000-0000000000e1"
 #: Model identifier the offline replay gateway reports; it never stands in for a provider model.
 EVALUATION_MODEL: Final[str] = "evaluation-replay"
 
+#: Completion-token ceiling one scored case may ask the pinned provider for.
+#:
+#: The engine's extraction ceiling (`MAX_EXTRACTION_OUTPUT_TOKENS`, 2,000) is right for extraction
+#: and wrong for a reasoning model answering a whole plan: a live diagnostic of the pinned Deploy
+#: model returned `finish_reason=length` with an empty visible `content` because its reasoning
+#: channel had spent the entire 2,000-token budget. A scored case therefore asks for Deploy's
+#: documented completion ceiling, which gives reasoning room and still bounds the worst case the
+#: ledger reserves. Actual spend remains the provider's reported usage; this ceiling only prices an
+#: unknown row, so a larger ceiling cannot spend money by itself.
+EVALUATION_MAX_OUTPUT_TOKENS: Final[int] = DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS
+
 #: Generation budget of one scored case.
 #:
-#: The ceilings are the engine's documented extraction ceilings, so one case can never ask for an
-#: unbounded completion, and `max_repairs` is zero because one labelled case measures exactly one
+#: The context ceiling stays the engine's documented extraction ceiling, so one case can never ask
+#: for an unbounded prompt, and `max_repairs` is zero because one labelled case measures exactly one
 #: response. A repair is a second paid call the scorer would not see, so the runtime's repair rule
 #: stays the runtime's; the harness pays for one answer per case and charges one ceiling for it.
 EVALUATION_LIMITS: Final[GenerationLimits] = GenerationLimits(
-    max_output_tokens=MAX_EXTRACTION_OUTPUT_TOKENS,
+    max_output_tokens=EVALUATION_MAX_OUTPUT_TOKENS,
     max_context_tokens=MAX_EXTRACTION_CONTEXT_TOKENS,
     max_repairs=0,
 )
@@ -255,6 +271,9 @@ class ScoreReason(StrEnum):
         CITATION_UNSUPPORTED: A citation's validation state is not `validated`.
         CRITERION_MISMATCH: The criterion results are not exactly one per frozen criterion.
         SPEND_MISMATCH: The reported spend is not the ledger delta the meter recorded.
+        PROVIDER_FAILURE: The gateway failed before it produced a document, for example a live
+            provider response the adapter refused. The case counts as a fail and the call is
+            charged as unknown, so one bad response cannot abort the comparison silently.
     """
 
     PASSED = "passed"
@@ -264,6 +283,7 @@ class ScoreReason(StrEnum):
     CITATION_UNSUPPORTED = "citation_unsupported"
     CRITERION_MISMATCH = "criterion_mismatch"
     SPEND_MISMATCH = "spend_mismatch"
+    PROVIDER_FAILURE = "provider_failure"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1935,10 +1955,14 @@ def _score_one(
 
     Returns:
         The case's score. A response the gateway refused is scored as a schema-invalid case, and
-        the possibly billed call is recorded as unknown so the ledger charges its ceiling.
+        the possibly billed call is recorded as unknown so the ledger charges its ceiling. A
+        provider failure before any document is a failing case with `PROVIDER_FAILURE` instead: it
+        is logged with structure only and the pass continues, because one bad response must not
+        abort a comparison the ledger already paid for.
 
     Raises:
-        BudgetRefusedFailure: With `BUDGET_EXCEEDED` when the ledger cannot cover this call.
+        BudgetRefusedFailure: With `BUDGET_EXCEEDED` when the ledger cannot cover this call, which
+            stops the pass rather than scoring around an exhausted balance.
     """
     # The ledger is read immediately before every call, so a retry or a preceding expensive case
     # decides this one on the balance the ledger holds now rather than on an opening read.
@@ -1955,6 +1979,13 @@ def _score_one(
         # the row stays unknown and the ledger charges its conservative ceiling (T30).
         guard.record_unknown()
         score = _fail(case.scorer, case.case, ScoreReason.SCHEMA_INVALID)
+    except ProviderFailure as error:
+        # A provider that never produced a document is a failed case, not a failed pass. The call
+        # may already have been billed, so its row is unknown and the remaining cases still score.
+        # The diagnostic names only the closed kind, status and a text-free body shape.
+        guard.record_unknown()
+        _log_provider_failure(case, error)
+        score = _fail(case.scorer, case.case, ScoreReason.PROVIDER_FAILURE)
     else:
         usage = result.usage
         # One completion, one row: the figures the adapter reported, with no cached count invented.
@@ -1974,6 +2005,64 @@ def _score_one(
         score.reason.value,
     )
     return score
+
+
+def _log_provider_failure(case: EvaluationCase, error: ProviderFailure) -> None:
+    """Record one case's provider failure with closed codes and structure only.
+
+    Args:
+        case: Case whose generation the gateway failed.
+        error: Typed provider failure the gateway raised.
+
+    Returns:
+        None. A live failure adds the adapter's kind, status and text-free body shape; any other
+        provider failure logs only its closed code, so a message, a prompt or model text can never
+        reach a log line through this path.
+    """
+    if isinstance(error, LiveProviderError):
+        shape = error.malformed_shape
+        if shape is None:
+            _LOGGER.warning(
+                "prompt_optimization.provider_failure case=%s code=%s kind=%s status=%s",
+                case.case,
+                error.code.value,
+                error.kind.value,
+                error.status,
+            )
+            return
+        # The shape names envelope keys, Python type names and counts. It carries no content, no
+        # excerpt and no header, which is what lets this line stay useful and still be safe to keep.
+        _LOGGER.warning(
+            "prompt_optimization.provider_failure case=%s code=%s kind=%s status=%s "
+            "body_bytes=%s body_json=%s top_level_keys=%s top_level_key_count=%s choices=%s "
+            "choice_keys=%s choice_key_count=%s message_keys=%s message_key_count=%s "
+            "content_type=%s content_types=%s content_length=%s content_parts=%s "
+            "content_item_keys=%s content_item_key_count=%s finish_reason=%s",
+            case.case,
+            error.code.value,
+            error.kind.value,
+            error.status,
+            shape.body_bytes,
+            shape.body_is_json,
+            shape.top_level_keys,
+            shape.top_level_key_count,
+            shape.choices_length,
+            shape.choice_keys,
+            shape.choice_key_count,
+            shape.message_keys,
+            shape.message_key_count,
+            shape.content_python_type,
+            shape.content_types,
+            shape.content_length,
+            shape.content_part_count,
+            shape.content_item_keys,
+            shape.content_item_key_count,
+            shape.finish_reason,
+        )
+        return
+    _LOGGER.warning(
+        "prompt_optimization.provider_failure case=%s code=%s", case.case, error.code.value
+    )
 
 
 def _document(output: StrictModel) -> object:
