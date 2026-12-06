@@ -29,10 +29,13 @@ export type SourceUploadProps = {
  * hash, lineage and index only, never the stored text.
  *
  * The flow contributes one top-level heading and one heading per region so a page can nest it
- * under its own heading without skipping a level. The PDF entry point is shown as an unavailable
- * action with its recorded contract defect (F-CONTRACT-01) and a paste fallback; no request is
- * built for it. Exclusion, the only control the contract offers after a commit, goes through the
- * versioned notebook selection and never claims a deletion.
+ * under its own heading without skipping a level. Three entry points are offered: a pasted note,
+ * a public page and an uploaded PDF. The PDF path sends the document as `application/pdf` with its
+ * title, locator and applicability in the published preview query, shows the parsed pages, and
+ * keeps the paste fallback for a scanned, encrypted, malformed or refused document, because the
+ * runtime's typed refusal is the only authority on whether the text may be stored. Exclusion, the
+ * only control the contract offers after a commit, goes through the versioned notebook selection
+ * and never claims a deletion.
  * @param props Journey and the session view the host page holds.
  * @returns The flow, or the sentence announcing why no source can be added.
  */
@@ -80,12 +83,17 @@ export function SourceUpload(props: SourceUploadProps): JSX.Element {
       : model.preview === null
         ? model.draft.mode === "url"
           ? model.previewUrl
-          : model.previewNote
+          : model.draft.mode === "pdf"
+            ? model.previewPdf
+            : model.previewNote
         : model.previewEdit;
-  // The URL refusal names a typed reason from the acquisition port; the paste fallback switches to
-  // the text entry point and keeps every value the learner typed.
+  // A refused page names a typed reason from the acquisition port, and a refused PDF names the
+  // parser's or the media-type check's own code. Both switch to the text entry point and keep every
+  // value the learner typed; neither substitutes a fabricated excerpt for the refused document.
   const urlRefused =
     previewFailure !== null && model.preview === null && model.draft.mode === "url";
+  const pdfRefused =
+    previewFailure !== null && model.preview === null && model.draft.mode === "pdf";
 
   return (
     <section className={styles.panel} aria-busy={model.busy} aria-labelledby={titleId}>
@@ -119,6 +127,7 @@ export function SourceUpload(props: SourceUploadProps): JSX.Element {
                   busy={model.busy}
                   draft={model.draft}
                   onPreviewNote={model.previewNote}
+                  onPreviewPdf={model.previewPdf}
                   onPreviewUrl={model.previewUrl}
                   onUpdate={model.update}
                 />
@@ -139,7 +148,9 @@ export function SourceUpload(props: SourceUploadProps): JSX.Element {
                   model.preview === null
                     ? model.draft.mode === "url"
                       ? "Preview the page again"
-                      : "Preview the note again"
+                      : model.draft.mode === "pdf"
+                        ? "Preview the PDF again"
+                        : "Preview the note again"
                     : "Preview the edited text again"
                 }
                 title="The source could not be previewed"
@@ -153,6 +164,16 @@ export function SourceUpload(props: SourceUploadProps): JSX.Element {
                 type="button"
               >
                 Paste a note instead
+              </button>
+            ) : null}
+            {pdfRefused ? (
+              <button
+                className={styles.button}
+                disabled={model.busy}
+                onClick={() => model.setMode("note")}
+                type="button"
+              >
+                Paste the text instead
               </button>
             ) : null}
             {model.preview === null ? (

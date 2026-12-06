@@ -1,0 +1,248 @@
+import { useQuery } from "@tanstack/react-query";
+import { useId, useMemo } from "react";
+import type { JSX } from "react";
+import { useSession } from "../auth/sessionContext";
+import { privateQueryKey } from "../../api/queryKeys";
+import { readNotebook } from "../../api/notebook";
+import { LoadingState } from "../../components/LoadingState";
+import { EmptyState } from "../../components/EmptyState";
+import { LessonPanel } from "./LessonPanel";
+import { PanelFailure } from "./PanelFailure";
+import { SourceInspector } from "./SourceInspector";
+import { SourceUpload } from "./SourceUpload";
+import { SourcesPanel } from "./SourcesPanel";
+import { TutorChat } from "./TutorChat";
+import { citedSourceLookup } from "./citationSource";
+import type { BootstrapStep, LimitedReport } from "./useNotebookBootstrap";
+import { limitedReport, STEP_LABELS, useNotebookBootstrap } from "./useNotebookBootstrap";
+import { useSourceInspector } from "./useSourceInspector";
+import styles from "./NotebookPage.module.css";
+
+/** Props of the notebook and tutor page. */
+export type NotebookPageProps = {
+  /** Journey the page studies, from the caller's authorised read. */
+  readonly journeyId: string;
+};
+
+/** The sentence the page shows when no session is presented. */
+const NO_SESSION =
+  "No session is presented, so this page reads no recommendation, prepares no pack and starts no " +
+  "conversation. Sign in and open it again.";
+
+/** The sentence one bootstrap step is described with when the page reports its refusal. */
+const FAILURE_TITLES: Readonly<Record<BootstrapStep, string>> = {
+  progress: "The next action could not be read",
+  pack: "The source pack could not be prepared",
+  lesson: "The lesson could not be materialised",
+  session: "The study session could not be started or resumed",
+};
+
+/**
+ * The notebook and tutor page: the lesson, the rubric, the persistent conversation and the one
+ * place a citation's exact passage is shown.
+ *
+ * The page owns no lesson, rubric, turn, citation or pack status of its own. It reads the four
+ * bootstrap documents in the contract's order, keeps them as the server returned them, and renders
+ * each region from those values. Nothing is seeded and nothing is persisted: a reload repeats the
+ * same progress, pack, lesson and session calls, and the server's own reuse and replay are what
+ * restore the lesson, the last turn and the retained draft.
+ *
+ * The page also shares the notebook read with the sources panel and the upload flow, so the source
+ * inspector's publisher, retrieval date, access state and rights come from the same record the
+ * panel displays, and opening a passage never changes the panel's selection state.
+ * @param props Journey identifier the page studies.
+ * @returns The page, its announced states and its five labelled regions when it is ready.
+ */
+export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
+  const { session } = useSession();
+  const bootstrap = useNotebookBootstrap({ journeyId, session });
+  const inspector = useSourceInspector({ journeyId });
+  const prefix = useId();
+  const titleId = `${prefix}-title`;
+  const failureTitleId = `${prefix}-failure-title`;
+  const outcome = bootstrap.state.kind === "ready" ? bootstrap.state.outcome : null;
+
+  // The page, the sources panel and the upload flow read one notebook: the same key means one
+  // request, and a committed selection or source invalidates it for all three.
+  const notebookKey = useMemo(
+    () => [...privateQueryKey(session?.owner_id ?? null), "notebook", journeyId],
+    [session?.owner_id, journeyId],
+  );
+  const notebook = useQuery({
+    queryKey: notebookKey,
+    queryFn: () => readNotebook(journeyId),
+    enabled: session !== null,
+  });
+
+  const sourceOf = useMemo(
+    () =>
+      citedSourceLookup({
+        notebook: notebook.data ?? null,
+        pack: outcome?.preparation ?? null,
+      }),
+    [notebook.data, outcome],
+  );
+
+  return (
+    <section
+      aria-busy={bootstrap.state.kind === "reading"}
+      aria-labelledby={titleId}
+      className={styles.page}
+    >
+      <header className={styles.header}>
+        <h1 className={styles.title} id={titleId}>
+          Notebook and tutor
+        </h1>
+        <p className={styles.lede}>
+          This page shows the lesson the runtime materialised for the next activity, the rubric it
+          is judged against, and the persistent conversation with the tutor. Answers are
+          provisional until the server commits them, and every cited passage is read from the stored
+          index rather than from a fresh copy of the source.
+        </p>
+      </header>
+
+      {/* Without a session no request is issued, so the page says why it is empty. */}
+      {session === null ? (
+        <p className={styles.notice} role="status">
+          {NO_SESSION}
+        </p>
+      ) : null}
+
+      {/* One announced sentence names the step the page is waiting on. */}
+      {bootstrap.state.kind === "reading" ? (
+        <LoadingState label={STEP_LABELS[bootstrap.state.step]} />
+      ) : null}
+
+      {/* A null recommendation is the route's own state, not a failure. */}
+      {bootstrap.state.kind === "no_next_action" ? (
+        <EmptyState title="No activity is recommended">
+          <p>
+            The progress route answered with no next action for plan{" "}
+            <span className={styles.mono}>{bootstrap.state.report.plan_id}</span> at version{" "}
+            {String(bootstrap.state.report.plan_version)}. Nothing in the plan is schedulable within
+            the remaining time, so no pack is prepared and no lesson is invented in its place.
+          </p>
+          <button className={styles.button} onClick={bootstrap.restart} type="button">
+            Read the next action again
+          </button>
+        </EmptyState>
+      ) : null}
+
+      {/* A blocked pack stops the sequence before any lesson or session is created. */}
+      {bootstrap.state.kind === "pack_blocked" ? (
+        <div className={styles.blocked} role="alert">
+          <h2 className={styles.regionTitle}>The source pack is blocked</h2>
+          <p className={styles.statusLine}>
+            The runtime reported the pack for{" "}
+            <span className={styles.mono}>{bootstrap.state.preparation.pack.objective_id}</span>{" "}
+            blocked, so it may not carry a lesson. No lesson was materialised and no session was
+            started.
+          </p>
+          <p className={styles.statusLine}>
+            <span className={styles.factTerm}>Reasons the pack published: </span>
+            {bootstrap.state.preparation.pack.reasons.length === 0
+              ? "the pack published no reason"
+              : bootstrap.state.preparation.pack.reasons.join(" ")}
+          </p>
+          <p className={styles.statusLine}>
+            <span className={styles.factTerm}>Unresolved facets: </span>
+            {bootstrap.state.preparation.pack.unresolved_facets.length === 0
+              ? "the pack listed none"
+              : bootstrap.state.preparation.pack.unresolved_facets.join(", ")}
+          </p>
+          <button className={styles.button} onClick={bootstrap.restart} type="button">
+            Try the four steps again
+          </button>
+        </div>
+      ) : null}
+
+      {/* A refusal names the step that failed and keeps its typed code. */}
+      {bootstrap.state.kind === "failed" ? (
+        <section className={styles.region} aria-labelledby={failureTitleId}>
+          <h2 className={styles.regionTitle} id={failureTitleId}>
+            The notebook could not be built
+          </h2>
+          <PanelFailure
+            failure={bootstrap.state.failure}
+            onRetry={bootstrap.restart}
+            retryLabel="Try the four steps again"
+            title={FAILURE_TITLES[bootstrap.state.step]}
+          />
+        </section>
+      ) : null}
+
+      {/* Ready: the pinned lesson, the conversation, the inspector and the source regions. */}
+      {session === null || outcome === null ? null : (
+        <>
+          <LimitedBanner report={limitedReport(outcome)} />
+          <LessonPanel
+            lesson={outcome.start.lesson}
+            onOpenCitation={inspector.open}
+            rubric={outcome.start.rubric}
+            sourceOf={sourceOf}
+          />
+          <TutorChat
+            draft={outcome.start.session.draft ?? null}
+            csrfToken={session.csrf_token}
+            key={outcome.start.session.id}
+            lastTurn={outcome.start.last_turn ?? null}
+            lessonVersion={outcome.start.lesson.version}
+            objectiveId={outcome.start.lesson.objective_id}
+            onOpenCitation={inspector.open}
+            resumed={outcome.start.resumed}
+            sessionId={outcome.start.session.id}
+            sourceOf={sourceOf}
+          />
+          <SourceInspector onClose={inspector.close} sourceOf={sourceOf} state={inspector.state} />
+          <SourcesPanel
+            activityId={outcome.action.activity_id}
+            journeyId={journeyId}
+            objectiveId={outcome.objectiveId}
+            session={session}
+          />
+          <SourceUpload journeyId={journeyId} session={session} />
+        </>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Renders the limited-mode banner when the pack or the lesson reported a limited state.
+ *
+ * The banner names the status the server published and every objective it marked limited; when the
+ * lesson was materialised under an explicitly accepted limited pack it says so, so the acceptance
+ * is stated rather than silent. No objective identifier is invented when the lesson listed none.
+ * @param props The limited report, or null when the bootstrap reported no limited signal.
+ * @returns The banner, or nothing.
+ */
+function LimitedBanner({ report }: { readonly report: LimitedReport | null }): JSX.Element | null {
+  const titleId = useId();
+  if (report === null) {
+    return null;
+  }
+  return (
+    <div aria-labelledby={titleId} className={styles.limited} role="status">
+      <h2 className={styles.regionTitle} id={titleId}>
+        Limited mode
+      </h2>
+      <p className={styles.statusLine}>
+        The runtime reported this lesson's pack status as{" "}
+        <span className={styles.badge}>{report.status}</span>, so the lesson is delivered with the
+        gaps it lists rather than with complete coverage.
+      </p>
+      <p className={styles.statusLine}>
+        <span className={styles.factTerm}>Limited objective identifiers: </span>
+        {report.objectiveIds.length === 0
+          ? "the lesson listed none"
+          : report.objectiveIds.join(", ")}
+      </p>
+      {report.accepted ? (
+        <p className={styles.statusLine}>
+          The lesson was materialised with an explicit limited-pack acceptance. That acceptance is
+          stated here rather than silent, and no coverage beyond the published status is claimed.
+        </p>
+      ) : null}
+    </div>
+  );
+}

@@ -2,10 +2,10 @@
  * The learner's uncommitted private-source draft, and the request bodies one preview becomes.
  *
  * The draft holds exactly the values the learner typed: the source kind, a display title, a
- * private locator or a public address, what the material applies to, an optional publisher and a
- * pasted note. Nothing here decides whether a draft is acceptable — the preview route owns the
- * length, blank-value and content rules, and a refusal it sends is rendered as sent rather than
- * pre-empted by a second copy of the rule here.
+ * private locator, a public address or a selected PDF document, what the material applies to, an
+ * optional publisher and a pasted note. Nothing here decides whether a draft is acceptable — the
+ * preview routes own the length, blank-value, file-type and content rules, and a refusal they send
+ * is rendered as sent rather than pre-empted by a second copy of the rule here.
  *
  * Two derivations live here because both are about what the learner last saw rather than about the
  * transport. {@link previewFreshness} answers whether the text on screen is still the text the
@@ -14,29 +14,30 @@
  * the confirmation will state.
  */
 import type {
+  NotebookPdfPreviewQuery,
   NotebookPreview,
   NotebookSourceConfirmBody,
   NotebookTextPreviewBody,
   NotebookUrlPreviewBody,
 } from "../../api/notebook";
 
-/** The two entry points this flow implements; the PDF entry point is blocked by the contract. */
-export type SourceUploadMode = "note" | "url";
+/** The three implemented entry points; every preview route the contract publishes is reachable. */
+export type SourceUploadMode = "note" | "url" | "pdf";
 
 /**
  * Everything the learner has typed for one private source, before any preview is confirmed.
  *
- * `text` is the pasted note and `url` is the public address; both are held even when the other
- * mode is chosen, so switching entry points while a refusal is being read loses nothing the learner
- * typed. `reason` is not part of this draft: a selection reason belongs to the notebook revision,
- * not to the previewed document.
+ * `text` is the pasted note, `url` is the public address and `pdfFile` is the uploaded document;
+ * all three are held even when another mode is chosen, so switching entry points while a refusal is
+ * being read loses nothing the learner typed. `reason` is not part of this draft: a selection reason
+ * belongs to the notebook revision, not to the previewed document.
  */
 export type SourceUploadDraft = {
   /** Which implemented entry point is on screen. */
   readonly mode: SourceUploadMode;
   /** Display title the snapshot will record. */
   readonly title: string;
-  /** Private paste locator the note came from, used only in `note` mode. */
+  /** Private paste or upload locator the document came from, used in `note` and `pdf` modes. */
   readonly locator: string;
   /** Public address the acquisition port resolves, used only in `url` mode. */
   readonly url: string;
@@ -46,6 +47,8 @@ export type SourceUploadDraft = {
   readonly publisher: string;
   /** The pasted note, exactly as typed. */
   readonly text: string;
+  /** The PDF document the learner selected, or null before one is chosen. */
+  readonly pdfFile: File | null;
 };
 
 /** The draft before the learner has typed anything; the note entry point is the default. */
@@ -57,6 +60,7 @@ export const EMPTY_SOURCE_UPLOAD_DRAFT: SourceUploadDraft = {
   applicability: "",
   publisher: "",
   text: "",
+  pdfFile: null,
 };
 
 /** Whether the preview text on screen still equals the text the server last returned. */
@@ -104,6 +108,23 @@ export function urlPreviewBody(draft: SourceUploadDraft): NotebookUrlPreviewBody
     applicability: draft.applicability,
     publisher: publisherField(draft.publisher),
   };
+}
+
+/**
+ * Builds the published query one PDF preview is sent with.
+ *
+ * All four members are the route's own typed query. `locator`, `title` and `applicability` are
+ * required by the contract, so they are sent exactly as typed and the route's refusal is announced
+ * rather than pre-empted; the optional publisher is omitted when the learner named none, because an
+ * empty value is not a value the route documents.
+ * @param draft The current draft, including the upload locator and its metadata.
+ * @returns The typed PDF preview query.
+ */
+export function pdfPreviewQuery(draft: SourceUploadDraft): NotebookPdfPreviewQuery {
+  const publisher = publisherField(draft.publisher);
+  return publisher === null
+    ? { locator: draft.locator, title: draft.title, applicability: draft.applicability }
+    : { locator: draft.locator, title: draft.title, applicability: draft.applicability, publisher };
 }
 
 /**

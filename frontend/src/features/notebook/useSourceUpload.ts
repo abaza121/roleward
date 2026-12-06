@@ -33,6 +33,7 @@ import type { SessionView } from "../../api/client";
 import {
   commitNotebookSelection,
   confirmNotebookSource,
+  previewNotebookPdfSource,
   previewNotebookTextSource,
   previewNotebookUrlSource,
   readNotebook,
@@ -52,6 +53,7 @@ import {
   editedPreviewBody,
   EMPTY_SOURCE_UPLOAD_DRAFT,
   notePreviewBody,
+  pdfPreviewQuery,
   previewFreshness,
   urlPreviewBody,
 } from "./sourceUploadDraft";
@@ -130,6 +132,8 @@ export type SourceUploadModel = {
   readonly previewNote: () => void;
   /** Previews the public page the draft names. */
   readonly previewUrl: () => void;
+  /** Previews the PDF document the learner selected. */
+  readonly previewPdf: () => void;
   /** Previews the editor text as a second text preview of the same document. */
   readonly previewEdit: () => void;
   /** Confirms the preview whose text is on screen. */
@@ -396,6 +400,23 @@ export function useSourceUpload(options: UseSourceUploadOptions): SourceUploadMo
     );
   }, [csrfToken, draft, journeyId, sendPreview]);
 
+  const previewPdf = useCallback((): void => {
+    // No document means nothing to send: the file is chosen in the details form, and the route's
+    // media type is the document itself, so a request without bytes would only be refused there.
+    const file = draft.pdfFile;
+    if (csrfToken === null || file === null) {
+      return;
+    }
+    sendPreview(() =>
+      previewNotebookPdfSource({
+        journeyId,
+        file,
+        query: pdfPreviewQuery(draft),
+        csrfToken,
+      }),
+    );
+  }, [csrfToken, draft, journeyId, sendPreview]);
+
   const previewEdit = useCallback((): void => {
     if (csrfToken === null || preview === null) {
       return;
@@ -594,6 +615,7 @@ export function useSourceUpload(options: UseSourceUploadOptions): SourceUploadMo
     setReason: setReasonValue,
     previewNote,
     previewUrl,
+    previewPdf,
     previewEdit,
     confirm,
     changeDetails,
