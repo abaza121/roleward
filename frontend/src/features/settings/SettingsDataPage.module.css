@@ -1,12 +1,12 @@
 /*
  * Data and privacy settings: a static disclosure, not a control panel.
  *
- * The page's own control is one link to the account deletion section; its deletion form and every
- * other action live beside it in the settings workspace, so this module styles text and that one
- * anchor only. Every style here is typographic: one notice card for the "no real data" rule, one
- * panel per disclosure and a definition list for the three retention values. Meaning is always
- * carried by text, never by colour alone, and every colour comes from the shell's tokens so contrast
- * stays in one place.
+ * The page's own control is one link to the account deletion region mounted below it; that region
+ * carries the confirmation step and every action in its own module, so this module styles text and
+ * that one anchor only. Every style here is typographic: one notice card for the "no real data"
+ * rule, one panel per disclosure and a definition list for the three retention values. Meaning is
+ * always carried by text, never by colour alone, and every colour comes from the shell's tokens so
+ * contrast stays in one place.
  */
 .page {
   max-width: 48rem;
