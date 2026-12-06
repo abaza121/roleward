@@ -598,7 +598,7 @@ and its evidence is recorded in the ledger.
   second evidence row and leaves `updated_at` untouched; no-averaging is proved by adding a weaker later
   attempt and observing an unchanged state with order-reversed inputs hashing equal.
 
-- [ ] **I4.04 · Review or dispute an evaluation** · lane D · est 0.7 · deps: I4.03
+- [x] **I4.04 · Review or dispute an evaluation** · lane D · est 0.7 · deps: I4.03
   Implement `review_evaluation`: a learner dispute or correction creates a superseding review, keeps
   the original attempt/evaluation, marks the affected projection `needs_review` when material, and
   rejects a stale expected version. A later independent attempt may resolve the observation with an
@@ -607,6 +607,16 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/runtime/assessment.py`,
   `backend/roleward/engine/runtime/evidence.py`, `backend/tests/invariants/test_i4_disputes.py`.
   Backlog: I4-02 · S5-02 · T20.
+  **Done 2026-12-05:** `8e50ee3` (merge `160da7a`). 14 tests. A filing re-reads the judgement and its
+  attempt; a repeat returns the already-filed review, a different review of the same judgement and kind
+  is `STALE_VERSION` naming `expected 0` versus the stored version, and nothing is written. One review
+  note per reviewed skill records the canonical review key, kind, materiality and the judgement version
+  read; only a **material** review adds a contradicting `candidate_correction` evidence record per judged
+  objective. Materiality reuses I4.03's fold rule, so only a `demonstrated` projection is downgraded to
+  `needs_review`; an immaterial review stores its rationale and leaves the projection hash and
+  `updated_at` untouched. Resolution is the only superseding event: it writes the note at version 2 with
+  `resolved`, requires a later unassisted attempt whose own judgement published `met`, and keeps the
+  original attempt and evaluation intact.
 
 - [ ] **I4.05 · Project next action and readiness** · lane D · est 0.9 · deps: I4.03
   Implement `get_next_action` and `get_readiness`: deterministic recommendation order, evidence-linked
