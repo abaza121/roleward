@@ -127,19 +127,23 @@ from roleward.engine.contracts.journey import Journey, JourneyConstraints
 from roleward.engine.contracts.knowledge import ContractValidationError, KnowledgeStatus
 from roleward.engine.contracts.planning import (
     Activity,
+    ActivityChangeKind,
     ActivityDeliverable,
     ActivityRationale,
     ActivityTitle,
     ActivityType,
     LearningObjective,
+    PlanActivityChange,
     PlanApprovalState,
     PlanDocument,
     PlanGenerationResult,
     PlanInputKind,
     PlanInputVersion,
     PlanProposal,
+    PlanRevisionDiff,
     PlanVersion,
     PlanWeek,
+    PostponedObjective,
     ProposalKey,
     ProposedActivity,
     ProposedObjective,
@@ -4406,3 +4410,843 @@ def _approval_result(
         receipt=receipt,
         replayed=replayed,
     )
+
+
+# -------------------------------------------------------------------------------------------------
+# Plan revision: what changed, and the commit that proposes it (P.04; PRD US-10, IDD §7.2).
+#
+# IDD §7.2 keeps objective identifiers stable across revisions, and PRD US-09 makes a revision a new
+# plan version rather than an edit, so a learner who asks for a change gets something they can
+# review before it takes effect. This section is exactly two things and no more:
+#
+# 1. **`diff_plan_versions` describes one revision.** Added, removed, moved and resized activities
+#    with their exact minutes; the exact scheduled minutes of every week before and after; and every
+#    objective whose first scheduled week moved later or which the revision covers nowhere. The
+#    function is pure — no storage, no clock, no model — because the difference between two plan
+#    versions is arithmetic over their own documents, and a caller must be able to compute it before
+#    deciding whether to propose anything at all.
+# 2. **`propose_revision` writes the revision as a proposal.** It writes the new plan version and
+#    the receipt that records its diff, and it never touches the journey's `active_plan_id` or
+#    `active_plan_version`: approving the revision is `approve_plan`'s job, on a version that is
+#    still `PROPOSED`. So a revision cannot change the plan a learner is working through, which is
+#    the "no silent schedule change" half of US-10.
+#
+# A revision that changes nothing is refused rather than committed, because a new version that
+# describes no difference adds a version a learner must review and tells them nothing (T25). A
+# dropped objective is refused too unless the revision states why in its own
+# `uncovered_objectives`, so an omission can never be silent (Engine Spec §5.2 step 9).
+#
+# The diff's arithmetic is checked when the diff is built, not when it is displayed: the net change
+# in scheduled minutes must equal the sum of the per-activity changes, so a diff that does not add
+# up is refused instead of shown. That check lives in `PlanRevisionDiff` itself, so no caller can
+# hold an inconsistent diff at all.
+#
+# The commit is a port operation, not SQL: `PlanRevisionStore` is the boundary this operation is
+# written against, and its SQLite implementation belongs to the card that mounts the operation,
+# exactly as `PlanApprovalStore`'s does. The port states where each check runs; the card's test
+# exercises the rules through a recording implementation of it.
+
+#: Operation name a plan revision is recorded under.
+#:
+#: Stated here rather than imported from `operation_registry` for the reason
+#: `APPROVE_PLAN_OPERATION` is: the engine runtime has no import edge to the operation catalogue,
+#: and P.04 adds no operation to it — this card is engine only, exactly as approval was.
+PROPOSE_PLAN_REVISION_OPERATION: Final[str] = "propose_plan_revision"
+
+
+def _activity_index(plan: PlanVersion) -> dict[ActivityId, tuple[int, Activity]]:
+    """Index one plan version by activity identifier with the week that schedules it.
+
+    Args:
+        plan: Plan version to index.
+
+    Returns:
+        Each activity's identifier mapped to its week number and the activity itself. Activity
+        identifiers are stable across revisions (IDD §7.2), so the identifier is what makes two
+        versions comparable.
+    """
+    return {
+        activity.id: (week.week, activity) for week in plan.weeks for activity in week.activities
+    }
+
+
+def _per_week_minutes(plan: PlanVersion) -> tuple[int, ...]:
+    """Sum one plan version's scheduled minutes week by week.
+
+    Exact integer addition only: Engine Spec §5.2 stores minutes as integers to avoid floating-point
+    accumulation, and a revision diff is compared to the minute.
+
+    Args:
+        plan: Plan version to measure.
+
+    Returns:
+        One total per week, weeks ascending from 1, so position `n` is week `n + 1`.
+    """
+    return tuple(sum(activity.minutes for activity in week.activities) for week in plan.weeks)
+
+
+def _first_objective_weeks(plan: PlanVersion) -> dict[ObjectiveId, int | None]:
+    """Find the first week that schedules work for each objective a plan names.
+
+    Comparing the *first* week is what makes a postponement visible: moving an activity later inside
+    an objective's own work is not a postponement, while a later first week means the learner
+    reaches the objective later.
+
+    Args:
+        plan: Plan version to inspect.
+
+    Returns:
+        Every objective the plan declares or an activity advances, mapped to the earliest week that
+        advances it, or `None` when the plan schedules nothing for it.
+    """
+    first: dict[ObjectiveId, int | None] = {objective: None for objective in plan.objective_ids}
+    for week in plan.weeks:
+        for activity in week.activities:
+            for objective_id in activity.objective_ids:
+                current = first.get(objective_id)
+                if current is None or week.week < current:
+                    first[objective_id] = week.week
+    return first
+
+
+def _activity_changes(
+    base: Mapping[ActivityId, tuple[int, Activity]],
+    revised: Mapping[ActivityId, tuple[int, Activity]],
+    reason: str,
+) -> tuple[PlanActivityChange, ...]:
+    """Describe every activity difference between two indexed plan versions.
+
+    A missing identifier is an addition or a removal; the same identifier in another week is a move,
+    and other minutes is a resize. An activity that both moved and was resized produces two records,
+    so a reader never has to read a pair of optional fields to learn what happened. The reason is
+    the learner's and is supplied once for the whole revision, so it is applied to every record
+    here rather than invented per change.
+
+    In that both-moved-and-resized case the move record repeats the base estimate on both sides
+    and the resize record states the change, which keeps each difference counted exactly once: the
+    sum of every record's minute change still equals the revision's net change, which is the
+    arithmetic `PlanRevisionDiff` refuses a diff for breaking.
+
+    Args:
+        base: Activity index of the base version.
+        revised: Activity index of the revised version.
+        reason: Why the learner asked for this revision.
+
+    Returns:
+        Every change record, ordered by first week, then activity identifier, then kind, so equal
+        revisions produce equal diffs.
+    """
+    changes: list[PlanActivityChange] = []
+    for activity_id in sorted(set(base) | set(revised)):
+        before = base.get(activity_id)
+        after = revised.get(activity_id)
+        if before is None and after is not None:
+            week, activity = after
+            changes.append(
+                PlanActivityChange(
+                    kind=ActivityChangeKind.ADDED,
+                    activity_id=activity_id,
+                    title=activity.title,
+                    to_week=week,
+                    to_minutes=activity.minutes,
+                    reason=reason,
+                )
+            )
+            continue
+        if after is None and before is not None:
+            week, activity = before
+            changes.append(
+                PlanActivityChange(
+                    kind=ActivityChangeKind.REMOVED,
+                    activity_id=activity_id,
+                    title=activity.title,
+                    from_week=week,
+                    from_minutes=activity.minutes,
+                    reason=reason,
+                )
+            )
+            continue
+        if before is None or after is None:  # pragma: no cover - unreachable by construction
+            continue
+        (from_week, earlier), (to_week, later) = before, after
+        moved = from_week != to_week
+        resized = earlier.minutes != later.minutes
+        if moved:
+            # A move record states one estimate on both sides, so a move alone never claims a
+            # minute change and a move with a resize leaves the change to the resize record.
+            changes.append(
+                PlanActivityChange(
+                    kind=ActivityChangeKind.MOVED,
+                    activity_id=activity_id,
+                    title=later.title,
+                    from_week=from_week,
+                    to_week=to_week,
+                    from_minutes=earlier.minutes,
+                    to_minutes=earlier.minutes,
+                    reason=reason,
+                )
+            )
+        if resized:
+            changes.append(
+                PlanActivityChange(
+                    kind=ActivityChangeKind.RESIZED,
+                    activity_id=activity_id,
+                    title=later.title,
+                    from_week=from_week,
+                    to_week=to_week,
+                    from_minutes=earlier.minutes,
+                    to_minutes=later.minutes,
+                    reason=reason,
+                )
+            )
+    changes.sort(
+        key=lambda change: (
+            change.from_week or change.to_week or 0,
+            change.activity_id,
+            change.kind.value,
+        )
+    )
+    return tuple(changes)
+
+
+def _postponed_objectives(
+    base: PlanVersion, revised: PlanVersion
+) -> tuple[PostponedObjective, ...]:
+    """List every objective the revision reaches later, or covers nowhere.
+
+    Args:
+        base: Base plan version the learner approved.
+        revised: Revised plan version the learner proposes.
+
+    Returns:
+        One row per objective whose first scheduled week moved later, or which the revision covers
+        nowhere, ordered by objective identifier. An objective the base never scheduled is not a
+        postponement and is omitted.
+
+    Raises:
+        ContractValidationError: With `INVALID_DOCUMENT` when the revision drops an objective
+            without listing it in its own `uncovered_objectives`. A silently omitted objective is
+            exactly what Engine Spec §5.2 step 9 forbids, so it is refused instead of recorded
+            without a reason.
+    """
+    base_first = _first_objective_weeks(base)
+    revised_first = _first_objective_weeks(revised)
+    dropped_reasons = {entry.objective_id: entry.reason for entry in revised.uncovered_objectives}
+    rows: list[PostponedObjective] = []
+    for objective_id in sorted(set(base_first) | set(revised_first)):
+        was_week = base_first.get(objective_id)
+        is_week = revised_first.get(objective_id)
+        if was_week is None:
+            # The base scheduled nothing for it, so the revision moves nothing later.
+            continue
+        if is_week is None:
+            reason = dropped_reasons.get(objective_id)
+            if reason is None:
+                raise ContractValidationError(
+                    ErrorCode.INVALID_DOCUMENT,
+                    f"the revision no longer schedules objective {objective_id} and does not list "
+                    "it as uncovered; Engine Spec §5.2 requires a stated reason for every "
+                    "objective a plan leaves uncovered, so the revision cannot be proposed as it "
+                    "stands.",
+                )
+            rows.append(
+                PostponedObjective(
+                    objective_id=objective_id,
+                    from_week=was_week,
+                    to_week=None,
+                    reason=reason,
+                )
+            )
+        elif is_week > was_week:
+            rows.append(
+                PostponedObjective(objective_id=objective_id, from_week=was_week, to_week=is_week)
+            )
+    return tuple(rows)
+
+
+def diff_plan_versions(base: PlanVersion, revised: PlanVersion, *, reason: str) -> PlanRevisionDiff:
+    """Describe exactly how one plan version differs from the version it revises.
+
+    Pure: no storage, no clock, no model and no mutation of either argument. The function states the
+    three things that make a revision reviewable — which activities changed and by how much, what
+    each week's scheduled total was before and after, and which objectives the learner now reaches
+    later — and refuses anything that is not a revision so a caller never receives a diff it would
+    have to interpret.
+
+    Args:
+        base: The approved plan version the learner is revising.
+        revised: The proposed version, exactly one version later than `base`.
+        reason: The learner's reason for the revision, recorded with every change because the reason
+            is theirs and not the engine's to invent.
+
+    Returns:
+        The diff, ordered deterministically so equal revisions produce equal diffs.
+
+    Raises:
+        ContractValidationError: With `INVALID_DOCUMENT` when the two versions belong to different
+            plans, when `revised` is not the base's successor, when the revision changes the number
+            of study weeks, when the revision changes nothing at all, or when it drops an objective
+            without stating a reason. Each case would produce a diff that describes something other
+            than one reviewable revision (PRD US-09, US-10; Engine Spec §5.2 step 9).
+    """
+    if base.id != revised.id:
+        raise ContractValidationError(
+            ErrorCode.INVALID_DOCUMENT,
+            f"a revision diff compares two versions of one plan, and these are {base.id} and "
+            f"{revised.id}; a diff across plans would describe a change nobody made (PRD US-09).",
+        )
+    if revised.version != base.version + 1:
+        raise ContractValidationError(
+            ErrorCode.INVALID_DOCUMENT,
+            f"a revision writes version {base.version + 1} of plan {base.id}, and the proposed "
+            f"version is {revised.version}; a revision is the next version and never another one "
+            "(PRD US-09).",
+        )
+    if len(base.weeks) != len(revised.weeks):
+        raise ContractValidationError(
+            ErrorCode.INVALID_DOCUMENT,
+            f"the base version has {len(base.weeks)} weeks and the revision has "
+            f"{len(revised.weeks)}; a revision diff compares the two week by week, so changing the "
+            "length of the plan is a new plan rather than a revision of this one (PRD US-09).",
+        )
+    base_index = _activity_index(base)
+    revised_index = _activity_index(revised)
+    if (
+        base_index == revised_index
+        and base.uncovered_objectives == revised.uncovered_objectives
+        and base.objective_ids == revised.objective_ids
+    ):
+        raise ContractValidationError(
+            ErrorCode.INVALID_DOCUMENT,
+            f"the proposed version of plan {base.id} schedules the same activities in the same "
+            "weeks for the same minutes and covers the same objectives as the version it "
+            "revises; a revision that changes nothing would add a version the learner must review "
+            "for no reason (T25).",
+        )
+    return PlanRevisionDiff(
+        base_version=base.version,
+        revised_version=revised.version,
+        changes=_activity_changes(base_index, revised_index, reason),
+        before_minutes=_per_week_minutes(base),
+        after_minutes=_per_week_minutes(revised),
+        postponed_objectives=_postponed_objectives(base, revised),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PlanRevisionRequest:
+    """One proposed change to an approved plan version, stated as the content to write.
+
+    The request carries the proposed content rather than a list of edits: the learner's decision is
+    "this plan, from this version", and expressing it as a whole version is what makes the writer
+    safe to replay — the same request twice produces the same version rather than two applications
+    of the same delta (D-06).
+
+    Attributes:
+        replay_key: Caller-supplied replay key, unique per owner, journey and operation.
+        plan_id: `plan:<uuid7>` plan being revised; it must be the identifier both versions carry.
+        base_version: Exact approved version the learner is revising; the revision writes its
+            successor.
+        revised: The proposed content, `PROPOSED`, at exactly `base_version + 1`.
+        reason: The learner's reason for the revision, recorded with every change the diff lists.
+    """
+
+    replay_key: str
+    plan_id: PlanId
+    base_version: RecordVersion
+    revised: PlanVersion
+    reason: str
+
+    def __post_init__(self) -> None:
+        """Refuse a request that could not propose exactly one revision.
+
+        Raises:
+            ValueError: If the replay key is blank, the base version is not positive, the
+                proposed version is not the plan and successor the request names, it is not
+                `PROPOSED`, or the reason is blank. Every case is a composition defect rather
+                than a learner outcome.
+        """
+        if not self.replay_key.strip():
+            raise ValueError("a plan revision names the replay key it is recorded under")
+        if not self.reason.strip():
+            raise ValueError(
+                "a plan revision states why the learner asked for it; a revision without a reason "
+                "cannot be reviewed (US-10)."
+            )
+        if isinstance(self.base_version, bool) or self.base_version < 1:
+            raise ValueError("a plan revision names the positive approved version it starts from")
+        if self.revised.id != self.plan_id:
+            raise ValueError(
+                "a plan revision writes the next version of the plan it names; the proposed "
+                "version belongs to another plan."
+            )
+        if self.revised.version != self.base_version + 1:
+            raise ValueError(
+                "a plan revision writes the next version of the plan it revises, never another one "
+                "(PRD US-09)."
+            )
+        if self.revised.approval_state is not PlanApprovalState.PROPOSED:
+            raise ValueError(
+                "a plan revision is proposed, never approved; approving it is a separate decision "
+                "the learner makes after reading the diff (US-10)."
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class CommittedPlanRevision:
+    """One committed revision, as its receipt reports it.
+
+    A replay rebuilds this value from the stored receipt and must produce an equal object, so two
+    calls under one replay key are indistinguishable to a caller that could not otherwise tell them
+    apart.
+
+    Attributes:
+        receipt_id: Application-assigned identifier of the commit that wrote the revision.
+        journey_id: Journey the revised plan belongs to.
+        plan_id: `plan:<uuid7>` identifier the revision wrote a version of.
+        base_version: Approved version the learner revised.
+        revised_version: Proposed version the commit wrote, always `base_version + 1`.
+        reason: The learner's stated reason, so a later reader can tell what the revision was for
+            without re-deriving it from the diff.
+    """
+
+    receipt_id: str
+    journey_id: JourneyId
+    plan_id: PlanId
+    base_version: RecordVersion
+    revised_version: RecordVersion
+    reason: str
+
+    def __post_init__(self) -> None:
+        """Refuse a receipt that could not describe one committed revision.
+
+        Raises:
+            ValueError: If the receipt identifier or reason is blank, a version is not a positive
+                integer, or the revised version is not the base's successor. Each case would leave
+                the receipt naming a write the commit cannot have performed.
+        """
+        if not self.receipt_id.strip():
+            raise ValueError("a committed plan revision names the receipt it was recorded under")
+        if not self.reason.strip():
+            raise ValueError("a committed plan revision records the reason the learner stated")
+        for label, version in (
+            ("revised", self.revised_version),
+            ("base", self.base_version),
+        ):
+            if isinstance(version, bool) or version < 1:
+                raise ValueError(f"a committed plan revision names a positive {label} version")
+        if self.revised_version != self.base_version + 1:
+            raise ValueError(
+                "a revision writes the next version of the plan it revises; the revised version "
+                "must be the base's successor."
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class PlanRevisionCommit:
+    """Everything one revision writes, prepared before its transaction opens.
+
+    A plain value: the proposed version, the recorded diff and the receipt. It holds no connection,
+    clock or callback, so every read and the validation happen before the commit path opens its one
+    short write — which is what keeps a model or storage call out of the transaction.
+
+    Attributes:
+        request: The revision the learner proposes, including its replay key and reason.
+        diff: The recorded difference between the base version and the proposed one, built by
+            `diff_plan_versions` before the commit.
+    """
+
+    request: PlanRevisionRequest
+    diff: PlanRevisionDiff
+
+
+@dataclass(frozen=True, slots=True)
+class PlanRevision:
+    """One proposed plan version, read back from the record the receipt wrote.
+
+    The returned plan is read back from storage at the version the receipt names, so a caller can
+    never hold a revision storage does not. The version it revises stays readable untouched,
+    which is what makes the diff reviewable afterwards.
+
+    Attributes:
+        plan: The committed `PlanVersion`, always `PROPOSED`.
+        receipt: The revision receipt, naming both versions.
+        diff: The recorded difference between them.
+        replayed: True when this call returned a stored receipt instead of committing a revision.
+    """
+
+    plan: PlanVersion
+    receipt: CommittedPlanRevision
+    diff: PlanRevisionDiff
+    replayed: bool
+
+    def __post_init__(self) -> None:
+        """Refuse a result whose parts do not describe the revision its receipt names.
+
+        Raises:
+            ValueError: If the plan is not proposed, it is not the plan and version the receipt
+                names, or the diff does not compare the two versions the receipt names. Each case
+                would let a caller read a revision storage does not hold.
+        """
+        if self.plan.approval_state is not PlanApprovalState.PROPOSED:
+            raise ValueError("a plan revision carries a proposed plan version and nothing else")
+        if (
+            self.plan.id != self.receipt.plan_id
+            or self.plan.version != self.receipt.revised_version
+        ):
+            raise ValueError("a plan revision must be the plan version its receipt wrote")
+        if (
+            self.diff.base_version != self.receipt.base_version
+            or self.diff.revised_version != self.receipt.revised_version
+        ):
+            raise ValueError(
+                "a plan revision carries the diff of the two versions its receipt names, so a "
+                "reviewer never reads a difference that belongs to another revision."
+            )
+
+
+class PlanRevisionStore(Protocol):
+    """The scoped reads and the one atomic write one plan revision needs.
+
+    Four methods, and each states a rule the operation is written against: the receipt a replay key
+    already committed, the exact plan version the learner is revising, the objective records that
+    decide whether the revised content is schedulable, and the commit itself. Every method takes the
+    caller's `Scope` first and applies it inside the statement it runs, so a foreign owner or
+    journey is the same `NOT_FOUND` an equivalent read raises (D-06).
+
+    The protocol lives here rather than in `ports/store.py` for the reason `PlanApprovalStore` does:
+    the store port is the generic record surface, while this write is one operation's plan version
+    and receipt together. Its SQLite implementation belongs to the card that mounts the
+    operation and is not part of this one.
+    """
+
+    def stored_revision(
+        self, scope: Scope, operation: str, replay_key: str
+    ) -> CommittedPlanRevision | None:
+        """Read the revision one replay key already committed, if any.
+
+        Args:
+            scope: Owner and optional journey the key belongs to; the lookup is filtered on it, so
+                another owner's key is simply not found.
+            operation: Registered operation name the key was used with.
+            replay_key: Caller-supplied replay key.
+
+        Returns:
+            The committed revision and both versions it names, or `None` when this key has not
+            committed in the scope yet. Reading changes nothing.
+
+        Raises:
+            InvalidDocumentFailure: If the stored receipt no longer decodes.
+        """
+        ...
+
+    def stored_plan(self, scope: Scope, plan_id: PlanId, version: RecordVersion) -> PlanVersion:
+        """Read one exact plan version inside the scope.
+
+        Args:
+            scope: Owner and optional journey the plan belongs to; a foreign plan is not found.
+            plan_id: `plan:<uuid7>` identifier to read.
+            version: Exact version to read. A revision reads the version the learner is revising and
+                never "the current version", because the decision is about the plan they saw.
+
+        Returns:
+            The stored plan version. Its own `version` must equal the requested version, so the
+            operation can compare what it read with what it is about to revise.
+
+        Raises:
+            NotFoundFailure: If the identifier or the version is not visible in the scope, identical
+                to the failure an unknown identifier raises.
+            InvalidDocumentFailure: If the stored payload is not a `PlanVersion`, or its recorded
+                version disagrees with the row's.
+        """
+        ...
+
+    def stored_objectives(
+        self, scope: Scope, objective_ids: Sequence[ObjectiveId]
+    ) -> Mapping[ObjectiveId, LearningObjective]:
+        """Read the current version of each objective one revised plan version declares.
+
+        Args:
+            scope: Owner and optional journey the objectives belong to.
+            objective_ids: Canonical `objective:<slug>` identifiers the revised plan declares; each
+                is read at its current version, because the question is whether the objective is
+                essential now, not when the base plan was generated.
+
+        Returns:
+            One mapping entry per identifier the scope holds. An identifier the scope does not hold
+            is absent rather than invented, so the operation can refuse a revision that declares an
+            objective storage cannot read.
+
+        Raises:
+            InvalidDocumentFailure: If a stored payload is not a `LearningObjective`.
+            NotFoundFailure: If the scope names a journey this owner does not have.
+        """
+        ...
+
+    def commit_revision(self, scope: Scope, commit: PlanRevisionCommit) -> CommittedPlanRevision:
+        """Write one proposed plan version and its diff atomically and idempotently.
+
+        One short transaction, and every check runs inside it before the first write:
+
+        * the replay key is looked up first: a key that already committed this request returns the
+          stored receipt and writes nothing;
+        * the base version must still be the current stored version of `commit.request.plan_id`,
+          otherwise `STALE_VERSION` names both versions and nothing is written. This is the check
+          that makes a revision of a version somebody else has already moved past a refusal rather
+          than a proposal nobody reviewed (T10);
+        * that current version must be `APPROVED`, otherwise `POLICY_REJECTED` and nothing is
+          written. A revision starts from an approved plan, because a proposal built on a draft
+          would describe a change to a plan the learner never accepted;
+        * only then, in that same transaction, the proposed version is written and the receipt and
+          its diff are recorded. **The journey's `active_plan_id` and `active_plan_version` are not
+          written**: a revision is a proposal until `approve_plan` approves it, so the active plan
+          stays exactly where it was (US-10).
+
+        Args:
+            scope: Owner and journey the plan is scoped to; the journey must be set.
+            commit: The proposed version, the diff and the request that states both versions.
+
+        Returns:
+            The committed revision, or the identical stored receipt when this key and request
+            already committed. Nothing is written on a replay.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` if the plan version moved, and `IDEMPOTENCY_CONFLICT`
+                if the key already committed a different request. Nothing is written either way.
+            PermissionFailure: `POLICY_REJECTED` if the stored current version is not approved.
+            NotFoundFailure: If the plan or the journey is not visible in the scope.
+            InvalidDocumentFailure: If a stored plan or receipt no longer decodes.
+            RolewardError: Any other typed failure the commit path raises.
+        """
+        ...
+
+
+def propose_revision(
+    scope: Scope,
+    request: PlanRevisionRequest,
+    *,
+    revisions: PlanRevisionStore,
+    essential_objective_ids: Sequence[ObjectiveId],
+) -> PlanRevision:
+    """Propose one revision of an approved plan version, having described exactly what it changes.
+
+    The whole decision is settled before the commit path opens its write: the base version is read
+    in the caller's scope and refused unless it is `APPROVED`, the revised content is validated as
+    a schedule against the frozen objective set, and the diff is computed and returned with the
+    version.
+    The commit then proves inside its own transaction that the base is still current and writes the
+    proposed version and the receipt together — and writes nothing else. A replay returns the stored
+    receipt and its diff without writing a second version.
+
+    Nothing here activates the revision. `active_plan_id` and `active_plan_version` are left exactly
+    as they were, so a proposed revision cannot change the plan a learner is working through until
+    they approve it (US-10; PRD US-09).
+
+    Args:
+        scope: Journey-scoped authorisation; a plan version belongs to exactly that journey.
+        request: The approved base version, the proposed content and the learner's reason.
+        revisions: Scoped plan reads and the revision commit.
+        essential_objective_ids: Objectives frozen from the reviewed objective version, which the
+            proposed content is validated against.
+
+    Returns:
+        The proposed plan version read back from the version the receipt names, the receipt, the
+        recorded diff and whether this call replayed a stored decision.
+
+    Raises:
+        ValueError: If the scope is not journey-scoped or the request is not a
+            `PlanRevisionRequest`. Caller defects, refused before anything is read.
+        PermissionFailure: `POLICY_REJECTED` if the base is not approved, or if the proposed content
+            is not schedulable against the frozen objectives.
+        ConflictFailure: `STALE_VERSION` if the base version moved on, with both versions in the
+            details and nothing written; `IDEMPOTENCY_CONFLICT` if this replay key already
+            recorded a different request.
+        ContractValidationError: If the two versions are not one revision of one plan, if the
+            revision changes nothing, or if it drops an objective without a stated reason.
+        NotFoundFailure: If the plan or one of its objectives is not visible in the scope.
+        InvalidDocumentFailure: If a stored plan or objective no longer decodes.
+        RolewardError: Whatever the commit boundary raises on its own.
+    """
+    if scope.journey_id is None:
+        raise ValueError(
+            "propose_revision needs a journey-scoped Scope; a plan is journey-scoped state"
+        )
+    if type(request) is not PlanRevisionRequest:
+        raise ValueError("propose_revision needs one PlanRevisionRequest")
+    stored = revisions.stored_revision(scope, PROPOSE_PLAN_REVISION_OPERATION, request.replay_key)
+    if stored is not None:
+        _require_same_revision(stored, request)
+        return _revision_result(scope, stored, revisions=revisions, replayed=True)
+    base = _stored_revision_plan(scope, request.plan_id, request.base_version, revisions=revisions)
+    _require_approved_base(base)
+    validation = validate_schedule(request.revised, essential_objective_ids=essential_objective_ids)
+    if not validation.feasible:
+        problems = ", ".join(problem.kind.value for problem in validation.problems)
+        raise PermissionFailure(
+            ErrorCode.POLICY_REJECTED,
+            f"plan {base.id} version {request.revised.version} exceeds the budget it declares "
+            f"({problems}); a revision must be schedulable before it is proposed, so the active "
+            "plan is unchanged (Engine Spec §5.2 step 9).",
+            details={"record_id": base.id, "field": "weeks"},
+        )
+    diff = diff_plan_versions(base, request.revised, reason=request.reason)
+    committed = revisions.commit_revision(scope, PlanRevisionCommit(request=request, diff=diff))
+    return _revision_result(scope, committed, revisions=revisions, replayed=False)
+
+
+def _require_approved_base(base: PlanVersion) -> None:
+    """Require the version a learner is revising to be the approved one.
+
+    Args:
+        base: The exact base version the request names.
+
+    Raises:
+        PermissionFailure: `POLICY_REJECTED` if the version is not `APPROVED`. A revision starts
+            from a plan the learner accepted, because a change to a draft would revise something
+            they had not yet agreed to (PRD US-09; US-10).
+    """
+    if base.approval_state is PlanApprovalState.APPROVED:
+        return
+    raise PermissionFailure(
+        ErrorCode.POLICY_REJECTED,
+        f"plan {base.id} version {base.version} is not approved; a revision starts from the "
+        "approved plan, and the journey's active plan is unchanged (PRD US-09; US-10).",
+        details={"record_id": base.id, "field": "approval_state"},
+    )
+
+
+def _require_same_revision(receipt: CommittedPlanRevision, request: PlanRevisionRequest) -> None:
+    """Require a stored receipt under this key to describe the revision the caller now repeats.
+
+    A replay key names one decision. Reusing it for another plan, base version or reason is not a
+    replay of the caller's decision but a second one disguised as a retry, so it is refused instead
+    of silently answering with somebody else's revision (D-06).
+
+    Args:
+        receipt: The revision this key already committed.
+        request: The revision the caller now asks for.
+
+    Raises:
+        ConflictFailure: `IDEMPOTENCY_CONFLICT` when the stored receipt answers a different
+            plan, base version or reason. The message names the operation and never a payload.
+    """
+    if (
+        receipt.plan_id == request.plan_id
+        and receipt.base_version == request.base_version
+        and receipt.reason == request.reason
+    ):
+        return
+    raise ConflictFailure(
+        ErrorCode.IDEMPOTENCY_CONFLICT,
+        "this replay key already committed a different plan revision; a key names one decision, so "
+        "another plan, base version or reason under it is a conflict rather than a replay. Nothing "
+        "is written.",
+        details={"operation": PROPOSE_PLAN_REVISION_OPERATION},
+    )
+
+
+def _revision_result(
+    scope: Scope,
+    receipt: CommittedPlanRevision,
+    *,
+    revisions: PlanRevisionStore,
+    replayed: bool,
+) -> PlanRevision:
+    """Read one proposed revision back from the exact version its receipt names.
+
+    Args:
+        scope: Owner and optional journey the proposed version is read inside.
+        receipt: The stored (or just committed) receipt to rebuild from.
+        revisions: Scoped plan reads.
+        replayed: Whether this call returned a stored receipt instead of committing a revision.
+
+    Returns:
+        The proposed plan version with its receipt and the diff of the two versions it names.
+
+    Raises:
+        InvalidDocumentFailure: If the version the receipt names is not a proposed plan version,
+            so a receipt and the record it points at disagree.
+        NotFoundFailure: If the version the receipt names, or the base it revises, is not visible in
+            the scope.
+    """
+    plan = _stored_revision_plan(
+        scope, receipt.plan_id, receipt.revised_version, revisions=revisions
+    )
+    if plan.approval_state is not PlanApprovalState.PROPOSED:
+        raise InvalidDocumentFailure(
+            f"plan {receipt.plan_id} version {receipt.revised_version} is not a proposal; a "
+            "revision receipt names a proposed version and nothing else.",
+            record_id=receipt.plan_id,
+            field="approval_state",
+        )
+    return PlanRevision(
+        plan=plan,
+        receipt=receipt,
+        diff=_stored_diff(scope, receipt, revisions=revisions),
+        replayed=replayed,
+    )
+
+
+def _stored_diff(
+    scope: Scope, receipt: CommittedPlanRevision, *, revisions: PlanRevisionStore
+) -> PlanRevisionDiff:
+    """Rebuild one revision's diff from the two stored versions its receipt names.
+
+    The diff is derived rather than stored twice: both versions are immutable, so recomputing the
+    difference from them always answers the same records, and a stored copy could disagree with
+    them. This is what makes a replay return a diff without the commit writing a second one.
+
+    Args:
+        scope: Owner and optional journey both versions are read inside.
+        receipt: The revision receipt naming the base and the revised version.
+        revisions: Scoped plan reads.
+
+    Returns:
+        The diff between the base version and the version the receipt wrote.
+
+    Raises:
+        NotFoundFailure: If either version is not visible in the scope.
+        InvalidDocumentFailure: If either version no longer decodes.
+        ContractValidationError: If the two versions are not one revision, which a committed receipt
+            makes impossible and a corrupt store would not.
+    """
+    base = _stored_revision_plan(scope, receipt.plan_id, receipt.base_version, revisions=revisions)
+    revised = _stored_revision_plan(
+        scope, receipt.plan_id, receipt.revised_version, revisions=revisions
+    )
+    return diff_plan_versions(base, revised, reason=receipt.reason)
+
+
+def _stored_revision_plan(
+    scope: Scope,
+    plan_id: PlanId,
+    version: RecordVersion,
+    *,
+    revisions: PlanRevisionStore,
+) -> PlanVersion:
+    """Read one exact plan version and prove it is the version the caller named.
+
+    Args:
+        scope: Owner and optional journey the plan is read inside.
+        plan_id: `plan:<uuid7>` identifier to read.
+        version: Exact version requested.
+        revisions: Scoped plan reads.
+
+    Returns:
+        The stored plan version.
+
+    Raises:
+        InvalidDocumentFailure: If the stored payload answers with another identifier or version,
+            which would let a revision describe a change to a version nobody reviewed.
+        NotFoundFailure: If the identifier or version is not visible in the scope.
+    """
+    plan = revisions.stored_plan(scope, plan_id, version)
+    if plan.id != plan_id or plan.version != version:
+        raise InvalidDocumentFailure(
+            f"plan {plan_id} returned version {plan.version} of {plan.id} while version {version} "
+            "was requested; a revision cannot describe a change to a version the caller did not "
+            "name.",
+            record_id=plan_id,
+            field="version",
+        )
+    return plan
