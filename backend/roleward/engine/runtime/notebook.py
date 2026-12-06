@@ -819,7 +819,11 @@ class NotebookLibrary(Protocol):
                 first revision for a journey that already has a notebook. Both versions travel in
                 the details and nothing is written.
             NotFoundFailure: If the journey is not visible in the scope, so no notebook can be
-                created for it. Identical to a journey that does not exist.
+                created for it, or if a snapshot the revision names is not a captured source this
+                caller's owner and journey scope holds. A snapshot another journey captured and a
+                snapshot nothing holds raise the identical failure, so a selection cannot disclose
+                whether an identifier exists elsewhere (D-06/T22); nothing is written.
+            InvalidDocumentFailure: If a stored notebook row or a held source row no longer decodes.
             ValueError: If the scope names no journey, the payload names another journey, or
                 `created_at` is naive.
         """
@@ -2387,6 +2391,12 @@ def select_notebook_sources(
     pins are copied into the new version unchanged, which is what keeps an old citation resolvable
     against the pack version it was validated for (LKRES §3; Engine Spec §3.1).
 
+    The commit resolves every snapshot the revision names inside the caller's owner and journey
+    scope before it looks at capture state: a snapshot another journey captured and a snapshot
+    nothing holds are refused by the identical failure, so a selection cannot be used to learn
+    whether an identifier exists elsewhere (D-06/T22). The adapter performs that resolution in the
+    same statement that guards the stored version, so a refused revision leaves no trace.
+
     Args:
         scope: Journey-scoped authorisation; the notebook belongs to exactly that journey.
         request: The plan pin, expected version, reason and the approved selection and exclusions.
@@ -2403,8 +2413,11 @@ def select_notebook_sources(
         ConflictFailure: If `expected_notebook_version` is not the stored version, including a
             first revision for a journey that already has a notebook. Both versions travel in the
             details and nothing is written.
+        NotFoundFailure: If a snapshot the revision names is not a captured source this caller's
+            owner and journey scope holds. A snapshot another journey captured and a snapshot
+            nothing holds raise the identical failure (D-06/T22), and nothing is written.
         InvalidDocumentFailure: If the committed version disagrees with the version this revision
-            names, or a stored notebook row cannot be decoded by the adapter.
+            names, or a stored notebook row or held source row cannot be decoded by the adapter.
     """
     journey_id = scope.journey_id
     if journey_id is None:

@@ -36,6 +36,12 @@ naming both versions and the write transaction rolls back, so nothing of the rev
 row's primary key is the journey, so an insert succeeds only for a journey that has no notebook
 yet; a row that already exists, and a journey outside the scope, are refused rather than duplicated.
 
+Every snapshot a revision names is resolved inside the caller's owner and journey scope before the
+row is written. A snapshot another journey captured and a snapshot nothing holds both match no row,
+so they raise the identical `NotFoundFailure` and a selection cannot be used to learn whether an
+identifier exists elsewhere (D-06/T22). A row that does match the scope must still decode as a
+captured source document, which is the capture-state half of the check.
+
 Transaction boundary
 --------------------
 `source_records`, `packs`, `notebook_exclusions` and `current_notebook` run in the store's deferred
@@ -60,10 +66,13 @@ from sqlalchemy import ColumnElement, Connection, Engine, insert, select, update
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import IntegrityError
 
-from roleward.adapters.persistence.sqlite.metadata import NOTEBOOKS
+from roleward.adapters.persistence.sqlite.metadata import NOTEBOOKS, RECORDS
 from roleward.adapters.persistence.sqlite.store import (
+    _RECORD_SELECT,  # pyright: ignore[reportPrivateUsage]
     SqliteRecordStore,
+    _decode_record,  # pyright: ignore[reportPrivateUsage]
     _journey_in_scope,  # pyright: ignore[reportPrivateUsage]
+    _scope_filter,  # pyright: ignore[reportPrivateUsage]
     _timestamp_text,  # pyright: ignore[reportPrivateUsage]
     read_transaction,
     write_transaction,
@@ -365,7 +374,11 @@ class SqliteNotebookLibrary:
                 first revision for a journey that already has a notebook. Both versions travel in
                 the details and the write is rolled back, so nothing is written.
             NotFoundFailure: If the journey is not visible in the scope, so no notebook can be
-                created for it. Identical to a journey that does not exist (D-06).
+                created for it, or if a snapshot the revision names is not a captured source this
+                owner and journey scope holds. Both are the identical failure an unknown identifier
+                raises (D-06/T22), and nothing is written.
+            InvalidDocumentFailure: If a source row the scope holds no longer decodes as the
+                captured source document, so its capture state cannot be applied.
             ValueError: If the scope names no journey, the payload names another journey, the
                 expected version is not positive, or `created_at` is naive.
         """
@@ -400,6 +413,9 @@ class SqliteNotebookLibrary:
                 # not-found a foreign read raises (D-06). The update path needs no separate check:
                 # its scope predicate already excludes every row this owner cannot see.
                 raise NotFoundFailure()
+            # The snapshot resolution runs before either write path: a revision naming a snapshot
+            # this scope does not hold is refused before the guarded statement can move the version.
+            _require_captured_sources(connection, scope, notebook)
             statement = (
                 insert(NOTEBOOKS).values(journey_id=journey_id, **values)
                 if expected_version is None
@@ -467,6 +483,52 @@ def _engine_form(record: CapturedSourceRecord) -> CapturedSourceRecord:
         return record
     normalised_snapshot = snapshot.model_copy(update={"content_hash": normalised})
     return record.model_copy(update={"snapshot": normalised_snapshot})
+
+def _require_captured_sources(
+    connection: Connection, scope: Scope, notebook: LearningNotebook
+) -> None:
+    """Prove every snapshot a notebook revision names is a captured source this scope holds.
+
+    The lookup runs on the connection that is about to write the row, so the capture state the
+    revision was checked against is the one the commit observes, and a refused revision writes
+    nothing. It is scope-filtered inside the statement: a snapshot another journey captured and a
+    snapshot nothing holds both match no row, so they raise the identical `NotFoundFailure` and a
+    selection is not an existence oracle (D-06/T22). The scope resolution comes first, then the
+    capture state, because a row that does match the scope must still decode as the captured source
+    document; that decode is the same stored-content check every scoped source read applies.
+
+    Args:
+        connection: Connection inside the notebook write transaction.
+        scope: Owner and journey the revision is written inside.
+        notebook: Whole revised selection whose selected and excluded snapshots are named.
+
+    Returns:
+        Nothing; the caller writes the row.
+
+    Raises:
+        NotFoundFailure: If a named snapshot resolves to no captured source in the caller's scope.
+        InvalidDocumentFailure: If a matching source row does not decode as the captured source
+            document, or its stored content no longer matches the hash it was committed with.
+    """
+    identifiers = (*notebook.selected_snapshot_ids, *notebook.excluded_snapshot_ids)
+    if not identifiers:  # A revision always names one; the guard stays total for direct callers.
+        return
+    statement = _RECORD_SELECT.where(
+        *_scope_filter(scope),
+        RECORDS.c.record_id.in_(identifiers),
+        RECORDS.c.superseded_by.is_(None),
+    )
+    # Decoding every matching row is the capture-state half: the row must be the captured source
+    # document, not merely a record that happens to carry a `source:<uuid7>` identifier.
+    captured = {
+        _captured_source(_decode_record(row)).snapshot.id
+        for row in connection.execute(statement).all()
+    }
+    missing = set(identifiers) - captured
+    if missing:
+        # The one exit for both "another journey captured it" and "nothing captured it": no
+        # fallback lookup may be added here without breaking the no-existence-oracle rule (D-06).
+        raise NotFoundFailure()
 
 
 def _scope_predicates(scope: Scope) -> tuple[ColumnElement[bool], ...]:
