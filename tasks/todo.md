@@ -803,6 +803,19 @@ and its evidence is recorded in the ledger.
   **X.10a** (bind the handlers and stores in `api/composition.py` and the persistence adapters) and
   **X.10b** (mount the routers and regenerate `openapi.json` and `generated.d.ts`). The output is
   unchanged, the allowlists do not overlap, and the owner may recombine them. `X.11` depends on both.
+  **X.10a done 2026-12-05:** `2cdf0a2` (merge `8fed423`). All sixteen operations bound through a new
+  SQLite store set (`adapters/persistence/plans.py`, `evaluations.py`, `exports.py`, `memory.py`), the
+  plan draft committer, the approval store (one `BEGIN IMMEDIATE` activation writing approved version,
+  journey pointer and receipt), the plan-document store, the assessment replay guard and the export
+  store over `projections` kind `export`; `assistance_for_next_attempt` runs before `submit_attempt`.
+  96 focused tests including a composition-binding suite. **Decisions:** `RecordExposurePayload` is a
+  reading-completion exposure, so its handler derives the session/lesson from the approved plan and
+  returns the persisted completion `Evidence` (ceiling `familiar`, id derived from the exposure event for
+  replay safety), refusing a concept-targeted objective as `POLICY_REJECTED`; `start_session` keeps the
+  registered `StudySession` result with `StartedSession` as a route projection; its `replay_key` stays
+  unconsumed because resumption is the idempotency rule; `review_evaluation` maps `expected_version=0`.
+  **Not wired:** observation minting from assessments (the assessment returns only the `Evaluation`) and
+  the export book manifest (no book store exists).
 
 - [ ] **X.11 · Enforce operation budgets and rate limits** · lane D · est 0.7 · deps: X.09, X.10
   Wire per-owner counters and ceilings for plan generation, research runs, tutor turns and export;
