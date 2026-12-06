@@ -15,10 +15,10 @@ write assertions: every table's row count and every record version count must be
 owner's own read of the same material must return the identical bytes before and after.
 
 Reachability and the two seeded material families
------------------------------------------------
-Two product defects on this base commit make the mounted routes unable to create the plan and the
-pack, so both are seeded through the real SQLite stores and engine runtimes instead (and reported as
-findings rather than hidden):
+-------------------------------------------------
+Two product defects block the mounted routes from creating the plan and the pack, so both are
+seeded through the real SQLite stores and engine runtimes instead (and reported as findings rather
+than hidden):
 
 * a journey created through `POST /api/v1/journeys` writes its authoritative `Journey` record with
   `records.journey_id = NULL`, while `PlanGenerator._freeze` reads it through a journey-scoped store
