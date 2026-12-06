@@ -2892,10 +2892,11 @@ class PlanGenerator:
         Raises:
             ValidationFailure: If the journey record is not a `Journey`, or no reviewed analysis is
                 stored in the scope. Nothing is called for either case.
-            NotFoundFailure: If the journey record is not visible in the scope.
+            NotFoundFailure: If the journey record is not visible in the owner scope it is stored
+                in.
         """
         scope = request.scope
-        journey_record = self._store.read(scope, _required_journey(scope))
+        journey_record = self._store.read(_contract_scope(scope), _required_journey(scope))
         if not isinstance(journey_record.payload, Journey):
             raise ValidationFailure(
                 ErrorCode.INVALID_DOCUMENT,
@@ -2929,7 +2930,8 @@ class PlanGenerator:
         """Read every record one pin names, at the exact version it names.
 
         Args:
-            scope: Owner and optional journey the records are read inside.
+            scope: Owner and journey the generation is authorised for; the analyses are read in the
+                journey scope and the frozen journey contract in the owner scope it is stored in.
             pin: The pin to resolve.
 
         Returns:
@@ -2937,9 +2939,22 @@ class PlanGenerator:
 
         Raises:
             ValidationFailure: If a pinned record is not a `Journey` or a `GapAnalysis`.
-            NotFoundFailure: If a pinned version is not visible in the scope.
+            InvalidDocumentFailure: If the pin names a journey other than the scope's own, so a
+                resume would schedule against constraints this authorisation never covered.
+            NotFoundFailure: If a pinned version is not visible in the scope it is stored in.
         """
-        journey_record = self._store.read(scope, pin.journey_id, version=pin.constraints_version)
+        if pin.journey_id != _required_journey(scope):
+            # The contract record is read through the owner scope (see `_contract_scope`), so the
+            # pin's journey is checked against the authorised one before the read rather than after
+            # it: a resumed checkpoint may not repin a generation to another journey's capacity.
+            raise InvalidDocumentFailure(
+                "the input pin names another journey's contract; a plan is scheduled only against "
+                "the constraints of the journey it is authorised for",
+                field="journey_id",
+            )
+        journey_record = self._store.read(
+            _contract_scope(scope), pin.journey_id, version=pin.constraints_version
+        )
         if not isinstance(journey_record.payload, Journey):
             raise ValidationFailure(
                 ErrorCode.INVALID_DOCUMENT,
@@ -3196,6 +3211,29 @@ class PlanGenerator:
             receipt=receipt,
             replayed=replayed,
         )
+
+
+def _contract_scope(scope: Scope) -> Scope:
+    """Return the scope the journey's authoritative contract record is stored in.
+
+    Args:
+        scope: Journey-bound authorisation scope a generation runs in.
+
+    Returns:
+        The same authenticated owner with no journey restriction: the owner scope the journey route
+        commits the `Journey` record in.
+
+    Notes:
+        A journey record is written before the `journeys` read model it is projected into can
+        describe it, so the store writes it with `records.journey_id = NULL` and a journey-scoped
+        statement never sees it (F-GOLDEN-01). This resolves the record through the scope it is
+        actually stored in rather than by widening the journey filter: the read still filters
+        before returning, on `owner_id` and on the one record identifier the scope's own journey
+        names, so a journey of another owner and an unknown identifier raise the identical
+        `NotFoundFailure`. Only the frozen journey contract is read this way; `_read_pinned`
+        refuses a pin naming another journey, and every analysis read keeps the journey scope.
+    """
+    return Scope(owner_id=scope.owner_id, journey_id=None)
 
 
 def _required_journey(scope: Scope) -> JourneyId:
