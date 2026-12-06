@@ -1188,16 +1188,16 @@ def test_the_router_serves_every_plan_path_on_a_minimal_application(harness: _Ha
     assert approved.json()["operation"] == APPROVE_PLAN_OPERATION
 
 
-def test_the_real_factory_publishes_no_plan_route_or_path(tmp_path: Path) -> None:
-    """Importing and building the application exposes no plan path, so mounting stays X.10's."""
-    settings = _settings(tmp_path / "unmounted.sqlite3")
+def test_the_real_factory_mounts_every_plan_route_exactly_once(tmp_path: Path) -> None:
+    """The mounted application publishes each plan route once, and no other plan path."""
+    settings = _settings(tmp_path / "mounted.sqlite3")
     mounted = create_app(settings)
-    paths = {getattr(route, "path", "") for route in mounted.routes}
     document = json.loads(json.dumps(mounted.openapi()))
+    expected = {route.path for route in plans.router.routes if isinstance(route, APIRoute)}
+    published = {path for path in document["paths"] if "/plans" in path}
 
-    assert not any("/plans" in path for path in paths)
-    assert not any("/plans" in path for path in document["paths"])
-    # The committed document is what the export renders today, so this card changed neither.
+    assert published == expected
+    # The committed document is the fresh export of this mounted surface.
     assert cli.openapi_drift() == ()
 
 
@@ -1211,11 +1211,12 @@ def test_every_plan_route_publishes_its_own_response_model() -> None:
         assert route.response_model.__module__ == "roleward.api.routes.plans", route.path
 
 
-def test_the_committed_document_carries_no_plan_path() -> None:
-    """The committed OpenAPI document still describes only the mounted surface."""
+def test_the_committed_document_carries_every_plan_path() -> None:
+    """The committed OpenAPI document describes every plan route the router declares."""
     document = json.loads(cli.OPENAPI_PATH.read_text(encoding="utf-8"))
 
-    assert not any("/plans" in path for path in document["paths"])
+    expected = {route.path for route in plans.router.routes if isinstance(route, APIRoute)}
+    assert {path for path in document["paths"] if "/plans" in path} == expected
 
 
 # --- Scope and CSRF before body ------------------------------------------------------------

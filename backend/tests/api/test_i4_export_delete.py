@@ -634,10 +634,10 @@ def _error_code(response: httpx.Response) -> ErrorCode:
     return ErrorCode(response.json()["result"]["code"])
 
 
-def test_routers_are_complete_and_the_factory_exposes_no_export_or_deletion_path(
+def test_routers_are_complete_and_the_factory_mounts_them(
     tmp_path: Path,
 ) -> None:
-    """Prove both routers serve their paths and that the real factory mounts none of them."""
+    """Prove both routers serve their paths and that the real factory mounts all of them."""
     export_routes_by_method = {
         next(iter(route.methods or {""})): route.path
         for route in export_routes.router.routes
@@ -673,35 +673,36 @@ def test_routers_are_complete_and_the_factory_exposes_no_export_or_deletion_path
     content = cast("dict[str, object]", published["content"])
     assert EXPORT_MEDIA_TYPE in content
 
-    settings = _settings(tmp_path / "export-unmounted.sqlite3")
+    settings = _settings(tmp_path / "export-mounted.sqlite3")
     application = create_app(settings)
     try:
-        mounted = {route.path for route in application.routes if hasattr(route, "path")}
-        assert not any("/export" in path for path in mounted)
-        assert not any(method == "DELETE" for method in _mounted_methods(application))
         document = application.openapi()
-        assert not any("/export" in path for path in cast("dict[str, object]", document["paths"]))
-        assert not any(
-            "delete" in cast("dict[str, object]", operation)
-            for operation in cast("dict[str, object]", document["paths"]).values()
-        )
+        published = set(cast("dict[str, object]", document["paths"]))
+        expected = {
+            route.path
+            for route in (*export_routes.router.routes, *deletion_routes.router.routes)
+            if isinstance(route, APIRoute)
+        }
+        assert published & expected == expected
+        assert "DELETE" in _mounted_methods(application)
     finally:
         application.state.engine.dispose()
 
 
 def _mounted_methods(application: FastAPI) -> set[str]:
-    """Return every HTTP method the application's mounted routes accept.
+    """Return every HTTP method the application's published document declares.
 
     Args:
         application: Application under inspection.
 
     Returns:
-        The union of the methods declared by the mounted routes.
+        The union of the methods the published OpenAPI operations declare. The document is the
+        surface the application exposes, so it is also what a client sees mounted.
     """
+    document = application.openapi()
     methods: set[str] = set()
-    for route in application.routes:
-        if isinstance(route, APIRoute):
-            methods |= {method.upper() for method in route.methods or set()}
+    for operations in cast("dict[str, object]", document["paths"]).values():
+        methods |= {str(operation).upper() for operation in cast("dict[str, object]", operations)}
     return methods
 
 

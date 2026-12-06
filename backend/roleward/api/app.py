@@ -14,8 +14,8 @@ Three boundaries are deliberately visible here:
   the seam, authenticates nobody and grants no user data. Every authentication route in H1 resolves
   its own principal from the session cookie, so no route reads a scope from a request body, a query
   parameter or a header, and H2 adds the journey-scoped dependencies beside them. The journey,
-  input, analysis and review routers likewise take their owner and journey from the session and the
-  path only, mounted here in every environment rather than behind the dev flag, so every
+  input, analysis, review and I2–I4 routers likewise take their owner and journey from the session
+  and the path only, mounted here in every environment rather than behind the dev flag, so every
   authenticated route is scoped exactly as the journey routes are.
 * **No import-time app.** This module defines no module-level `app`. Reading the environment at
   import would make importing the module a startup event and would let a developer's `.env` decide
@@ -45,6 +45,24 @@ lets `/healthz` and `/api/v1/meta` answer on a host whose configured database do
 test that enters `with TestClient(...) as client` runs the lifespan and therefore releases the file
 handle on every platform when the block exits.
 
+The I2–I4 surface is composed here, and only here
+-----------------------------------------------
+`create_app` is the one place the plan, notebook, session, assessment, readiness, export and
+deletion routers are mounted, and the one place their storage-backed implementations are published
+on `app.state`. Each surface implements the protocol its service module declares and resolves an
+owner or journey record through the same store the routes' guards read, so an unauthenticated
+request is refused before a surface is called and a foreign journey is the identical `NOT_FOUND` an
+absent one raises. The composition itself (`roleward.api.composition`) binds the sixteen I2–I4
+operation handlers for the facade; the surfaces call the engine runtimes with the stores, gateway,
+clock and identifier authority that composition built, so a route still reaches no model, provider
+or SQLite statement itself.
+
+Mounting is additive: the routes mounted before this surface keep their paths, status codes and
+payloads, and each new router is included exactly once after the deeper journey-bound patterns so
+no shallow pattern shadows it. `backend/openapi.json` and `frontend/src/api/generated.d.ts` are
+generated from this factory, so a route that exists only in a router module is invisible to every
+client; the registration tests prove the published table and the mounted table are the same.
+
 The reviewed catalog is seeded by the lifespan, not by a request
 ----------------------------------------------------------------
 The shared vocabulary every analyst attempt reads is the stored reviewed catalog, and nothing on a
@@ -65,37 +83,234 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, cast
 
 from fastapi import FastAPI
+from pydantic import SecretStr
 from sqlalchemy import Engine, inspect
 
-from roleward.adapters.llm.scripted import load_prompt_manifest
+from roleward.adapters.extract.html import SafeHtmlExtractor
+from roleward.adapters.llm.live import LiveGateway
+from roleward.adapters.llm.scripted import ScriptedGateway, load_prompt_manifest
+from roleward.adapters.persistence.evaluations import (
+    EvaluationReceiptCommit,
+    evaluation_request_document,
+)
+from roleward.adapters.persistence.sqlite.commit import SqliteCommitter
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
+from roleward.adapters.search.composite import build_search_provider
+from roleward.api.assessment import (
+    ASSESSMENT_SURFACE_ATTRIBUTE,
+    AssessmentSurface,
+    AttemptAssessmentResult,
+    AttemptFeedback,
+    AttemptSubmissionBody,
+    AttemptSubmissionResult,
+    EvaluationReviewBody,
+    EvaluationReviewFiling,
+)
 from roleward.api.auth import SignInThrottle
+from roleward.api.composition import (
+    DEFAULT_EVIDENCE_SCOPE,
+    DEFAULT_OPERATION_HOLDER,
+    FIXTURE_RESEARCH_MISSING_MESSAGE,
+    LIVE_RESEARCH_UNAVAILABLE_MESSAGE,
+    I2I4Stores,
+    RuntimeLimits,
+    compose_i2_i4,
+)
+from roleward.api.deletion import DELETION_SURFACE_ATTRIBUTE, DeletionResult, DeletionSurface
 from roleward.api.errors import register_error_handlers
+from roleward.api.export import (
+    EXPORT_SURFACE_ATTRIBUTE,
+    ExportRenderResult,
+    ExportSurface,
+    StoredExport,
+)
 from roleward.api.middleware import add_http_middleware
+from roleward.api.notebook import (
+    NOTEBOOK_ADMISSION_ATTRIBUTE,
+    NOTEBOOK_SURFACE_ATTRIBUTE,
+    NotebookDocument,
+    NotebookSelectionBody,
+    NotebookSelectionResult,
+    NotebookSourceView,
+    NotebookSurface,
+    PackPreparationResult,
+    PackPrepareBody,
+    PackSourceView,
+    build_notebook_admission_service,
+)
+from roleward.api.plans import PLAN_SURFACE_ATTRIBUTE, PlanSurface, StoredPlanVersion
+from roleward.api.readiness import READINESS_SURFACE_ATTRIBUTE, ReadinessSurface
 from roleward.api.routes import (
     analysis,
+    assessment,
     auth,
+    deletion,
     dev_fixtures,
+    export,
     health,
     inputs,
     journeys,
     meta,
+    notebook,
+    plans,
+    readiness,
     review,
+    sessions,
 )
 from roleward.api.routes.meta import MetaContext, build_identifier
-from roleward.api.settings import Settings
+from roleward.api.sessions import (
+    SESSION_SURFACE_ATTRIBUTE,
+    ExposureRecordBody,
+    ExposureResult,
+    LessonMaterialisationBody,
+    LessonMaterialisationResult,
+    SessionStartBody,
+    SessionStartResult,
+    SessionSurface,
+    TurnOperationState,
+    TurnStartBody,
+    TutorTurnOperation,
+)
+from roleward.api.settings import LlmMode, SearchProvider, Settings
 from roleward.api.telemetry import build_sink
-from roleward.engine.contracts.ids import RunId
+from roleward.engine.contracts.assessment import (
+    Attempt,
+    Evaluation,
+    EvaluationReview,
+    Observation,
+    ReadinessReport,
+)
+from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.contracts.evidence import Evidence
+from roleward.engine.contracts.export import SourceManifestEntry
+from roleward.engine.contracts.ids import (
+    ActivityId,
+    AttemptId,
+    EvaluationId,
+    ObjectiveId,
+    PlanId,
+    RunId,
+    SessionId,
+)
+from roleward.engine.contracts.notebook import (
+    LearningNotebook,
+    LessonSourcePackStatus,
+    ResearchBudget,
+    SessionDraft,
+    SourceEvaluationDecision,
+    StudySession,
+    StudySessionStatus,
+)
+from roleward.engine.contracts.planning import (
+    Activity,
+    LearningObjective,
+    PlanApprovalState,
+    PlanVersion,
+    Rubric,
+)
 from roleward.engine.contracts.scope import Scope
+from roleward.engine.contracts.sources import (
+    SourceAccessState,
+    SourceReusePolicy,
+    SourceSnapshot,
+)
 from roleward.engine.ports.knowledge_catalog import CatalogSeedReceipt, CatalogWrite
+from roleward.engine.ports.model_gateway import ModelGateway
+from roleward.engine.ports.store import (
+    InvalidDocumentFailure,
+    NotFoundFailure,
+    RecordStore,
+    RecordType,
+    payload_content_hash,
+)
+from roleward.engine.runtime.assessment import (
+    assess_attempt,
+    classify_assistance,
+    review_note_key,
+    submission_method,
+    submit_attempt,
+)
+from roleward.engine.runtime.deletion import delete_account, delete_journey
+from roleward.engine.runtime.errors import (
+    ConflictFailure,
+    PermissionFailure,
+    RolewardError,
+    ValidationFailure,
+)
+from roleward.engine.runtime.evidence import (
+    EvaluationReviewRequest,
+    project_skill_state,
+    record_evaluation_evidence,
+    review_evaluation,
+)
+from roleward.engine.runtime.export import export_journey
 from roleward.engine.runtime.facade import OperationFacade
+from roleward.engine.runtime.ingestion import SourceIngestionService
+from roleward.engine.runtime.knowledge_seed import load_committed_seed
+from roleward.engine.runtime.lesson import (
+    LessonMaterialisationRequest,
+    materialise_lesson,
+)
+from roleward.engine.runtime.notebook import (
+    LivePackResearch,
+    NotebookSelectionRequest,
+    PackPreparationRequest,
+    PackResearch,
+    PackSearchMode,
+    RetrievalBudget,
+    prepare_source_pack,
+    resolve_pack_search_mode,
+    select_notebook_sources,
+)
+from roleward.engine.runtime.operation_registry import (
+    ASSESS_ATTEMPT,
+    GENERATE_PLAN,
+    AssessAttemptPayload,
+    GetNextActionPayload,
+    GetReadinessPayload,
+    NextActionReport,
+    SubmitAttemptPayload,
+    TutorTurnPayload,
+)
+from roleward.engine.runtime.plan_projection import persist_plan_document
+from roleward.engine.runtime.planning import (
+    CatalogueEntry,
+    GeneratePlanRequest,
+    PlanApproval,
+    PlanApprovalRequest,
+    PlanDraft,
+    PlanGenerator,
+    ReviewedCatalogue,
+    approve_plan,
+    mint_generated_id,
+)
+from roleward.engine.runtime.readiness import get_next_action, get_readiness
+from roleward.engine.runtime.runner import OperationRunner, RunSnapshot
+from roleward.engine.runtime.session import (
+    ASSISTANCE_STRENGTH,
+    ExposureRequest,
+    RecordedExposure,
+    StartedSession,
+    StartSessionRequest,
+    assistance_for_next_attempt,
+    record_exposure,
+    start_session,
+)
+from roleward.engine.runtime.tutor import (
+    TutorTurnCommitted,
+    TutorTurnEvent,
+    TutorTurnStream,
+    tutor_turn,
+)
 
 #: Development-only owner identifier for the meta probe (ADR-004, D-05).
 #:
@@ -145,6 +360,36 @@ CATALOG_SEED_SKIPPED_EVENT: Final[str] = "catalog_seeded_skipped"
 CATALOG_SEED_SKIP_REASON: Final[str] = "the database holds no migrated schema"
 
 _CATALOG_LOGGER: Final[logging.Logger] = logging.getLogger(CATALOG_LOGGER_NAME)
+
+
+def _definition_comparison_copy(value: object) -> object:
+    """Return a copy of one schema value with every inline reference repointed.
+
+    Two generated copies of the same model can differ only in where their nested references point:
+    a body declared through `openapi_extra` references its nested models under a local `$defs`
+    block while an already-published component references them under `components.schemas`. The
+    relocation rewrites exactly those pointers, so equality is asserted on the relocated form and
+    a genuine difference — a property, bound, format or description — still fails loudly.
+
+    Args:
+        value: Any schema value; the value itself is never mutated.
+
+    Returns:
+        The copy, with every `#/$defs/<name>` reference expressed as `#/components/schemas/<name>`.
+        Scalars and lists are copied deeply enough that no original value is shared.
+    """
+    if isinstance(value, dict):
+        mapping = cast("dict[str, object]", value)
+        copy = {key: _definition_comparison_copy(child) for key, child in mapping.items()}
+        reference = mapping.get("$ref")
+        if isinstance(reference, str) and reference.startswith(INLINE_DEFINITIONS_REF_PREFIX):
+            copy["$ref"] = COMPONENT_REF_PREFIX + reference.removeprefix(
+                INLINE_DEFINITIONS_REF_PREFIX
+            )
+        return copy
+    if isinstance(value, list):
+        return [_definition_comparison_copy(item) for item in cast("list[object]", value)]
+    return value
 
 
 def _schema_objects_with_inline_definitions(value: object) -> list[dict[str, object]]:
@@ -230,7 +475,9 @@ def _hoist_inline_definitions(document: dict[str, object]) -> None:
             raise RuntimeError("an inline schema definitions block is not an object")
         for name, definition in cast("dict[str, object]", definitions_value).items():
             published = schemas.get(name)
-            if published is not None and published != definition:
+            if published is not None and _definition_comparison_copy(
+                published
+            ) != _definition_comparison_copy(definition):
                 raise RuntimeError(
                     f"the inline schema definition {name!r} collides with a published component"
                 )
@@ -394,6 +641,2164 @@ def _build_lifespan(
     return lifespan
 
 
+# --- The mounted operation surfaces (card X.10b) ---------------------------------------------
+#
+# `create_app` publishes one storage-backed surface on `app.state` beside each router the transport
+# mounts, and each surface implements the protocol its service module declares. Every method takes
+# the caller's `Scope` first and filters with it inside the read or commit it runs, so a record of
+# another owner or journey is the identical `NotFoundFailure` an absent one raises. Building a
+# surface opens no connection: the SQLite adapters borrow the application's pooled engine only when
+# a method executes a statement, which is what keeps `create_app` side-effect free.
+#
+# A surface dispatches an operation through the engine runtime that owns it, beside the composition
+# X.10a bound for the facade. The runtime is called with the store set, gateway, clock and
+# identifier authority this module composed, so no route reaches a model, a provider or storage
+# itself: it calls the surface, the surface calls the engine, and the engine commits through its
+# port.
+
+#: Prefix every surface mints its operation-run identifiers under (D-04).
+RUN_ID_PREFIX: Final[str] = "run"
+
+#: Fixed message an unapproved plan version is refused with; it names no stored content.
+PLAN_NOT_APPROVED_MESSAGE: Final[str] = (
+    "the named plan version is not approved, so it cannot serve a working read or render; the "
+    "learner activates a version before the surface reads it."
+)
+
+#: Fixed message a plan version that no current plan of the journey carries is reported with.
+PLAN_VERSION_AMBIGUOUS_MESSAGE: Final[str] = (
+    "more than one current plan of this journey carries the requested version, so the read cannot "
+    "say which lineage the caller meant; it names the ambiguity instead of choosing one."
+)
+
+
+def _utc_now() -> datetime:
+    """Return the current timezone-aware instant every mounted surface stamps.
+
+    Returns:
+        One UTC instant. It is timezone-aware because every stored instant the engine writes is
+        required to carry a timezone, and a naive value would be stored as local time on one host
+        and as UTC on another.
+    """
+    return datetime.now(UTC)
+
+
+def _mint_run_id() -> RunId:
+    """Mint one ``run:<uuid7>`` identifier for an operation a surface dispatches itself.
+
+    Returns:
+        A fresh lowercase identifier. The facade mints its own per call; a surface that calls the
+        runtime directly supplies the same shape, so a persisted provenance row records an
+        identifier from one grammar rather than two.
+    """
+    return f"{RUN_ID_PREFIX}:{uuid.uuid7()}"
+
+
+def _stored_plan(records: RecordStore, scope: Scope, plan_id: PlanId, version: int) -> PlanVersion:
+    """Read one exact plan version and require its payload to be a `PlanVersion`.
+
+    Args:
+        records: Scope-filtered record store the plan is read through.
+        scope: Owner and journey the plan belongs to.
+        plan_id: `plan:<uuid7>` identifier to read.
+        version: Exact version to read.
+
+    Returns:
+        The stored plan version.
+
+    Raises:
+        NotFoundFailure: If the version is not visible in the scope.
+        InvalidDocumentFailure: If the stored payload is not a plan version.
+    """
+    stored = records.read(scope, plan_id, version)
+    if not isinstance(stored.payload, PlanVersion):
+        raise InvalidDocumentFailure(
+            "the stored plan payload is not a PlanVersion",
+            record_id=plan_id,
+            field="payload",
+        )
+    return stored.payload
+
+
+def _plan_at_version(records: RecordStore, scope: Scope, version: int) -> PlanVersion:
+    """Read the one current plan version of the scope's journey that carries `version`.
+
+    Args:
+        records: Scope-filtered record store the plan records are listed through.
+        scope: Owner and journey the plan belongs to.
+        version: Exact plan version the caller named.
+
+    Returns:
+        The stored plan version at that version.
+
+    Raises:
+        NotFoundFailure: If no current plan of the journey carries that version.
+        InvalidDocumentFailure: If more than one plan does, or a stored payload is not a plan.
+            The read names the ambiguity rather than choosing a lineage the caller did not mean.
+    """
+    candidates: list[PlanVersion] = []
+    for record in records.list(scope, RecordType.PLAN):
+        if not isinstance(record.payload, PlanVersion):
+            raise InvalidDocumentFailure(
+                "the stored plan payload is not a PlanVersion",
+                record_id=record.record_id,
+                field="payload",
+            )
+        if record.payload.version == version:
+            candidates.append(record.payload)
+    if not candidates:
+        raise NotFoundFailure()
+    if len(candidates) > 1:
+        raise InvalidDocumentFailure(PLAN_VERSION_AMBIGUOUS_MESSAGE, field="version")
+    return candidates[0]
+
+
+def _approved_plan(stores: I2I4Stores, scope: Scope, version: int | None) -> PlanVersion:
+    """Read the requested approved plan version, or the journey's active one.
+
+    Args:
+        stores: The store set whose pointer, record store and plan rows are read.
+        scope: Owner and journey-scoped authorisation.
+        version: Exact approved version, or `None` for the journey's active pointer.
+
+    Returns:
+        The approved plan version.
+
+    Raises:
+        NotFoundFailure: If the journey holds no active plan, or the requested version is not
+            visible in the scope.
+        PermissionFailure: `POLICY_REJECTED` when the named version is still a draft.
+        InvalidDocumentFailure: If the pointer or the stored plan cannot be decoded.
+    """
+    if version is None:
+        pointer = stores.pointers.active_plan(scope)
+        if pointer is None:
+            raise NotFoundFailure()
+        plan = _stored_plan(stores.records, scope, pointer[0], pointer[1])
+    else:
+        plan = _plan_at_version(stores.records, scope, version)
+    if plan.approval_state is not PlanApprovalState.APPROVED:
+        raise PermissionFailure(
+            ErrorCode.POLICY_REJECTED,
+            PLAN_NOT_APPROVED_MESSAGE,
+            details={"record_id": plan.id, "field": "approval_state"},
+        )
+    return plan
+
+
+def _stored_objective(
+    records: RecordStore, scope: Scope, objective_id: ObjectiveId
+) -> LearningObjective:
+    """Read one objective record and require its payload to be a `LearningObjective`.
+
+    Args:
+        records: Scope-filtered record store the objective is read through.
+        scope: Owner and journey the objective belongs to.
+        objective_id: Objective to read.
+
+    Returns:
+        The stored objective, at the version it holds.
+
+    Raises:
+        NotFoundFailure: If the objective is not visible in the scope.
+        InvalidDocumentFailure: If the stored payload is not an objective.
+    """
+    stored = records.read(scope, objective_id)
+    if not isinstance(stored.payload, LearningObjective):
+        raise InvalidDocumentFailure(
+            "the stored objective payload is not a LearningObjective",
+            record_id=objective_id,
+            field="payload",
+        )
+    return stored.payload
+
+
+def _stored_activity(records: RecordStore, scope: Scope, activity_id: ActivityId) -> Activity:
+    """Read one activity record and require its payload to be an `Activity`.
+
+    Args:
+        records: Scope-filtered record store the activity is read through.
+        scope: Owner and journey the activity belongs to.
+        activity_id: Activity to read.
+
+    Returns:
+        The stored activity.
+
+    Raises:
+        NotFoundFailure: If the activity is not visible in the scope.
+        InvalidDocumentFailure: If the stored payload is not an activity.
+    """
+    stored = records.read(scope, activity_id)
+    if not isinstance(stored.payload, Activity):
+        raise InvalidDocumentFailure(
+            "the stored activity payload is not an Activity",
+            record_id=activity_id,
+            field="payload",
+        )
+    return stored.payload
+
+
+def _stored_rubric(records: RecordStore, scope: Scope, activity_id: ActivityId) -> Rubric | None:
+    """Read the frozen rubric of one activity, when one is stored.
+
+    Args:
+        records: Scope-filtered record store the rubric list is read through.
+        scope: Owner and journey the rubric belongs to.
+        activity_id: Activity whose rubric is wanted.
+
+    Returns:
+        The stored rubric, or `None` when no rubric is frozen for the activity yet.
+
+    Raises:
+        InvalidDocumentFailure: If a stored rubric payload is not a `Rubric`.
+    """
+    for record in records.list(scope, RecordType.RUBRIC):
+        if not isinstance(record.payload, Rubric):
+            raise InvalidDocumentFailure(
+                "the stored rubric payload is not a Rubric",
+                record_id=record.record_id,
+                field="payload",
+            )
+        if record.payload.activity_id == activity_id:
+            return record.payload
+    return None
+
+
+def _activity_in_plan(plan: PlanVersion, activity_id: ActivityId) -> Activity:
+    """Find one scheduled activity of a plan version.
+
+    Args:
+        plan: The plan version to search.
+        activity_id: Activity the caller named.
+
+    Returns:
+        The scheduled activity.
+
+    Raises:
+        NotFoundFailure: If the plan schedules no activity with that identifier. A foreign activity
+            and an unscheduled one answer identically.
+    """
+    for week in plan.weeks:
+        for activity in week.activities:
+            if activity.id == activity_id:
+                return activity
+    raise NotFoundFailure()
+
+
+def _evidence_records(records: RecordStore, scope: Scope) -> tuple[Evidence, ...]:
+    """List the journey's current evidence records for an export.
+
+    Args:
+        records: Scope-filtered record store the evidence records are listed through.
+        scope: Owner and journey-scoped authorisation.
+
+    Returns:
+        The current evidence payloads, in identifier order.
+
+    Raises:
+        InvalidDocumentFailure: If a stored evidence payload does not decode as its contract.
+    """
+    found: list[Evidence] = []
+    for record in records.list(scope, RecordType.EVIDENCE):
+        if not isinstance(record.payload, Evidence):
+            raise InvalidDocumentFailure(
+                "the stored evidence payload is not an Evidence record",
+                record_id=record.record_id,
+                field="payload",
+            )
+        found.append(record.payload)
+    return tuple(found)
+
+
+def _attempt_records(records: RecordStore, scope: Scope) -> tuple[Attempt, ...]:
+    """List the journey's current attempts for an export.
+
+    Args:
+        records: Scope-filtered record store the attempts are listed through.
+        scope: Owner and journey-scoped authorisation.
+
+    Returns:
+        The current attempt payloads, in identifier order.
+
+    Raises:
+        InvalidDocumentFailure: If a stored attempt payload does not decode as its contract.
+    """
+    found: list[Attempt] = []
+    for record in records.list(scope, RecordType.ATTEMPT):
+        if not isinstance(record.payload, Attempt):
+            raise InvalidDocumentFailure(
+                "the stored attempt payload is not an Attempt record",
+                record_id=record.record_id,
+                field="payload",
+            )
+        found.append(record.payload)
+    return tuple(found)
+
+
+def _review_decision(snapshot: SourceSnapshot) -> SourceEvaluationDecision:
+    """Derive the reviewed decision an export manifest states for one snapshot.
+
+    Args:
+        snapshot: The captured snapshot the entry describes.
+
+    Returns:
+        `REJECTED` for unreadable content, `LIMITED` for metadata-only reuse and `ACCEPTED` for a
+        readable, reusable snapshot. No source evaluation is stored by the preparation path, so the
+        manifest states the decision the snapshot's own access and reuse state supports rather
+        than inventing a review.
+    """
+    if snapshot.access_state is SourceAccessState.UNAVAILABLE:
+        return SourceEvaluationDecision.REJECTED
+    if snapshot.reuse_policy is not SourceReusePolicy.PERMITTED:
+        return SourceEvaluationDecision.LIMITED
+    return SourceEvaluationDecision.ACCEPTED
+
+
+def _source_manifest(stores: I2I4Stores, scope: Scope) -> tuple[SourceManifestEntry, ...]:
+    """Derive the metadata-only source manifest one export publishes.
+
+    Args:
+        stores: The store set whose packs and captured sources are read.
+        scope: Owner and journey-scoped authorisation.
+
+    Returns:
+        One entry per captured source, naming every pack that selected it. A source no pack
+        selected keeps empty `objective_ids`, which the export omits with a warning rather than
+        printing a private snapshot's subject.
+
+    Raises:
+        InvalidDocumentFailure: If a stored source record does not decode.
+    """
+    packs = stores.notebook.packs(scope)
+    entries: list[SourceManifestEntry] = []
+    for record in stores.lessons.source_records(scope):
+        snapshot = record.snapshot
+        selecting = tuple(pack for pack in packs if snapshot.id in pack.selected_snapshot_ids)
+        entries.append(
+            SourceManifestEntry(
+                snapshot_id=snapshot.id,
+                version=snapshot.version,
+                title=snapshot.title,
+                publisher=snapshot.publisher,
+                locator=snapshot.locator,
+                fetched_at=snapshot.fetched_at,
+                access_state=snapshot.access_state,
+                reuse_policy=snapshot.reuse_policy,
+                review=_review_decision(snapshot),
+                pack_ids=tuple(pack.id for pack in selecting),
+                objective_ids=tuple(pack.objective_id for pack in selecting),
+                unresolved_facets=tuple(
+                    facet for pack in selecting for facet in pack.unresolved_facets
+                ),
+            )
+        )
+    return tuple(entries)
+
+
+class _PlanSurface:
+    """`PlanSurface` over the plan committers, the document store and the run repository.
+
+    The surface owns one reviewed-catalogue read: a generation validates a proposal against the
+    stored vocabulary, so the catalogue is read once per process and reused, and a store that
+    records a different version than the committed seed is refused rather than validated against
+    another process's vocabulary.
+
+    Attributes:
+        _stores: The store set the plan reads and commits go through.
+        _gateway: Model gateway a generation calls outside every transaction.
+        _runner: Durable runner the generation claims its attempt through.
+        _clock: Injected instant source every write and receipt stamps.
+        _catalogue: Reviewed catalogue the first generation read, cached for later generations.
+    """
+
+    def __init__(
+        self,
+        *,
+        stores: I2I4Stores,
+        gateway: ModelGateway,
+        runner: OperationRunner,
+        clock: Callable[[], datetime],
+    ) -> None:
+        """Bind the plan surface to one store set, gateway, runner and clock.
+
+        Args:
+            stores: The SQLite adapters built over the application's engine.
+            gateway: Model gateway the planner calls.
+            runner: Durable runner the generation leases and fences its attempt through.
+            clock: Injected instant source.
+        """
+        self._stores = stores
+        self._gateway = gateway
+        self._runner = runner
+        self._clock = clock
+        self._catalogue: ReviewedCatalogue | None = None
+
+    def start_generation(self, scope: Scope, *, replay_key: str) -> PlanDraft:
+        """Generate and commit one draft plan version for the scope's journey.
+
+        Args:
+            scope: Owner and journey the generation runs in; the journey must be set.
+            replay_key: `Idempotency-Key` value that makes the start replayable.
+
+        Returns:
+            The committed draft, read back from the exact versions its receipt names.
+
+        Raises:
+            NotFoundFailure: If the journey or a reviewed input is not visible in the scope.
+            PermissionFailure: `POLICY_REJECTED` when the scope names no journey, which is a
+                composition defect at the call site rather than a learner outcome.
+            RolewardError: Whatever the generation runtime raises, unchanged.
+        """
+        _require_journey_scope(scope)
+        run_id = _mint_run_id()
+        # A stored receipt needs no run row: the generator returns it before it claims anything.
+        if self._stores.plans.stored_draft(scope, GENERATE_PLAN, replay_key) is None:
+            self._stores.pins.pin_run(
+                scope,
+                run_id=run_id,
+                operation=GENERATE_PLAN,
+                idempotency_key=replay_key,
+                started_at=self._clock(),
+            )
+        generator = PlanGenerator(
+            store=self._stores.records,
+            committer=self._stores.plans,
+            gateway=self._gateway,
+            runner=self._runner,
+            clock=self._clock,
+            new_run_id=_mint_run_id,
+            record_ids=mint_generated_id,
+        )
+        draft = generator.generate_plan(
+            GeneratePlanRequest(
+                scope=scope,
+                replay_key=replay_key,
+                run_id=run_id,
+                holder=DEFAULT_OPERATION_HOLDER,
+                catalogue=self._reviewed_catalogue(),
+            )
+        )
+        # The draft's own version gets a filed document too, so the review page and the export read
+        # the same bytes. A replay returns the identical stored document from the port.
+        persist_plan_document(
+            self._stores.documents,
+            scope,
+            draft.plan,
+            objectives=draft.objectives,
+        )
+        return draft
+
+    def plan_versions(self, scope: Scope) -> tuple[PlanVersion, ...]:
+        """List the current plan versions the scope's journey holds.
+
+        Args:
+            scope: Owner and journey to list inside.
+
+        Returns:
+            The current plan versions, ordered by plan identifier so two reads of one state answer
+            the same tuple.
+
+        Raises:
+            NotFoundFailure: If the scope names a journey this owner does not have.
+            InvalidDocumentFailure: If a stored payload is not a plan version.
+        """
+        plans: list[PlanVersion] = []
+        for record in self._stores.records.list(scope, RecordType.PLAN):
+            if not isinstance(record.payload, PlanVersion):
+                raise InvalidDocumentFailure(
+                    "the stored plan payload is not a PlanVersion",
+                    record_id=record.record_id,
+                    field="payload",
+                )
+            plans.append(record.payload)
+        return tuple(sorted(plans, key=lambda plan: plan.id))
+
+    def read_plan(self, scope: Scope, version: int) -> StoredPlanVersion:
+        """Read one exact plan version and the document filed for it.
+
+        Args:
+            scope: Owner and journey the plan belongs to; a foreign plan is not found.
+            version: Exact version to read.
+
+        Returns:
+            The stored plan version with the document filed under that version, or `None`.
+
+        Raises:
+            NotFoundFailure: If the version is not visible in the scope, identical to an absent
+                one.
+            InvalidDocumentFailure: If more than one plan carries that version, or a stored plan or
+                document no longer decodes.
+        """
+        plan = _plan_at_version(self._stores.records, scope, version)
+        document = self._stores.documents.stored_document(scope, plan.id, plan.version)
+        return StoredPlanVersion(plan=plan, document=document)
+
+    def approve(
+        self,
+        scope: Scope,
+        *,
+        version: int,
+        acknowledge_uncovered: bool,
+        replay_key: str,
+    ) -> PlanApproval:
+        """Activate one reviewed draft version, idempotently and under its expected versions.
+
+        Args:
+            scope: Owner and journey the plan and the journey pointer belong to.
+            version: Exact draft version the learner reviewed.
+            acknowledge_uncovered: Whether the learner accepted the plan's omissions.
+            replay_key: `Idempotency-Key` value that makes the decision replayable.
+
+        Returns:
+            The approved version with its receipt.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` or `IDEMPOTENCY_CONFLICT`; nothing is written.
+            PermissionFailure: `POLICY_REJECTED` when the named version is not a draft or an
+                uncovered essential objective was not acknowledged.
+            NotFoundFailure: If the plan, its objectives or the journey are not visible.
+        """
+        plan = _plan_at_version(self._stores.records, scope, version)
+        started_at = self._clock()
+        approval = approve_plan(
+            scope,
+            PlanApprovalRequest(
+                plan_id=plan.id,
+                plan_version=version,
+                acknowledge_uncovered=acknowledge_uncovered,
+            ),
+            approvals=self._stores.approvals,
+            idempotency_key=replay_key,
+            run_id=_mint_run_id(),
+            started_at=started_at,
+            finished_at=self._clock(),
+        )
+        # The approved version gets its own filed document: an export or a read of the working plan
+        # names that version, so the projection is rendered from the plan the learner activated.
+        persist_plan_document(
+            self._stores.documents,
+            scope,
+            approval.plan,
+            objectives=tuple(
+                _stored_objective(self._stores.records, scope, objective_id)
+                for objective_id in approval.plan.objective_ids
+            ),
+        )
+        return approval
+
+    def run_status(self, scope: Scope, run_id: RunId) -> RunSnapshot:
+        """Read one plan run's persisted lifecycle state inside the caller's scope.
+
+        Args:
+            scope: Owner and journey the run belongs to; another actor's run is not found.
+            run_id: Run to read.
+
+        Returns:
+            The stored run with its checkpoint history.
+
+        Raises:
+            NotFoundFailure: If the run is not visible in this owner and journey.
+            InvalidDocumentFailure: If a stored run row cannot be decoded.
+        """
+        return self._stores.runs.snapshot(scope, run_id)
+
+    def _reviewed_catalogue(self) -> ReviewedCatalogue:
+        """Read the stored reviewed catalogue as the value a generation validates against.
+
+        Returns:
+            The catalogue with its stored version and the committed seed's entries.
+
+        Raises:
+            InvalidDocumentFailure: If no reviewed catalogue is stored, or the stored version is
+                not the committed seed's. A generation must not validate a proposal against a
+                vocabulary another process reviewed.
+        """
+        if self._catalogue is not None:
+            return self._catalogue
+        version = SqliteKnowledgeCatalog(self._stores.engine).current_version()
+        if version is None:
+            raise InvalidDocumentFailure(
+                "this database holds no reviewed catalogue version, so a plan cannot be validated "
+                "against a vocabulary nobody reviewed.",
+                field="catalog_version",
+            )
+        seed = load_committed_seed()
+        if seed.version != version:
+            raise InvalidDocumentFailure(
+                "the stored reviewed catalogue version is not the committed seed's, so a proposal "
+                "would be validated against a different vocabulary than the one this build ships.",
+                field="catalog_version",
+            )
+        self._catalogue = ReviewedCatalogue(
+            version=version,
+            entries=tuple(
+                CatalogueEntry(
+                    id=entry.id,
+                    label=entry.label,
+                    definition=entry.definition,
+                    status=seed.review_status,
+                )
+                for entry in seed.entries
+            ),
+        )
+        return self._catalogue
+
+
+class _ReadinessSurface:
+    """`ReadinessSurface` over the readiness projection cache."""
+
+    def __init__(self, *, stores: I2I4Stores, clock: Callable[[], datetime]) -> None:
+        """Bind the two derived reads to the store set and the injected clock.
+
+        Args:
+            stores: The store set whose readiness cache both folds write through.
+            clock: Injected instant source the cache rows are stamped with.
+        """
+        self._stores = stores
+        self._clock = clock
+
+    def next_action(self, scope: Scope, plan_version: int | None) -> NextActionReport:
+        """Fold and cache the one activity the learner should work on next.
+
+        Args:
+            scope: Owner and journey the recommendation belongs to.
+            plan_version: Exact approved plan version, or `None` for the active one.
+
+        Returns:
+            The recommendation report the engine folded.
+
+        Raises:
+            RolewardError: Whatever the readiness runtime raises, unchanged.
+        """
+        _require_journey_scope(scope)
+        return get_next_action(
+            scope,
+            GetNextActionPayload(plan_version=plan_version),
+            store=self._stores.readiness,
+            clock=self._clock,
+        )
+
+    def readiness(self, scope: Scope, plan_version: int | None) -> ReadinessReport:
+        """Fold and cache one deterministic readiness report for an approved plan version.
+
+        Args:
+            scope: Owner and journey the report belongs to.
+            plan_version: Exact approved plan version, or `None` for the active one.
+
+        Returns:
+            The readiness report the engine folded; `narration` is always `None` because this read
+            calls no model.
+
+        Raises:
+            RolewardError: Whatever the readiness runtime raises, unchanged.
+        """
+        _require_journey_scope(scope)
+        return get_readiness(
+            scope,
+            GetReadinessPayload(plan_version=plan_version),
+            store=self._stores.readiness,
+            clock=self._clock,
+        )
+
+
+class _ExportSurface:
+    """`ExportSurface` over the plan documents, the export renderer and the filing store."""
+
+    def __init__(self, *, stores: I2I4Stores, clock: Callable[[], datetime]) -> None:
+        """Bind the export render and the stored-note read to the store set and clock.
+
+        Args:
+            stores: The store set whose records, documents, notebook and export filing are read.
+            clock: Injected instant source the render and its filing stamp.
+        """
+        self._stores = stores
+        self._clock = clock
+
+    def render(
+        self,
+        scope: Scope,
+        *,
+        plan_version: int | None,
+        replay_key: str,
+    ) -> ExportRenderResult:
+        """Render one approved plan version's note and file it under its version.
+
+        The render is deterministic for a plan version, so a second call produces the same
+        Markdown and the same content hash. A note already filed with that hash is reported as a
+        replay and is not written again; the store's own commit is idempotent per plan version, so
+        no second note can exist either.
+
+        Args:
+            scope: Owner and journey the export belongs to.
+            plan_version: Exact approved plan version, or `None` for the active one.
+            replay_key: `Idempotency-Key` value the transport required; the filing is keyed by the
+                plan version, so the key is carried but never widens a write.
+
+        Returns:
+            The rendered export, the run that produced it and whether a note already held it.
+
+        Raises:
+            NotFoundFailure: If the plan version, its document or a record the document needs is
+                not visible in the scope.
+            PermissionFailure: `POLICY_REJECTED` when the named version is not approved.
+            RolewardError: Whatever the export runtime raises, unchanged.
+        """
+        del replay_key
+        _require_journey_scope(scope)
+        plan = _approved_plan(self._stores, scope, plan_version)
+        document = self._stores.documents.stored_document(scope, plan.id, plan.version)
+        if document is None:
+            raise NotFoundFailure()
+        export = export_journey(
+            document,
+            plan,
+            clock=self._clock,
+            source_manifest=_source_manifest(self._stores, scope),
+            evidence=_evidence_records(self._stores.records, scope),
+            attempts=_attempt_records(self._stores.records, scope),
+        )
+        filed = self._stores.exports.stored_export(scope, plan.id, plan.version)
+        replayed = filed is not None and filed.content_hash == export.content_hash
+        if filed is None:
+            self._stores.exports.store_export(scope, export, stored_at=self._clock())
+        return ExportRenderResult(run_id=_mint_run_id(), export=export, replayed=replayed)
+
+    def stored(self, scope: Scope, plan_version: int | None) -> StoredExport:
+        """Read the note filed for one approved plan version, or the active version.
+
+        Args:
+            scope: Owner and journey the export belongs to.
+            plan_version: Exact approved plan version, or `None` for the active one.
+
+        Returns:
+            The stored note with the version and content hash that name the download.
+
+        Raises:
+            NotFoundFailure: If no note is filed for that version, or the journey or version is
+                not visible in the scope. A missing export is never an empty file.
+            PermissionFailure: `POLICY_REJECTED` when the named version is not approved.
+            InvalidDocumentFailure: If the stored note no longer decodes or its hash disagrees with
+                the Markdown it carries.
+        """
+        _require_journey_scope(scope)
+        plan = _approved_plan(self._stores, scope, plan_version)
+        note = self._stores.exports.stored_export(scope, plan.id, plan.version)
+        if note is None:
+            raise NotFoundFailure()
+        return StoredExport(
+            plan_id=plan.id,
+            plan_version=plan.version,
+            markdown=note.markdown,
+            content_hash=note.content_hash,
+        )
+
+
+class _DeletionSurface:
+    """`DeletionSurface` over the transactional journey and account deletion stores."""
+
+    def __init__(self, *, stores: I2I4Stores, clock: Callable[[], datetime]) -> None:
+        """Bind the two deletions to the store set and the injected clock.
+
+        Args:
+            stores: The store set whose journey and account deletion adapters are called.
+            clock: Injected instant source the receipts are stamped with.
+        """
+        self._stores = stores
+        self._clock = clock
+
+    def delete_journey(self, scope: Scope, *, expected_version: int) -> DeletionResult:
+        """Delete one journey and its derived rows, then return the receipt it wrote.
+
+        Args:
+            scope: Owner and journey authorisation; the journey must be the scope's own.
+            expected_version: Version the learner last saw, compared under the write lock.
+
+        Returns:
+            The verified receipt with its run identifier.
+
+        Raises:
+            NotFoundFailure: If the scope names a journey this owner does not have.
+            ConflictFailure: `STALE_VERSION` if the stored version is not the expected one.
+            ValidationFailure: If storage refused a row and rolled the transaction back.
+        """
+        receipt = delete_journey(
+            scope,
+            expected_version,
+            store=self._stores.deletions,
+            deleted_at=self._clock(),
+        )
+        return DeletionResult(run_id=_mint_run_id(), receipt=receipt)
+
+    def delete_account(self, scope: Scope, *, expected_version: int) -> DeletionResult:
+        """Delete one account's journeys and retained data, then return the receipt it wrote.
+
+        Args:
+            scope: Owner authorisation; it must name no journey.
+            expected_version: Account generation the caller last saw.
+
+        Returns:
+            The verified receipt with its run identifier.
+
+        Raises:
+            NotFoundFailure: If the scope names an account this application does not hold.
+            ConflictFailure: `STALE_VERSION` if the stored account generation moved on.
+            ValidationFailure: If storage refused a row and rolled the transaction back.
+        """
+        receipt = delete_account(
+            scope,
+            expected_version,
+            store=self._stores.accounts,
+            deleted_at=self._clock(),
+        )
+        return DeletionResult(run_id=_mint_run_id(), receipt=receipt)
+
+
+def _require_journey_scope(scope: Scope) -> None:
+    """Refuse a journey-bound surface call whose scope names no journey.
+
+    Args:
+        scope: Authorisation value the request proved.
+
+    Raises:
+        PermissionFailure: `ACCESS_DENIED` when the scope names no journey. That is an
+            application defect at the call site, typed so the central mapper answers it rather
+            than an unhandled 500.
+    """
+    if scope.journey_id is None:
+        raise PermissionFailure(
+            ErrorCode.ACCESS_DENIED,
+            "this operation belongs to one journey and the authorisation scope names none, so the "
+            "request is refused rather than answered against another journey.",
+        )
+
+
+class _NotebookSurface:
+    """`NotebookSurface` over the notebook library, the passage index and the research seam.
+
+    The search mode is a configuration fact, not a request value: `fixture` reaches only the
+    committed fixture adapter and `live` only the configured live adapter, and a mode or adapter
+    that is not available is refused as `POLICY_REJECTED` rather than silently substituted.
+
+    Attributes:
+        _stores: The store set whose notebook library, passage index and lessons are read.
+        _clock: Injected instant source every commit stamps.
+        _limits: Secret-free limits the research budget is narrowed by.
+        _search_api_key: Optional live search credential, never read unless a live adapter is built.
+        _fixture_research: Committed fixture research adapter, or `None` while SEARCH.03 is absent.
+        _live_research: Live research adapter, built lazily on the first live preparation.
+    """
+
+    def __init__(
+        self,
+        *,
+        stores: I2I4Stores,
+        clock: Callable[[], datetime],
+        limits: RuntimeLimits,
+        search_api_key: SecretStr | None = None,
+    ) -> None:
+        """Bind the notebook operations to the store set, the limits and the search seam.
+
+        Args:
+            stores: The SQLite adapters built over the application's engine.
+            clock: Injected instant source.
+            limits: Secret-free runtime limits; the research budget cannot exceed them.
+            search_api_key: Live search credential held as `SecretStr`, or `None` when the
+                configured family needs none.
+        """
+        self._stores = stores
+        self._clock = clock
+        self._limits = limits
+        self._search_api_key: SecretStr | None = search_api_key
+        self._fixture_research: PackResearch | None = None
+        self._live_research: LivePackResearch | None = None
+
+    def prepare_pack(
+        self, scope: Scope, activity_id: ActivityId, request: PackPrepareBody
+    ) -> PackPreparationResult:
+        """Prepare or reuse one immutable source-pack version for the scope's journey.
+
+        Args:
+            scope: Owner and journey the pack belongs to.
+            activity_id: Activity the path names and the pack serves.
+            request: The approved plan version, objective and public domain hints.
+
+        Returns:
+            The committed or reused pack with its sources and research run.
+
+        Raises:
+            NotFoundFailure: If the plan version, activity or objective is not visible in the
+                scope.
+            PermissionFailure: `POLICY_REJECTED` when the selected search mode has no adapter.
+            ValidationFailure: `INVALID_DOCUMENT` when the named objective is not the activity's.
+            ConflictFailure: If the current pack changed between the read and the commit.
+            InvalidDocumentFailure: If a stored source, pack or selection no longer decodes.
+        """
+        _require_journey_scope(scope)
+        plan = _approved_plan(self._stores, scope, request.plan_version)
+        activity = _activity_in_plan(plan, activity_id)
+        objective = _stored_objective(self._stores.records, scope, request.objective_id)
+        if objective.id not in activity.objective_ids:
+            raise ValidationFailure(
+                ErrorCode.INVALID_DOCUMENT,
+                "the objective the request names is not the one the activity teaches, so the pack "
+                "could not say which objective it serves.",
+                details={"field": "objective_id"},
+            )
+        rubric = _stored_rubric(self._stores.records, scope, activity.id)
+        mode = resolve_pack_search_mode(self._limits.search_mode.value)
+        research = self._fixture_adapter() if mode is PackSearchMode.FIXTURE else None
+        live = self._live_adapter() if mode is PackSearchMode.LIVE else None
+        preparation = prepare_source_pack(
+            scope,
+            PackPreparationRequest(
+                plan_id=plan.id,
+                plan_version=plan.version,
+                activity_id=activity.id,
+                objective=objective,
+                rubric=rubric,
+                domain_hints=request.domain_hints,
+                budget=self._research_budget(),
+            ),
+            library=self._stores.notebook,
+            index=self._stores.passages,
+            research=research,
+            clock=self._clock,
+            new_pack_id=lambda: f"pack:{uuid.uuid7()}",
+            new_run_id=_mint_run_id,
+            search_mode=mode,
+            live_research=live,
+        )
+        return PackPreparationResult(
+            pack=preparation.pack,
+            activity_id=activity.id,
+            sources=tuple(
+                PackSourceView(
+                    snapshot=source.snapshot,
+                    evaluation=source.evaluation,
+                    stored=source.stored,
+                    excerpt_available=source.excerpt_available,
+                    coverage_passage_ids=source.coverage_passage_ids,
+                    card=source.card,
+                )
+                for source in preparation.sources
+            ),
+            reused=preparation.reused,
+            researched=preparation.researched,
+            research_run=preparation.research_run,
+            search_mode=preparation.search_mode,
+            library_source_count=preparation.library_source_count,
+        )
+
+    def read_notebook(self, scope: Scope) -> NotebookDocument:
+        """Read the journey's one notebook, with the sources it selects and excludes.
+
+        Args:
+            scope: Owner and journey to read inside.
+
+        Returns:
+            The stored notebook, its version and one metadata-only view per listed source. A
+            journey with no notebook yet answers with an empty first revision pinned to its active
+            approved plan.
+
+        Raises:
+            NotFoundFailure: If the journey, or the active plan a first revision needs, is not
+                visible in the caller's scope.
+            InvalidDocumentFailure: If a stored notebook or source row no longer decodes, or a
+                listed snapshot is not captured.
+        """
+        _require_journey_scope(scope)
+        journey_id = scope.journey_id
+        if journey_id is None:  # pragma: no cover - `_require_journey_scope` already proved it
+            raise NotFoundFailure()
+        stored = self._stores.notebook.current_notebook(scope)
+        if stored is None:
+            plan = _approved_plan(self._stores, scope, None)
+            empty = LearningNotebook(
+                journey_id=journey_id,
+                plan_id=plan.id,
+                plan_version=plan.version,
+            )
+            return NotebookDocument(notebook=empty, version=1, sources=())
+        snapshots = {
+            record.snapshot.id: record.snapshot
+            for record in self._stores.lessons.source_records(scope)
+        }
+        views: list[NotebookSourceView] = []
+        for snapshot_id, selected in (
+            *((identifier, True) for identifier in stored.notebook.selected_snapshot_ids),
+            *((identifier, False) for identifier in stored.notebook.excluded_snapshot_ids),
+        ):
+            snapshot = snapshots.get(snapshot_id)
+            if snapshot is None:
+                raise InvalidDocumentFailure(
+                    "the stored notebook lists a snapshot no captured source holds, so the "
+                    "selection cannot be shown against the source it named.",
+                    record_id=snapshot_id,
+                    field="selected_snapshot_ids",
+                )
+            views.append(
+                NotebookSourceView(
+                    snapshot=snapshot,
+                    selected=selected,
+                    excluded=not selected,
+                    available=_snapshot_is_readable(snapshot),
+                )
+            )
+        return NotebookDocument(
+            notebook=stored.notebook, version=stored.version, sources=tuple(views)
+        )
+
+    def select_sources(
+        self, scope: Scope, request: NotebookSelectionBody
+    ) -> NotebookSelectionResult:
+        """Commit one new version of the journey's notebook selection.
+
+        Args:
+            scope: Owner and journey the notebook belongs to.
+            request: The plan pin, the approved selection and exclusions, and the version replaced.
+
+        Returns:
+            The committed revision and the stored selection it produced.
+
+        Raises:
+            NotFoundFailure: If the journey, the plan version or a named snapshot is not visible.
+            ConflictFailure: `STALE_VERSION` when the expected version no longer matches.
+            ValidationFailure: `INVALID_DOCUMENT` when a source cannot be selected or excluded.
+            InvalidDocumentFailure: If a stored notebook or source row no longer decodes.
+        """
+        _require_journey_scope(scope)
+        revision = select_notebook_sources(
+            scope,
+            NotebookSelectionRequest(
+                plan_id=request.plan_id,
+                plan_version=request.plan_version,
+                reason=request.reason,
+                expected_notebook_version=request.expected_notebook_version,
+                selected_snapshot_ids=request.selected_snapshot_ids,
+                excluded_snapshot_ids=request.excluded_snapshot_ids,
+            ),
+            library=self._stores.notebook,
+            clock=self._clock,
+        )
+        stored = self._stores.notebook.current_notebook(scope)
+        if stored is None:  # pragma: no cover - a committed revision always stores one
+            raise InvalidDocumentFailure(
+                "the committed notebook revision is not readable back from storage",
+                record_id=revision.journey_id,
+                field="notebook",
+            )
+        return NotebookSelectionResult(
+            revision=revision,
+            notebook=stored.notebook,
+            version=stored.version,
+        )
+
+    def _fixture_adapter(self) -> PackResearch:
+        """Return the configured fixture research adapter.
+
+        Returns:
+            The adapter supplied at construction.
+
+        Raises:
+            PermissionFailure: `POLICY_REJECTED` when none is configured, because a fixture
+                preparation that needs research cannot invent a source.
+        """
+        if self._fixture_research is None:
+            raise PermissionFailure(
+                ErrorCode.POLICY_REJECTED,
+                FIXTURE_RESEARCH_MISSING_MESSAGE,
+                details={"field": "search_mode"},
+            )
+        return self._fixture_research
+
+    def _live_adapter(self) -> LivePackResearch:
+        """Build or return the live research adapter the configuration selects.
+
+        Returns:
+            The adapter over the configured search family and the safe extractor.
+
+        Raises:
+            PermissionFailure: `POLICY_REJECTED` when the configured family has no credential, so
+                a live run would contact nobody and report a fixture result as live.
+        """
+        if self._live_research is not None:
+            return self._live_research
+        provider = build_search_provider(
+            self._limits.search_provider.value,
+            api_key=self._search_api_key,
+            timeout_seconds=self._limits.search_timeout_seconds,
+        )
+        if provider is None:
+            raise PermissionFailure(
+                ErrorCode.POLICY_REJECTED,
+                LIVE_RESEARCH_UNAVAILABLE_MESSAGE,
+                details={"field": "search_provider"},
+            )
+        extractor = SafeHtmlExtractor(
+            timeout_seconds=float(self._limits.search_timeout_seconds),
+            max_source_bytes=self._limits.search_max_source_bytes,
+            max_retries=self._limits.search_max_retries,
+            allow_brave=self._limits.search_provider is SearchProvider.BRAVE,
+        )
+        self._live_research = LivePackResearch(
+            provider=provider,
+            extractor=extractor,
+            new_source_id=lambda: f"source:{uuid.uuid7()}",
+        )
+        return self._live_research
+
+    def _research_budget(self) -> ResearchBudget:
+        """Derive one bounded research run's budget from the operator's limits.
+
+        Returns:
+            The budget narrowed by `RuntimeLimits`; no value can exceed the published default.
+        """
+        return ResearchBudget(
+            max_queries=min(3, self._limits.search_max_queries_per_run),
+            max_fetched_sources=min(5, self._limits.search_max_sources_per_topic),
+            max_missing_topics=min(3, self._limits.search_max_queries_per_run),
+            max_results_per_query=min(10, self._limits.search_max_results_per_query),
+            max_extracted_bytes_per_source=min(
+                2 * 1024 * 1024, self._limits.search_max_source_bytes
+            ),
+            max_fetch_seconds=min(30, self._limits.search_timeout_seconds),
+        )
+
+
+def _snapshot_is_readable(snapshot: SourceSnapshot) -> bool:
+    """Report whether a snapshot's content may still be read under its own policy.
+
+    Args:
+        snapshot: Captured snapshot metadata.
+
+    Returns:
+        True when the content was retrieved and its reuse policy permits reading it. A
+        metadata-only or unavailable source is reported as not readable, so the notebook list never
+        promises an excerpt that cannot be shown.
+    """
+    return (
+        snapshot.access_state is SourceAccessState.AVAILABLE
+        and snapshot.reuse_policy is SourceReusePolicy.PERMITTED
+    )
+
+
+class _AssessmentSurface:
+    """`AssessmentSurface` over the attempt and evaluation stores and the model gateway.
+
+    Submission and assessment mirror the composition's handlers: a submission carries the
+    assistance the learner already received, an assessment files its replay receipt before the
+    model call and records the evidence its judgement supports afterwards, and the feedback read
+    folds the current judgement and its reviews without rewriting either.
+
+    Attributes:
+        _stores: The store set the attempts, evaluations and projections go through.
+        _gateway: Model gateway the assessor calls outside every transaction.
+        _clock: Injected instant source every commit stamps.
+    """
+
+    def __init__(
+        self,
+        *,
+        stores: I2I4Stores,
+        gateway: ModelGateway,
+        clock: Callable[[], datetime],
+    ) -> None:
+        """Bind the assessment surface to the store set, gateway and clock.
+
+        Args:
+            stores: The SQLite adapters built over the application's engine.
+            gateway: Model gateway the assessor calls.
+            clock: Injected instant source.
+        """
+        self._stores = stores
+        self._gateway = gateway
+        self._clock = clock
+
+    def submit_attempt(
+        self,
+        scope: Scope,
+        *,
+        replay_key: str,
+        submission: AttemptSubmissionBody,
+    ) -> AttemptSubmissionResult:
+        """Save one immutable attempt under the caller's replay key.
+
+        Args:
+            scope: Owner and journey the attempt belongs to.
+            replay_key: `Idempotency-Key` value that makes the submission replayable.
+            submission: The learner's answer and the exact lesson and rubric versions they saw.
+
+        Returns:
+            The stored attempt with its derived method and classification, and whether this call
+            replayed an earlier commit.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` or `IDEMPOTENCY_CONFLICT`; nothing is written.
+            RolewardError: Whatever the attempt runtime raises, unchanged.
+        """
+        _require_journey_scope(scope)
+        payload = SubmitAttemptPayload(
+            replay_key=replay_key,
+            activity_id=submission.activity_id,
+            session_id=submission.session_id,
+            lesson_version=submission.lesson_version,
+            rubric_id=submission.rubric_id,
+            rubric_version=submission.rubric_version,
+            response=submission.response,
+            assistance=submission.assistance,
+        )
+        # Assistance the learner already received outranks the level the body claims, so a retry
+        # after a revealed hint cannot present itself as an independent answer.
+        received = assistance_for_next_attempt(
+            scope, payload.activity_id, exposures=self._stores.sessions
+        )
+        if received is not None and ASSISTANCE_STRENGTH.index(received) > ASSISTANCE_STRENGTH.index(
+            payload.assistance
+        ):
+            payload = payload.model_copy(update={"assistance": received})
+        run_id = _mint_run_id()
+        submitted = submit_attempt(
+            scope,
+            payload,
+            run_id=run_id,
+            records=self._stores.records,
+            lessons=self._stores.lessons,
+            attempts=self._stores.attempts,
+            clock=self._clock,
+            new_attempt_id=lambda: f"attempt:{uuid.uuid7()}",
+        )
+        return AttemptSubmissionResult(
+            run_id=run_id,
+            attempt=submitted.attempt,
+            method=submitted.method,
+            assistance=submitted.assistance,
+            replayed=submitted.replayed,
+        )
+
+    def assess_attempt(
+        self, scope: Scope, *, attempt_id: AttemptId, replay_key: str
+    ) -> AttemptAssessmentResult:
+        """Judge one stored attempt against the frozen rubric it named.
+
+        Args:
+            scope: Owner and journey the attempt belongs to.
+            attempt_id: Attempt to judge.
+            replay_key: `Idempotency-Key` value that makes the assessment request replayable.
+
+        Returns:
+            The committed judgement with the run that produced it.
+
+        Raises:
+            NotFoundFailure: If the attempt or a record it pins is not visible in the scope.
+            ConflictFailure: `STALE_VERSION` or `IDEMPOTENCY_CONFLICT`; nothing is written.
+            ProviderFailure: `INVALID_MODEL_OUTPUT` or `PROVIDER_UNAVAILABLE`.
+            InvalidDocumentFailure: If a stored record no longer decodes.
+        """
+        _require_journey_scope(scope)
+        payload = AssessAttemptPayload(replay_key=replay_key, attempt_id=attempt_id)
+        request_hash = payload_content_hash(
+            evaluation_request_document(
+                scope=scope,
+                operation=ASSESS_ATTEMPT,
+                attempt_id=attempt_id,
+                replay_key=replay_key,
+            )
+        )
+        receipt = self._stores.evaluations.stored_receipt(scope, ASSESS_ATTEMPT, replay_key)
+        if receipt is not None:
+            if receipt.request_hash != request_hash:
+                raise ConflictFailure(
+                    ErrorCode.IDEMPOTENCY_CONFLICT,
+                    "this replay key already committed a judgement of another attempt, so nothing "
+                    "is judged again; a key names one assessment.",
+                    details={"operation": ASSESS_ATTEMPT},
+                )
+            evaluation = _stored_evaluation(self._stores.records, scope, receipt.evaluation_id)
+            return AttemptAssessmentResult(
+                run_id=evaluation.provenance.run_id, evaluation=evaluation
+            )
+        started_at = self._clock()
+        run_id = _mint_run_id()
+        evaluation = assess_attempt(
+            scope,
+            payload,
+            run_id=run_id,
+            records=self._stores.records,
+            lessons=self._stores.lessons,
+            attempts=self._stores.attempts,
+            gateway=self._gateway,
+            clock=self._clock,
+            new_evaluation_id=lambda: f"evaluation:{uuid.uuid7()}",
+        )
+        instant = self._clock()
+        self._record_evaluation_evidence(scope, evaluation, instant)
+        self._stores.evaluations.commit_receipt(
+            scope,
+            EvaluationReceiptCommit(
+                operation=ASSESS_ATTEMPT,
+                replay_key=replay_key,
+                request_hash=request_hash,
+                run_id=run_id,
+                evaluation_id=evaluation.id,
+                started_at=started_at,
+                finished_at=self._clock(),
+            ),
+        )
+        return AttemptAssessmentResult(run_id=run_id, evaluation=evaluation)
+
+    def feedback(self, scope: Scope, attempt_id: AttemptId) -> AttemptFeedback:
+        """Read one stored attempt with the judgement and reviews that stand for it.
+
+        Args:
+            scope: Owner and journey the attempt belongs to.
+            attempt_id: Attempt whose feedback is read.
+
+        Returns:
+            The attempt, its derived provenance and the current judgement and reviews. An attempt
+            that was never judged answers with `evaluation=None`.
+
+        Raises:
+            NotFoundFailure: If the attempt is not visible in the scope.
+            InvalidDocumentFailure: If a stored attempt, judgement or review note no longer decodes.
+        """
+        _require_journey_scope(scope)
+        attempt = self._stores.attempts.stored_attempt(scope, attempt_id)
+        evaluation = self._current_evaluation(scope, attempt)
+        reviews = () if evaluation is None else self._reviews(scope, evaluation)
+        return AttemptFeedback(
+            attempt=attempt,
+            method=submission_method(attempt),
+            assistance=classify_assistance(attempt.assistance),
+            evaluation=evaluation,
+            reviews=reviews,
+        )
+
+    def review_evaluation(
+        self,
+        scope: Scope,
+        *,
+        evaluation_id: EvaluationId,
+        replay_key: str,
+        review: EvaluationReviewBody,
+    ) -> EvaluationReviewFiling:
+        """Record one dispute or correction against one stored judgement.
+
+        Args:
+            scope: Owner and journey the judgement belongs to.
+            evaluation_id: Judgment under review.
+            replay_key: `Idempotency-Key` value that makes the review replayable.
+            review: The learner's kind, rationale, materiality claim and expected version.
+
+        Returns:
+            The filing with the review it committed, or the already-filed review on a repeat.
+
+        Raises:
+            NotFoundFailure: If the judgement or the attempt it judged is not visible.
+            ConflictFailure: `STALE_VERSION` when a different review already stands.
+            RolewardError: Whatever the review runtime raises, unchanged.
+        """
+        _require_journey_scope(scope)
+        evaluation = _stored_evaluation(self._stores.records, scope, evaluation_id)
+        # A judgement carries at most one review of each kind, so only a note of the requested kind
+        # makes this call a replay; a note of another kind would still be refused as a stale
+        # request by the runtime's own version guard.
+        previously_filed = any(
+            filed.kind is review.kind for filed in self._reviews(scope, evaluation)
+        )
+        result = review_evaluation(
+            scope,
+            EvaluationReviewRequest(
+                replay_key=replay_key,
+                evaluation_id=evaluation_id,
+                kind=review.kind,
+                rationale=review.rationale,
+                material=review.material,
+                expected_version=review.expected_version,
+            ),
+            records=self._stores.records,
+            attempts=self._stores.attempts,
+            projections=self._stores.projections,
+            clock=self._clock,
+            new_evidence_id=lambda: f"evidence:{uuid.uuid7()}",
+            new_observation_id=lambda: f"observation:{uuid.uuid7()}",
+        )
+        return EvaluationReviewFiling(
+            run_id=_mint_run_id(),
+            review=result.review,
+            superseding_evaluation=result.superseding_evaluation,
+            replayed=previously_filed,
+        )
+
+    def _record_evaluation_evidence(
+        self, scope: Scope, evaluation: Evaluation, instant: datetime
+    ) -> None:
+        """Mint the evidence and reproject the skill states one judgement supports.
+
+        Args:
+            scope: Owner and journey the records are scoped to.
+            evaluation: The committed judgement.
+            instant: Commit instant from the caller's clock.
+
+        Raises:
+            RolewardError: Whatever the evidence policy raises, unchanged, so a projection defect
+                fails the assessment rather than leaving evidence unfiled.
+        """
+        attempt = self._stores.attempts.stored_attempt(scope, evaluation.attempt_id)
+        activity = _stored_activity(self._stores.records, scope, attempt.activity_id)
+        objectives = tuple(
+            _stored_objective(self._stores.records, scope, objective_id)
+            for objective_id in activity.objective_ids
+        )
+        record_evaluation_evidence(
+            records=self._stores.records,
+            scope=scope,
+            evaluation=evaluation,
+            attempt=attempt,
+            objectives=objectives,
+            projection_scope=DEFAULT_EVIDENCE_SCOPE,
+            new_evidence_id=lambda: f"evidence:{uuid.uuid7()}",
+            recorded_at=instant,
+        )
+        targets = tuple(
+            sorted(
+                {
+                    objective.target_id
+                    for objective in objectives
+                    if objective.target_id.startswith("skill:")
+                }
+            )
+        )
+        for skill_id in targets:
+            required = tuple(
+                objective.id for objective in objectives if objective.target_id == skill_id
+            )
+            project_skill_state(
+                self._stores.projections,
+                scope,
+                skill_id=skill_id,
+                projection_scope=DEFAULT_EVIDENCE_SCOPE,
+                required_objective_ids=required,
+                stored_at=instant,
+            )
+
+    def _current_evaluation(self, scope: Scope, attempt: Attempt) -> Evaluation | None:
+        """Read the judgement that currently stands for one attempt.
+
+        Args:
+            scope: Owner and journey the judgement belongs to.
+            attempt: Attempt whose judgement is wanted.
+
+        Returns:
+            The newest stored judgement of that attempt, or `None` when it was never judged.
+            A superseding judgement is newer than the one it replaced, so this reports it.
+
+        Raises:
+            InvalidDocumentFailure: If a stored evaluation payload is not an evaluation.
+        """
+        found: list[tuple[datetime, str, Evaluation]] = []
+        for record in self._stores.records.list(scope, RecordType.EVALUATION):
+            if not isinstance(record.payload, Evaluation):
+                raise InvalidDocumentFailure(
+                    "the stored evaluation payload is not an Evaluation",
+                    record_id=record.record_id,
+                    field="payload",
+                )
+            if record.payload.attempt_id == attempt.id:
+                found.append((record.created_at, record.record_id, record.payload))
+        if not found:
+            return None
+        return max(found, key=lambda entry: (entry[0], entry[1]))[2]
+
+    def _reviews(self, scope: Scope, evaluation: Evaluation) -> tuple[EvaluationReview, ...]:
+        """Read every review note one judgement carries, oldest first.
+
+        Args:
+            scope: Owner and journey the notes must be visible in.
+            evaluation: Judgement whose reviews are read.
+
+        Returns:
+            The reviews as their contract views; empty when none was filed.
+
+        Raises:
+            InvalidDocumentFailure: If a stored observation row does not decode.
+        """
+        reviews: list[EvaluationReview] = []
+        for record in self._stores.records.list(scope, RecordType.OBSERVATION):
+            if not isinstance(record.payload, Observation):
+                raise InvalidDocumentFailure(
+                    "a stored observation row did not decode as an observation record",
+                    record_id=record.record_id,
+                    field="payload",
+                )
+            key = review_note_key(record.payload)
+            if key is None or key.evaluation_id != evaluation.id:
+                continue
+            reviews.append(
+                EvaluationReview(
+                    evaluation_id=key.evaluation_id,
+                    attempt_id=evaluation.attempt_id,
+                    kind=key.kind,
+                    rationale=record.payload.statement,
+                    material=key.material,
+                    superseding_evaluation_id=key.resolved_by,
+                    requested_at=key.requested_at,
+                )
+            )
+        return tuple(sorted(reviews, key=lambda review: (review.requested_at, review.kind.value)))
+
+
+def _stored_evaluation(
+    records: RecordStore, scope: Scope, evaluation_id: EvaluationId
+) -> Evaluation:
+    """Read one stored judgement and require its payload to be an `Evaluation`.
+
+    Args:
+        records: Scope-filtered record store the judgement is read through.
+        scope: Owner and journey the judgement belongs to.
+        evaluation_id: Judgment to read.
+
+    Returns:
+        The stored evaluation.
+
+    Raises:
+        NotFoundFailure: If the judgement is not visible in the scope.
+        InvalidDocumentFailure: If the stored payload is not an evaluation.
+    """
+    stored = records.read(scope, evaluation_id)
+    if not isinstance(stored.payload, Evaluation):
+        raise InvalidDocumentFailure(
+            "the stored evaluation payload is not an Evaluation",
+            record_id=evaluation_id,
+            field="payload",
+        )
+    return stored.payload
+
+
+class _TurnOperation:
+    """`TutorTurnOperation` over one engine stream and the session it will commit into.
+
+    The wrapper reports the run identifier it minted, the session the turn belongs to and a closed
+    state it derives from the events it has already yielded. It never invents a result: the
+    committed turn is the engine's terminal event and the draft is read back from the session row
+    the engine wrote when the stream was closed early.
+
+    Attributes:
+        _stream: The engine's provisional-then-validated stream.
+        _run_id: Identifier this operation is addressed by.
+        _session_id: Session the turn belongs to.
+        _draft_reader: Reader that returns the saved draft after an interrupted stream.
+        _state: Closed state at the moment it is read.
+        _committed: Terminal validated result, or `None`.
+        _draft: Interrupted draft retained by the session, or `None`.
+        _failure: Typed refusal the stream ended in, or `None`.
+    """
+
+    def __init__(
+        self,
+        *,
+        stream: TutorTurnStream,
+        run_id: RunId,
+        session_id: SessionId,
+        draft_reader: Callable[[], SessionDraft | None],
+    ) -> None:
+        """Wrap one engine stream as an addressable operation.
+
+        Args:
+            stream: The engine's provisional-then-validated stream.
+            run_id: Identifier the operation is addressed by.
+            session_id: Session the turn belongs to.
+            draft_reader: Callable that reads the session's saved draft after an interruption.
+        """
+        self._stream = stream
+        self._run_id = run_id
+        self._session_id = session_id
+        self._draft_reader = draft_reader
+        self._state: TurnOperationState = TurnOperationState.RUNNING
+        self._committed: TutorTurnCommitted | None = None
+        self._draft: SessionDraft | None = None
+        self._failure: RolewardError | None = None
+
+    @property
+    def run_id(self) -> RunId:
+        """Return the operation's `run:<uuid7>` identifier."""
+        return self._run_id
+
+    @property
+    def session_id(self) -> SessionId:
+        """Return the session the turn belongs to."""
+        return self._session_id
+
+    @property
+    def state(self) -> TurnOperationState:
+        """Return the operation's state at this read."""
+        return self._state
+
+    def events(self) -> Iterator[TutorTurnEvent]:
+        """Yield the stream's provisional deltas and, when validated, its committed turn.
+
+        Yields:
+            The engine's events unchanged.
+
+        Raises:
+            RolewardError: The typed refusal the stream ended in, after recording it as `failed`.
+        """
+        try:
+            for event in self._stream:
+                if isinstance(event, TutorTurnCommitted):
+                    self._committed = event
+                    self._state = TurnOperationState.COMPLETE
+                yield event
+            if self._state is TurnOperationState.RUNNING:
+                self._state = TurnOperationState.INTERRUPTED
+        except RolewardError as error:
+            self._failure = error
+            self._state = TurnOperationState.FAILED
+            raise
+
+    def close(self) -> None:
+        """Stop the stream as a dropped connection does and retain its text as a draft.
+
+        Closing is what the SSE route calls in its `finally` block, so a client that disconnects
+        mid-answer leaves no committed turn and the collected text is readable from the session
+        row the engine wrote. Calling it twice is harmless.
+        """
+        self._stream.close()
+        if self._committed is None and self._state is TurnOperationState.RUNNING:
+            self._state = TurnOperationState.INTERRUPTED
+        if self._state is TurnOperationState.INTERRUPTED and self._draft is None:
+            self._draft = self._draft_reader()
+
+    @property
+    def committed(self) -> TutorTurnCommitted | None:
+        """Return the committed terminal result, or `None`."""
+        return self._committed
+
+    @property
+    def draft(self) -> SessionDraft | None:
+        """Return the interrupted draft, or `None`."""
+        return self._draft
+
+    @property
+    def failure(self) -> RolewardError | None:
+        """Return the typed refusal the stream ended in, or `None`."""
+        return self._failure
+
+
+class _SessionSurface:
+    """`SessionSurface` over the lesson and session stores, the tutor runtime and its registry.
+
+    The operation registry is process-local and lives on this surface, because the route that
+    addresses an operation by run identifier is not necessarily the route that started it. An
+    operation stays readable after its stream ends, which is what lets a polling client recover a
+    committed turn.
+
+    **Known protocol gap.** The session routes name a session in the path, but the surface protocol
+    they call carries only the scope: the journey. This surface therefore resolves the session from
+    the scope and the request instead of from a path value. For an exposure the lesson version and
+    objective identify it; for a turn, the journey's single active session is used, and a journey
+    holding two active sessions is refused as an explicit ambiguity rather than resolved to a
+    guessed one. A follow-up card must add the session identifier to the protocol to lift that
+    limitation.
+
+    Attributes:
+        _stores: The store set the lessons, sessions and evidence go through.
+        _gateway: Model gateway the tutor and lesson runtimes call.
+        _clock: Injected instant source every commit stamps.
+        _limits: Secret-free limits the retrieval budget is narrowed by.
+        _operations: Started tutor-turn operations by run identifier, with their owner.
+    """
+
+    def __init__(
+        self,
+        *,
+        stores: I2I4Stores,
+        gateway: ModelGateway,
+        clock: Callable[[], datetime],
+        limits: RuntimeLimits,
+    ) -> None:
+        """Bind the session operations to the store set, gateway, clock and limits.
+
+        Args:
+            stores: The SQLite adapters built over the application's engine.
+            gateway: Model gateway the lesson and tutor operations call.
+            clock: Injected instant source.
+            limits: Secret-free limits; the retrieval ceiling narrows every turn's manifest.
+        """
+        self._stores = stores
+        self._gateway = gateway
+        self._clock = clock
+        self._limits = limits
+        self._operations: dict[RunId, tuple[str, _TurnOperation]] = {}
+
+    def session_scope(self, scope: Scope, session_id: SessionId) -> Scope:
+        """Resolve one session identifier to the journey-scoped scope it belongs to.
+
+        Args:
+            scope: Owner-scoped authorisation derived from the session cookie.
+            session_id: Session identifier named by the path.
+
+        Returns:
+            The journey-scoped scope the stored session belongs to, with both values read from the
+            stored row rather than from a request field.
+
+        Raises:
+            NotFoundFailure: If the session is not visible in the caller's owner scope.
+            InvalidDocumentFailure: If the stored row is not a session record or carries no
+                journey.
+        """
+        record = self._stores.records.read(scope, session_id)
+        if record.record_type is not RecordType.SESSION or not isinstance(
+            record.payload, StudySession
+        ):
+            raise InvalidDocumentFailure(
+                "the stored row is not a study-session record",
+                record_id=session_id,
+                field="record_type",
+            )
+        if record.journey_id is None:
+            raise InvalidDocumentFailure(
+                "a study session belongs to one journey and the stored row names none",
+                record_id=session_id,
+                field="journey_id",
+            )
+        return Scope(owner_id=record.owner_id, journey_id=record.journey_id)
+
+    def materialise_lesson(
+        self, scope: Scope, activity_id: ActivityId, request: LessonMaterialisationBody
+    ) -> LessonMaterialisationResult:
+        """Materialise or replay one frozen lesson version for the scope's journey.
+
+        Args:
+            scope: Owner and journey the lesson belongs to.
+            activity_id: Activity the path names and the lesson teaches.
+            request: The exact pack version and the limited-pack acceptance.
+
+        Returns:
+            The stored lesson with its pins and generation provenance.
+
+        Raises:
+            NotFoundFailure: If the activity or the exact pack version is not visible.
+            PermissionFailure: `POLICY_REJECTED` for a blocked or unaccepted limited pack.
+            RolewardError: Whatever the lesson runtime raises, unchanged.
+        """
+        _require_journey_scope(scope)
+        materialised = materialise_lesson(
+            scope,
+            LessonMaterialisationRequest(
+                activity_id=activity_id,
+                pack=request.pack,
+                accept_limited_pack=request.accept_limited_pack,
+            ),
+            records=self._stores.records,
+            lessons=self._stores.lessons,
+            gateway=self._gateway,
+            clock=self._clock,
+        )
+        limited = (
+            (materialised.lesson.objective_id,)
+            if materialised.pack.status is LessonSourcePackStatus.LIMITED
+            else ()
+        )
+        return LessonMaterialisationResult(
+            lesson=materialised.lesson,
+            rubric_id=materialised.rubric.id,
+            pack_status=materialised.pack.status,
+            accepted_limited_pack=request.accept_limited_pack,
+            limited_objective_ids=limited,
+            prompt_version=materialised.prompt_version,
+            model_version=materialised.model_version,
+            usage=materialised.usage,
+            replayed=materialised.replayed,
+        )
+
+    def start_session(self, scope: Scope, request: SessionStartBody) -> SessionStartResult:
+        """Start or resume the session of one activity through one lesson version.
+
+        Args:
+            scope: Owner and journey the session belongs to.
+            request: The activity, exact lesson version and pack to pin on a new session.
+
+        Returns:
+            The session with its lesson, rubric, saved draft and last completed turn.
+
+        Raises:
+            NotFoundFailure: If the activity, lesson version or pack is not visible.
+            RolewardError: Whatever the session runtime raises, unchanged.
+        """
+        _require_journey_scope(scope)
+        started = start_session(
+            scope,
+            StartSessionRequest(
+                activity_id=request.activity_id,
+                lesson_version=request.lesson_version,
+                pack=request.pack,
+            ),
+            records=self._stores.records,
+            lessons=self._stores.lessons,
+            sessions=self._stores.sessions,
+            clock=self._clock,
+            new_session_id=lambda: f"session:{uuid.uuid7()}",
+        )
+        return _session_start_result(started)
+
+    def record_exposure(
+        self, scope: Scope, request: ExposureRecordBody, *, replay_key: str
+    ) -> ExposureResult:
+        """Record one completed reading, viewed hint or viewed direct solution.
+
+        Args:
+            scope: Owner and journey the exposure belongs to.
+            request: The session's lesson version, objective, closed kind and references.
+            replay_key: `Idempotency-Key` value that makes the append replayable.
+
+        Returns:
+            The appended event with the assistance the next attempt must carry.
+
+        Raises:
+            NotFoundFailure: If no active session works through the named lesson and objective.
+            ConflictFailure: `STALE_VERSION` or `IDEMPOTENCY_CONFLICT`.
+            ValidationFailure: `INVALID_DOCUMENT` when the objective is not the lesson's.
+        """
+        _require_journey_scope(scope)
+        session = self._active_session_for(scope, request)
+        recorded = record_exposure(
+            scope,
+            ExposureRequest(
+                session_id=session.id,
+                lesson_version=request.lesson_version,
+                objective_id=request.objective_id,
+                kind=request.kind,
+                replay_key=replay_key,
+                source_ids=request.source_ids,
+                resource_ids=request.resource_ids,
+            ),
+            lessons=self._stores.lessons,
+            exposures=self._stores.sessions,
+            clock=self._clock,
+            new_event_id=lambda: f"event:{uuid.uuid7()}",
+            new_run_id=_mint_run_id,
+        )
+        return _exposure_result(recorded)
+
+    def start_turn(
+        self, scope: Scope, request: TurnStartBody, *, replay_key: str
+    ) -> TutorTurnOperation:
+        """Answer one learner turn and return its provisional-then-validated operation.
+
+        Args:
+            scope: Owner and journey the session belongs to.
+            request: The expected turn index, message and assistance the learner requests.
+            replay_key: `Idempotency-Key` value that makes the turn replayable.
+
+        Returns:
+            The operation handle whose stream the two read routes address.
+
+        Raises:
+            NotFoundFailure: If the journey holds no active session or a pinned record is missing.
+            ConflictFailure: `IDEMPOTENCY_CONFLICT` or `STALE_VERSION` from the turn guard.
+            RolewardError: Whatever the tutor runtime raises before the stream is returned.
+        """
+        _require_journey_scope(scope)
+        session = self._sole_active_session(scope)
+        payload = TutorTurnPayload(
+            replay_key=replay_key,
+            session_id=session.id,
+            expected_turn_index=request.expected_turn_index,
+            message=request.message,
+            requested_assistance=request.requested_assistance,
+        )
+        run_id = _mint_run_id()
+        stream = tutor_turn(
+            scope,
+            payload,
+            records=self._stores.records,
+            lessons=self._stores.lessons,
+            sessions=self._stores.sessions,
+            library=self._stores.notebook,
+            passages=self._stores.passages,
+            memory=self._stores.memory,
+            gateway=self._gateway,
+            clock=self._clock,
+            retrieval_budget=RetrievalBudget(max_passages=self._limits.retrieval_ceiling),
+            new_event_id=lambda: f"event:{uuid.uuid7()}",
+            new_run_id=lambda: run_id,
+        )
+        session_scope_value = Scope(owner_id=scope.owner_id, journey_id=scope.journey_id)
+        operation = _TurnOperation(
+            stream=stream,
+            run_id=run_id,
+            session_id=session.id,
+            draft_reader=lambda: _session_draft(self._stores, session_scope_value, session.id),
+        )
+        self._operations[run_id] = (scope.owner_id, operation)
+        return operation
+
+    def operation(self, scope: Scope, run_id: RunId) -> TutorTurnOperation:
+        """Read one addressed tutor-turn operation inside the caller's owner scope.
+
+        Args:
+            scope: Owner-scoped authorisation derived from the session cookie.
+            run_id: Run identifier named by the path.
+
+        Returns:
+            The operation with its current state, its committed turn or its retained draft.
+
+        Raises:
+            NotFoundFailure: If the run is not visible in the caller's owner scope, identical to
+                an unknown identifier.
+        """
+        entry = self._operations.get(run_id)
+        if entry is None or entry[0] != scope.owner_id:
+            raise NotFoundFailure()
+        return entry[1]
+
+    def _active_sessions(self, scope: Scope) -> tuple[StudySession, ...]:
+        """List the journey's active study sessions, in identifier order.
+
+        Args:
+            scope: Owner and journey the sessions belong to.
+
+        Returns:
+            The stored sessions whose status is `active`.
+
+        Raises:
+            InvalidDocumentFailure: If a stored session row does not decode.
+        """
+        sessions: list[StudySession] = []
+        for record in self._stores.records.list(scope, RecordType.SESSION):
+            if not isinstance(record.payload, StudySession):
+                raise InvalidDocumentFailure(
+                    "the stored session payload is not a StudySession",
+                    record_id=record.record_id,
+                    field="payload",
+                )
+            if record.payload.status is StudySessionStatus.ACTIVE:
+                sessions.append(record.payload)
+        return tuple(sorted(sessions, key=lambda session: session.id))
+
+    def _active_session_for(self, scope: Scope, request: ExposureRecordBody) -> StudySession:
+        """Resolve the one active session the exposure's lesson and objective belong to.
+
+        Args:
+            scope: Owner and journey the exposure belongs to.
+            request: The exposure whose lesson version and objective identify the session.
+
+        Returns:
+            The active session working through the named lesson for that objective.
+
+        Raises:
+            NotFoundFailure: If no active session matches.
+            InvalidDocumentFailure: If more than one matches, because an exposure of one lesson
+                cannot be filed against two sessions.
+        """
+        objective = _stored_objective(self._stores.records, scope, request.objective_id)
+        matches: list[StudySession] = []
+        for session in self._active_sessions(scope):
+            if session.lesson_version != request.lesson_version:
+                continue
+            activity = _stored_activity(self._stores.records, scope, session.activity_id)
+            if objective.id in activity.objective_ids:
+                matches.append(session)
+        if not matches:
+            raise NotFoundFailure()
+        if len(matches) > 1:
+            raise InvalidDocumentFailure(
+                "more than one active session works through this lesson for this objective, so "
+                "the exposure cannot say which one it belongs to; the surface protocol carries "
+                "no session identifier.",
+                field="session_id",
+            )
+        return matches[0]
+
+    def _sole_active_session(self, scope: Scope) -> StudySession:
+        """Resolve the journey's one active session for a learner turn.
+
+        Args:
+            scope: Owner and journey the turn belongs to.
+
+        Returns:
+            The stored active session.
+
+        Raises:
+            NotFoundFailure: If the journey holds no active session.
+            InvalidDocumentFailure: If it holds more than one. The protocol carries no session
+                identifier, so the ambiguity is named rather than guessed.
+        """
+        sessions = self._active_sessions(scope)
+        only: StudySession | None = next(iter(sessions), None)
+        if only is None:
+            raise NotFoundFailure()
+        if len(sessions) > 1:
+            raise InvalidDocumentFailure(
+                "this journey holds more than one active study session, and the session protocol "
+                "carries no identifier for the turn to name; the request is refused rather than "
+                "interleaved into a session the learner did not choose.",
+                field="session_id",
+            )
+        return only
+
+
+def _session_start_result(started: StartedSession) -> SessionStartResult:
+    """Project one engine `StartedSession` as the session-start wire document.
+
+    Args:
+        started: The runtime's result, with the stored row and everything a learner resumes with.
+
+    Returns:
+        The wire document: the stored session and version, the activity, pinned lesson, rubric,
+        resumption reason, lesson state and last completed turn.
+    """
+    return SessionStartResult(
+        session=started.session,
+        version=started.stored.version,
+        activity=started.activity,
+        lesson=started.lesson.lesson,
+        rubric=started.rubric,
+        resumed=started.resumed,
+        resumption=started.resumption,
+        lesson_state=started.lesson_state,
+        latest_lesson_version=started.latest_lesson_version,
+        last_turn=started.last_turn,
+    )
+
+
+def _session_draft(stores: I2I4Stores, scope: Scope, session_id: SessionId) -> SessionDraft | None:
+    """Read the saved draft one session holds, after an interrupted stream.
+
+    Args:
+        stores: The store set whose session rows are read.
+        scope: Journey-scoped authorisation the session belongs to.
+        session_id: Session whose draft is read.
+
+    Returns:
+        The stored draft, or `None` when the interruption wrote nothing.
+    """
+    return stores.sessions.stored_session(scope, session_id).session.draft
+
+
+def _exposure_result(recorded: RecordedExposure) -> ExposureResult:
+    """Project one engine `RecordedExposure` as the exposure wire document.
+
+    Args:
+        recorded: The runtime's result: the committed event and what it means for the next attempt.
+
+    Returns:
+        The wire document, with the event's own provenance and the strongest assistance recorded.
+    """
+    payload = recorded.stored.payload
+    return ExposureResult(
+        event_id=recorded.event_id,
+        session_id=payload.session_id,
+        activity_id=payload.activity_id,
+        lesson_version=payload.lesson_version,
+        objective_id=payload.objective_id,
+        objective_version=payload.objective_version,
+        kind=payload.kind,
+        assistance=payload.assistance,
+        next_attempt_assistance=recorded.next_attempt_assistance,
+        source_ids=payload.source_ids,
+        resource_ids=payload.resource_ids,
+        observed_at=recorded.stored.occurred_at,
+        replayed=recorded.replayed,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _MountedSurfaces:
+    """The seven surfaces and the one admission service `create_app` publishes on `app.state`.
+
+    It exists so the factory sets every attribute from one composed value rather than rebuilding a
+    store set per router, and so the admission service's process-wide preview registry is the one
+    instance the preview and confirmation routes share.
+    """
+
+    plan: PlanSurface
+    notebook: NotebookSurface
+    notebook_admission: object
+    session: SessionSurface
+    assessment: AssessmentSurface
+    readiness: ReadinessSurface
+    export: ExportSurface
+    deletion: DeletionSurface
+
+
+def _build_model_gateway(settings: Settings) -> ModelGateway:
+    """Return the gateway the configured mode serves, without contacting a provider.
+
+    Args:
+        settings: Validated settings. Live mode requires a base URL, a model and (optionally) a
+            credential, which `Settings` already proved; fixture mode needs none of them.
+
+    Returns:
+        The committed scripted adapter in fixture mode, or the Deploy-compatible live adapter.
+        Constructing either opens no socket: the live adapter probes on its first call, never at
+        construction.
+    """
+    if settings.llm_mode is LlmMode.LIVE:
+        return LiveGateway(
+            base_url=settings.llm_base_url,
+            model=settings.llm_model,
+            api_key=settings.llm_api_key,
+            timeout_seconds=settings.llm_timeout_seconds,
+            max_retries=settings.llm_max_retries,
+        )
+    return ScriptedGateway()
+
+
+def _compose_surfaces(
+    *, settings: Settings, engine: Engine, clock: Callable[[], datetime]
+) -> _MountedSurfaces:
+    """Build the engine composition and every surface one application serves.
+
+    Args:
+        settings: Validated, frozen settings; nothing secret reaches a surface.
+        engine: The application's engine. Building the stores and surfaces over it opens no
+            connection.
+        clock: Injected instant source every surface stamps writes with.
+
+    Returns:
+        The composed surfaces, including the notebook admission service and its one preview
+        registry.
+
+    Raises:
+        CompositionError: If live mode is configured without a usable gateway, which the
+            composition refuses at construction.
+    """
+    gateway = _build_model_gateway(settings)
+    bound = compose_i2_i4(
+        settings=settings,
+        engine=engine,
+        gateway=gateway,
+        clock=clock,
+        new_run_id=new_run_id,
+    )
+    stores = bound.services.stores
+    runner = bound.composition.build_operation_runner(repository=stores.runs, clock=clock)
+    admission = build_notebook_admission_service(
+        store=stores.records,
+        ingestion=SourceIngestionService(store=stores.records, committer=SqliteCommitter(engine)),
+        index=stores.passages,
+        new_run_id=new_run_id,
+    )
+    return _MountedSurfaces(
+        plan=_PlanSurface(stores=stores, gateway=gateway, runner=runner, clock=clock),
+        notebook=_NotebookSurface(
+            stores=stores,
+            clock=clock,
+            limits=bound.composition.limits,
+            search_api_key=settings.search_api_key,
+        ),
+        notebook_admission=admission,
+        session=_SessionSurface(
+            stores=stores, gateway=gateway, clock=clock, limits=bound.composition.limits
+        ),
+        assessment=_AssessmentSurface(stores=stores, gateway=gateway, clock=clock),
+        readiness=_ReadinessSurface(stores=stores, clock=clock),
+        export=_ExportSurface(stores=stores, clock=clock),
+        deletion=_DeletionSurface(stores=stores, clock=clock),
+    )
+
+
 def create_app(settings: Settings) -> FastAPI:
     """Build the HTTP application for one validated configuration.
 
@@ -406,11 +2811,13 @@ def create_app(settings: Settings) -> FastAPI:
         A configured application with the strict security headers, the request-ID and access-log
         middleware, the failure-envelope handlers, the liveness and meta routes, the four
         authentication routes, the four journey routes, the four authenticated input routes — whose
-        audit record is delivered under the default logging configuration — and the three analysis
-        and two review routes. Building it opens no database connection, creates no telemetry file
-        or directory and makes no external call; the lifespan it carries records the committed
-        reviewed catalog once when the process starts serving, and skips that write on an
-        unmigrated database.
+        audit record is delivered under the default logging configuration — the three analysis and
+        two review routes, and the thirty I2–I4 routes: five plan, seven notebook, six session,
+        four assessment, two readiness, two export and two deletion operations. The seven
+        storage-backed surfaces behind those routes are published on `app.state` beside the engine.
+        Building it opens no database connection, creates no telemetry file or directory and makes
+        no external call; the lifespan it carries records the committed reviewed catalog once when
+        the process starts serving, and skips that write on an unmigrated database.
 
     Raises:
         MissingFixtureError: If the packaged prompt manifest is absent. That is a broken build, and
@@ -456,6 +2863,18 @@ def create_app(settings: Settings) -> FastAPI:
     # gives it the handler that delivers it; no root level changes and no other logger starts
     # emitting, so building the application adds no unrelated log volume.
     inputs.configure_audit_delivery()
+    # The seven storage-backed surfaces are published before any router that resolves one is
+    # included, so an accessor can never find the application half-composed. Each is a structural
+    # implementation of its service module's protocol, and building one opens no connection.
+    surfaces = _compose_surfaces(settings=settings, engine=engine, clock=_utc_now)
+    setattr(application.state, PLAN_SURFACE_ATTRIBUTE, surfaces.plan)
+    setattr(application.state, NOTEBOOK_SURFACE_ATTRIBUTE, surfaces.notebook)
+    setattr(application.state, NOTEBOOK_ADMISSION_ATTRIBUTE, surfaces.notebook_admission)
+    setattr(application.state, SESSION_SURFACE_ATTRIBUTE, surfaces.session)
+    setattr(application.state, ASSESSMENT_SURFACE_ATTRIBUTE, surfaces.assessment)
+    setattr(application.state, READINESS_SURFACE_ATTRIBUTE, surfaces.readiness)
+    setattr(application.state, EXPORT_SURFACE_ATTRIBUTE, surfaces.export)
+    setattr(application.state, DELETION_SURFACE_ATTRIBUTE, surfaces.deletion)
     application.include_router(health.router)
     application.include_router(auth.router)
     # The journey router is imported and mounted directly, so `routes/__init__.py` keeps listing
@@ -476,6 +2895,18 @@ def create_app(settings: Settings) -> FastAPI:
     # committed scripted adapter.
     application.include_router(analysis.router)
     application.include_router(review.router)
+    # The I2–I4 routers are mounted after the deeper journey-bound patterns and each is included
+    # exactly once. Their paths are deeper than `/journeys/{journey_id}`, so neither the journey
+    # router nor another version of these patterns can shadow them. The notebook preview routes are
+    # served by the one admission service this application published, whose preview registry is
+    # process-local and therefore must not be built per request.
+    application.include_router(plans.router)
+    application.include_router(notebook.router)
+    application.include_router(sessions.router)
+    application.include_router(assessment.router)
+    application.include_router(readiness.router)
+    application.include_router(export.router)
+    application.include_router(deletion.router)
     # The dev fixture routes are registered only in the `dev` environment, so elsewhere the paths
     # do not exist at all: the unknown-route handler answers with the same NOT_FOUND failure
     # envelope as any other missing resource, and nothing in the document hints at them.

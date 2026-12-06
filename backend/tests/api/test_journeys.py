@@ -1087,16 +1087,22 @@ def test_a_body_carrying_identity_is_a_validation_failure(
 
 
 def test_the_documented_operations_are_published(migrated_db_path: Path) -> None:
-    """Both paths document their operations and the failure responses they can answer."""
+    """Both paths document their operations and the failure responses they can answer.
+
+    The journey path now also carries the I4.07 deletion, which is mounted on the same pattern by
+    its own router; its presence is what proves the routers composed rather than shadowed one
+    another.
+    """
     document = create_app(_settings(migrated_db_path)).openapi()
     collection = document["paths"]["/api/v1/journeys"]
     single = document["paths"]["/api/v1/journeys/{journey_id}"]
 
     assert set(collection) == {"get", "post"}
-    assert set(single) == {"get", "patch"}
+    assert set(single) == {"get", "patch", "delete"}
     assert collection["post"]["operationId"] == "createJourney"
     assert collection["get"]["operationId"] == "listJourneys"
     assert single["get"]["operationId"] == "readJourney"
     assert single["patch"]["operationId"] == "updateJourney"
+    assert single["delete"]["operationId"] == "deleteJourney"
     assert {"401", "403", "409", "422"} <= set(collection["post"]["responses"])
     assert {"401", "403", "404", "409", "422"} <= set(single["patch"]["responses"])

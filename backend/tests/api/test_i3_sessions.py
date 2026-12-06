@@ -1074,8 +1074,10 @@ def _sse_frames(text: str) -> list[tuple[str, dict[str, object]]]:
     return frames
 
 
-def test_router_is_complete_and_the_factory_exposes_no_session_path(tmp_path: Path) -> None:
-    """Prove the router serves every path and that the real factory mounts none of them."""
+def test_router_is_complete_and_the_factory_mounts_every_session_path(
+    tmp_path: Path,
+) -> None:
+    """Prove the router serves every path and that the real factory mounts all of them."""
     route_paths = sorted(
         route.path for route in session_routes.router.routes if isinstance(route, APIRoute)
     )
@@ -1095,21 +1097,15 @@ def test_router_is_complete_and_the_factory_exposes_no_session_path(tmp_path: Pa
             if route.path != _events_path("{run_id}"):
                 assert route.response_model is not None
 
-    settings = _settings(tmp_path / "sessions-unmounted.sqlite3")
+    settings = _settings(tmp_path / "sessions-mounted.sqlite3")
     application = create_app(settings)
     try:
-        mounted = {route.path for route in application.routes if hasattr(route, "path")}
-        assert not any(
-            marker in path
-            for path in mounted
-            for marker in ("/lessons", "/turns", "/exposures", "/operations")
-        )
         document = application.openapi()
-        assert not any(
-            marker in path
-            for path in cast("dict[str, object]", document["paths"])
-            for marker in ("/lessons", "/turns", "/exposures", "/operations")
-        )
+        published = set(cast("dict[str, object]", document["paths"]))
+        expected = {
+            route.path for route in session_routes.router.routes if isinstance(route, APIRoute)
+        }
+        assert published & expected == expected
     finally:
         application.state.engine.dispose()
 
