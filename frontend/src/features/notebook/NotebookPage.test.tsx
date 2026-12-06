@@ -1281,7 +1281,7 @@ afterEach(() => {
 });
 
 describe("NotebookPage bootstrap", () => {
-  it("issues the four steps in order and shows the lesson, exercise and rubric before help", async () => {
+  it("issues the five steps in order and shows the lesson, exercise and rubric before help", async () => {
     const recorder = serve();
     const { container } = renderPage();
     await waitForReady();
@@ -1401,7 +1401,7 @@ describe("NotebookPage bootstrap", () => {
     expect(normalised(alert.textContent)).toContain("NOT_FOUND");
     expect(screen.queryByRole("region", { name: "Lesson" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Try the four steps again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try the five steps again" }));
     await waitForReady();
     expect(recorder.progress).toHaveLength(2);
   });
