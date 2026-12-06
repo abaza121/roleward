@@ -388,7 +388,7 @@ and its evidence is recorded in the ledger.
   selection suite). `query_terms` was promoted out of the passage port's FTS builder rather than
   duplicated. No composition binding yet — X.10 owns it.
 
-- [ ] **I3.10 · Admit a private notebook source** · lane B · est 0.9 · deps: I3.02
+- [x] **I3.10 · Admit a private notebook source** · lane B · est 0.9 · deps: I3.02
   Reuse the I1 ingestion and PDF preview path for notebook materials: accept text, PDF or a fixture
   URL, scan/parse behind the existing gates, show an editable preview, require explicit confirmation,
   persist a private `notebook_upload` source with lineage, and index eligible passages only after
@@ -399,6 +399,16 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/runtime/notebook.py`, `backend/roleward/api/notebook.py`,
   `backend/tests/invariants/test_i3_private_source.py`.
   Backlog: S4-06 · US-19.
+  **Done 2026-12-05:** `e7e495c` (merge `db02c76`). Reuses the I1 `IntakeService` PDF preview (type,
+  signature, size, fail-closed scan, page/time/active-content/encryption gates), the fixture URL
+  transport and `normalise_input_text` — no second parser or scanner. Preview-before-commit is proved by
+  zero records, zero passages and an empty index search until confirmation; a changed hash is refused
+  before any write, so an edit is a second preview. Stores a `notebook_upload` source with
+  journey-private visibility, available/permitted state and lineage. A leak grep shows the synthetic
+  marker only in the private source and its own derived passages, never in the shared source, the pack,
+  a manifest entry, events, runs or the log. 15 tests. **X.10** mounts the preview/confirm surface over
+  `NotebookAdmissionService` and binds one process-scoped `NotebookPreviewRegistry`; a restart answers
+  `NOT_FOUND` because previews are deliberately not persisted.
 
 - [x] **SEARCH.01 · Add the free search providers** · lane B · est 1.5 · deps: X.05, X.07
   Implement `SearchProvider` adapters for the free composite — Microsoft Learn search, MDN search,
@@ -992,3 +1002,11 @@ deferred to its own post-CP13 card; it is never smuggled into an I2 allowlist.
 | Internal 5 | Wave 5 | Live probe/smoke, $30 ledger, prompt optimization report, no secret leak |
 | CP13 | Wave 5 | Owner go/no-go on the P0 slice; **P1 is included** and starts immediately after this checkpoint |
 | Internal 6 | Wave 6 | P1 acceptance suites green; P0 evidence unchanged; P1 actuals recorded separately |
+
+## Follow-up cards
+
+- [x] **F-SEARCH-01 · Admit Stack Overflow pages in the extractor** · lane B · deps: SEARCH.02
+  The SEARCH.03 live run showed Stack Exchange results refused as *host-not-allowed*: the API host was
+  allowlisted but `stackoverflow.com` was not, although the plan names its `.js-post-body` selector.
+  Adds the page host with the existing selector, proves no other host became reachable, and keeps
+  reuse citation-only. Acceptance: `uv run pytest tests/adapters/test_html_extractor.py -q`.
