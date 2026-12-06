@@ -1,0 +1,602 @@
+{
+  "document": "roleward.knowledge-graph",
+  "version": 1,
+  "seed_version": 1,
+  "comment": "Version 1 of the reviewed relation graph over the canonical skill seed. It carries the two structural subgraphs the I5 goal gap and learning path read - prerequisites and specialisation - and nothing else: no association, transfer or evidence edge belongs here yet. Every edge is written in this repository's own words, states whether a cited source states it or pedagogy infers it, and names the seed entry its provenance is copied from. Direction is IDD 3.3: `A HAS_PREREQUISITE B` means B is studied before A, so from_id is the dependent node and to_id its prerequisite; a specialisation edge runs from the narrower type to the broader one.",
+  "change_note": "First graph version: 37 edges over the 45 seed entries, covering all three seeded domains. Five specialisation edges and 32 prerequisite edges. Two edges are explicit, each copying the citation the seed already carries for the endpoint the source states it about: constructor injection as a narrower dependency injection, and the fixed-timestep loop as a narrower game loop. Every other edge is inferred and says so: its permission basis is pedagogical_inference and its publisher, reference, edition and licence are copied from the seed entry it is derived from, so no edge claims a retrieval or an edition the seed does not carry. The document holds no source snapshots, no learner data and no employer-specific claim.",
+  "review_status": "accepted",
+  "edges": [
+    {
+      "from_id": "skill:api-idempotency",
+      "to_id": "skill:concurrency-fundamentals",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": "For a write that several requests may attempt at the same time",
+      "rationale": "Reading a repeated request as one application of it depends on knowing how concurrent tasks share and change the same state.",
+      "provenance": {
+        "publisher": "IETF",
+        "reference": "RFC 9110, Section 9.2.2 Idempotent Methods",
+        "version": "RFC 9110 (June 2022)",
+        "licence": "IETF Trust Legal Provisions (BCP 78)",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:http-retry-with-backoff",
+      "to_id": "skill:api-idempotency",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Spacing and bounding attempts only helps once the request being repeated is safe to repeat.",
+      "provenance": {
+        "publisher": "Amazon Web Services",
+        "reference": "Amazon Builders' Library, Timeouts, retries and backoff with jitter",
+        "version": "Article as published 2019",
+        "licence": "AWS site terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:background-job-processing",
+      "to_id": "skill:http-retry-with-backoff",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": "For a job whose worker may attempt it more than once",
+      "rationale": "Retrying a job whose worker died midway is the same decision as retrying an outbound call, taken over a larger unit of work.",
+      "provenance": {
+        "publisher": "Broadcom (RabbitMQ)",
+        "reference": "RabbitMQ Documentation, Reliability Guide",
+        "version": "RabbitMQ 4.x documentation",
+        "licence": "RabbitMQ documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:http-conditional-requests",
+      "to_id": "skill:rest-resource-modelling",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "A validator such as an entity tag names one representation at one address, so the address and representation have to be modelled first.",
+      "provenance": {
+        "publisher": "IETF",
+        "reference": "RFC 9110, Section 8.8 Validator Fields and Section 13 Conditional Requests",
+        "version": "RFC 9110 (June 2022)",
+        "licence": "IETF Trust Legal Provisions (BCP 78)",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:transaction-isolation",
+      "to_id": "skill:concurrency-fundamentals",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Judging which anomalies an isolation level removes needs the shared-state vocabulary that concurrency fundamentals supply.",
+      "provenance": {
+        "publisher": "PostgreSQL Global Development Group",
+        "reference": "PostgreSQL Documentation, Concurrency Control",
+        "version": "PostgreSQL 17 documentation",
+        "licence": "PostgreSQL documentation licence, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:sql-query-indexing",
+      "to_id": "skill:relational-schema-design",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "An index is chosen against tables, keys and constraints a schema has already declared.",
+      "provenance": {
+        "publisher": "PostgreSQL Global Development Group",
+        "reference": "PostgreSQL Documentation, Using EXPLAIN",
+        "version": "PostgreSQL 17 documentation",
+        "licence": "PostgreSQL documentation licence, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:distributed-systems",
+      "to_id": "skill:transaction-isolation",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Consistency across machines is argued with the same anomaly vocabulary a single database applies inside one transaction.",
+      "provenance": {
+        "publisher": "Martin Kleppmann (O'Reilly Media)",
+        "reference": "Designing Data-Intensive Applications, Chapter 8 The Trouble with Distributed Systems",
+        "version": "2017 first edition",
+        "licence": "Publisher copyright, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:distributed-systems",
+      "to_id": "skill:structured-logging",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Following one request across processes that fail independently depends on events carrying stable, correlatable fields.",
+      "provenance": {
+        "publisher": "Martin Kleppmann (O'Reilly Media)",
+        "reference": "Designing Data-Intensive Applications, Chapter 8 The Trouble with Distributed Systems",
+        "version": "2017 first edition",
+        "licence": "Publisher copyright, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:csrf-defence",
+      "to_id": "skill:session-authentication",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Defending against a request forged from another origin presupposes knowing how a browser attaches a session credential.",
+      "provenance": {
+        "publisher": "OWASP Foundation",
+        "reference": "OWASP Cheat Sheet Series, Cross-Site Request Forgery Prevention Cheat Sheet",
+        "version": "Cheat sheet at time of review",
+        "licence": "OWASP material licence (CC BY-SA 4.0), citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:aspnet-core-dependency-injection",
+      "to_id": "skill:constructor-injection",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "A service registered with a container lifetime is reviewed through the constructor signature that receives it.",
+      "provenance": {
+        "publisher": "Microsoft",
+        "reference": "Microsoft Learn, ASP.NET Core fundamentals, Dependency injection in ASP.NET Core",
+        "version": "ASP.NET Core 8 documentation",
+        "licence": "Microsoft Learn documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:constructor-injection",
+      "to_id": "skill:dependency-injection",
+      "type": "IS_SPECIALISATION_OF",
+      "basis": "explicit",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Constructor injection is one way to hand an object its collaborators, which makes it the narrower case of the general technique.",
+      "provenance": {
+        "publisher": "Broadcom (Spring Framework)",
+        "reference": "Spring Framework Reference, Core Technologies, Constructor-based Dependency Injection",
+        "version": "Spring Framework 6 reference documentation",
+        "licence": "Apache License 2.0 documentation, citation only",
+        "permission_basis": "documentation_reference"
+      }
+    },
+    {
+      "from_id": "skill:aspnet-core-dependency-injection",
+      "to_id": "skill:dependency-injection",
+      "type": "IS_SPECIALISATION_OF",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "The framework's built-in container is one implementation of supplying collaborators from outside, not a second technique.",
+      "provenance": {
+        "publisher": "Microsoft",
+        "reference": "Microsoft Learn, ASP.NET Core fundamentals, Dependency injection in ASP.NET Core",
+        "version": "ASP.NET Core 8 documentation",
+        "licence": "Microsoft Learn documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:sql-query-indexing",
+      "to_id": "skill:relational-schema-design",
+      "type": "IS_SPECIALISATION_OF",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Index design is the narrower part of schema work that decides how the declared tables are reached.",
+      "provenance": {
+        "publisher": "PostgreSQL Global Development Group",
+        "reference": "PostgreSQL Documentation, Using EXPLAIN",
+        "version": "PostgreSQL 17 documentation",
+        "licence": "PostgreSQL documentation licence, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:gpu-memory-coalescing",
+      "to_id": "skill:cuda-kernel-launch-configuration",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Which addresses a warp touches at once follows from how the launch maps threads onto the problem.",
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Device Memory Accesses in the Performance Guidelines chapter",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:shared-memory-tiling",
+      "to_id": "skill:cuda-kernel-launch-configuration",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "A block loads its tile, so tiling is only reviewable against a chosen block shape.",
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Shared Memory in the Programming Model chapter",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:gpu-occupancy-tuning",
+      "to_id": "skill:cuda-kernel-launch-configuration",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "The warps one multiprocessor keeps resident are counted from the block size and register budget a launch fixes.",
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Occupancy in the Performance Guidelines chapter",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:gpu-occupancy-tuning",
+      "to_id": "skill:shared-memory-tiling",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": "For a kernel whose block requests a shared-memory tile",
+      "rationale": "A tile's shared-memory request is one of the budgets that decide how many blocks can stay resident.",
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Occupancy in the Performance Guidelines chapter",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:warp-divergence-control",
+      "to_id": "skill:cuda-kernel-launch-configuration",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Divergence is paid per warp, and the launch is what decides which threads share a warp.",
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Best Practices Guide, Branching and Divergence",
+        "version": "CUDA 12.6 Best Practices Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:cuda-stream-synchronisation",
+      "to_id": "skill:cuda-kernel-launch-configuration",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Ordering launches and copies across streams assumes knowing what a single launch is.",
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Asynchronous Concurrent Execution",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:cuda-stream-synchronisation",
+      "to_id": "skill:cuda-error-checking",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "A launch failure surfaces at the synchronisation or check that follows it, so ordering and error reporting are read together.",
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Asynchronous Concurrent Execution",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:cuda-graph-execution-capture",
+      "to_id": "skill:cuda-stream-synchronisation",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Capture records a stream's ordered work, so the recording is only reviewable against stream ordering.",
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, CUDA Graphs",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:gpu-reduction-kernel-design",
+      "to_id": "skill:shared-memory-tiling",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "The per-block step of a reduction combines values a shared-memory tile has already gathered for that block.",
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "NVIDIA Technical Blog, Using CUDA Warp-Level Primitives",
+        "version": "Article as published 2018",
+        "licence": "NVIDIA developer site terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:gpu-profiling-with-nsight-compute",
+      "to_id": "skill:gpu-occupancy-tuning",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Achieved occupancy in a profile says nothing until the residency budget it reports against is understood.",
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "Nsight Compute Documentation, Profiling Guide",
+        "version": "Nsight Compute 2024 documentation",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:unified-memory-page-migration",
+      "to_id": "skill:gpu-memory-coalescing",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Page migration costs are read from the access pattern a warp produces, which is the coalescing question.",
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, Unified Memory Programming",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:cuda-graph-execution-capture",
+      "to_id": "skill:cuda-kernel-launch-configuration",
+      "type": "IS_SPECIALISATION_OF",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Recording a fixed launch sequence into a replayable graph is a narrow way of issuing the launches a configuration describes.",
+      "provenance": {
+        "publisher": "NVIDIA",
+        "reference": "CUDA C++ Programming Guide, CUDA Graphs",
+        "version": "CUDA 12.6 Programming Guide",
+        "licence": "NVIDIA documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:network-state-synchronisation",
+      "to_id": "skill:game-loop-timing",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "How often a client receives world state is a decision about the tick the loop produces.",
+      "provenance": {
+        "publisher": "Valve Developer Community",
+        "reference": "Source Multiplayer Networking",
+        "version": "Article as published on the community wiki",
+        "licence": "Community wiki terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:client-side-prediction",
+      "to_id": "skill:network-state-synchronisation",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Replaying input the server has not acknowledged needs the authoritative state stream it reconciles against.",
+      "provenance": {
+        "publisher": "Gabriel Gambetta",
+        "reference": "Fast-Paced Multiplayer, Part IV: Client-Side Prediction and Server Reconciliation",
+        "version": "Article series",
+        "licence": "Site terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:network-lag-compensation",
+      "to_id": "skill:client-side-prediction",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Reconstructing the world a player saw builds on the same predicted, unacknowledged input the client already holds.",
+      "provenance": {
+        "publisher": "Valve Developer Community",
+        "reference": "Source Multiplayer Networking, section Lag Compensation",
+        "version": "Article as published on the community wiki",
+        "licence": "Community wiki terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:network-lag-compensation",
+      "to_id": "skill:fixed-timestep-physics",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Rewinding to an earlier moment needs a simulation that advances in reproducible steps.",
+      "provenance": {
+        "publisher": "Valve Developer Community",
+        "reference": "Source Multiplayer Networking, section Lag Compensation",
+        "version": "Article as published on the community wiki",
+        "licence": "Community wiki terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:frame-budget-profiling",
+      "to_id": "skill:game-loop-timing",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "A frame budget is the loop's target frame time, so the measurement is read against the loop that produces it.",
+      "provenance": {
+        "publisher": "Unity Technologies",
+        "reference": "Unity Manual, Profiler",
+        "version": "Unity 6 manual",
+        "licence": "Unity documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:object-pooling-allocation-control",
+      "to_id": "skill:frame-budget-profiling",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Reuse is justified by the allocation time the profile attributes to a frame, not by the allocation itself.",
+      "provenance": {
+        "publisher": "Unity Technologies",
+        "reference": "Unity Manual, Object Pooling",
+        "version": "Unity 6 manual",
+        "licence": "Unity documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:broad-phase-collision-detection",
+      "to_id": "skill:frame-budget-profiling",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Narrowing candidate pairs earns its structure once the profile shows exact tests exceeding the frame.",
+      "provenance": {
+        "publisher": "Christer Ericson (Morgan Kaufmann)",
+        "reference": "Real-Time Collision Detection, Broad-Phase Collision Detection",
+        "version": "2004 edition",
+        "licence": "Publisher copyright, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:level-of-detail-management",
+      "to_id": "skill:frame-budget-profiling",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "A detail threshold is spent where the profile reports draw cost rather than where an object looks expensive.",
+      "provenance": {
+        "publisher": "Unity Technologies",
+        "reference": "Unity Manual, Level of Detail (LOD)",
+        "version": "Unity 6 manual",
+        "licence": "Unity documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:asset-streaming-and-memory-budget",
+      "to_id": "skill:frame-budget-profiling",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "A load that stalls a frame is found in the profile before residency and eviction policy are redesigned.",
+      "provenance": {
+        "publisher": "Unity Technologies",
+        "reference": "Unity Addressables Documentation, Memory Management",
+        "version": "Addressables 2.x documentation",
+        "licence": "Unity documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:animation-state-machine-authoring",
+      "to_id": "skill:gameplay-input-buffering",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "Transitions are written against the buffered commands a character controller consumes.",
+      "provenance": {
+        "publisher": "Unity Technologies",
+        "reference": "Unity Manual, Animation State Machines",
+        "version": "Unity 6 manual",
+        "licence": "Unity documentation terms, citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:save-state-serialisation",
+      "to_id": "skill:entity-component-system-structure",
+      "type": "HAS_PREREQUISITE",
+      "basis": "inferred",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "What a save has to write is the component data the object model declares, so the model comes first.",
+      "provenance": {
+        "publisher": "Godot Engine documentation",
+        "reference": "Godot Documentation, Saving Games",
+        "version": "Godot 4.x documentation",
+        "licence": "Godot documentation (CC BY 4.0), citation only",
+        "permission_basis": "pedagogical_inference"
+      }
+    },
+    {
+      "from_id": "skill:fixed-timestep-physics",
+      "to_id": "skill:game-loop-timing",
+      "type": "IS_SPECIALISATION_OF",
+      "basis": "explicit",
+      "status": "accepted",
+      "condition": null,
+      "rationale": "A fixed-step loop is the narrow loop design the cited chapter offers in place of a variable step.",
+      "provenance": {
+        "publisher": "Genever Benning (Robert Nystrom)",
+        "reference": "Game Programming Patterns, Game Loop",
+        "version": "2014 edition, web edition",
+        "licence": "Publisher copyright, citation only",
+        "permission_basis": "book_reference"
+      }
+    }
+  ]
+}

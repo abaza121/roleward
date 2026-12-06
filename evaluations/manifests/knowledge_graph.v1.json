@@ -1,0 +1,22 @@
+{
+  "document": "roleward.knowledge-graph-manifest",
+  "version": 1,
+  "graph_file": "knowledge_graph.v1.json",
+  "sha256": "40fe932071b6c6aefec0424abd8d3d1f9d60621eb8369d221f98a4eaf8931f68",
+  "bytes": 26610,
+  "seed_version": 1,
+  "seed_sha256": "c3675432903fdcdbf978a36e5be930f01571d9651b90f184a6702da59f379b27",
+  "created_at": "2026-12-06T23:05:00Z",
+  "counts": {
+    "edges": 37,
+    "by_type": {
+      "HAS_PREREQUISITE": 32,
+      "IS_SPECIALISATION_OF": 5
+    },
+    "by_basis": {
+      "explicit": 2,
+      "inferred": 35
+    }
+  },
+  "notes": "Conditional CP14 acceptance. The reviewer accepted the graph data only as the input the I5 goal gap and learning path read as authoritative, on the evidence of the invariant tests beside it; the graph holds no fetched source snapshot, and every inferred edge records pedagogical_inference as its permission basis rather than a source that states it. Revoking this acceptance means the gap and path may not present these edges as authoritative: they fall back to the explicit not_covered state until a reviewed graph replaces this one, and no other document here is affected."
+}
