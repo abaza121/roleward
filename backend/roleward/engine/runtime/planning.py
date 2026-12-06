@@ -2896,7 +2896,7 @@ class PlanGenerator:
                 in.
         """
         scope = request.scope
-        journey_record = self._store.read(_contract_scope(scope), _required_journey(scope))
+        journey_record = self._store.read(contract_scope(scope), _required_journey(scope))
         if not isinstance(journey_record.payload, Journey):
             raise ValidationFailure(
                 ErrorCode.INVALID_DOCUMENT,
@@ -2944,7 +2944,7 @@ class PlanGenerator:
             NotFoundFailure: If a pinned version is not visible in the scope it is stored in.
         """
         if pin.journey_id != _required_journey(scope):
-            # The contract record is read through the owner scope (see `_contract_scope`), so the
+            # The contract record is read through the owner scope (see `contract_scope`), so the
             # pin's journey is checked against the authorised one before the read rather than after
             # it: a resumed checkpoint may not repin a generation to another journey's capacity.
             raise InvalidDocumentFailure(
@@ -2953,7 +2953,7 @@ class PlanGenerator:
                 field="journey_id",
             )
         journey_record = self._store.read(
-            _contract_scope(scope), pin.journey_id, version=pin.constraints_version
+            contract_scope(scope), pin.journey_id, version=pin.constraints_version
         )
         if not isinstance(journey_record.payload, Journey):
             raise ValidationFailure(
@@ -3213,11 +3213,11 @@ class PlanGenerator:
         )
 
 
-def _contract_scope(scope: Scope) -> Scope:
+def contract_scope(scope: Scope) -> Scope:
     """Return the scope the journey's authoritative contract record is stored in.
 
     Args:
-        scope: Journey-bound authorisation scope a generation runs in.
+        scope: Journey-bound authorisation scope a generation or an approval runs in.
 
     Returns:
         The same authenticated owner with no journey restriction: the owner scope the journey route
@@ -3226,12 +3226,13 @@ def _contract_scope(scope: Scope) -> Scope:
     Notes:
         A journey record is written before the `journeys` read model it is projected into can
         describe it, so the store writes it with `records.journey_id = NULL` and a journey-scoped
-        statement never sees it (F-GOLDEN-01). This resolves the record through the scope it is
-        actually stored in rather than by widening the journey filter: the read still filters
-        before returning, on `owner_id` and on the one record identifier the scope's own journey
-        names, so a journey of another owner and an unknown identifier raise the identical
+        statement never sees it (F-GOLDEN-01, F-GOLDEN-09). This resolves the record through the
+        scope it is actually stored in rather than by widening the journey filter: the read still
+        filters before returning, on `owner_id` and on the one record identifier the scope's own
+        journey names, so a journey of another owner and an unknown identifier raise the identical
         `NotFoundFailure`. Only the frozen journey contract is read this way; `_read_pinned`
-        refuses a pin naming another journey, and every analysis read keeps the journey scope.
+        refuses a pin naming another journey, every analysis read keeps the journey scope, and the
+        approval's pointer move stays filtered on the caller's own journey.
     """
     return Scope(owner_id=scope.owner_id, journey_id=None)
 
@@ -4060,7 +4061,10 @@ class PlanApprovalStore(Protocol):
           projection the reviewed analyses produce, and `PROFILE` the reviewed profile baseline. A
           kind the adapter cannot resolve is a refusal and never a skipped check. A mismatch is
           `STALE_VERSION` naming the expected and the current version of that kind, and nothing is
-          written (T10);
+          written (T10). The journey contract is committed owner-scoped by the journey route, so
+          the adapter resolves `CONSTRAINTS` through `contract_scope`, exactly as generation
+          freezes it (F-GOLDEN-01, F-GOLDEN-09); the check itself is unchanged and still runs
+          inside this transaction;
         * only then, in that same transaction, the approved plan version is written at
           `request.plan.version`, the journey's `active_plan_id` and `active_plan_version` move to
           it, and the receipt and the operation-run row are recorded. A failure at any point rolls

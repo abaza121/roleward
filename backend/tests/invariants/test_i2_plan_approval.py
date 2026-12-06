@@ -226,6 +226,8 @@ class _RecordingApprovals:
         receipts: Stored approvals keyed by owner, journey, operation and replay key.
         reads: Exact plan versions the store was asked for, in read order.
         calls: Port methods the operation called, in call order.
+        scopes: The `(method, scope)` pair of every port call, in call order, so a test can prove
+            the operation handed over the scope the caller was authorised for and not a wider one.
         attempts: Writes the commit started, in order, including ones it then rolled back.
         writes: Writes the commit published, in order.
         commits: How many commits were attempted, including refused ones.
@@ -260,6 +262,7 @@ class _RecordingApprovals:
         self.receipts: dict[tuple[str, str | None, str, str], CommittedPlanApproval] = {}
         self.reads: list[tuple[PlanId, int]] = []
         self.calls: list[str] = []
+        self.scopes: list[tuple[str, Scope]] = []
         self.attempts: list[str] = []
         self.writes: list[str] = []
         self.commits: int = 0
@@ -283,6 +286,7 @@ class _RecordingApprovals:
             NotFoundFailure: If the scope names a journey this store does not hold.
         """
         self.calls.append("stored_approval")
+        self.scopes.append(("stored_approval", scope))
         self._require_scope(scope)
         return self.receipts.get((scope.owner_id, scope.journey_id, operation, replay_key))
 
@@ -302,6 +306,7 @@ class _RecordingApprovals:
             InvalidDocumentFailure: If the stored payload's own version disagrees with the row.
         """
         self.calls.append("stored_plan")
+        self.scopes.append(("stored_plan", scope))
         self._require_scope(scope)
         self.reads.append((plan_id, version))
         versions = self.plans.get(plan_id)
@@ -335,6 +340,7 @@ class _RecordingApprovals:
             NotFoundFailure: If the scope names a journey this store does not hold.
         """
         self.calls.append("stored_objectives")
+        self.scopes.append(("stored_objectives", scope))
         self._require_scope(scope)
         return {
             identifier: self.objectives[identifier]
@@ -359,6 +365,7 @@ class _RecordingApprovals:
             _Rollback: When the test injected a failure at this write.
         """
         self.calls.append("commit_approval")
+        self.scopes.append(("commit_approval", scope))
         self.commits += 1
         self._require_scope(scope)
         journey_id = scope.journey_id
@@ -681,6 +688,26 @@ def test_the_expected_input_versions_are_checked_inside_the_commit() -> None:
     assert approvals.writes == []
     assert approvals.active is None
     assert approvals.plans[PLAN] == [_plan()]
+
+
+def test_the_approval_keeps_the_journey_scope_it_was_authorised_for() -> None:
+    """Where the journey contract is read is the store's rule; the call scope is never wider."""
+    approvals = _store()
+
+    approved = _approve(approvals)
+
+    # The journey's contract record is committed owner-scoped by the journey route, but the
+    # operation hands every port call the journey-scoped authorisation it was given. Resolving the
+    # record through the owner scope is therefore the adapter's read (F-GOLDEN-01, F-GOLDEN-09) and
+    # never a wider scope substituted at the operation, which would move the pointer and the plan
+    # outside the journey the caller was authorised for.
+    assert approvals.scopes == [
+        ("stored_approval", _scope()),
+        ("stored_plan", _scope()),
+        ("commit_approval", _scope()),
+        ("stored_plan", _scope()),
+    ]
+    assert approved.receipt.journey_id == JOURNEY
 
 
 def test_a_revision_that_lands_after_the_read_fails_the_commit() -> None:
