@@ -1,6 +1,6 @@
-"""Unmounted lesson, session, exposure and tutor routes.
+"""Lesson, session, exposure and tutor routes.
 
-Six paths: two under `/api/v1/journeys`, three under `/api/v1/sessions` and two under
+Six paths: two under `/api/v1/journeys`, two under `/api/v1/sessions` and two under
 `/api/v1/operations`:
 
 * **`POST /api/v1/journeys/{journey_id}/activities/{activity_id}/lessons`** materialises or replays
@@ -23,14 +23,12 @@ Six paths: two under `/api/v1/journeys`, three under `/api/v1/sessions` and two 
 * **`GET /api/v1/operations/{run_id}`** is the polling fallback: it reports the same operation's
   closed state and, once complete, the same committed turn the stream emitted.
 
-This router is **unmounted**. `create_app` does not include it and `api/routes/__init__.py` does
-not name it, so importing the application exposes no lesson, session, exposure, tutor or operation
-path and the committed `openapi.json` is unchanged by this module. Mounting is one decision the
-mount card (X.10) makes, together with the composition that binds `SessionSurface` onto the
-application, the
-regeneration of `openapi.json` and the browser client, and the operator's evidence that the surface
-serves real storage. The acceptance suite includes this router on a minimal authenticated
-application, which is how the card is proven without that decision.
+Mounted by `create_app`
+-----------------------
+The mount card (X.10) includes this router unconditionally and publishes the `SessionSurface` every
+route resolves under `SESSION_SURFACE_ATTRIBUTE`, so every path below is served in every environment
+and appears in the committed `openapi.json`. The acceptance suite still drives this router on a
+minimal authenticated application, so one transport rule is provable without the whole composition.
 
 Scope and CSRF are resolved before a byte of the body is read
 ------------------------------------------------------------
@@ -77,6 +75,14 @@ surface recorded. The operation is addressable after its stream ends, which is w
 retrieve the committed turn after reconnecting. The terminal `completed` frame and the polling
 document carry the same `TutorTurn` value produced by the runtime's validated result, so the two
 readers cannot drift.
+
+The stream publishes the frames it writes
+-----------------------------------------
+The `text/event-stream` response documents its body as the `TutorTurnStreamFrame` union of the
+three frame documents the generator already emits — `text_delta`, `completed` and `error` — so a
+generated client can switch on `event` without hand-writing a type. Publishing the union changes
+no byte: the response class, the `media_type`, the headers and the frame text are exactly what the
+route wrote before, and the route still returns its own `StreamingResponse`.
 
 A disconnect is an interrupted draft
 -----------------------------------------------
@@ -135,6 +141,7 @@ from roleward.api.sessions import (
     TutorTextDeltaFrame,
     TutorTurnAccepted,
     TutorTurnOperation,
+    TutorTurnStreamFrame,
 )
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
@@ -384,12 +391,22 @@ TURN_REQUEST_BODY: Final[dict[str, object]] = {
 }
 
 #: The 200 SSE response the stream route documents; its body is a sequence of named frames.
+#:
+#: The schema is the published union of the three frame documents the generator already writes
+#: (`text_delta`, `completed`, `error`), so a client can type a provisional delta and both terminal
+#: frames from the contract instead of hand-writing them. The wire bytes are unchanged: each frame's
+#: `data` line is one JSON document of this union, exactly as before.
 SSE_RESPONSE: Final[dict[str, object]] = {
     "description": (
         "Provisional `text_delta` frames followed by exactly one terminal `completed` frame, or "
-        "one terminal typed `error` frame. Each frame's data is one JSON document."
+        "one terminal typed `error` frame. Each frame's data is one JSON document of the published "
+        "`TutorTurnStreamFrame` union."
     ),
-    "content": {SSE_MEDIA_TYPE: {"schema": {"type": "string"}}},
+    "content": {
+        SSE_MEDIA_TYPE: {
+            "schema": {"$ref": f"#/components/schemas/{TutorTurnStreamFrame.__name__}"}
+        }
+    },
 }
 
 
@@ -1100,6 +1117,8 @@ async def start_session_tutor_turn(
 
 @router.get(
     f"{OPERATION_PREFIX}/{{run_id}}/events",
+    response_class=StreamingResponse,
+    response_model=TutorTurnStreamFrame,
     operation_id="streamTutorTurnOperation",
     summary="Stream one tutor turn as provisional deltas and one terminal event",
     description=(

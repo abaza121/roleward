@@ -5419,6 +5419,88 @@
         "title": "PackSourceView",
         "type": "object"
       },
+      "PassageExcerpt": {
+        "additionalProperties": false,
+        "description": "One stored citation passage, exactly as the derived index holds it.\n\nA citation names its passage by `span_id` and its snapshot by `snapshot_id`, and the stored\nrow is the only authority for the quoted excerpt. This document therefore carries the stored\ntext itself, its offsets' locator and the passage's own hash, so a reader can check a quote\nbyte for byte without opening the source. Nothing here is re-derived from a fetch or a rebuild:\nonly a passage the index already stored for this journey can be read.\n\nAttributes:\n    span_id: `span:<uuid7>` identifier of the passage a citation names.\n    snapshot_id: `source:<uuid7>` snapshot the passage was cut from.\n    source_version: Version of the stored source record the chunk belongs to.\n    locator: Display locator of the chunk, for example the section or page it came from.\n    text: The exact stored excerpt; it equals the source text at the span the row records.\n    content_hash: Lowercase SHA-256 of `text`, computed from the stored text itself.\n    created_at: ISO-8601 UTC instant the row was first written, timezone-aware.",
+        "properties": {
+          "content_hash": {
+            "minLength": 1,
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "locator": {
+            "minLength": 1,
+            "title": "Locator",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "snapshot_id": {
+            "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Snapshot Id",
+            "type": "string"
+          },
+          "source_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "span_id": {
+            "pattern": "^span:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Span Id",
+            "type": "string"
+          },
+          "text": {
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "span_id",
+          "snapshot_id",
+          "source_version",
+          "locator",
+          "text",
+          "content_hash",
+          "created_at"
+        ],
+        "title": "PassageExcerpt",
+        "type": "object"
+      },
+      "PassageExcerptEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of the one citation passage read.\n\nAttributes:\n    status: Always `complete`.\n    result: The stored excerpt the citation names, exactly as the index holds it.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/PassageExcerpt"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "PassageExcerptEnvelope",
+        "type": "object"
+      },
       "PassageIndexDocument": {
         "additionalProperties": false,
         "description": "What one passage rebuild wrote, and the digests that prove the result equals the plan.\n\nAttributes:\n    source_count: Authoritative source versions the rebuild indexed.\n    written: Chunks inserted because their boundary was not stored.\n    updated: Chunks whose stored text, offsets or locator were rewritten.\n    unchanged: Chunks whose stored row already matched the plan.\n    removed: Rows deleted because the current versions no longer produce their boundary.\n    expected_digest: Digest of the plan the rebuild wrote.\n    stored_digest: Digest of the rows read back after the commit.\n    current: True when both digests are equal.",
@@ -8113,6 +8195,58 @@
         "title": "TurnRole",
         "type": "string"
       },
+      "TutorCompletedFrame": {
+        "additionalProperties": false,
+        "description": "The one terminal validated SSE frame of a successful tutor stream.\n\nAttributes:\n    event: Closed SSE event name, `completed`.\n    turn: The committed validated tutor turn with its citations and exact manifest.\n    replayed: True when the turn key already committed the original turn.\n    context: The bounded-context report of a live turn, or `None` on a replay.\n    repairs: Citation repairs the live turn used, or `None` on a replay.",
+        "properties": {
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TutorContextDocument"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "event": {
+            "const": "completed",
+            "default": "completed",
+            "title": "Event",
+            "type": "string"
+          },
+          "repairs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repairs"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "turn": {
+            "$ref": "#/components/schemas/TutorTurn"
+          }
+        },
+        "required": [
+          "turn",
+          "replayed"
+        ],
+        "title": "TutorCompletedFrame",
+        "type": "object"
+      },
       "TutorContextDocument": {
         "additionalProperties": false,
         "description": "How one turn spent its bounded context, in the same fields the runtime reports.\n\nAttributes:\n    input_tokens: Estimated prompt tokens of the context block the model received.\n    budget_tokens: Hard ceiling this turn built to.\n    passage_tokens: Estimated tokens the retrieval manifest's kept passages consume.\n    evidence_tokens: Estimated tokens the evidence block consumes.\n    recent_turn_tokens: Estimated tokens the recent-turn block consumes.\n    limited: True when the manifest kept no passage, so the answer is not source-backed.\n    lesson_body_included: Whether the lesson body fitted.\n    dropped_turn_indexes: Indexes of turns left out to fit the history bound, oldest first.\n    dropped_evidence_ids: Evidence left out by the count or token bound, oldest first.\n    dropped_observation_ids: Observations left out by the count or token bound.\n    omission_statements: The stated reasons the context block carries for each omission.",
@@ -8202,6 +8336,38 @@
         "title": "TutorContextDocument",
         "type": "object"
       },
+      "TutorFailureFrame": {
+        "additionalProperties": false,
+        "description": "One terminal typed SSE frame of a refused tutor stream.\n\nAttributes:\n    event: Closed SSE event name, `error`.\n    code: The typed refusal the central mapper assigns a status to.\n    message: The raising site's safe text; it names no provider value and no stack trace.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "event": {
+            "const": "error",
+            "default": "error",
+            "title": "Event",
+            "type": "string"
+          },
+          "message": {
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "TutorFailureFrame",
+        "type": "object"
+      },
       "TutorOperationDocument": {
         "additionalProperties": false,
         "description": "The polling fallback's answer for one tutor-turn operation.\n\nThe document reports the operation's closed state and, once the stream reaches its terminal\nvalidated event, the same committed turn the SSE route emitted. A disconnected stream reports\n`interrupted` with the draft it retained and no turn; a refused stream reports `failed` with the\ntyped code and no provider text.\n\nAttributes:\n    run_id: `run:<uuid7>` identifier of the operation.\n    session_id: Session the turn belongs to.\n    state: Closed operation state.\n    turn: The committed validated tutor turn, present exactly when the state is `complete`.\n    replayed: True when the turn key already committed the original turn.\n    draft: The interrupted draft a disconnected stream retained, present exactly when the state\n        is `interrupted`.\n    error_code: The typed refusal, present exactly when the state is `failed`.\n    context: The bounded-context report of a live completed turn, or `None` on a replay.\n    repairs: Citation repairs the live turn used, or `None` on a replay.",
@@ -8288,6 +8454,40 @@
           "state"
         ],
         "title": "TutorOperationDocument",
+        "type": "object"
+      },
+      "TutorTextDeltaFrame": {
+        "additionalProperties": false,
+        "description": "One provisional SSE frame: a chunk of tutor answer text, never authoritative.\n\nAttributes:\n    event: Closed SSE event name, `text_delta`.\n    ordinal: One-based position of the delta in its stream.\n    text: The provisional text itself.",
+        "properties": {
+          "event": {
+            "const": "text_delta",
+            "default": "text_delta",
+            "title": "Event",
+            "type": "string"
+          },
+          "ordinal": {
+            "minimum": 1.0,
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "text": {
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ordinal",
+          "text"
+        ],
+        "title": "TutorTextDeltaFrame",
         "type": "object"
       },
       "TutorTurn": {
@@ -8396,6 +8596,21 @@
         ],
         "title": "TutorTurnAccepted",
         "type": "object"
+      },
+      "TutorTurnStreamFrame": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/TutorTextDeltaFrame"
+          },
+          {
+            "$ref": "#/components/schemas/TutorCompletedFrame"
+          },
+          {
+            "$ref": "#/components/schemas/TutorFailureFrame"
+          }
+        ],
+        "description": "The published body of the `text/event-stream` response of the tutor turn stream.\n\nThe wire bytes are unchanged: what the route writes is already one of these three frame\ndocuments in one SSE frame. This root model exists so the exported contract names the union a\nclient switches on, and so generated clients can type a provisional delta and each terminal\nframe without a hand-written type. It is never constructed from the route's bytes, so it adds\nno validation to the streaming path.\n\nAttributes:\n    root: The frame; exactly one of `text_delta`, `completed` or `error`.",
+        "title": "TutorTurnStreamFrame"
       },
       "UncoveredObjective": {
         "additionalProperties": false,
@@ -12137,6 +12352,50 @@
               "title": "Journey Id",
               "type": "string"
             }
+          },
+          {
+            "description": "Private upload locator the text came from, for example an upload handle.",
+            "in": "query",
+            "name": "locator",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Display title the previewed snapshot will record.",
+            "in": "query",
+            "name": "title",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "What the material applies to.",
+            "in": "query",
+            "name": "applicability",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Publisher or site name when it is known.",
+            "in": "query",
+            "name": "publisher",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -12555,6 +12814,80 @@
           }
         },
         "summary": "Preview one fixture URL as a private notebook source",
+        "tags": [
+          "notebook"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/passages/{span_id}": {
+      "get": {
+        "description": "Read the exact excerpt a citation quotes from the journey's derived passage index: the snapshot and version the passage was cut from, the display locator, the stored text, its own hash and the instant the row was written. Only a passage the index already stored for this journey can be read, so showing an excerpt opens no source, fetch or redistribution path. A passage of another owner or journey and an unknown span are answered identically. The response is uncacheable.",
+        "operationId": "readJourneyPassage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "span_id",
+            "required": true,
+            "schema": {
+              "pattern": "^span:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Span Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassageExcerptEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey with that identifier is visible to the caller, or no passage with that span is stored for this owner and journey. Another owner's passage, another journey's passage and an unknown span are answered identically."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The span does not satisfy the identifier grammar, or the stored passage no longer describes a row whose hash matches its text; no excerpt is returned."
+          }
+        },
+        "summary": "Read the stored passage one citation names",
         "tags": [
           "notebook"
         ]
@@ -13532,16 +13865,13 @@
         "responses": {
           "200": {
             "content": {
-              "application/json": {
-                "schema": {}
-              },
               "text/event-stream": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/TutorTurnStreamFrame"
                 }
               }
             },
-            "description": "Provisional `text_delta` frames followed by exactly one terminal `completed` frame, or one terminal typed `error` frame. Each frame's data is one JSON document."
+            "description": "Provisional `text_delta` frames followed by exactly one terminal `completed` frame, or one terminal typed `error` frame. Each frame's data is one JSON document of the published `TutorTurnStreamFrame` union."
           },
           "401": {
             "content": {

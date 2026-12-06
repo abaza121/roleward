@@ -1,6 +1,6 @@
-"""Unmounted notebook routes: pack preparation, notebook read/selection and private sources.
+"""Notebook routes: pack preparation, notebook read/selection, private sources and passage reads.
 
-Seven paths under `/api/v1/journeys`, the transport mapping the technical design proposes for the
+Eight paths under `/api/v1/journeys`, the transport mapping the technical design proposes for the
 notebook surface:
 
 * **`POST /{journey_id}/activities/{activity_id}/prepare`** prepares or reuses one immutable source
@@ -22,14 +22,18 @@ notebook surface:
 * **`POST /{journey_id}/notebook/sources`** confirms exactly one preview and commits one private
   `notebook_upload` source, then indexes eligible passages. A confirmation carries no text: the
   preview is the source of the content the learner reviewed.
+* **`GET /{journey_id}/passages/{span_id}`** reads the exact excerpt a citation quotes from the
+  journey's derived passage index. It returns stored text and never re-derives it, so showing a
+  citation opens no source, fetch or redistribution path.
 
-This router is **unmounted**. `create_app` does not include it and `api/routes/__init__.py` does not
-name it, so importing the application exposes no notebook path and the committed `openapi.json` is
-unchanged by this module. Mounting is one decision the mount card (X.10) makes, together with the
-composition that binds `NotebookSurface` and the I3.10 `NotebookAdmissionService` onto the
-application, the regeneration of `openapi.json` and the browser client, and the operator's evidence
-that the surface serves real storage. The acceptance suite includes this router on a minimal
-authenticated application, which is how the card is proven without that decision.
+Mounted by `create_app`
+-----------------------
+The mount card (X.10) includes this router unconditionally and publishes the two objects every
+route resolves — the `NotebookSurface` under `NOTEBOOK_SURFACE_ATTRIBUTE` and the I3.10
+`NotebookAdmissionService` under `NOTEBOOK_ADMISSION_ATTRIBUTE` — so every path below is served in
+every environment and appears in the committed `openapi.json`. The acceptance suite still drives
+this router on a minimal authenticated application, so one transport rule is provable without the
+whole composition.
 
 Scope and CSRF are resolved before a byte of the body is read
 ------------------------------------------------------------
@@ -101,9 +105,13 @@ from roleward.api.auth import application_engine
 from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope
 from roleward.api.intake import PasteFallback
 from roleward.api.notebook import (
+    MAX_NOTEBOOK_APPLICABILITY_CHARS,
     MAX_NOTEBOOK_BODY_BYTES,
+    MAX_NOTEBOOK_LOCATOR_CHARS,
     MAX_NOTEBOOK_PDF_BODY_BYTES,
+    MAX_NOTEBOOK_PUBLISHER_CHARS,
     MAX_NOTEBOOK_SOURCE_BODY_BYTES,
+    MAX_NOTEBOOK_TITLE_CHARS,
     MISSING_NOTEBOOK_ADMISSION_MESSAGE,
     MISSING_NOTEBOOK_SURFACE_MESSAGE,
     NOTEBOOK_ADMISSION_ATTRIBUTE,
@@ -127,6 +135,7 @@ from roleward.api.notebook import (
     NotebookUrlPreviewRequest,
     PackPreparationResult,
     PackPrepareBody,
+    PassageExcerpt,
     PassageIndexDocument,
 )
 from roleward.api.routes.auth import CACHE_CONTROL_HEADER, NO_STORE
@@ -134,7 +143,7 @@ from roleward.api.routes.inputs import journey_scope
 from roleward.api.routes.journeys import IdempotencyKeyHeader
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
-from roleward.engine.contracts.ids import ActivityId, JourneyId
+from roleward.engine.contracts.ids import ActivityId, JourneyId, SpanId
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.passages import PassageRebuildReceipt
 from roleward.engine.ports.pdf_preview import (
@@ -234,6 +243,15 @@ REJECTED_READ_RESPONSE_DESCRIPTION: Final[str] = (
     "The path does not satisfy the identifier grammar, or a stored notebook, pack or source no "
     "longer decodes; no content is returned."
 )
+PASSAGE_NOT_FOUND_RESPONSE_DESCRIPTION: Final[str] = (
+    "No journey with that identifier is visible to the caller, or no passage with that span is "
+    "stored for this owner and journey. Another owner's passage, another journey's passage and "
+    "an unknown span are answered identically."
+)
+PASSAGE_REJECTED_RESPONSE_DESCRIPTION: Final[str] = (
+    "The span does not satisfy the identifier grammar, or the stored passage no longer describes "
+    "a row whose hash matches its text; no excerpt is returned."
+)
 SOURCE_UNAVAILABLE_RESPONSE_DESCRIPTION: Final[str] = (
     "The URL acquisition port could not turn the locator into permitted text, or the PDF preview "
     "port refused the document. The typed code and its safe text are rendered in the shared "
@@ -309,6 +327,18 @@ class NotebookSourceEnvelope(StrictModel):
     result: NotebookSourceReceiptDocument
 
 
+class PassageExcerptEnvelope(StrictModel):
+    """Success envelope of the one citation passage read.
+
+    Attributes:
+        status: Always `complete`.
+        result: The stored excerpt the citation names, exactly as the index holds it.
+    """
+
+    status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
+    result: PassageExcerpt
+
+
 #: Request body the pack route publishes.
 PACK_REQUEST_BODY: Final[dict[str, object]] = {
     "required": True,
@@ -358,6 +388,56 @@ PDF_PREVIEW_REQUEST_BODY: Final[dict[str, object]] = {
     ),
     "content": {PDF_MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}}},
 }
+
+#: Query parameters the PDF preview route publishes.
+#:
+#: `_pdf_metadata` validates these values inside the handler, after the journey and media-type gates
+#: and before a byte of the body is read, so they cannot be declared as FastAPI parameters: FastAPI
+#: would then reject a request before the journey guard ran and answer FastAPI's own 422 instead of
+#: the shared `INVALID_DOCUMENT` envelope. The document therefore states the bounds `_pdf_metadata`
+#: enforces, from the same constants, and the handler remains the one validator.
+#:
+#: `publisher` is optional here because `NotebookPdfPreviewMetadata` treats it as "when known": a
+#: private upload that names no publisher is accepted, and publishing it as required would state a
+#: contract the server does not enforce. The bound on its schema is the one an empty value violates.
+PDF_PREVIEW_QUERY_PARAMETERS: Final[tuple[dict[str, object], ...]] = (
+    {
+        "in": "query",
+        "name": "locator",
+        "required": True,
+        "description": "Private upload locator the text came from, for example an upload handle.",
+        "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": MAX_NOTEBOOK_LOCATOR_CHARS,
+        },
+    },
+    {
+        "in": "query",
+        "name": "title",
+        "required": True,
+        "description": "Display title the previewed snapshot will record.",
+        "schema": {"type": "string", "minLength": 1, "maxLength": MAX_NOTEBOOK_TITLE_CHARS},
+    },
+    {
+        "in": "query",
+        "name": "applicability",
+        "required": True,
+        "description": "What the material applies to.",
+        "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": MAX_NOTEBOOK_APPLICABILITY_CHARS,
+        },
+    },
+    {
+        "in": "query",
+        "name": "publisher",
+        "required": False,
+        "description": "Publisher or site name when it is known.",
+        "schema": {"type": "string", "minLength": 1, "maxLength": MAX_NOTEBOOK_PUBLISHER_CHARS},
+    },
+)
 
 #: Request body the confirmation route publishes.
 CONFIRMATION_REQUEST_BODY: Final[dict[str, object]] = {
@@ -1154,7 +1234,10 @@ async def preview_notebook_url_source(
         "never records. A refused document is the port's typed, safe refusal and nothing is "
         "stored. The response is uncacheable."
     ),
-    openapi_extra={"requestBody": PDF_PREVIEW_REQUEST_BODY},
+    openapi_extra={
+        "requestBody": PDF_PREVIEW_REQUEST_BODY,
+        "parameters": list(PDF_PREVIEW_QUERY_PARAMETERS),
+    },
     responses={
         401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
         403: {"model": FailureEnvelope, "description": CSRF_RESPONSE_DESCRIPTION},
@@ -1299,3 +1382,58 @@ async def confirm_notebook_source(
     )
     response.headers[CACHE_CONTROL_HEADER] = NO_STORE
     return NotebookSourceEnvelope(result=_receipt_document(receipt))
+
+
+@router.get(
+    "/{journey_id}/passages/{span_id}",
+    response_model=PassageExcerptEnvelope,
+    operation_id="readJourneyPassage",
+    summary="Read the stored passage one citation names",
+    description=(
+        "Read the exact excerpt a citation quotes from the journey's derived passage index: the "
+        "snapshot and version the passage was cut from, the display locator, the stored text, its "
+        "own hash and the instant the row was written. Only a passage the index already stored for "
+        "this journey can be read, so showing an excerpt opens no source, fetch or redistribution "
+        "path. A passage of another owner or journey and an unknown span are answered identically. "
+        "The response is uncacheable."
+    ),
+    responses={
+        401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
+        404: {"model": FailureEnvelope, "description": PASSAGE_NOT_FOUND_RESPONSE_DESCRIPTION},
+        422: {"model": FailureEnvelope, "description": PASSAGE_REJECTED_RESPONSE_DESCRIPTION},
+    },
+)
+def read_journey_passage(
+    response: Response,
+    scope: Annotated[Scope, Depends(journey_scope)],
+    store: Annotated[RecordStore, Depends(notebook_record_store)],
+    surface: Annotated[NotebookSurface, Depends(application_notebook_surface)],
+    span_id: Annotated[SpanId, Path()],
+) -> PassageExcerptEnvelope:
+    """Read one stored citation passage inside the caller's journey.
+
+    The journey is proved through the scope-filtered projection before the passage is read, and
+    the read itself filters on the same owner and journey, so a foreign journey and an unknown
+    span are the identical `NOT_FOUND` refusal with no detail that could tell them apart.
+
+    Args:
+        response: Response the no-store header is attached to.
+        scope: Owner and journey the session and the path prove.
+        store: Scope-filtered record store the journey guard reads.
+        surface: The composed notebook surface this application serves.
+        span_id: The `span:<uuid7>` passage the citation names.
+
+    Returns:
+        The success envelope with the stored excerpt, uncacheable.
+
+    Raises:
+        NotFoundFailure: `NOT_FOUND` (404) if the journey is not visible in the caller's scope, or
+            the span is stored for another owner or journey, or no row holds it.
+        InvalidDocumentFailure: `INVALID_DOCUMENT` (422) if the stored row no longer decodes as a
+            passage whose hash describes its text.
+        PermissionFailure: `UNAUTHENTICATED` (401) without a session, raised before this handler.
+    """
+    _require_journey(store, scope)
+    excerpt = surface.read_passage(scope, span_id)
+    response.headers[CACHE_CONTROL_HEADER] = NO_STORE
+    return PassageExcerptEnvelope(result=excerpt)

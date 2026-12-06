@@ -154,3 +154,85 @@ def test_the_check_command_fails_on_drift(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(cli, "openapi_drift", lambda: ("stale openapi.json",))
 
     assert cli.main(["export-openapi", "--check"]) == cli.EXIT_STALE
+
+
+def test_the_pdf_preview_publishes_the_metadata_it_reads_from_the_query() -> None:
+    """A typed client can call the PDF preview because the document names its query metadata."""
+    document = json.loads(COMMITTED.read_text(encoding="utf-8"))
+    operation = document["paths"]["/api/v1/journeys/{journey_id}/notebook/sources/preview/pdf"][
+        "post"
+    ]
+    parameters = {
+        (parameter["in"], parameter["name"]): parameter
+        for parameter in operation["parameters"]
+    }
+
+    # The path parameter the dependency declares survives the hand-written query declarations.
+    assert parameters[("path", "journey_id")]["required"] is True
+    bounds = {"locator": 512, "title": 200, "applicability": 200, "publisher": 200}
+    for name, limit in bounds.items():
+        schema = parameters[("query", name)]["schema"]
+        assert set(schema) == {"type", "minLength", "maxLength"}
+        assert schema["type"] == "string"
+        assert schema["minLength"] == 1
+        assert schema["maxLength"] == limit
+    for name in ("locator", "title", "applicability"):
+        assert parameters[("query", name)]["required"] is True
+    # The metadata model treats the publisher as "when known", so the document must not claim a
+    # requirement the handler does not enforce.
+    assert parameters[("query", "publisher")]["required"] is False
+
+
+def test_the_turn_stream_publishes_the_frame_union_it_writes() -> None:
+    """Prove the SSE response is one named union of the three frames the route already emits."""
+    document = json.loads(COMMITTED.read_text(encoding="utf-8"))
+    schemas = document["components"]["schemas"]
+    operation = document["paths"]["/api/v1/operations/{run_id}/events"]["get"]
+
+    content = operation["responses"]["200"]["content"]
+    assert list(content) == ["text/event-stream"]
+    assert content["text/event-stream"]["schema"] == {
+        "$ref": "#/components/schemas/TutorTurnStreamFrame"
+    }
+    frame = schemas["TutorTurnStreamFrame"]
+    assert [arm["$ref"].rsplit("/", 1)[1] for arm in frame["anyOf"]] == [
+        "TutorTextDeltaFrame",
+        "TutorCompletedFrame",
+        "TutorFailureFrame",
+    ]
+    events = {
+        name: schemas[name]["properties"]["event"]["const"]
+        for name in ("TutorTextDeltaFrame", "TutorCompletedFrame", "TutorFailureFrame")
+    }
+    assert events == {
+        "TutorTextDeltaFrame": "text_delta",
+        "TutorCompletedFrame": "completed",
+        "TutorFailureFrame": "error",
+    }
+    assert schemas["TutorTextDeltaFrame"]["required"] == ["ordinal", "text"]
+    assert schemas["TutorCompletedFrame"]["required"] == ["turn", "replayed"]
+    assert schemas["TutorFailureFrame"]["required"] == ["code", "message"]
+
+
+def test_the_passage_read_is_published_with_its_own_excerpt_schema() -> None:
+    """Prove the new read documents the stored excerpt and the two identifiers scope it by."""
+    document = json.loads(COMMITTED.read_text(encoding="utf-8"))
+    schemas = document["components"]["schemas"]
+    operation = document["paths"]["/api/v1/journeys/{journey_id}/passages/{span_id}"]["get"]
+
+    assert operation["operationId"] == "readJourneyPassage"
+    named = {(parameter["in"], parameter["name"]) for parameter in operation["parameters"]}
+    assert named == {("path", "journey_id"), ("path", "span_id")}
+    assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/PassageExcerptEnvelope"
+    }
+    assert schemas["PassageExcerpt"]["required"] == [
+        "span_id",
+        "snapshot_id",
+        "source_version",
+        "locator",
+        "text",
+        "content_hash",
+        "created_at",
+    ]
+    assert schemas["PassageExcerpt"]["additionalProperties"] is False

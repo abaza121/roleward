@@ -67,7 +67,7 @@ from roleward.adapters.persistence.sqlite.store import (
     write_transaction,
 )
 from roleward.engine.contracts.base import StrictModel
-from roleward.engine.contracts.ids import ActivityId, ObjectiveId, RubricId
+from roleward.engine.contracts.ids import ActivityId, ObjectiveId, RubricId, SpanId
 from roleward.engine.contracts.notebook import (
     Citation,
     Lesson,
@@ -334,6 +334,31 @@ class SqliteLessonStore:
         with read_transaction(self._engine) as connection:
             rows = connection.execute(statement).mappings().all()
         return tuple(_passage(row) for row in rows)
+
+    def stored_passage(self, scope: Scope, passage_id: SpanId) -> PassageRecord:
+        """Read one stored passage of the caller's scope.
+
+        Args:
+            scope: Owner and optional journey the caller is authorised for.
+            passage_id: `span:<uuid7>` identifier the read names.
+
+        Returns:
+            The stored passage decoded from its row, hash-verified by the record.
+
+        Raises:
+            NotFoundFailure: If no row with that identifier is visible in the scope. The scope
+                predicate is the same one `permitted_passages` applies, so another owner's row,
+                another journey's row and an absent row are one failure and disclose nothing.
+            InvalidDocumentFailure: If the stored row no longer describes a valid passage.
+        """
+        statement = _PASSAGE_SELECT.where(
+            *_passage_scope(scope), PASSAGES.c.passage_id == passage_id
+        )
+        with read_transaction(self._engine) as connection:
+            row = connection.execute(statement).mappings().one_or_none()
+        if row is None:
+            raise NotFoundFailure()
+        return _passage(row)
 
     def source_records(self, scope: Scope) -> tuple[CapturedSourceRecord, ...]:
         """Return the captured source documents visible in one scope.
