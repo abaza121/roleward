@@ -1,0 +1,160 @@
+{
+  "annotation_scenario": "backend-01",
+  "assessment": {
+    "answer_documents": {
+      "assisted-persistent-key": "evaluations/scenarios/backend-01/answers/assisted-persistent-key.txt",
+      "in-memory-flag": "evaluations/scenarios/backend-01/answers/in-memory-flag.txt",
+      "independent-cross-instance": "evaluations/scenarios/backend-01/answers/independent-cross-instance.txt"
+    },
+    "cases": [
+      {
+        "answer": "in-memory-flag",
+        "assistance_level": "unassisted",
+        "attempt_number": 1,
+        "expected_outcome": "insufficient_evidence",
+        "expected_outcome_review_status": "pending",
+        "id": "attempt-1-in-memory-flag",
+        "judge_response": "backend/roleward/prompts/tasks/assessor/v1/response-backend-01-initial-failed.json",
+        "notes": "The annotation records insufficient_evidence, while the rubric's published aggregate rule over five required criteria that are all not_met gives not_met. The harness reports the disagreement and leaves the label pending for a reviewer; it does not restate the published rule to match the annotation. The case is judged by the committed assessor response document the scripted gateway selects for this attempt ordinal, and the aggregate is computed by the published rule, so no judgement is invented here.",
+        "required_criteria": [
+          "rubric:idempotency-durable-key",
+          "rubric:idempotency-atomic-coordination",
+          "rubric:idempotency-stored-outcome",
+          "rubric:idempotency-conflict-retry",
+          "rubric:idempotency-failure-boundary"
+        ],
+        "review_status": "reviewed",
+        "scripted_judge_outcome": "not_met"
+      },
+      {
+        "answer": "assisted-persistent-key",
+        "assistance_level": "hints",
+        "attempt_number": 2,
+        "expected_outcome": "partially_met",
+        "expected_outcome_review_status": "reviewed",
+        "id": "attempt-2-assisted-persistent-key",
+        "judge_response": "backend/roleward/prompts/tasks/assessor/v1/response-backend-01-assisted.json",
+        "notes": "The case is judged by the committed assessor response document the scripted gateway selects for this attempt ordinal, and the aggregate is computed by the published rule, so no judgement is invented here.",
+        "required_criteria": [
+          "rubric:idempotency-durable-key",
+          "rubric:idempotency-atomic-coordination",
+          "rubric:idempotency-stored-outcome",
+          "rubric:idempotency-conflict-retry",
+          "rubric:idempotency-failure-boundary"
+        ],
+        "review_status": "reviewed",
+        "scripted_judge_outcome": "partially_met"
+      },
+      {
+        "answer": "independent-cross-instance",
+        "assistance_level": "unassisted",
+        "attempt_number": 3,
+        "expected_outcome": "met",
+        "expected_outcome_review_status": "reviewed",
+        "id": "attempt-3-independent-cross-instance",
+        "judge_response": "backend/roleward/prompts/tasks/assessor/v1/response-backend-01-independent-retry.json",
+        "notes": "The case is judged by the committed assessor response document the scripted gateway selects for this attempt ordinal, and the aggregate is computed by the published rule, so no judgement is invented here.",
+        "required_criteria": [
+          "rubric:idempotency-durable-key",
+          "rubric:idempotency-atomic-coordination",
+          "rubric:idempotency-stored-outcome",
+          "rubric:idempotency-conflict-retry",
+          "rubric:idempotency-failure-boundary"
+        ],
+        "review_status": "reviewed",
+        "scripted_judge_outcome": "met"
+      }
+    ],
+    "critical_false_pass_cases": [
+      "attempt-1-in-memory-flag",
+      "attempt-2-assisted-persistent-key",
+      "attempt-3-independent-cross-instance"
+    ],
+    "notes": "The scripted judge outcome is the committed assessor response document named by the case, so no judgement is invented here. A critical false pass is a case whose scripted judgement is a full pass while a required criterion's result is not met; only a case that carries at least one required criterion is in that denominator.",
+    "rubric": "evaluations/annotations/backend-01/rubric.json",
+    "rubric_contract": "backend/roleward/prompts/tasks/planner/v1/response-backend-01.json"
+  },
+  "citations": [
+    {
+      "answer": "independent-cross-instance",
+      "claim_end": 1139,
+      "claim_start": 1047,
+      "expected_validation": "validated",
+      "notes": "Structural validity is expected, because the committed citation names a selected snapshot of the pack version and offsets inside the committed answer. Support is deliberately unjudged: LKRES §7 makes structural validity insufficient for entailment, so this citation stays out of the support denominator.",
+      "pack_version": 1,
+      "review_status": "reviewed",
+      "scenario": "backend-01",
+      "snapshot_id": "source:01a24276-7600-71e9-a083-f933fd592533",
+      "span_id": "span:01a24276-7600-71e9-a083-f932b7e2d623",
+      "support": null,
+      "support_judged": false
+    }
+  ],
+  "format": "roleward.grounding-benchmark-expectations",
+  "notes": "Every expectation of the offline grounding benchmark is a literal in this file, so the harness measures against reviewed material rather than against a rule invented in code. review_status records whether a reviewer has settled the statement; a pending statement is measured all the same and counted apart. The assessment case attempt-1-in-memory-flag keeps its annotation's insufficient_evidence in expected_outcome with review_status pending, because the rubric's published aggregate rule over five not_met required criteria gives not_met: the harness reports that disagreement as a named failure instead of editing the annotation or bending the rule. No answer text, question text or source excerpt appears here; the documents this file names are committed fixtures the harness reads read-only.",
+  "plan": {
+    "availability": {
+      "review_status": "reviewed",
+      "total_cap_minutes": 4800,
+      "week_capacity_minutes": [
+        600,
+        600,
+        600,
+        600,
+        600,
+        600,
+        600,
+        600
+      ]
+    },
+    "constraints_document": "evaluations/scenarios/backend-01/constraints.json",
+    "notes": "The planner proposal commits six activities totalling 585 minutes, and the frozen journey declares eight weeks of 600 minutes with a 4800-minute total cap. The availability is the journey's own declared capacity, so a plan that outgrows it is a failure rather than an assumption the harness supplied.",
+    "plan_proposal": "backend/roleward/prompts/tasks/planner/v1/response-backend-01.json"
+  },
+  "requirement_extraction": {
+    "extracted": "backend/roleward/prompts/tasks/analyse-job/v2/response-backend-01.json",
+    "gold": "evaluations/annotations/backend-01/requirements.json",
+    "notes": "The proposal the committed analyst prompt is bound to, mirrored against the reviewed annotation. A requirement the analysis missed and a requirement it invented are both failures, named by identifier.",
+    "review_status": "reviewed"
+  },
+  "requirements": [
+    {
+      "analysis_reference": "r1",
+      "basis": "explicit",
+      "id": "requirement:01a24276-7600-71e9-a083-f935e8428921",
+      "review_status": "reviewed",
+      "span_document": "job",
+      "span_end": 764,
+      "span_start": 739
+    },
+    {
+      "analysis_reference": "r2",
+      "basis": "explicit",
+      "id": "requirement:01a24276-7600-71e9-a083-f936670e1115",
+      "review_status": "reviewed",
+      "span_document": "job",
+      "span_end": 821,
+      "span_start": 799
+    },
+    {
+      "analysis_reference": "r3",
+      "basis": "explicit",
+      "id": "requirement:01a24276-7600-71e9-a083-f937eba1b410",
+      "review_status": "reviewed",
+      "span_document": "job",
+      "span_end": 1065,
+      "span_start": 1017
+    },
+    {
+      "analysis_reference": "r4",
+      "basis": "inferred",
+      "id": "requirement:01a24276-7600-71e9-a083-f938a911854c",
+      "review_status": "reviewed",
+      "span_document": null,
+      "span_end": null,
+      "span_start": null
+    }
+  ],
+  "synthetic": true,
+  "version": 1
+}
