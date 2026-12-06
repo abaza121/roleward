@@ -432,3 +432,24 @@
   align-items: baseline;
   gap: 0.5rem;
 }
+
+/*
+ * The extra mode panels. Each is one bordered block inside the "Other ways to work" region, so the
+ * worked example and the mock interview are told apart by their headings and sentences rather than
+ * by colour or position. Nothing here animates, so no reduced-motion branch is needed.
+ */
+.modePanel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+/* The countdown is a number as well as a state word, so its ticking is never the only signal. */
+.countdown {
+  font-family: var(--roleward-font-mono);
+  font-variant-numeric: tabular-nums;
+}

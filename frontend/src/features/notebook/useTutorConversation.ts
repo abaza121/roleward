@@ -21,6 +21,14 @@
  * session's lesson version and objective; the replay key is remembered per turn so a repeated view
  * can never append a second exposure.
  *
+ * **A mode is assistance plus a visible message.** The worked example and the timed mock interview
+ * have no field of their own to travel in: the payload is frozen and carries only a message and an
+ * assistance level. Each control therefore composes one fixed message into the learner's own
+ * composer — the box the learner reads and edits — and the worked example also arms
+ * `direct_solution`. Nothing is submitted by composing, so the exact text is always the text the
+ * learner can see before pressing Send, and no mode is inferred from anything the learner did not
+ * write.
+ *
  * **Nothing is stored in the browser.** The restored exchange and the retained draft are the
  * session start's own response, so a reload rebuilds them by asking the server again; the replay
  * keys this hook mints live in refs for the life of the component. One request is in flight at a
@@ -43,6 +51,7 @@ import type {
   TutorTurnAccepted,
 } from "../../api/sessions";
 import { toFailureInfo } from "./notebookFailure";
+import { MOCK_INTERVIEW_REQUEST, WORKED_EXAMPLE_REQUEST } from "./tutorModes";
 import type { FailureInfo } from "./useNotebookSources";
 
 /** One entry the transcript renders, in the order the conversation happened. */
@@ -144,6 +153,20 @@ export type TutorConversationModel = {
   readonly requestAssistance: (level: Exclude<RequestedAssistance, "unassisted">) => void;
   /** Clears the armed assistance so the next message is unassisted. */
   readonly cancelAssistance: () => void;
+  /**
+   * Puts the worked-example request in the composer and arms the direct solution for it.
+   *
+   * The composed text is the exact message Send would submit; nothing is sent by composing.
+   */
+  readonly composeWorkedExample: () => void;
+  /**
+   * Puts the mock-interview question request in the composer and clears any armed assistance.
+   *
+   * The composed text is the exact message Send would submit; nothing is sent by composing.
+   */
+  readonly composeMockInterview: () => void;
+  /** Writes one sentence into the conversation's single status region. */
+  readonly announce: (notice: string) => void;
   /** Sends the composer text as the next turn at the index the session expects. */
   readonly send: () => void;
   /** Puts one refused message back into the composer without sending it. */
@@ -344,6 +367,32 @@ export function useTutorConversation(
     // The refused entry stays in the transcript; this only makes its text editable again.
     setComposerValue(text);
     setNotice("The refused message is back in the composer; nothing has been sent again.");
+  }, []);
+
+  const composeWorkedExample = useCallback((): void => {
+    // The message and the armed assistance are one request: the payload cannot carry a mode, so the
+    // mode *is* this text plus `direct_solution`. Nothing is submitted here.
+    setComposerValue(WORKED_EXAMPLE_REQUEST);
+    setRequestedAssistance("direct_solution");
+    setNotice(
+      "The exact worked-example request is in your message box and the direct solution is armed "
+        + "for it. Nothing has been sent; read the text, then send it yourself.",
+    );
+  }, []);
+
+  const composeMockInterview = useCallback((): void => {
+    // The mock asks for a question, so no hint or solution is armed for it; a later answer is the
+    // learner's own message and is sent exactly as typed.
+    setComposerValue(MOCK_INTERVIEW_REQUEST);
+    setRequestedAssistance("unassisted");
+    setNotice(
+      "The exact mock-interview question request is in your message box and no assistance is "
+        + "armed for it. Nothing has been sent; send it yourself when you are ready.",
+    );
+  }, []);
+
+  const announce = useCallback((notice: string): void => {
+    setNotice(notice);
   }, []);
 
   const send = useCallback((): void => {
@@ -640,6 +689,9 @@ export function useTutorConversation(
     setComposer,
     requestAssistance,
     cancelAssistance,
+    composeWorkedExample,
+    composeMockInterview,
+    announce,
     send,
     restoreMessage,
   };
