@@ -150,8 +150,10 @@ BASE_URL: Final[str] = "https://testserver"
 #: One fixed instant for every seeded row, so a rerun cannot change a stored timestamp.
 SEEDED_AT: Final[datetime] = datetime(2026, 12, 6, 9, 30, tzinfo=UTC)
 
-#: Expiry of every seeded session: far enough out that the suite never races a clock.
-SEEDED_EXPIRY: Final[datetime] = SEEDED_AT + timedelta(hours=12)
+#: Expiry of every seeded session. It sits at the end of the representable clock rather than at a
+#: finite pin: the fixture proves API behaviour, not session expiry, so it must outlive any clock
+#: the suite runs under. A finite pin rots and turns every authenticated request into a 401.
+SEEDED_EXPIRY: Final[datetime] = datetime(9999, 12, 31, tzinfo=UTC)
 
 #: The instants the synthetic approval records; literal, so no test reads the wall clock.
 APPROVAL_STARTED: Final[datetime] = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
