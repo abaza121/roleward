@@ -1,0 +1,118 @@
+{
+  "$defs": {
+    "GoalTemplateTarget": {
+      "additionalProperties": false,
+      "description": "One canonical skill a reviewed goal template asks for (plan §7.4).\n\nAttributes:\n    skill_id: Canonical skill the template targets; it must be a `skill:` value the reviewed\n        catalogue carries, which the runtime resolves before a goal may use the template.\n    priority: Essential, desirable or uncertain, reusing the requirement vocabulary so a\n        template target and a goal target are counted the same way.\n    depth: Depth of knowledge the template asks for, reusing the objective vocabulary.\n    rationale: Why this skill is a target of this template, in one reviewable paragraph. It is\n        the provenance a reviewer checks, so it is required rather than optional.",
+      "properties": {
+        "depth": {
+          "minLength": 1,
+          "title": "Depth",
+          "type": "string"
+        },
+        "priority": {
+          "$ref": "#/$defs/RequirementPriority"
+        },
+        "rationale": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "skill_id": {
+          "maxLength": 64,
+          "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "title": "Skill Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "skill_id",
+        "priority",
+        "depth",
+        "rationale"
+      ],
+      "title": "GoalTemplateTarget",
+      "type": "object"
+    },
+    "GoalType": {
+      "description": "The closed kind of goal a learner may state (ADR-014 §1; PRD US-24).\n\nThe three members are ADR-014 §1's list and plan §7.1's table. The type decides provenance, not\ndifficulty: a `role` goal may reference an employer advert, a `project` or `new_stack` goal is\nbuilt from a reviewed template and has no employer at all. Nothing here ranks the three, and no\nmember implies that one produces a readiness report — that stays a requirement-based question.\n\nAttributes:\n    ROLE: Preparing for a named role; may reference a job snapshot and its requirements.\n    PROJECT: Preparing to build a specific project, described by a reviewed project template.\n    NEW_STACK: Preparing to work with a technology stack, described by a reviewed stack\n        template.",
+      "enum": [
+        "role",
+        "project",
+        "new_stack"
+      ],
+      "title": "GoalType",
+      "type": "string"
+    },
+    "RequirementPriority": {
+      "description": "How strongly one requirement bears on readiness (Engine Spec §5.2, §5.4; PRD US-02).\n\nThe readiness projection counts \"by essential/desirable category\" and reports unresolved items\nseparately (Engine Spec §5.4), and PRD US-02 requires extraction to identify \"must-have and\nnice-to-have claims or label uncertain priority\". `ESSENTIAL` and `DESIRABLE` are the\nspecification's own category words; `UNCERTAIN` is the label PRD US-02 names for a claim whose\nstrength the posting does not establish, which is also how PRD US-05 keeps a vague phrase from\nbeing \"promoted to hard requirements\". Engine Spec §3.2's illustrative payload says\n`\"priority\": \"required\"`; that example value maps to `ESSENTIAL` and is not a fourth member,\nbecause the closed categories the engine counts are the ones §5.2 and §5.4 name.\n\nAttributes:\n    ESSENTIAL: Required for the role; UI-visible as must-have.\n    DESIRABLE: Optional or nice-to-have.\n    UNCERTAIN: The posting does not establish the priority, so it must not be treated as\n        required.",
+      "enum": [
+        "essential",
+        "desirable",
+        "uncertain"
+      ],
+      "title": "RequirementPriority",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One reviewed goal template a learner can start a project or new-stack goal from.\n\nAttributes:\n    slug: Stable slug of the template, the same grammar a goal's `template_slug` carries, so a\n        goal references the template it was built from without inventing an identifier.\n    type: Which kind of goal the template builds (see `GoalType`).\n    title: Short title shown in the template picker.\n    summary: What the template prepares the learner for, in one reviewable paragraph.\n    document_version: Version of the reviewed template document this template was read from.\n    targets: The canonical skills the template asks for, each once.",
+  "properties": {
+    "document_version": {
+      "minimum": 1,
+      "title": "Document Version",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "slug": {
+      "maxLength": 64,
+      "pattern": "[a-z0-9]+(?:-[a-z0-9]+)*",
+      "title": "Slug",
+      "type": "string"
+    },
+    "summary": {
+      "maxLength": 500,
+      "minLength": 1,
+      "title": "Summary",
+      "type": "string"
+    },
+    "targets": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/GoalTemplateTarget"
+      },
+      "title": "Targets",
+      "type": "array"
+    },
+    "title": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    },
+    "type": {
+      "$ref": "#/$defs/GoalType"
+    }
+  },
+  "required": [
+    "slug",
+    "type",
+    "title",
+    "summary",
+    "document_version"
+  ],
+  "title": "GoalTemplate",
+  "type": "object"
+}

@@ -1,0 +1,64 @@
+{
+  "$defs": {
+    "SelfReportedLevel": {
+      "description": "The closed vocabulary of a learner's own assessment of one skill (ADR-014 §3; D-26).\n\nThe four members are ADR-014 §3's list and the plan §7.1 table's: `never`, `basics`,\n`project_use`, `regular_use`. None of them is a proficiency level, a score or a grade, and none\nof them is evidence: `regular_use` does not demonstrate competency any more than `never` denies\nit. A self-report sets the starting point and the priority of a target, which is why the\nvocabulary stops at \"how have you used this\" rather than at \"how good are you\".\n\nAttributes:\n    NEVER: No exposure to the skill; the learner has not used it at all.\n    BASICS: Familiar with the concepts, without having built anything with them.\n    PROJECT_USE: Used it in at least one project, so the learner has practical exposure.\n    REGULAR_USE: Uses it routinely, for example professionally or in ongoing work.",
+      "enum": [
+        "never",
+        "basics",
+        "project_use",
+        "regular_use"
+      ],
+      "title": "SelfReportedLevel",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One skill the learner has, with their own level and the experience claims behind it.\n\nAttributes:\n    skill_id: Canonical skill the learner is describing. It must already exist in the reviewed\n        catalogue: a self-report never mints canonical knowledge (ADR-014 §9).\n    level: Closed self-reported level (see `SelfReportedLevel`). It is a starting point, never\n        evidence and never a projected skill state.\n    experience_ids: Source-backed `Experience` records from the reviewed\n        `CandidateProfileVersion` that the learner says support this skill, each once. An\n        experience claim is still a claim (IDD §5.1), so citing one labels the self-report with\n        its support without turning it into assessment evidence.\n    note: The learner's own explanation of the level, bounded and never a credential.",
+  "properties": {
+    "experience_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^experience:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Experience Ids",
+      "type": "array"
+    },
+    "level": {
+      "$ref": "#/$defs/SelfReportedLevel"
+    },
+    "note": {
+      "anyOf": [
+        {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Note"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "skill_id": {
+      "maxLength": 64,
+      "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Skill Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "skill_id",
+    "level"
+  ],
+  "title": "ProfileSkill",
+  "type": "object"
+}

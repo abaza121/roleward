@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "enum": [
+    "job_requirement",
+    "role_template",
+    "project_template",
+    "stack_template",
+    "learner_added"
+  ],
+  "title": "TargetBasis",
+  "type": "string"
+}

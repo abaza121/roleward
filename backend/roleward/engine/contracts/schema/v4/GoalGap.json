@@ -1,0 +1,166 @@
+{
+  "$defs": {
+    "GoalGapItem": {
+      "additionalProperties": false,
+      "description": "One skill of a goal gap, with its basis, its state and the evidence behind it.\n\nAttributes:\n    skill_id: Canonical skill this item reports, either a goal target or a prerequisite of one.\n    basis: Where the requirement for this skill came from (see `TargetBasis`); a prerequisite\n        that no target names is labelled with the basis of the target that pulled it in. Only\n        `job_requirement` is ever shown as an employer requirement (D-27).\n    state: Closed coverage state (see `GoalGapState`).\n    evidence_ids: Accepted evidence records covering the skill at the target's depth and scope,\n        each once. Empty for every state except `evidenced`; a `missing` item citing evidence\n        would report coverage its state denies.\n    objective_ids: Learning objectives that address the skill, each once. Empty until a plan\n        exists.\n    reason: Why this state holds, including what remains uncovered. It states the course of\n        action, never a score.",
+      "properties": {
+        "basis": {
+          "$ref": "#/$defs/TargetBasis"
+        },
+        "evidence_ids": {
+          "default": [],
+          "items": {
+            "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "title": "Evidence Ids",
+          "type": "array"
+        },
+        "objective_ids": {
+          "default": [],
+          "items": {
+            "maxLength": 64,
+            "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "type": "string"
+          },
+          "title": "Objective Ids",
+          "type": "array"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "skill_id": {
+          "maxLength": 64,
+          "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "title": "Skill Id",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/GoalGapState"
+        }
+      },
+      "required": [
+        "skill_id",
+        "basis",
+        "state",
+        "reason"
+      ],
+      "title": "GoalGapItem",
+      "type": "object"
+    },
+    "GoalGapState": {
+      "description": "The closed coverage state of one skill in a goal gap (ADR-014 §4).\n\nThe four members are ADR-014 §4's list: evidenced, missing, unknown and self-reported. They are\ndeliberately not `SkillProjection`'s states and not `GapClassification`'s classes: this is a\ngoal-coverage report, so it says whether the goal's need is met, not which of IDD §5.2's\nclassifications applies to one employer requirement.\n\nAttributes:\n    EVIDENCED: Accepted evidence covers the skill at the depth and scope the target asks for.\n        This is the only member that means the goal's need for the skill is met.\n    MISSING: The goal needs the skill and no accepted evidence covers it at that depth and\n        scope. Narrow or partial evidence leaves the skill here (ADR-014 §4).\n    UNKNOWN: Nothing establishes either way; no evidence exists and the learner made no claim.\n        An omission stays unknown rather than reading as a confirmed gap (T04).\n    SELF_REPORTED: The learner claims the skill and nothing has validated it. It is never\n        evidence, so it is reported apart from `EVIDENCED` (D-26).",
+      "enum": [
+        "evidenced",
+        "missing",
+        "unknown",
+        "self_reported"
+      ],
+      "title": "GoalGapState",
+      "type": "string"
+    },
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "TargetBasis": {
+      "description": "Where one goal target came from, and therefore what may be claimed about it (D-27).\n\nThe five members are ADR-014 §2's list and plan §7.1's table. Only `JOB_REQUIREMENT` is an\nemployer requirement with an exact posting passage behind it; every other member is inferred or\nlearner-supplied and must be presented that way, exactly as `RequirementBasis.INFERRED` is.\n\nAttributes:\n    JOB_REQUIREMENT: Derived from an employer requirement of the journey's job snapshot, with\n        that requirement's record version pinned. It is the only basis that may be shown as an\n        employer requirement.\n    ROLE_TEMPLATE: Taken from the reviewed role template the goal names; inferred, not\n        employer-stated.\n    PROJECT_TEMPLATE: Taken from the reviewed project template the goal names; inferred.\n    STACK_TEMPLATE: Taken from the reviewed stack template the goal names; inferred.\n    LEARNER_ADDED: Added by the learner from the reviewed catalogue (ADR-014 §4); neither\n        employer-stated nor template-derived.",
+      "enum": [
+        "job_requirement",
+        "role_template",
+        "project_template",
+        "stack_template",
+        "learner_added"
+      ],
+      "title": "TargetBasis",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One derived goal-gap projection over a pinned goal, graph, profile and policy (ADR-014 §4).\n\nAttributes:\n    goal_version: Goal version the gap was derived for, pinned so a later goal does not silently\n        re-aim an existing report.\n    graph_version: Reviewed graph document version the prerequisite closure was read from.\n    profile_version: Skill profile version whose self-reports produced the `self_reported`\n        states, pinned so the report stays explainable.\n    policy_version: Evidence policy version the coverage was decided under (plan §7.2).\n    watermark: Event watermark the projection was rebuilt to (Engine Spec §3.1).\n    target_count: Number of goal targets the gap covers; each target appears once in `items`.\n    evidenced_count: Number of items in the `evidenced` state.\n    missing_count: Number of items in the `missing` state.\n    unknown_count: Number of items in the `unknown` state.\n    self_reported_count: Number of items in the `self_reported` state.\n    items: The reported skills, each once.",
+  "properties": {
+    "evidenced_count": {
+      "minimum": 0,
+      "title": "Evidenced Count",
+      "type": "integer"
+    },
+    "goal_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "graph_version": {
+      "title": "Graph Version",
+      "type": "string"
+    },
+    "items": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/GoalGapItem"
+      },
+      "title": "Items",
+      "type": "array"
+    },
+    "missing_count": {
+      "minimum": 0,
+      "title": "Missing Count",
+      "type": "integer"
+    },
+    "policy_version": {
+      "minLength": 1,
+      "title": "Policy Version",
+      "type": "string"
+    },
+    "profile_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "self_reported_count": {
+      "minimum": 0,
+      "title": "Self Reported Count",
+      "type": "integer"
+    },
+    "target_count": {
+      "minimum": 0,
+      "title": "Target Count",
+      "type": "integer"
+    },
+    "unknown_count": {
+      "minimum": 0,
+      "title": "Unknown Count",
+      "type": "integer"
+    },
+    "watermark": {
+      "minimum": 0,
+      "title": "Watermark",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "goal_version",
+    "graph_version",
+    "profile_version",
+    "policy_version",
+    "watermark",
+    "target_count",
+    "evidenced_count",
+    "missing_count",
+    "unknown_count",
+    "self_reported_count"
+  ],
+  "title": "GoalGap",
+  "type": "object"
+}

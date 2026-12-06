@@ -1,0 +1,54 @@
+{
+  "$defs": {
+    "StepState": {
+      "description": "The closed state of one path step, which is never the state of its skill (D-29).\n\nThe five members are ADR-014 §7's list. What \"done\" means depends on the step's kind — an\nactivity completion for `learn`/`practise`, an accepted evaluation for `assess`, a targeted\ndiagnostic or an unassisted assessment for `validate` — and no member here promotes a skill.\n\nAttributes:\n    NOT_STARTED: The learner has not opened the step.\n    IN_PROGRESS: Work on the step has begun and is not finished.\n    DONE: The step's own definition of done is met, per the step kind (D-29).\n    SKIPPED: The learner chose to skip the step; it is recorded as an explicit, unvalidated\n        skip rather than a silent omission (ADR-014 §7).\n    BLOCKED: Something prevents work on the step, for example a missing prerequisite.",
+      "enum": [
+        "not_started",
+        "in_progress",
+        "done",
+        "skipped",
+        "blocked"
+      ],
+      "title": "StepState",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The recorded state of one step, as one progress check reports it (ADR-014 §7).\n\nAttributes:\n    step_key: Key of the step this state belongs to, exactly as the path spells it.\n    state: Closed step state (see `StepState`); it never promotes the skill (D-29).\n    reason: Why the step is in this state, for example the activity that completed it or what\n        blocks it. Required for `blocked` and `skipped`, where the learner needs the\n        explanation.",
+  "properties": {
+    "reason": {
+      "anyOf": [
+        {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reason"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "state": {
+      "$ref": "#/$defs/StepState"
+    },
+    "step_key": {
+      "title": "Step Key",
+      "type": "string"
+    }
+  },
+  "required": [
+    "step_key",
+    "state"
+  ],
+  "title": "StepProgress",
+  "type": "object"
+}

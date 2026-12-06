@@ -1,0 +1,90 @@
+{
+  "$defs": {
+    "StepKind": {
+      "description": "The closed kinds of work one path step asks for (ADR-014 §5; plan §7.1).\n\nThe four members are ADR-014 §5's list: `learn`, `practise`, `assess` and `validate`. Each names\nthe kind of work, never a difficulty, an order or a duration — the topological order over the\nprerequisite graph decides sequence, and the plan decides minutes.\n\nAttributes:\n    LEARN: Study the skill for the first time.\n    PRACTISE: Apply the skill in an exercise or a project.\n    ASSESS: Demonstrate the skill against a rubric, so an accepted evaluation can record\n        evidence.\n    VALIDATE: Confirm a self-reported skill, because a self-report is never evidence. A\n        self-reported skill gets this step rather than a silent skip (ADR-014 §5).",
+      "enum": [
+        "learn",
+        "practise",
+        "assess",
+        "validate"
+      ],
+      "title": "StepKind",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One step of a learning path: one skill, one kind of work, and its prerequisites.\n\nAttributes:\n    step_key: Stable key of this step inside the path, `f\"{skill_id}:{kind}\"` (see\n        `step_key_for`). Progress and plan links address the step by this value rather than by\n        position, so a reorder never re-labels a step whose state is already recorded.\n    skill_id: Canonical skill the step teaches.\n    kind: Kind of work the step asks for (see `StepKind`).\n    prerequisite_step_keys: Keys of the steps that come before this one in the path, each once.\n        They are step keys and not skill identifiers, because one skill may need a `learn` step\n        finished before its `assess` step may start.\n    objective_ids: Learning objectives the plan covers for this step, each once. Empty until an\n        approved plan exists (plan §7.1).\n    activity_id: `activity:<uuid7>` identifier of the plan activity that schedules this step, or\n        `None` until an approved plan exists.\n    minutes: Rough minute budget of the step, or `None` until an approved plan exists. It is a\n        hint, never the authoritative schedule (Engine Spec §5.2).",
+  "properties": {
+    "activity_id": {
+      "anyOf": [
+        {
+          "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Activity Id"
+    },
+    "kind": {
+      "$ref": "#/$defs/StepKind"
+    },
+    "minutes": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Minutes"
+    },
+    "objective_ids": {
+      "default": [],
+      "items": {
+        "maxLength": 64,
+        "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+        "type": "string"
+      },
+      "title": "Objective Ids",
+      "type": "array"
+    },
+    "prerequisite_step_keys": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Prerequisite Step Keys",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "skill_id": {
+      "maxLength": 64,
+      "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Skill Id",
+      "type": "string"
+    },
+    "step_key": {
+      "title": "Step Key",
+      "type": "string"
+    }
+  },
+  "required": [
+    "step_key",
+    "skill_id",
+    "kind"
+  ],
+  "title": "PathStep",
+  "type": "object"
+}

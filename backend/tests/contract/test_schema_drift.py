@@ -442,12 +442,16 @@ def test_a_missing_v2_entry_is_reported_by_the_drift_check(tmp_path: Path) -> No
 def test_every_live_enum_is_closed_and_exported_with_exactly_its_members() -> None:
     """Each live `enums.py` vocabulary is exported as a closed string enum with no extra values."""
     # The frozen v1 `ErrorCode` grammar is a pinned value list, not a class, so only class targets
-    # are live enums; the frozen one is checked by its own test below.
+    # are live enums; the frozen one is checked by its own test below. A set may also publish a
+    # vocabulary a later module declares — the I5 sets do — and those are checked by the set that
+    # owns them, so this test stays scoped to the vocabularies this module defines.
     exported_enums = {
         target.__name__: target
         for schema_set in schema_manifest.SCHEMA_SETS
         for target in schema_set.exports
-        if isinstance(target, type) and issubclass(target, StrEnum)
+        if isinstance(target, type)
+        and issubclass(target, StrEnum)
+        and target.__module__ == enums.__name__
     }
     discovered_enums = {
         name: member

@@ -1,0 +1,104 @@
+{
+  "$defs": {
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "RequirementPriority": {
+      "description": "How strongly one requirement bears on readiness (Engine Spec §5.2, §5.4; PRD US-02).\n\nThe readiness projection counts \"by essential/desirable category\" and reports unresolved items\nseparately (Engine Spec §5.4), and PRD US-02 requires extraction to identify \"must-have and\nnice-to-have claims or label uncertain priority\". `ESSENTIAL` and `DESIRABLE` are the\nspecification's own category words; `UNCERTAIN` is the label PRD US-02 names for a claim whose\nstrength the posting does not establish, which is also how PRD US-05 keeps a vague phrase from\nbeing \"promoted to hard requirements\". Engine Spec §3.2's illustrative payload says\n`\"priority\": \"required\"`; that example value maps to `ESSENTIAL` and is not a fourth member,\nbecause the closed categories the engine counts are the ones §5.2 and §5.4 name.\n\nAttributes:\n    ESSENTIAL: Required for the role; UI-visible as must-have.\n    DESIRABLE: Optional or nice-to-have.\n    UNCERTAIN: The posting does not establish the priority, so it must not be treated as\n        required.",
+      "enum": [
+        "essential",
+        "desirable",
+        "uncertain"
+      ],
+      "title": "RequirementPriority",
+      "type": "string"
+    },
+    "TargetBasis": {
+      "description": "Where one goal target came from, and therefore what may be claimed about it (D-27).\n\nThe five members are ADR-014 §2's list and plan §7.1's table. Only `JOB_REQUIREMENT` is an\nemployer requirement with an exact posting passage behind it; every other member is inferred or\nlearner-supplied and must be presented that way, exactly as `RequirementBasis.INFERRED` is.\n\nAttributes:\n    JOB_REQUIREMENT: Derived from an employer requirement of the journey's job snapshot, with\n        that requirement's record version pinned. It is the only basis that may be shown as an\n        employer requirement.\n    ROLE_TEMPLATE: Taken from the reviewed role template the goal names; inferred, not\n        employer-stated.\n    PROJECT_TEMPLATE: Taken from the reviewed project template the goal names; inferred.\n    STACK_TEMPLATE: Taken from the reviewed stack template the goal names; inferred.\n    LEARNER_ADDED: Added by the learner from the reviewed catalogue (ADR-014 §4); neither\n        employer-stated nor template-derived.",
+      "enum": [
+        "job_requirement",
+        "role_template",
+        "project_template",
+        "stack_template",
+        "learner_added"
+      ],
+      "title": "TargetBasis",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One skill a goal requires, with the provenance of that requirement (D-27).\n\nAttributes:\n    skill_id: Canonical skill the goal requires. It must exist in the reviewed catalogue: a\n        target never mints canonical knowledge (ADR-014 §9).\n    basis: Where the target came from (see `TargetBasis`); only `JOB_REQUIREMENT` is an\n        employer requirement.\n    priority: Essential, desirable or uncertain, reusing the requirement vocabulary so a goal\n        target and a requirement are counted the same way (PRD US-02).\n    depth: The depth of knowledge the target asks for, reusing the objective vocabulary so a\n        path step and an objective mean the same thing by it.\n    learner_action: What the learner does to demonstrate the target, when the template or the\n        learner states it.\n    source_ref: `requirement:<uuid7>` identifier of the employer requirement behind the target;\n        present exactly for a `JOB_REQUIREMENT` target and refused for every other basis.\n    source_version: Record version of that requirement, pinned so a later review of the posting\n        cannot silently change what the goal required; present exactly with `source_ref`.",
+  "properties": {
+    "basis": {
+      "$ref": "#/$defs/TargetBasis"
+    },
+    "depth": {
+      "minLength": 1,
+      "title": "Depth",
+      "type": "string"
+    },
+    "learner_action": {
+      "anyOf": [
+        {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Learner Action"
+    },
+    "priority": {
+      "$ref": "#/$defs/RequirementPriority"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "skill_id": {
+      "maxLength": 64,
+      "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Skill Id",
+      "type": "string"
+    },
+    "source_ref": {
+      "anyOf": [
+        {
+          "pattern": "^requirement:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source Ref"
+    },
+    "source_version": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RecordVersion"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "skill_id",
+    "basis",
+    "priority",
+    "depth"
+  ],
+  "title": "GoalTarget",
+  "type": "object"
+}
