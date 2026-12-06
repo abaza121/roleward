@@ -57,6 +57,15 @@ operation handlers for the facade; the surfaces call the engine runtimes with th
 clock and identifier authority that composition built, so a route still reaches no model, provider
 or SQLite statement itself.
 
+The operation-family ceilings are wired at the same seam
+The composition derives one `OwnerOperationLedger` from `Settings.owner_operation_ceilings`, and
+this module gives that same instance to the mounted plan runner and to the notebook, session and
+export surfaces. A plan generation is admitted by the runner before it claims a run; a research
+run is admitted by the research adapter before any search starts; a tutor turn and an export are
+admitted before their runtimes read or write. A reuse or a replay under the same `Idempotency-Key`
+keeps its one slot, an operation with no counted family is untouched, and the counters never read
+or change the live-model USD ledger.
+
 Mounting is additive: the routes mounted before this surface keep their paths, status codes and
 payloads, and each new router is included exactly once after the deeper journey-bound patterns so
 no shallow pattern shadows it. `backend/openapi.json` and `frontend/src/api/generated.d.ts` are
@@ -81,6 +90,7 @@ instead of serving a surface whose first analysis would be refused for want of a
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import uuid
 from collections.abc import AsyncGenerator, Callable, Iterator
@@ -265,6 +275,8 @@ from roleward.engine.runtime.notebook import (
     NotebookSelectionRequest,
     PackPreparationRequest,
     PackResearch,
+    PackResearchRequest,
+    PackResearchResult,
     PackSearchMode,
     RetrievalBudget,
     prepare_source_pack,
@@ -273,7 +285,10 @@ from roleward.engine.runtime.notebook import (
 )
 from roleward.engine.runtime.operation_registry import (
     ASSESS_ATTEMPT,
+    EXPORT_JOURNEY,
     GENERATE_PLAN,
+    PREPARE_SOURCE_PACK,
+    TUTOR_TURN,
     AssessAttemptPayload,
     GetNextActionPayload,
     GetReadinessPayload,
@@ -294,7 +309,12 @@ from roleward.engine.runtime.planning import (
     mint_generated_id,
 )
 from roleward.engine.runtime.readiness import get_next_action, get_readiness
-from roleward.engine.runtime.runner import OperationRunner, RunSnapshot
+from roleward.engine.runtime.runner import (
+    OperationRunner,
+    OwnerOperationBudgetFailure,
+    OwnerOperationLedger,
+    RunSnapshot,
+)
 from roleward.engine.runtime.session import (
     ASSISTANCE_STRENGTH,
     ExposureRequest,
@@ -692,6 +712,95 @@ def _mint_run_id() -> RunId:
         identifier from one grammar rather than two.
     """
     return f"{RUN_ID_PREFIX}:{uuid.uuid7()}"
+
+
+def _replay_admission_run_id(operation: str, scope: Scope, replay_key: str) -> RunId:
+    """Derive the stable admission token one replayable operation is counted under.
+
+    An operation addressed by an `Idempotency-Key` is one logical run: a client retry and a
+    replayed response must not spend a second slot, while a request under a different key is a
+    new operation. The token is derived from the scope, the operation and the key, so both
+    requests name the same ledger entry. It is a uuid7-shaped admission token and not a persisted
+    run identifier; the response still reports the run the operation itself minted.
+
+    Args:
+        operation: Registered operation name the admission is counted against.
+        scope: Owner and journey whose counter the admission belongs to.
+        replay_key: Caller-supplied `Idempotency-Key` value, already validated by the route.
+
+    Returns:
+        A deterministic ``run:<uuid7>`` token for this scope, operation and replay key.
+    """
+    material = "\x1f".join((operation, scope.owner_id, scope.journey_id or "", replay_key))
+    digest = hashlib.sha256(material.encode("utf-8")).digest()
+    raw = bytearray(digest[:16])
+    # Stamp the UUIDv7 version and RFC 4122 variant bits so the token keeps the run-id grammar.
+    raw[6] = (raw[6] & 0x0F) | 0x70
+    raw[8] = (raw[8] & 0x3F) | 0x80
+    return f"{RUN_ID_PREFIX}:{uuid.UUID(bytes=bytes(raw))}"
+
+
+class _OperationBudgetStop(Exception):
+    """Carry an exhausted operation ceiling out of a runtime that would swallow it.
+
+    `prepare_source_pack` treats a `RolewardError` from its research adapter as a recoverable
+    research outcome and records a non-ready pack. The admission refusal must not become a
+    successful, limited pack, so the wrapper raises this marker instead; the surface catches it
+    and re-raises the typed failure the error mapper renders as the 429.
+
+    Attributes:
+        failure: The `OwnerOperationBudgetFailure` the admission raised.
+    """
+
+    def __init__(self, failure: OwnerOperationBudgetFailure) -> None:
+        """Store the refusal that must reach the caller unchanged.
+
+        Args:
+            failure: The typed family refusal the ledger raised.
+        """
+        super().__init__(str(failure))
+        self.failure = failure
+
+
+class _AdmittedResearch:
+    """`PackResearch` wrapper that admits one research-run slot before any research starts.
+
+    It runs only when the preparation actually needs research: a reused pack never calls its
+    research adapter, so reuse spends no slot. The admission happens before the wrapped adapter
+    is consulted, which is what makes an exhausted ceiling refuse the run before any search,
+    fetch, capture or commit.
+
+    Attributes:
+        _research: The configured fixture or live adapter.
+        _admit: Callback that admits one run and returns its identifier, raising the marker when
+            the ceiling is exhausted.
+    """
+
+    def __init__(self, *, research: PackResearch, admit: Callable[[], RunId]) -> None:
+        """Bind the adapter and the admission callback.
+
+        Args:
+            research: The adapter the selected search mode supplies.
+            admit: Callback that admits the run before research starts.
+        """
+        self._research = research
+        self._admit = admit
+
+    def research(self, request: PackResearchRequest, /) -> PackResearchResult:
+        """Admit one research run, then run the configured adapter.
+
+        Args:
+            request: The public-safe research request the runtime built.
+
+        Returns:
+            The adapter's result, unchanged.
+
+        Raises:
+            _OperationBudgetStop: If the owner and journey have spent the research ceiling; no
+                adapter call and no write happened.
+        """
+        self._admit()
+        return self._research.research(request)
 
 
 def _stored_plan(records: RecordStore, scope: Scope, plan_id: PlanId, version: int) -> PlanVersion:
@@ -1302,17 +1411,31 @@ class _ReadinessSurface:
 
 
 class _ExportSurface:
-    """`ExportSurface` over the plan documents, the export renderer and the filing store."""
+    """`ExportSurface` over the plan documents, the export renderer and the filing store.
 
-    def __init__(self, *, stores: I2I4Stores, clock: Callable[[], datetime]) -> None:
+    Attributes:
+        _stores: The store set whose records, documents, notebook and export filing are read.
+        _clock: Injected instant source the render and its filing stamp.
+        _operations: Per-owner export ceiling the render is admitted against before it runs.
+    """
+
+    def __init__(
+        self,
+        *,
+        stores: I2I4Stores,
+        clock: Callable[[], datetime],
+        operations: OwnerOperationLedger,
+    ) -> None:
         """Bind the export render and the stored-note read to the store set and clock.
 
         Args:
             stores: The store set whose records, documents, notebook and export filing are read.
             clock: Injected instant source the render and its filing stamp.
+            operations: Per-owner operation ledger whose export family admits each render.
         """
         self._stores = stores
         self._clock = clock
+        self._operations = operations
 
     def render(
         self,
@@ -1341,26 +1464,42 @@ class _ExportSurface:
             NotFoundFailure: If the plan version, its document or a record the document needs is
                 not visible in the scope.
             PermissionFailure: `POLICY_REJECTED` when the named version is not approved.
+            OwnerOperationBudgetFailure: `BUDGET_EXCEEDED` when the owner and journey have spent
+                the export ceiling; nothing was rendered or filed.
             RolewardError: Whatever the export runtime raises, unchanged.
         """
-        del replay_key
         _require_journey_scope(scope)
         plan = _approved_plan(self._stores, scope, plan_version)
         document = self._stores.documents.stored_document(scope, plan.id, plan.version)
         if document is None:
             raise NotFoundFailure()
-        export = export_journey(
-            document,
-            plan,
-            clock=self._clock,
-            source_manifest=_source_manifest(self._stores, scope),
-            evidence=_evidence_records(self._stores.records, scope),
-            attempts=_attempt_records(self._stores.records, scope),
+        # The admission is keyed on the replay key, so a retried render keeps its one slot. It
+        # happens before the render and its filing, so an exhausted ceiling stops the request
+        # before any artefact is produced.
+        admission = self._operations.admit(
+            scope,
+            operation=EXPORT_JOURNEY,
+            run_id=_replay_admission_run_id(EXPORT_JOURNEY, scope, replay_key),
+            now=self._clock(),
         )
-        filed = self._stores.exports.stored_export(scope, plan.id, plan.version)
-        replayed = filed is not None and filed.content_hash == export.content_hash
-        if filed is None:
-            self._stores.exports.store_export(scope, export, stored_at=self._clock())
+        try:
+            export = export_journey(
+                document,
+                plan,
+                clock=self._clock,
+                source_manifest=_source_manifest(self._stores, scope),
+                evidence=_evidence_records(self._stores.records, scope),
+                attempts=_attempt_records(self._stores.records, scope),
+            )
+            filed = self._stores.exports.stored_export(scope, plan.id, plan.version)
+            replayed = filed is not None and filed.content_hash == export.content_hash
+            if filed is None:
+                self._stores.exports.store_export(scope, export, stored_at=self._clock())
+        except Exception:
+            # Nothing was committed under this acknowledgement, so give back the slot instead of
+            # charging the owner for an export that never reached the client.
+            self._operations.release(scope, admission)
+            raise
         return ExportRenderResult(run_id=_mint_run_id(), export=export, replayed=replayed)
 
     def stored(self, scope: Scope, plan_version: int | None) -> StoredExport:
@@ -1483,6 +1622,7 @@ class _NotebookSurface:
         _stores: The store set whose notebook library, passage index and lessons are read.
         _clock: Injected instant source every commit stamps.
         _limits: Secret-free limits the research budget is narrowed by.
+        _operations: Per-owner research ceiling an actual research run is admitted against.
         _search_api_key: Optional live search credential, never read unless a live adapter is built.
         _fixture_research: Committed fixture research adapter, or `None` while SEARCH.03 is absent.
         _live_research: Live research adapter, built lazily on the first live preparation.
@@ -1494,6 +1634,7 @@ class _NotebookSurface:
         stores: I2I4Stores,
         clock: Callable[[], datetime],
         limits: RuntimeLimits,
+        operations: OwnerOperationLedger,
         search_api_key: SecretStr | None = None,
     ) -> None:
         """Bind the notebook operations to the store set, the limits and the search seam.
@@ -1502,12 +1643,15 @@ class _NotebookSurface:
             stores: The SQLite adapters built over the application's engine.
             clock: Injected instant source.
             limits: Secret-free runtime limits; the research budget cannot exceed them.
+            operations: Per-owner operation ledger whose research family admits a run before it
+                starts.
             search_api_key: Live search credential held as `SecretStr`, or `None` when the
                 configured family needs none.
         """
         self._stores = stores
         self._clock = clock
         self._limits = limits
+        self._operations = operations
         self._search_api_key: SecretStr | None = search_api_key
         self._fixture_research: PackResearch | None = None
         self._live_research: LivePackResearch | None = None
@@ -1532,6 +1676,9 @@ class _NotebookSurface:
             ValidationFailure: `INVALID_DOCUMENT` when the named objective is not the activity's.
             ConflictFailure: If the current pack changed between the read and the commit.
             InvalidDocumentFailure: If a stored source, pack or selection no longer decodes.
+            OwnerOperationBudgetFailure: `BUDGET_EXCEEDED` when the owner and journey have spent
+                the research ceiling and this request needs a research run. A reused pack is not
+                a research run and spends no slot.
         """
         _require_journey_scope(scope)
         plan = _approved_plan(self._stores, scope, request.plan_version)
@@ -1548,26 +1695,65 @@ class _NotebookSurface:
         mode = resolve_pack_search_mode(self._limits.search_mode.value)
         research = self._fixture_adapter() if mode is PackSearchMode.FIXTURE else None
         live = self._live_adapter() if mode is PackSearchMode.LIVE else None
-        preparation = prepare_source_pack(
-            scope,
-            PackPreparationRequest(
-                plan_id=plan.id,
-                plan_version=plan.version,
-                activity_id=activity.id,
-                objective=objective,
-                rubric=rubric,
-                domain_hints=request.domain_hints,
-                budget=self._research_budget(),
-            ),
-            library=self._stores.notebook,
-            index=self._stores.passages,
-            research=research,
-            clock=self._clock,
-            new_pack_id=lambda: f"pack:{uuid.uuid7()}",
-            new_run_id=_mint_run_id,
-            search_mode=mode,
-            live_research=live,
+        admitted_run_id: RunId | None = None
+
+        def admit_research_run() -> RunId:
+            """Admit one research run and return the identifier its record must carry.
+
+            Returns:
+                The run identifier this research run is counted under.
+
+            Raises:
+                _OperationBudgetStop: If the research ceiling is exhausted. The marker keeps
+                    `prepare_source_pack` from turning the typed refusal into a limited pack.
+            """
+            nonlocal admitted_run_id
+            if admitted_run_id is not None:
+                return admitted_run_id
+            candidate = _mint_run_id()
+            try:
+                self._operations.admit(
+                    scope,
+                    operation=PREPARE_SOURCE_PACK,
+                    run_id=candidate,
+                    now=self._clock(),
+                )
+            except OwnerOperationBudgetFailure as failure:
+                raise _OperationBudgetStop(failure) from failure
+            admitted_run_id = candidate
+            return candidate
+
+        admitted = (
+            _AdmittedResearch(research=research, admit=admit_research_run)
+            if research is not None
+            else None
         )
+        admitted_live = (
+            _AdmittedResearch(research=live, admit=admit_research_run) if live is not None else None
+        )
+        try:
+            preparation = prepare_source_pack(
+                scope,
+                PackPreparationRequest(
+                    plan_id=plan.id,
+                    plan_version=plan.version,
+                    activity_id=activity.id,
+                    objective=objective,
+                    rubric=rubric,
+                    domain_hints=request.domain_hints,
+                    budget=self._research_budget(),
+                ),
+                library=self._stores.notebook,
+                index=self._stores.passages,
+                research=admitted,
+                clock=self._clock,
+                new_pack_id=lambda: f"pack:{uuid.uuid7()}",
+                new_run_id=admit_research_run,
+                search_mode=mode,
+                live_research=admitted_live,
+            )
+        except _OperationBudgetStop as stop:
+            raise stop.failure from None
         return PackPreparationResult(
             pack=preparation.pack,
             activity_id=activity.id,
@@ -2305,7 +2491,8 @@ class _SessionSurface:
         _gateway: Model gateway the tutor and lesson runtimes call.
         _clock: Injected instant source every commit stamps.
         _limits: Secret-free limits the retrieval budget is narrowed by.
-        _operations: Started tutor-turn operations by run identifier, with their owner.
+        _operations: Per-owner tutor-turn ceiling each started turn is admitted against.
+        _operations_by_run: Started tutor-turn operations by run identifier, with their owner.
     """
 
     def __init__(
@@ -2315,6 +2502,7 @@ class _SessionSurface:
         gateway: ModelGateway,
         clock: Callable[[], datetime],
         limits: RuntimeLimits,
+        operations: OwnerOperationLedger,
     ) -> None:
         """Bind the session operations to the store set, gateway, clock and limits.
 
@@ -2323,12 +2511,14 @@ class _SessionSurface:
             gateway: Model gateway the lesson and tutor operations call.
             clock: Injected instant source.
             limits: Secret-free limits; the retrieval ceiling narrows every turn's manifest.
+            operations: Per-owner operation ledger whose tutor family admits each started turn.
         """
         self._stores = stores
         self._gateway = gateway
         self._clock = clock
         self._limits = limits
-        self._operations: dict[RunId, tuple[str, _TurnOperation]] = {}
+        self._operations = operations
+        self._operations_by_run: dict[RunId, tuple[str, _TurnOperation]] = {}
 
     def session_scope(self, scope: Scope, session_id: SessionId) -> Scope:
         """Resolve one session identifier to the journey-scoped scope it belongs to.
@@ -2496,33 +2686,51 @@ class _SessionSurface:
         Raises:
             NotFoundFailure: If the journey holds no active session or a pinned record is missing.
             ConflictFailure: `IDEMPOTENCY_CONFLICT` or `STALE_VERSION` from the turn guard.
+            OwnerOperationBudgetFailure: `BUDGET_EXCEEDED` when the owner and journey have spent
+                the tutor-turn ceiling; nothing was read for the turn, no model was called and
+                nothing was written.
             RolewardError: Whatever the tutor runtime raises before the stream is returned.
         """
         _require_journey_scope(scope)
-        session = self._sole_active_session(scope)
-        payload = TutorTurnPayload(
-            replay_key=replay_key,
-            session_id=session.id,
-            expected_turn_index=request.expected_turn_index,
-            message=request.message,
-            requested_assistance=request.requested_assistance,
-        )
-        run_id = _mint_run_id()
-        stream = tutor_turn(
+        # The admission is keyed on the replay key, so a retry of the same turn keeps its slot and
+        # a different turn spends a new one. It runs before the session, lesson and pack reads so
+        # an exhausted ceiling stops the turn before any of that work.
+        admission = self._operations.admit(
             scope,
-            payload,
-            records=self._stores.records,
-            lessons=self._stores.lessons,
-            sessions=self._stores.sessions,
-            library=self._stores.notebook,
-            passages=self._stores.passages,
-            memory=self._stores.memory,
-            gateway=self._gateway,
-            clock=self._clock,
-            retrieval_budget=RetrievalBudget(max_passages=self._limits.retrieval_ceiling),
-            new_event_id=lambda: f"event:{uuid.uuid7()}",
-            new_run_id=lambda: run_id,
+            operation=TUTOR_TURN,
+            run_id=_replay_admission_run_id(TUTOR_TURN, scope, replay_key),
+            now=self._clock(),
         )
+        try:
+            session = self._sole_active_session(scope)
+            payload = TutorTurnPayload(
+                replay_key=replay_key,
+                session_id=session.id,
+                expected_turn_index=request.expected_turn_index,
+                message=request.message,
+                requested_assistance=request.requested_assistance,
+            )
+            run_id = _mint_run_id()
+            stream = tutor_turn(
+                scope,
+                payload,
+                records=self._stores.records,
+                lessons=self._stores.lessons,
+                sessions=self._stores.sessions,
+                library=self._stores.notebook,
+                passages=self._stores.passages,
+                memory=self._stores.memory,
+                gateway=self._gateway,
+                clock=self._clock,
+                retrieval_budget=RetrievalBudget(max_passages=self._limits.retrieval_ceiling),
+                new_event_id=lambda: f"event:{uuid.uuid7()}",
+                new_run_id=lambda: run_id,
+            )
+        except Exception:
+            # The runtime raised before it returned a stream, so no model call was started and no
+            # turn was committed: the owner is not charged for a turn that never ran.
+            self._operations.release(scope, admission)
+            raise
         session_scope_value = Scope(owner_id=scope.owner_id, journey_id=scope.journey_id)
         operation = _TurnOperation(
             stream=stream,
@@ -2530,7 +2738,7 @@ class _SessionSurface:
             session_id=session.id,
             draft_reader=lambda: _session_draft(self._stores, session_scope_value, session.id),
         )
-        self._operations[run_id] = (scope.owner_id, operation)
+        self._operations_by_run[run_id] = (scope.owner_id, operation)
         return operation
 
     def operation(self, scope: Scope, run_id: RunId) -> TutorTurnOperation:
@@ -2547,7 +2755,7 @@ class _SessionSurface:
             NotFoundFailure: If the run is not visible in the caller's owner scope, identical to
                 an unknown identifier.
         """
-        entry = self._operations.get(run_id)
+        entry = self._operations_by_run.get(run_id)
         if entry is None or entry[0] != scope.owner_id:
             raise NotFoundFailure()
         return entry[1]
@@ -2705,11 +2913,12 @@ def _exposure_result(recorded: RecordedExposure) -> ExposureResult:
 
 @dataclass(frozen=True, slots=True)
 class _MountedSurfaces:
-    """The seven surfaces and the one admission service `create_app` publishes on `app.state`.
+    """The seven surfaces, admission service and ledger `create_app` publishes on `app.state`.
 
     It exists so the factory sets every attribute from one composed value rather than rebuilding a
     store set per router, and so the admission service's process-wide preview registry is the one
-    instance the preview and confirmation routes share.
+    instance the preview and confirmation routes share. `operations` is the same family ledger the
+    plan runner and the notebook, session and export surfaces admit against.
     """
 
     plan: PlanSurface
@@ -2720,6 +2929,7 @@ class _MountedSurfaces:
     readiness: ReadinessSurface
     export: ExportSurface
     deletion: DeletionSurface
+    operations: OwnerOperationLedger
 
 
 def _build_model_gateway(settings: Settings) -> ModelGateway:
@@ -2757,8 +2967,8 @@ def _compose_surfaces(
         clock: Injected instant source every surface stamps writes with.
 
     Returns:
-        The composed surfaces, including the notebook admission service and its one preview
-        registry.
+        The composed surfaces, including the notebook admission service, its one preview
+        registry, and the one operation-family ledger the mounted routes and the plan runner share.
 
     Raises:
         CompositionError: If live mode is configured without a usable gateway, which the
@@ -2773,6 +2983,7 @@ def _compose_surfaces(
         new_run_id=new_run_id,
     )
     stores = bound.services.stores
+    operations = bound.composition.operation_ledger
     runner = bound.composition.build_operation_runner(repository=stores.runs, clock=clock)
     admission = build_notebook_admission_service(
         store=stores.records,
@@ -2786,16 +2997,22 @@ def _compose_surfaces(
             stores=stores,
             clock=clock,
             limits=bound.composition.limits,
+            operations=operations,
             search_api_key=settings.search_api_key,
         ),
         notebook_admission=admission,
         session=_SessionSurface(
-            stores=stores, gateway=gateway, clock=clock, limits=bound.composition.limits
+            stores=stores,
+            gateway=gateway,
+            clock=clock,
+            limits=bound.composition.limits,
+            operations=operations,
         ),
         assessment=_AssessmentSurface(stores=stores, gateway=gateway, clock=clock),
         readiness=_ReadinessSurface(stores=stores, clock=clock),
-        export=_ExportSurface(stores=stores, clock=clock),
+        export=_ExportSurface(stores=stores, clock=clock, operations=operations),
         deletion=_DeletionSurface(stores=stores, clock=clock),
+        operations=operations,
     )
 
 
@@ -2867,6 +3084,9 @@ def create_app(settings: Settings) -> FastAPI:
     # included, so an accessor can never find the application half-composed. Each is a structural
     # implementation of its service module's protocol, and building one opens no connection.
     surfaces = _compose_surfaces(settings=settings, engine=engine, clock=_utc_now)
+    # The one ledger the mounted routes admit against is published beside the surfaces, so a test
+    # or an operator can read the family counters without reaching a private collaborator.
+    application.state.operation_ledger = surfaces.operations
     setattr(application.state, PLAN_SURFACE_ATTRIBUTE, surfaces.plan)
     setattr(application.state, NOTEBOOK_SURFACE_ATTRIBUTE, surfaces.notebook)
     setattr(application.state, NOTEBOOK_ADMISSION_ATTRIBUTE, surfaces.notebook_admission)
