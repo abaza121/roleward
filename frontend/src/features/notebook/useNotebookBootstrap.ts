@@ -6,18 +6,24 @@
  * materialise or replay the lesson against that pack, then start or resume the session. Every step
  * is idempotent on the server — preparation reuses an adequate pack, materialisation replays the
  * committed lesson for an identical pin set, and session start resumes the latest resumable
- * session with its last turn and draft. A reload therefore repeats the same four calls and receives
- * the same material, which is why this hook persists nothing: there is no browser storage, no
- * cached lesson and no remembered session.
+ * session with its last turn and draft. A reload therefore repeats the same calls and receives the
+ * same material, which is why this hook persists nothing: there is no browser storage, no cached
+ * lesson and no remembered session.
  *
  * The runtime's own decisions are kept as sent. A null next action is an announced state rather
  * than an error, a blocked pack stops the sequence and is announced without being materialised, and
- * any refusal is reported with the step it belongs to and the typed code the server published. The
- * one acceptance this hook sends is `accept_limited_pack` for a pack the runtime already reported
- * limited; the page announces that state in its banner immediately, so the acceptance is never
- * silent.
+ * any refusal is reported with the step it belongs to and the typed code the server published.
+ *
+ * **A limited pack is a decision, not a default.** `accept_limited_pack` is the learner's explicit
+ * acceptance of stated gaps, so a pack the runtime reported limited stops the sequence at its own
+ * state: nothing is materialised, no session is started and no exposure is recorded until the
+ * learner activates the one explicit action. Only that confirmation re-runs lesson materialisation
+ * with `accept_limited_pack: true` — exactly once, consumed by a ref so no re-render, retry or
+ * remount can repeat it — and the accepted state afterwards shows the lesson's own
+ * `accepted_limited_pack` and `limited_objective_ids`. Reloading or leaving the limited state sends
+ * no lesson request.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { SessionView } from "../../api/client";
 import { prepareSourcePack } from "../../api/notebook";
 import type { PackPreparation } from "../../api/notebook";
@@ -35,8 +41,8 @@ import type { FailureInfo } from "./useNotebookSources";
 /** The four requests of the bootstrap, in the order the page issues them. */
 export type BootstrapStep = "progress" | "pack" | "lesson" | "session";
 
-/** Everything a successful bootstrap holds: the recommendation, the pack, the lesson and the session. */
-export type BootstrapOutcome = {
+/** Everything the first three steps produced, before any lesson is materialised. */
+export type PreLessonOutcome = {
   /** The next-action report the progress read published. */
   readonly report: NextActionReport;
   /** The one activity the report recommended. */
@@ -45,6 +51,10 @@ export type BootstrapOutcome = {
   readonly objectiveId: string;
   /** The prepared or reused pack with the sources it assessed. */
   readonly preparation: PackPreparation;
+};
+
+/** Everything a successful bootstrap holds: the recommendation, the pack, the lesson and the session. */
+export type BootstrapOutcome = PreLessonOutcome & {
   /** The materialised or replayed lesson, with its pack status and limited objectives. */
   readonly materialised: LessonMaterialisation;
   /** The session start's response: the pinned lesson, rubric, session, resume state and draft. */
@@ -76,6 +86,12 @@ export type BootstrapState =
       readonly preparation: PackPreparation;
     }
   | {
+      /** The pack is limited and waits for one explicit acceptance before anything is materialised. */
+      readonly kind: "pack_limited";
+      /** The three completed steps, held so the confirmation can continue from them. */
+      readonly outcome: PreLessonOutcome;
+    }
+  | {
       /** One step was refused or unreadable; the page names the step and the typed code. */
       readonly kind: "failed";
       /** The step whose request failed. */
@@ -84,9 +100,9 @@ export type BootstrapState =
       readonly failure: FailureInfo;
     }
   | {
-      /** All four steps settled; the page renders the lesson, rubric and conversation. */
+      /** The lesson and session settled; the page renders the lesson, rubric and conversation. */
       readonly kind: "ready";
-      /** The four server documents the page reads from. */
+      /** The server documents the page reads from. */
       readonly outcome: BootstrapOutcome;
     };
 
@@ -98,12 +114,19 @@ export type UseNotebookBootstrapOptions = {
   readonly session: SessionView | null;
 };
 
-/** The bootstrap state and the one action that repeats the sequence. */
+/** The bootstrap state and the two explicit actions the page may offer. */
 export type NotebookBootstrapModel = {
   /** One state the page renders. */
   readonly state: BootstrapState;
   /** Repeats the four steps from the progress read, reusing the server's own replay behaviour. */
   readonly restart: () => void;
+  /**
+   * Accepts the limited pack the bootstrap stopped at and continues from it.
+   *
+   * Only this call sends `accept_limited_pack: true`; it is the page's one confirmation, and the
+   * hook consumes it exactly once. It does nothing in any other state.
+   */
+  readonly acceptLimitedPack: () => void;
 };
 
 /** The sentence the page shows while each step is in flight. */
@@ -145,16 +168,17 @@ export type LimitedReport = {
   readonly status: LessonPackStatus;
   /** Objectives the lesson was marked limited for, exactly as the server listed them. */
   readonly objectiveIds: readonly string[];
-  /** Whether the page materialised the lesson with `accept_limited_pack`. */
+  /** The lesson's own `accepted_limited_pack`, which is true only after a confirmation. */
   readonly accepted: boolean;
 };
 
 /**
- * Reads the limited state one bootstrap outcome reports.
+ * Reads the limited state one accepted bootstrap outcome reports.
  *
- * A limited pack, a lesson materialised from a limited pack, a non-empty limited-objective list and
- * an accepted limited pack are four published signals of the same state; the first three are read
- * from the outcome as sent, and the banner names them without guessing which objective is short.
+ * A lesson materialised from a confirmed limited pack carries the acceptance, the pack status and
+ * the objectives it was marked limited for; the banner names those published values without
+ * guessing which objective is short. The bootstrap stops before materialising a limited pack, so
+ * this report exists only after the learner's confirmation.
  * @param outcome The successful bootstrap.
  * @returns The limited report, or null when every published signal is absent.
  */
@@ -176,15 +200,18 @@ export function limitedReport(outcome: BootstrapOutcome): LimitedReport | null {
 }
 
 /**
- * Runs the four bootstrap steps and holds their state.
+ * Runs the bootstrap and holds its state, including the one explicit limited-pack confirmation.
  * @param options Journey and the session view the page holds.
- * @returns One state to render and the action that repeats the sequence.
+ * @returns One state to render and the actions the state offers.
  */
 export function useNotebookBootstrap(
   options: UseNotebookBootstrapOptions,
 ): NotebookBootstrapModel {
   const [state, setState] = useState<BootstrapState>({ kind: "idle" });
   const [attempt, setAttempt] = useState(0);
+  const [confirmation, setConfirmation] = useState<PreLessonOutcome | null>(null);
+  // The confirmation the effect has already acted on; a ref, so no render can repeat it.
+  const consumed = useRef<PreLessonOutcome | null>(null);
   const ownerId = options.session?.owner_id ?? null;
   const csrfToken = options.session?.csrf_token ?? null;
 
@@ -194,8 +221,8 @@ export function useNotebookBootstrap(
       // reports the idle state below rather than writing one from inside the effect.
       return;
     }
-    // The progress read is the one request with an abort signal; cancelling it on unmount stops a
-    // reload from resolving into a page that no longer exists.
+    // Each run owns one abort controller for the progress read; cancelling it on unmount or on a
+    // superseded confirmation stops a stale answer reaching a page that no longer asks.
     const abort = new AbortController();
     let cancelled = false;
     let step: BootstrapStep = "progress";
@@ -214,8 +241,70 @@ export function useNotebookBootstrap(
       }
     };
 
+    // A fresh confirmation materialises the limited pack once, then starts the session. The consumed
+    // ref is what makes a re-render, a retry or a remount leave it at one request: only a new
+    // confirmation object can enter this branch again.
+    if (confirmation !== null && consumed.current !== confirmation) {
+      consumed.current = confirmation;
+      /**
+       * Materialises the confirmed lesson and starts its session, continuing from the pack the
+       * limited state was stopped at so no second preparation is issued.
+       */
+      const runConfirmed = async (): Promise<void> => {
+        try {
+          step = "lesson";
+          setState({ kind: "reading", step });
+          const materialised = await materialiseLesson({
+            journeyId: options.journeyId,
+            activityId: confirmation.action.activity_id,
+            body: {
+              schema_version: 1,
+              pack: {
+                schema_version: 1,
+                pack_id: confirmation.preparation.pack.id,
+                version: confirmation.preparation.pack.version,
+              },
+              // The one published signal the learner explicitly gave by activating the action.
+              accept_limited_pack: true,
+            },
+            csrfToken,
+          });
+          if (cancelled) {
+            return;
+          }
+          step = "session";
+          setState({ kind: "reading", step });
+          const start = await startOrResumeSession({
+            journeyId: options.journeyId,
+            body: {
+              schema_version: 1,
+              activity_id: confirmation.action.activity_id,
+              lesson_version: materialised.lesson.version,
+              pack: {
+                schema_version: 1,
+                pack_id: confirmation.preparation.pack.id,
+                version: confirmation.preparation.pack.version,
+              },
+            },
+            csrfToken,
+          });
+          if (cancelled) {
+            return;
+          }
+          setState({ kind: "ready", outcome: { ...confirmation, materialised, start } });
+        } catch (error) {
+          fail(error);
+        }
+      };
+      void runConfirmed();
+      return () => {
+        cancelled = true;
+        abort.abort();
+      };
+    }
+
     /**
-     * Issues the four requests in order, stopping on the first published state that ends the sequence.
+     * Issues the unconfirmed steps in order, stopping on the first published state that ends them.
      */
     const run = async (): Promise<void> => {
       try {
@@ -265,6 +354,15 @@ export function useNotebookBootstrap(
           setState({ kind: "pack_blocked", preparation });
           return;
         }
+        if (preparation.pack.status === "limited") {
+          // A limited pack is the learner's decision. Nothing is materialised, and the state holds
+          // the three completed steps so the confirmation can continue without re-preparing.
+          setState({
+            kind: "pack_limited",
+            outcome: { report, action, objectiveId, preparation },
+          });
+          return;
+        }
 
         step = "lesson";
         setState({ kind: "reading", step });
@@ -279,7 +377,6 @@ export function useNotebookBootstrap(
               pack_id: preparation.pack.id,
               version: preparation.pack.version,
             },
-            ...(preparation.pack.status === "limited" ? { accept_limited_pack: true } : {}),
           },
           csrfToken,
         });
@@ -320,15 +417,29 @@ export function useNotebookBootstrap(
       cancelled = true;
       abort.abort();
     };
-  }, [ownerId, csrfToken, options.journeyId, attempt]);
+  }, [ownerId, csrfToken, options.journeyId, attempt, confirmation]);
 
   const restart = useCallback((): void => {
-    // A retry is a fresh attempt at the same four calls; the server's own reuse is what makes it a
-    // resume rather than a second set of records.
+    // A retry is a fresh attempt at the same steps; the server's own reuse is what makes it a resume
+    // rather than a second set of records. An already consumed confirmation stays consumed, so this
+    // can never resend `accept_limited_pack` without a new decision.
     setAttempt((current) => current + 1);
   }, []);
 
+  const acceptLimitedPack = useCallback((): void => {
+    if (state.kind !== "pack_limited") {
+      return;
+    }
+    // The state's own outcome object is the confirmation, so a double activation in one render
+    // hands the effect the same value and still produces exactly one materialisation.
+    setConfirmation(state.outcome);
+  }, [state]);
+
   // Without a session the page renders its own notice, so the idle state is derived rather than
   // written into state, which keeps the effect free of a synchronous state update.
-  return { state: ownerId === null ? { kind: "idle" } : state, restart };
+  return {
+    state: ownerId === null ? { kind: "idle" } : state,
+    restart,
+    acceptLimitedPack,
+  };
 }

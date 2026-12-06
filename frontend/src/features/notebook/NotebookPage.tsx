@@ -60,6 +60,7 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
   const prefix = useId();
   const titleId = `${prefix}-title`;
   const failureTitleId = `${prefix}-failure-title`;
+  const limitedStateTitleId = `${prefix}-limited-state-title`;
   const outcome = bootstrap.state.kind === "ready" ? bootstrap.state.outcome : null;
 
   // The page, the sources panel and the upload flow read one notebook: the same key means one
@@ -156,6 +157,72 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
         </div>
       ) : null}
 
+      {/* A limited pack waits for the learner's one explicit decision, with nothing yet sent. */}
+      {bootstrap.state.kind === "pack_limited" ? (
+        <div aria-labelledby={limitedStateTitleId} className={styles.limited} role="status">
+          <h2 className={styles.regionTitle} id={limitedStateTitleId}>
+            A limited pack is ready
+          </h2>
+          <p className={styles.statusLine}>
+            The runtime reported this pack&rsquo;s status as{" "}
+            <span className={styles.badge}>
+              {bootstrap.state.outcome.preparation.pack.status}
+            </span>
+            , so a lesson from it may be delivered only with the gaps it lists. No lesson has been
+            materialised, no session has been started and no exposure has been recorded.
+          </p>
+          <dl className={styles.facts}>
+            <div className={styles.fact}>
+              <dt className={styles.factTerm}>Objective</dt>
+              <dd className={styles.factValue}>
+                <span className={styles.mono}>
+                  {bootstrap.state.outcome.preparation.pack.objective_id}
+                </span>{" "}
+                at version{" "}
+                {String(bootstrap.state.outcome.preparation.pack.objective_version)}
+              </dd>
+            </div>
+            <div className={styles.fact}>
+              <dt className={styles.factTerm}>Pack</dt>
+              <dd className={styles.factValue}>
+                <span className={styles.mono}>
+                  {bootstrap.state.outcome.preparation.pack.id}
+                </span>{" "}
+                at version{" "}
+                {String(bootstrap.state.outcome.preparation.pack.version)}
+              </dd>
+            </div>
+          </dl>
+          <p className={styles.statusLine}>
+            <span className={styles.factTerm}>Reasons the pack published: </span>
+            {bootstrap.state.outcome.preparation.pack.reasons.length === 0
+              ? "the pack published no reason"
+              : bootstrap.state.outcome.preparation.pack.reasons.join(" ")}
+          </p>
+          <p className={styles.statusLine}>
+            <span className={styles.factTerm}>Unresolved facets: </span>
+            {bootstrap.state.outcome.preparation.pack.unresolved_facets.length === 0
+              ? "the pack listed none"
+              : bootstrap.state.outcome.preparation.pack.unresolved_facets.join(", ")}
+          </p>
+          {bootstrap.state.outcome.preparation.pack.explanation === null ||
+          bootstrap.state.outcome.preparation.pack.explanation === undefined ? null : (
+            <p className={styles.statusLine}>
+              {bootstrap.state.outcome.preparation.pack.explanation}
+            </p>
+          )}
+          <button className={styles.button} onClick={bootstrap.acceptLimitedPack} type="button">
+            Continue with a limited pack
+          </button>
+          <p className={styles.notice}>
+            Continuing materialises this pack with{" "}
+            <span className={styles.mono}>accept_limited_pack: true</span> once, then starts the
+            study session; the accepted lesson states the objectives it is limited for. Reloading or
+            leaving this page sends no lesson request.
+          </p>
+        </div>
+      ) : null}
+
       {/* A refusal names the step that failed and keeps its typed code. */}
       {bootstrap.state.kind === "failed" ? (
         <section className={styles.region} aria-labelledby={failureTitleId}>
@@ -232,7 +299,11 @@ function LimitedBanner({ report }: { readonly report: LimitedReport | null }): J
         gaps it lists rather than with complete coverage.
       </p>
       <p className={styles.statusLine}>
-        <span className={styles.factTerm}>Limited objective identifiers: </span>
+        <span className={styles.factTerm}>accepted_limited_pack: </span>
+        {report.accepted ? "true" : "false"}
+      </p>
+      <p className={styles.statusLine}>
+        <span className={styles.factTerm}>limited_objective_ids: </span>
         {report.objectiveIds.length === 0
           ? "the lesson listed none"
           : report.objectiveIds.join(", ")}

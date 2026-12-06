@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { RenderResult } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppProviders } from "../../app/providers";
 import { SessionProvider } from "../../features/auth/SessionProvider";
@@ -124,6 +125,10 @@ const INTERRUPTED_DRAFT = "The synthetic draft the server retained when the stre
 /** The reason a blocked pack publishes. */
 const BLOCKED_REASON =
   "The runtime found no permitted evidence for the mandatory facet of this objective.";
+
+/** The reason a limited pack publishes beside its unresolved facets. */
+const LIMITED_REASON =
+  "The runtime reached only partial coverage for one mandatory facet of this objective.";
 
 /** Base path of the journey's routes. */
 const JOURNEY_BASE = `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}`;
@@ -385,7 +390,8 @@ function sourcePack(status: LessonPackStatus = "ready"): LessonSourcePack {
       version_conflicts: [],
     },
     policy_version: "synthetic-policy-v1",
-    reasons: status === "blocked" ? [BLOCKED_REASON] : [],
+    reasons:
+      status === "blocked" ? [BLOCKED_REASON] : status === "limited" ? [LIMITED_REASON] : [],
     research_run_ids: [],
     status,
     unresolved_facets: status === "limited" ? ["states one limit"] : [],
@@ -859,17 +865,16 @@ function serve(answers: Answers = {}): Recorder {
 
 /**
  * Mounts the page inside the shell's providers, as the route table does.
- * @returns The rendered container, so a test can inspect the sanitised tree.
+ * @returns The render result, so a test can inspect the tree or unmount the page.
  */
-function renderPage(): HTMLElement {
-  const { container } = render(
+function renderPage(): RenderResult {
+  return render(
     <AppProviders>
       <SessionProvider>
         <NotebookPage journeyId={JOURNEY_ID} />
       </SessionProvider>
     </AppProviders>,
   );
-  return container;
 }
 
 /**
@@ -918,7 +923,7 @@ afterEach(() => {
 describe("NotebookPage bootstrap", () => {
   it("issues the four steps in order and shows the lesson, exercise and rubric before help", async () => {
     const recorder = serve();
-    const container = renderPage();
+    const { container } = renderPage();
     await waitForReady();
 
     // The progress read, the pack, the lesson and the session, in that order, with the server's own
@@ -1056,7 +1061,30 @@ describe("NotebookPage bootstrap", () => {
 });
 
 describe("NotebookPage limited mode", () => {
-  it("announces a limited pack and materialises it with an explicit acceptance", async () => {
+  it("stops at a limited pack and materialises nothing before the learner accepts", async () => {
+    const recorder = serve({ prepare: () => ok(preparation("limited")) });
+    renderPage();
+
+    const state = await screen.findByRole("status", { name: "A limited pack is ready" });
+    const text = normalised(state.textContent);
+    expect(text).toContain("limited");
+    expect(text).toContain(LIMITED_REASON);
+    expect(text).toContain("states one limit");
+    expect(text).toContain("No lesson has been materialised");
+    expect(
+      within(state).getByRole("button", { name: "Continue with a limited pack" }),
+    ).not.toBeNull();
+
+    // No lesson route call, no session and no exposure happened before the explicit action.
+    expect(recorder.lessons).toHaveLength(0);
+    expect(recorder.sessions).toHaveLength(0);
+    expect(recorder.exposures).toHaveLength(0);
+    expect(recorder.turns).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "Lesson" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Tutor conversation" })).toBeNull();
+  });
+
+  it("materialises with the confirmed acceptance exactly once and shows the accepted state", async () => {
     const recorder = serve({
       prepare: () => ok(preparation("limited")),
       lessons: () =>
@@ -1072,14 +1100,54 @@ describe("NotebookPage limited mode", () => {
         ),
     });
     renderPage();
+
+    const state = await screen.findByRole("status", { name: "A limited pack is ready" });
+    fireEvent.click(within(state).getByRole("button", { name: "Continue with a limited pack" }));
     await waitForReady();
 
+    // One confirmation, one materialisation, and that one request carries the acceptance.
+    expect(recorder.lessons).toHaveLength(1);
     expect(recorder.lessons[0]?.body).toHaveProperty("accept_limited_pack", true);
+    expect(recorder.sessions).toHaveLength(1);
+    expect(recorder.exposures).toHaveLength(0);
+    expect(recorder.sessions[0]?.body).toMatchObject({
+      activity_id: ACTIVITY_ID,
+      lesson_version: LESSON_VERSION,
+      pack: { pack_id: PACK_ID, version: PACK_VERSION },
+    });
+
+    // The accepted lesson states its own acceptance and the objectives it is limited for.
     const banner = screen.getByRole("status", { name: "Limited mode" });
     const text = normalised(banner.textContent);
     expect(text).toContain("limited");
+    expect(text).toContain("accepted_limited_pack: true");
+    expect(text).toContain("limited_objective_ids");
     expect(text).toContain(OBJECTIVE_ID);
-    expect(text).toContain("explicit limited-pack acceptance");
+    expect(recorder.lessons).toHaveLength(1);
+  });
+
+  it("sends no lesson request when the limited state is left or reloaded", async () => {
+    const recorder = serve({ prepare: () => ok(preparation("limited")) });
+    const first = renderPage();
+    await screen.findByRole("status", { name: "A limited pack is ready" });
+
+    // Leaving the page without confirming sends nothing beyond the reads that found the pack.
+    first.unmount();
+    const progressBeforeReload = recorder.progress.length;
+    const preparationsBeforeReload = recorder.preparations.length;
+    expect(recorder.lessons).toHaveLength(0);
+    expect(recorder.sessions).toHaveLength(0);
+    expect(recorder.exposures).toHaveLength(0);
+    await waitFor(() => expect(recorder.progress).toHaveLength(progressBeforeReload));
+    expect(recorder.preparations).toHaveLength(preparationsBeforeReload);
+
+    // A reload is a fresh mount: it re-reads the recommendation and the pack, stops at the same
+    // limited state again, and still materialises nothing.
+    renderPage();
+    await screen.findByRole("status", { name: "A limited pack is ready" });
+    expect(recorder.progress).toHaveLength(progressBeforeReload + 1);
+    expect(recorder.lessons).toHaveLength(0);
+    expect(recorder.sessions).toHaveLength(0);
   });
 });
 
