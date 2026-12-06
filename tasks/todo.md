@@ -1080,6 +1080,22 @@ backend proof. G.03–G.06 follow the web cards.
   `INVALID_DOCUMENT`; fixed in `a71e83b`). Steps 3–11 are named in the file's pending block, not
   asserted as unreachable; the follow-up drives them in one pass.
 
+- [x] **F-WEB-09a · Publish the approved plan's activities** · lane A · deps: none (owner option 1)
+  A learner's first recommended activity is a reading activity, whose lesson the route correctly refuses
+  because it has no frozen rubric, and no read published the plan's activities. Adds
+  `GET /journeys/{id}/plans/{plan_version}/activities` with each activity's week, type, objectives,
+  minutes, deliverable, rationale, dependencies and the frozen rubric joined from the scoped records,
+  `null` where the plan froze none.
+  Acceptance: `uv run pytest tests/api/test_i2_plans.py tests/invariants/test_i2_i4_isolation.py -q`,
+  `export-openapi --check`, `gen:api`, typecheck.
+  Allowlist: `backend/roleward/api/plans.py`, `backend/roleward/api/routes/plans.py`,
+  `backend/roleward/api/app.py`, `backend/openapi.json`, `frontend/src/api/generated.d.ts`,
+  `backend/tests/api/test_i2_plans.py`, `backend/tests/invariants/test_i2_i4_isolation.py`.
+  **Done:** `c935286` (merge `68c7344`). Verified in the integration tree: 76 plan and isolation tests,
+  494 Vitest, typecheck and lint clean, `export-openapi --check` clean, `gen:api` no diff. The reading
+  activity answers `null` for both rubric members while the five assessed activities carry the rubric
+  the generation froze; a foreign and an unknown version answer identically 404 with no-store.
+
 - [ ] **G.04 · Run the full regression and drift gates** · lane D · est 0.8 · deps: G.01, G.02, G.03
   Run every backend and frontend command in plan §10 from a clean shell and a temporary database;
   record the exact counts, skips, advisories and exit codes; re-run the bundle secret scan against the
