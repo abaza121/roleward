@@ -2,7 +2,8 @@
  * The bootstrap that takes a session from the next action to its first study turn, and the states
  * the page renders while it does.
  *
- * The order is the contract's: read the next action, prepare or reuse the activity's source pack,
+ * The order is the contract's: read the next action, read the plan's scheduled activities so the
+ * page can pick one the lesson route will accept, prepare or reuse that activity's source pack,
  * materialise or replay the lesson against that pack, then start or resume the session. Every step
  * is idempotent on the server — preparation reuses an adequate pack, materialisation replays the
  * committed lesson for an identical pin set, and session start resumes the latest resumable
@@ -10,9 +11,19 @@
  * same material, which is why this hook persists nothing: there is no browser storage, no cached
  * lesson and no remembered session.
  *
+ * **Which activity is taught is the plan's read, not its type name.** The progress report's
+ * recommendation may be a reading activity, and the lesson route refuses an activity the plan
+ * generation froze no rubric for. The activities read publishes the rubric reference frozen for
+ * each scheduled activity, so this hook teaches the recommended activity when it carries one,
+ * otherwise the first activity in plan order that does, and otherwise announces that the plan
+ * schedules no assessed activity rather than materialising a lesson for a reading one. The
+ * learner's own pick is honoured first, and only when that read proves it assessable.
+ *
  * The runtime's own decisions are kept as sent. A null next action is an announced state rather
  * than an error, a blocked pack stops the sequence and is announced without being materialised, and
- * any refusal is reported with the step it belongs to and the typed code the server published.
+ * any refusal is reported with the step it belongs to and the typed code the server published. The
+ * reading activity the runtime recommended stays named as its recommendation, so a page can show
+ * that the plan was not misread.
  *
  * **A limited pack is a decision, not a default.** `accept_limited_pack` is the learner's explicit
  * acceptance of stated gaps, so a pack the runtime reported limited stops the sequence at its own
@@ -27,33 +38,37 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { SessionView } from "../../api/client";
 import { prepareSourcePack } from "../../api/notebook";
 import type { PackPreparation } from "../../api/notebook";
+import { readJourneyPlanActivities } from "../../api/plans";
+import type { PlanActivitiesDocument, PlanActivityEntry } from "../../api/plans";
 import { readJourneyProgress } from "../../api/progress";
-import type { NextAction, NextActionReport } from "../../api/progress";
+import type { NextActionReport } from "../../api/progress";
 import { materialiseLesson, startOrResumeSession } from "../../api/sessions";
 import type {
   LessonMaterialisation,
   LessonPackStatus,
   SessionStart,
 } from "../../api/sessions";
+import { selectPlanActivity } from "./notebookActivities";
+import type { AssessableActivity } from "./notebookActivities";
 import { toFailureInfo } from "./notebookFailure";
 import type { FailureInfo } from "./useNotebookSources";
 
-/** The four requests of the bootstrap, in the order the page issues them. */
-export type BootstrapStep = "progress" | "pack" | "lesson" | "session";
+/** The five requests of the bootstrap, in the order the page issues them. */
+export type BootstrapStep = "progress" | "activities" | "pack" | "lesson" | "session";
 
 /** Everything the first three steps produced, before any lesson is materialised. */
 export type PreLessonOutcome = {
   /** The next-action report the progress read published. */
   readonly report: NextActionReport;
-  /** The one activity the report recommended. */
-  readonly action: NextAction;
-  /** The objective the pack was prepared for, taken from the recommendation. */
+  /** The activity the page teaches, with the rubric reference the plan read published for it. */
+  readonly chosen: AssessableActivity;
+  /** The objective the pack was prepared for, taken from the chosen activity. */
   readonly objectiveId: string;
   /** The prepared or reused pack with the sources it assessed. */
   readonly preparation: PackPreparation;
 };
 
-/** Everything a successful bootstrap holds: the recommendation, the pack, the lesson and the session. */
+/** Everything a successful bootstrap holds: the plan read, the pack, the lesson and the session. */
 export type BootstrapOutcome = PreLessonOutcome & {
   /** The materialised or replayed lesson, with its pack status and limited objectives. */
   readonly materialised: LessonMaterialisation;
@@ -61,7 +76,17 @@ export type BootstrapOutcome = PreLessonOutcome & {
   readonly start: SessionStart;
 };
 
-/** The states the page renders while the four steps run. */
+/** The plan's scheduled activities as the page lists them beside the one it chose. */
+export type PlanActivitiesView = {
+  /** The read's own document: plan identity, exact version and every scheduled activity. */
+  readonly document: PlanActivitiesDocument;
+  /** The activity the page teaches, or null when no scheduled activity carries a rubric. */
+  readonly chosen: AssessableActivity | null;
+  /** The activity the progress report recommended, which may not be the one that is taught. */
+  readonly recommendedActivityId: string | null;
+};
+
+/** The states the page renders while the five steps run. */
 export type BootstrapState =
   | {
       /** No session is presented, so no request was sent and the page shows its own notice. */
@@ -78,6 +103,14 @@ export type BootstrapState =
       readonly kind: "no_next_action";
       /** The report, whose `next_action` is null. */
       readonly report: NextActionReport;
+    }
+  | {
+      /** The plan schedules activities, and none of them carries a rubric the lesson could use. */
+      readonly kind: "no_assessable_activity";
+      /** The report whose plan and version the activities were read for. */
+      readonly report: NextActionReport;
+      /** Every activity the read published, so the page can name what it could not teach. */
+      readonly activities: readonly PlanActivityEntry[];
     }
   | {
       /** The pack is blocked, so no lesson is materialised and no session is started. */
@@ -114,11 +147,13 @@ export type UseNotebookBootstrapOptions = {
   readonly session: SessionView | null;
 };
 
-/** The bootstrap state and the two explicit actions the page may offer. */
+/** The bootstrap state and the three explicit actions the page may offer. */
 export type NotebookBootstrapModel = {
   /** One state the page renders. */
   readonly state: BootstrapState;
-  /** Repeats the four steps from the progress read, reusing the server's own replay behaviour. */
+  /** The plan's activities and the chosen one, or null before the activities have been read. */
+  readonly plan: PlanActivitiesView | null;
+  /** Repeats the steps from the progress read, reusing the server's own replay behaviour. */
   readonly restart: () => void;
   /**
    * Accepts the limited pack the bootstrap stopped at and continues from it.
@@ -127,11 +162,19 @@ export type NotebookBootstrapModel = {
    * hook consumes it exactly once. It does nothing in any other state.
    */
   readonly acceptLimitedPack: () => void;
+  /**
+   * Opens the activity the learner picked, re-running the chain for that activity.
+   *
+   * The pick is a preference, not an instruction: a reading activity carries no rubric, so the
+   * selection rule keeps the chain on an activity the lesson route accepts.
+   */
+  readonly chooseActivity: (activityId: string) => void;
 };
 
 /** The sentence the page shows while each step is in flight. */
 export const STEP_LABELS: Readonly<Record<BootstrapStep, string>> = {
   progress: "Reading the next action the plan recommends.",
+  activities: "Reading the plan's scheduled activities and the rubric frozen for each.",
   pack: "Preparing or reusing the source pack for that activity and its first objective.",
   lesson: "Materialising the lesson against the pack, or replaying the committed one.",
   session: "Starting or resuming the study session, with its last turn and retained draft.",
@@ -139,6 +182,9 @@ export const STEP_LABELS: Readonly<Record<BootstrapStep, string>> = {
 
 /** Fixed sentence the progress step shows when its request failed. */
 const PROGRESS_FALLBACK = "The next action could not be read.";
+
+/** Fixed sentence the activities step shows when its request failed. */
+const ACTIVITIES_FALLBACK = "The plan's scheduled activities could not be read.";
 
 /** Fixed sentence the pack step shows when its request failed. */
 const PACK_FALLBACK = "The source pack could not be prepared.";
@@ -152,15 +198,15 @@ const SESSION_FALLBACK = "The study session could not be started or resumed.";
 /** The sentence one step's refusal falls back to when the request never reached the server. */
 const STEP_FALLBACKS: Readonly<Record<BootstrapStep, string>> = {
   progress: PROGRESS_FALLBACK,
+  activities: ACTIVITIES_FALLBACK,
   pack: PACK_FALLBACK,
   lesson: LESSON_FALLBACK,
   session: SESSION_FALLBACK,
 };
 
-/** Fixed sentence a recommendation without an objective is announced with. */
+/** Fixed sentence an activity without an objective is announced with. */
 const NO_OBJECTIVE =
-  "The recommended activity states no objective, so no pack can be prepared and nothing is read " +
-  "in its place.";
+  "The activity states no objective, so no pack can be prepared and nothing is read in its place.";
 
 /** What a limited lesson reports: its status, the objectives marked limited, and the acceptance. */
 export type LimitedReport = {
@@ -200,7 +246,8 @@ export function limitedReport(outcome: BootstrapOutcome): LimitedReport | null {
 }
 
 /**
- * Runs the bootstrap and holds its state, including the one explicit limited-pack confirmation.
+ * Runs the bootstrap and holds its state, including the learner's activity pick and the one
+ * explicit limited-pack confirmation.
  * @param options Journey and the session view the page holds.
  * @returns One state to render and the actions the state offers.
  */
@@ -210,6 +257,8 @@ export function useNotebookBootstrap(
   const [state, setState] = useState<BootstrapState>({ kind: "idle" });
   const [attempt, setAttempt] = useState(0);
   const [confirmation, setConfirmation] = useState<PreLessonOutcome | null>(null);
+  const [preferredActivityId, setPreferredActivityId] = useState<string | null>(null);
+  const [plan, setPlan] = useState<PlanActivitiesView | null>(null);
   // The confirmation the effect has already acted on; a ref, so no render can repeat it.
   const consumed = useRef<PreLessonOutcome | null>(null);
   const ownerId = options.session?.owner_id ?? null;
@@ -233,6 +282,11 @@ export function useNotebookBootstrap(
      */
     const fail = (error: unknown): void => {
       if (!cancelled) {
+        if (step === "activities") {
+          // The list the page was showing came from a read this run has replaced, so it is dropped
+          // rather than left beside a refusal that names the same step.
+          setPlan(null);
+        }
         setState({
           kind: "failed",
           step,
@@ -256,7 +310,7 @@ export function useNotebookBootstrap(
           setState({ kind: "reading", step });
           const materialised = await materialiseLesson({
             journeyId: options.journeyId,
-            activityId: confirmation.action.activity_id,
+            activityId: confirmation.chosen.activity_id,
             body: {
               schema_version: 1,
               pack: {
@@ -278,7 +332,7 @@ export function useNotebookBootstrap(
             journeyId: options.journeyId,
             body: {
               schema_version: 1,
-              activity_id: confirmation.action.activity_id,
+              activity_id: confirmation.chosen.activity_id,
               lesson_version: materialised.lesson.version,
               pack: {
                 schema_version: 1,
@@ -316,17 +370,49 @@ export function useNotebookBootstrap(
         if (cancelled) {
           return;
         }
-        const action = report.next_action ?? null;
-        if (action === null) {
+        const recommendation = report.next_action ?? null;
+        if (recommendation === null) {
           // A null recommendation is the route's own answer, not a failure: it is announced.
           setState({ kind: "no_next_action", report });
           return;
         }
-        const objectiveId = action.objective_ids[0];
+
+        step = "activities";
+        setState({ kind: "reading", step });
+        // The plan pin is the progress report's own, so the activities read names the exact version
+        // the recommendation was folded from rather than a version this page chose.
+        const document = await readJourneyPlanActivities({
+          journeyId: options.journeyId,
+          planVersion: report.plan_version,
+        });
+        if (cancelled) {
+          return;
+        }
+        // The read's own rubric references decide what can be taught: a recommended reading activity
+        // falls through to the first scheduled activity that carries one, and a plan that carries
+        // none ends the sequence here rather than at the lesson route's refusal.
+        const chosen = selectPlanActivity({
+          activities: document.activities,
+          recommendationActivityId: recommendation.activity_id,
+          preferredActivityId,
+        });
+        setPlan({ document, chosen, recommendedActivityId: recommendation.activity_id });
+        if (chosen === null) {
+          setState({
+            kind: "no_assessable_activity",
+            report,
+            activities: document.activities,
+          });
+          return;
+        }
+
+        // The activity's own first objective is what the pack serves; the read stated it, and this
+        // page does not reselect one.
+        const objectiveId = chosen.objective_ids[0];
         if (objectiveId === undefined) {
           setState({
             kind: "failed",
-            step: "progress",
+            step,
             failure: { code: null, message: NO_OBJECTIVE, retryable: false },
           });
           return;
@@ -334,10 +420,10 @@ export function useNotebookBootstrap(
 
         step = "pack";
         setState({ kind: "reading", step });
-        // The plan pin is the progress report's own; the objective is the recommendation's first.
+        // The plan pin is the progress report's own; the objective is the chosen activity's first.
         const preparation = await prepareSourcePack({
           journeyId: options.journeyId,
-          activityId: action.activity_id,
+          activityId: chosen.activity_id,
           body: {
             schema_version: 1,
             plan_id: report.plan_id,
@@ -359,7 +445,7 @@ export function useNotebookBootstrap(
           // the three completed steps so the confirmation can continue without re-preparing.
           setState({
             kind: "pack_limited",
-            outcome: { report, action, objectiveId, preparation },
+            outcome: { report, chosen, objectiveId, preparation },
           });
           return;
         }
@@ -369,7 +455,7 @@ export function useNotebookBootstrap(
         // The pack reference is the version the preparation published, never a "latest" lookup.
         const materialised = await materialiseLesson({
           journeyId: options.journeyId,
-          activityId: action.activity_id,
+          activityId: chosen.activity_id,
           body: {
             schema_version: 1,
             pack: {
@@ -390,7 +476,7 @@ export function useNotebookBootstrap(
           journeyId: options.journeyId,
           body: {
             schema_version: 1,
-            activity_id: action.activity_id,
+            activity_id: chosen.activity_id,
             lesson_version: materialised.lesson.version,
             pack: {
               schema_version: 1,
@@ -405,7 +491,7 @@ export function useNotebookBootstrap(
         }
         setState({
           kind: "ready",
-          outcome: { report, action, objectiveId, preparation, materialised, start },
+          outcome: { report, chosen, objectiveId, preparation, materialised, start },
         });
       } catch (error) {
         fail(error);
@@ -417,7 +503,7 @@ export function useNotebookBootstrap(
       cancelled = true;
       abort.abort();
     };
-  }, [ownerId, csrfToken, options.journeyId, attempt, confirmation]);
+  }, [ownerId, csrfToken, options.journeyId, attempt, confirmation, preferredActivityId]);
 
   const restart = useCallback((): void => {
     // A retry is a fresh attempt at the same steps; the server's own reuse is what makes it a resume
@@ -435,11 +521,20 @@ export function useNotebookBootstrap(
     setConfirmation(state.outcome);
   }, [state]);
 
+  const chooseActivity = useCallback((activityId: string): void => {
+    // A new pick is a new chain: a pending limited-pack confirmation belongs to the activity the
+    // learner moved away from, so it is dropped rather than materialised for the wrong one.
+    setConfirmation(null);
+    setPreferredActivityId((current) => (current === activityId ? current : activityId));
+  }, []);
+
   // Without a session the page renders its own notice, so the idle state is derived rather than
   // written into state, which keeps the effect free of a synchronous state update.
   return {
     state: ownerId === null ? { kind: "idle" } : state,
+    plan: ownerId === null ? null : plan,
     restart,
     acceptLimitedPack,
+    chooseActivity,
   };
 }

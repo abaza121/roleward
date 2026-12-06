@@ -1,10 +1,11 @@
 /**
  * Typed same-origin transport for one journey's plan surface (PRD US-09; X.10a, X.10b).
  *
- * Four operations, all taken from `generated.d.ts`: the generation
+ * Five operations, all taken from `generated.d.ts`: the generation
  * (`POST /api/v1/journeys/{journey_id}/plans`), the collection read
  * (`GET /api/v1/journeys/{journey_id}/plans`), the exact-version read
- * (`GET /api/v1/journeys/{journey_id}/plans/{plan_version}`) and the activation
+ * (`GET /api/v1/journeys/{journey_id}/plans/{plan_version}`), the version's activities read
+ * (`GET /api/v1/journeys/{journey_id}/plans/{plan_version}/activities`) and the activation
  * (`POST /api/v1/journeys/{journey_id}/plans/{plan_version}/approve`). Every path, request member
  * and result member is a generated type, so a field the server renames fails `npm run typecheck`
  * here instead of reaching a learner as `undefined`; this module hand-writes no response shape and
@@ -39,6 +40,12 @@
  * returned exactly as the plan recorded them, and the document's Markdown is the bytes the version
  * was committed with. This module neither re-renders a plan nor derives a figure the server did not
  * publish.
+ *
+ * **An activity's rubric is the read's, or it is absent.** The activities read publishes the identifier
+ * and version of the rubric the plan generation froze for each scheduled activity, and `null` for
+ * both when it froze none — which is what a reading activity is. This module returns those values
+ * as the document carried them and never fills in another activity's rubric, so a caller can tell
+ * which activities its lesson route would accept without guessing.
  */
 import { ApiError } from "./client";
 import type { ApiErrorDetails } from "./client";
@@ -46,6 +53,17 @@ import type { components, operations, paths } from "./generated";
 
 /** One plan version as the collection and version reads publish it, without the document. */
 export type PlanVersionSummary = components["schemas"]["PlanVersionSummary"];
+
+/**
+ * One scheduled activity as the activities read publishes it, with the rubric frozen for it.
+ *
+ * `rubric_id` and `rubric_version` are absent or null together when the plan generation froze no
+ * rubric, which is the case for a reading activity; neither is ever defaulted here.
+ */
+export type PlanActivityEntry = components["schemas"]["PlanActivityEntry"];
+
+/** One plan version's scheduled activities in plan order, each with the rubric frozen for it. */
+export type PlanActivitiesDocument = components["schemas"]["PlanActivitiesDocument"];
 
 /** The eight-section projection filed under one plan version. */
 export type PlanDocument = components["schemas"]["PlanDocument"];
@@ -179,6 +197,12 @@ const COLLECTION_PATH: Extract<keyof paths, `/api/v1/journeys/${string}/plans`> 
 const VERSION_PATH: Extract<keyof paths, `/api/v1/journeys/${string}/plans/{plan_version}`> =
   "/api/v1/journeys/{journey_id}/plans/{plan_version}";
 
+/** Path template of one version's scheduled activities. */
+const ACTIVITIES_PATH: Extract<
+  keyof paths,
+  `/api/v1/journeys/${string}/plans/{plan_version}/activities`
+> = "/api/v1/journeys/{journey_id}/plans/{plan_version}/activities";
+
 /** Path template of one version's activation. */
 const APPROVE_PATH: Extract<
   keyof paths,
@@ -295,6 +319,19 @@ function versionPath(journeyId: string, planVersion: number): string {
 }
 
 /**
+ * Builds the versioned path of one version's scheduled activities.
+ * @param journeyId Journey the plan belongs to.
+ * @param planVersion Exact record version whose activities the caller read.
+ * @returns The concrete path the activities read is sent to.
+ */
+function activitiesPath(journeyId: string, planVersion: number): string {
+  return ACTIVITIES_PATH.replace(JOURNEY_PARAM, encodeURIComponent(journeyId)).replace(
+    VERSION_PARAM,
+    String(planVersion),
+  );
+}
+
+/**
  * Builds the versioned path of one version's activation.
  * @param journeyId Journey the plan belongs to.
  * @param planVersion Draft version the learner reviewed.
@@ -368,6 +405,35 @@ export async function readJourneyPlanVersion(options: {
   });
   // The envelope check proves the discriminant; the payload is the generated read document.
   return result as PlanVersionRead;
+}
+
+/**
+ * Reads every activity one exact plan version schedules, with the rubric frozen for each.
+ *
+ * The version comes from the caller's own read — the progress report's plan pin or the collection
+ * the server published — so the document names the version an answer is owed for and a client can
+ * tell a draft's activities from the approved version's. An activity with no frozen rubric carries
+ * null for both rubric members rather than an invented one, and the rubric's criteria are not on
+ * this document: they are read from the rubric record by the lesson and assessment paths.
+ * @param options Journey and the exact version whose activities the caller needs.
+ * @returns The plan identity, the exact version and one entry per scheduled activity in plan order.
+ * @throws ApiError With `NOT_FOUND` (404) for a version this session cannot see, which an unknown
+ * one shares, `UNAUTHENTICATED` (401) for an expired session, `INVALID_DOCUMENT` (422) when a stored
+ * plan no longer decodes or two current rubrics name one activity, and `INTERNAL` when the response
+ * is unreadable.
+ */
+export async function readJourneyPlanActivities(options: {
+  /** Journey the plan belongs to; the session and the path prove the scope. */
+  readonly journeyId: string;
+  /** Exact record version the caller read, taken from the progress report or the collection. */
+  readonly planVersion: number;
+}): Promise<PlanActivitiesDocument> {
+  const result = await request(activitiesPath(options.journeyId, options.planVersion), {
+    method: "GET",
+    headers: { Accept: "application/json" },
+  });
+  // The envelope check proves the discriminant; the payload is the generated activities document.
+  return result as PlanActivitiesDocument;
 }
 
 /**

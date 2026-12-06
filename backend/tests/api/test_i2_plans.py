@@ -84,10 +84,14 @@ from roleward.api.errors import CODE_TO_STATUS, register_error_handlers
 from roleward.api.middleware import add_http_middleware
 from roleward.api.plans import (
     PLAN_SURFACE_ATTRIBUTE,
+    PlanActivitiesDocument,
+    PlanActivityEntry,
     PlanApprovalDecision,
     PlanGenerationRequest,
     PlanRunStatusDocument,
     PlanSurface,
+    ScheduledPlanActivity,
+    StoredPlanActivities,
     StoredPlanVersion,
 )
 from roleward.api.routes import plans
@@ -102,7 +106,7 @@ from roleward.engine.contracts.gap_analysis import (
     GapMappingRef,
     RequirementVersionRef,
 )
-from roleward.engine.contracts.ids import ActivityId, ObjectiveId, PlanId, RunId
+from roleward.engine.contracts.ids import ActivityId, ObjectiveId, PlanId, RubricId, RunId
 from roleward.engine.contracts.journey import Journey, JourneyConstraints, JourneyMode
 from roleward.engine.contracts.knowledge import KnowledgeStatus
 from roleward.engine.contracts.planning import (
@@ -113,11 +117,14 @@ from roleward.engine.contracts.planning import (
     PlanInputVersion,
     PlanVersion,
     PlanWeek,
+    Rubric,
+    RubricCriterion,
     UncoveredObjective,
     validate_schedule,
 )
 from roleward.engine.contracts.requirements import GapClassification
 from roleward.engine.contracts.scope import Scope
+from roleward.engine.ports.store import RecordType
 from roleward.engine.runtime.errors import ConflictFailure, NotFoundFailure, RolewardError
 from roleward.engine.runtime.plan_projection import build_plan_document
 from roleward.engine.runtime.planning import (
@@ -221,6 +228,10 @@ APPROVAL_RUN: Final[RunId] = "run:0190f3a0-9000-7000-8000-000000000612"
 STRANGER_RUN: Final[RunId] = "run:0190f3a0-9000-7000-8000-000000000613"
 UNKNOWN_RUN: Final[RunId] = "run:0190f3a0-9000-7000-8000-0000000006ff"
 
+#: The one frozen rubric the synthetic surface joins to `ACTIVITY_ONE`. `ACTIVITY_TWO` stays
+#: unassessed, which is the `null` case the mounted proof exercises against a real reading activity.
+RUBRIC: Final[RubricId] = "rubric:synthetic-replay-answer"
+
 #: The pin the synthetic draft records: one analysis, one catalogue and one constraint version.
 PIN: Final[tuple[PlanInputVersion, ...]] = (
     PlanInputVersion(kind=PlanInputKind.EVIDENCE, version=2),
@@ -258,6 +269,38 @@ STATUS_FIELDS: Final[frozenset[str]] = frozenset(
         "status",
     }
 )
+
+#: Every member the activities document may publish, sorted.
+ACTIVITIES_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        "activities",
+        "plan_id",
+        "plan_version",
+        "schema_version",
+    }
+)
+
+#: Every member one published activity entry may carry, sorted: the stored fields plus the week and
+#: the two rubric references, and no criterion text.
+ACTIVITY_ENTRY_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        "activity_id",
+        "activity_type",
+        "deliverable",
+        "depends_on",
+        "minutes",
+        "objective_ids",
+        "rationale",
+        "rubric_id",
+        "rubric_version",
+        "schema_version",
+        "title",
+        "week",
+    }
+)
+
+#: Text the rubric criteria hold; an activities read must never publish it.
+CRITERION_SENTINEL: Final[str] = "rubric:replay-rule-stated"
 
 #: Header a 401 carries, per the error mapper's one challenge.
 WWW_AUTHENTICATE_HEADER: Final[str] = "WWW-Authenticate"
@@ -439,6 +482,38 @@ def _activity(identifier: ActivityId, objective: ObjectiveId, minutes: int) -> A
         minutes=minutes,
         deliverable="A handler that answers a repeated request without a second write.",
         rationale="Idempotency is the largest documented gap in the reviewed analysis.",
+    )
+
+
+def _rubric(activity_id: ActivityId) -> Rubric:
+    """Build the one frozen rubric that judges a synthetic activity.
+
+    Args:
+        activity_id: Activity the rubric judges.
+
+    Returns:
+        The rubric at version 1 with two criteria, one of them critical.
+    """
+    return Rubric(
+        id=RUBRIC,
+        activity_id=activity_id,
+        version="1",
+        criteria=(
+            RubricCriterion(
+                id="rubric:replay-rule-stated",
+                statement="States the rule a repeated request follows.",
+                observable_evidence="The answer names the stored key and one effect.",
+                required=True,
+                critical=True,
+            ),
+            RubricCriterion(
+                id="rubric:scope-limit-named",
+                statement="Names the scope limit the note states.",
+                observable_evidence="The answer names one boundary of the stored rule.",
+                required=True,
+                critical=False,
+            ),
+        ),
     )
 
 
@@ -670,26 +745,31 @@ class _Surface:
         runs: Stored run snapshots per run identifier.
         approvals: Store the approval operation reads and commits through.
         objectives: Objective records the synthetic plan targets.
+        rubrics: Frozen rubrics per activity, joined by `read_activities` exactly as the mounted
+            surface joins the stored `RUBRIC` rows.
         calls: Port calls the transport made, in call order, with the scope it passed.
         generation_error: Error `start_generation` raises instead of answering, when set.
         document_filed: True while the version read has a document to answer with.
         list_error: Error `plan_versions` raises instead of answering, when set.
         read_error: Error `read_plan` raises instead of answering, when set.
+        activities_error: Error `read_activities` raises instead of answering, when set.
         status_error: Error `run_status` raises instead of answering, when set.
     """
 
     def __init__(self) -> None:
-        """Seed the surface with one draft plan and one stored generation run."""
+        """Seed the surface with one draft plan, one stored generation run and one rubric."""
         self.journey: str = LEARNER_JOURNEY
         self.plans: dict[PlanId, PlanVersion] = {PLAN: _plan()}
         self.runs: dict[RunId, RunSnapshot] = {RUN: _snapshot(RUN)}
         self.objectives = _objectives()
+        self.rubrics: dict[ActivityId, Rubric] = {ACTIVITY_ONE: _rubric(ACTIVITY_ONE)}
         self.approvals: PlanApprovalStore = _Approvals()
         self.calls: list[tuple[str, Scope | None]] = []
         self.document_filed: bool = True
         self.generation_error: RolewardError | None = None
         self.list_error: RolewardError | None = None
         self.read_error: RolewardError | None = None
+        self.activities_error: RolewardError | None = None
         self.status_error: RolewardError | None = None
 
     def start_generation(self, scope: Scope, *, replay_key: str) -> PlanDraft:
@@ -753,6 +833,40 @@ class _Surface:
             else None
         )
         return StoredPlanVersion(plan=plan, document=document)
+
+    def read_activities(self, scope: Scope, version: int) -> StoredPlanActivities:
+        """Answer one plan's activities read inside the caller's scope.
+
+        Args:
+            scope: Owner and journey the plan belongs to.
+            version: Exact version requested.
+
+        Returns:
+            The stored plan version with one entry per scheduled activity in plan order, each
+            carrying the rubric the fixture froze for it, or `None` when it froze none.
+
+        Raises:
+            RolewardError: The error a test scripted, or `NOT_FOUND` for an absent version.
+        """
+        self.calls.append(("read_activities", scope))
+        self._require(scope)
+        if self.activities_error is not None:
+            raise self.activities_error
+        plan = self.plans[PLAN]
+        if plan.version != version:
+            raise NotFoundFailure()
+        return StoredPlanActivities(
+            plan=plan,
+            activities=tuple(
+                ScheduledPlanActivity(
+                    week=week.week,
+                    activity=activity,
+                    rubric=self.rubrics.get(activity.id),
+                )
+                for week in plan.weeks
+                for activity in week.activities
+            ),
+        )
 
     def approve(
         self,
@@ -1214,6 +1328,19 @@ def _approve_path(journey: str, version: int) -> str:
     return f"{_version_path(journey, version)}/approve"
 
 
+def _activities_path(journey: str, version: int) -> str:
+    """Build the path of one plan version's activities read.
+
+    Args:
+        journey: Journey the plan belongs to.
+        version: Exact version whose activities are read.
+
+    Returns:
+        The request path.
+    """
+    return f"{_version_path(journey, version)}/activities"
+
+
 def _status_path(journey: str, run_id: str) -> str:
     """Build the path of one plan run's status read.
 
@@ -1401,13 +1528,16 @@ def _headers_without_request_id(response: httpx.Response) -> dict[str, str]:
 
 
 def test_the_router_serves_every_plan_path_on_a_minimal_application(harness: _Harness) -> None:
-    """All five paths answer 2xx: generation, list, one version, approval and run status."""
+    """All six paths answer 2xx: generation, list, one version, its activities, approval, status."""
     started = _start(harness, journey=LEARNER_JOURNEY)
     collection = harness.client.get(
         _collection_path(LEARNER_JOURNEY), headers=harness.learner.headers()
     )
     version = harness.client.get(
         _version_path(LEARNER_JOURNEY, 1), headers=harness.learner.headers()
+    )
+    activities = harness.client.get(
+        _activities_path(LEARNER_JOURNEY, 1), headers=harness.learner.headers()
     )
     approved = _approve(harness, journey=LEARNER_JOURNEY)
     run = harness.client.get(
@@ -1417,6 +1547,7 @@ def test_the_router_serves_every_plan_path_on_a_minimal_application(harness: _Ha
     assert started.status_code == 201, started.text
     assert collection.status_code == 200, collection.text
     assert version.status_code == 200, version.text
+    assert activities.status_code == 200, activities.text
     assert approved.status_code == 200, approved.text
     assert run.status_code == 200, run.text
     assert started.json()["operation"] == PLAN_GENERATION_OPERATION
@@ -1440,7 +1571,7 @@ def test_every_plan_route_publishes_its_own_response_model() -> None:
     """Each route names a response model here, which is what makes regeneration mechanical."""
     routes = [route for route in plans.router.routes if isinstance(route, APIRoute)]
 
-    assert len(routes) == 5
+    assert len(routes) == 6
     for route in routes:
         assert route.response_model is not None, route.path
         assert route.response_model.__module__ == "roleward.api.routes.plans", route.path
@@ -1932,6 +2063,7 @@ def test_a_response_carrying_a_plan_is_never_cached(harness: _Harness) -> None:
         _start(harness, journey=LEARNER_JOURNEY),
         harness.client.get(_collection_path(LEARNER_JOURNEY), headers=harness.learner.headers()),
         harness.client.get(_version_path(LEARNER_JOURNEY, 1), headers=harness.learner.headers()),
+        harness.client.get(_activities_path(LEARNER_JOURNEY, 1), headers=harness.learner.headers()),
         _approve(harness, journey=LEARNER_JOURNEY),
         harness.client.get(
             _status_path(LEARNER_JOURNEY, str(RUN)), headers=harness.learner.headers()
@@ -1954,6 +2086,92 @@ def test_a_document_is_absent_rather_than_invented_when_no_document_is_filed(
     assert read.status_code == 200, read.text
     assert read.json()["result"]["document"] is None
     assert read.json()["result"]["plan"]["version"] == 1
+
+
+# --- F-WEB-09a: a plan's activities are published -----------------------------------------
+
+
+def test_the_activities_read_publishes_every_activity_in_plan_order(harness: _Harness) -> None:
+    """Every scheduled activity appears once, in plan order, with its week and stored fields."""
+    read = harness.client.get(
+        _activities_path(LEARNER_JOURNEY, 1), headers=harness.learner.headers()
+    )
+
+    assert read.status_code == 200, read.text
+    result = read.json()["result"]
+    assert set(result) == ACTIVITIES_FIELDS
+    assert result["plan_id"] == PLAN
+    assert result["plan_version"] == 1
+    stored = [(week.week, activity) for week in _plan().weeks for activity in week.activities]
+    entries = result["activities"]
+    assert [entry["activity_id"] for entry in entries] == [
+        activity.id for _week, activity in stored
+    ]
+    assert [entry["week"] for entry in entries] == [week for week, _activity in stored]
+    # The stored fields travel unchanged: the activity the plan holds is the activity published.
+    for entry, (week, activity) in zip(entries, stored, strict=True):
+        assert set(entry) == ACTIVITY_ENTRY_FIELDS
+        assert entry["week"] == week
+        assert entry["title"] == activity.title
+        assert entry["activity_type"] == activity.activity_type
+        assert entry["objective_ids"] == list(activity.objective_ids)
+        assert entry["minutes"] == activity.minutes
+        assert entry["deliverable"] == activity.deliverable
+        assert entry["rationale"] == activity.rationale
+        assert entry["depends_on"] == list(activity.depends_on)
+    # The transport asked the mounted surface, in the caller's scope, and nothing else.
+    assert [name for name, _scope in harness.surface.calls] == ["read_activities"]
+    assert harness.surface.calls[0][1] is not None
+    assert harness.surface.calls[0][1].journey_id == LEARNER_JOURNEY
+
+
+def test_only_the_activity_with_a_frozen_rubric_publishes_one(harness: _Harness) -> None:
+    """The assessed activity carries the frozen rubric; the unassessed one carries null."""
+    read = harness.client.get(
+        _activities_path(LEARNER_JOURNEY, 1), headers=harness.learner.headers()
+    )
+
+    assert read.status_code == 200, read.text
+    assessed, unassessed = read.json()["result"]["activities"]
+    assert assessed["rubric_id"] == RUBRIC
+    assert assessed["rubric_version"] == "1"
+    # No rubric is invented for an activity the plan froze none for, and none of the rubric's
+    # judging text is published beside its reference.
+    assert unassessed["rubric_id"] is None
+    assert unassessed["rubric_version"] is None
+    assert CRITERION_SENTINEL not in read.text
+
+
+def test_the_activities_document_has_no_member_outside_its_allowlist() -> None:
+    """The models themselves hold exactly the allowlisted fields, so no route can widen them."""
+    assert set(PlanActivitiesDocument.model_fields) | {"schema_version"} == ACTIVITIES_FIELDS
+    assert set(PlanActivityEntry.model_fields) | {"schema_version"} == ACTIVITY_ENTRY_FIELDS
+
+
+def test_a_foreign_and_an_unknown_plan_version_refuse_an_activities_read_identically(
+    harness: _Harness,
+) -> None:
+    """Another journey's version and a version that never existed are one 404, unwritten."""
+    before = _counts(harness.engine)
+
+    foreign = harness.client.get(
+        _activities_path(LEARNER_JOURNEY, 1), headers=harness.stranger.headers()
+    )
+    unknown = harness.client.get(
+        _activities_path(LEARNER_JOURNEY, UNKNOWN_PLAN_VERSION),
+        headers=harness.learner.headers(),
+    )
+
+    for response in (foreign, unknown):
+        assert response.status_code == 404, response.text
+        assert _failure_code(response) == ErrorCode.NOT_FOUND.value
+        assert SENTINEL not in response.text
+    assert foreign.content == unknown.content
+    assert _headers_without_request_id(foreign) == _headers_without_request_id(unknown)
+    assert _counts(harness.engine) == before
+    # The foreign journey was refused before the surface was asked; the unknown version was one
+    # scoped read that found nothing, and neither wrote a row.
+    assert [name for name, _scope in harness.surface.calls] == ["read_activities"]
 
 
 # --- F-GOLDEN-01: a journey the route created can be planned -------------------------------
@@ -2680,3 +2898,166 @@ def test_a_replayed_approval_of_a_route_created_journey_returns_the_first_receip
             404
         )
         assert plan_id == first.json()["result"]["plan_id"]
+
+
+# --- F-WEB-09a: the mounted read joins the rubrics a generation froze -----------------------
+
+#: A second current rubric for one activity, which plan §7.1 forbids and the read refuses.
+SECOND_RUBRIC: Final[RubricId] = "rubric:synthetic-second-judge"
+
+
+def test_the_activities_read_repeats_the_stored_plan_in_plan_order(migrated_db_path: Path) -> None:
+    """F-WEB-09a: every scheduled activity once, in plan order, with the stored fields unchanged."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        journey_id, plan_id, draft_version = _route_created_draft(
+            mounted,
+            ROUTE_LEARNER,
+            journey_key=ROUTE_LEARNER_JOURNEY_KEY,
+            plan_key=ROUTE_PLAN_KEY,
+        )
+        scope = Scope(owner_id=ROUTE_LEARNER.owner_id, journey_id=journey_id)
+        stored = SqliteRecordStore(mounted.engine).read(scope, plan_id, version=draft_version)
+        assert isinstance(stored.payload, PlanVersion)
+        plan = stored.payload
+        scheduled = [(week.week, activity) for week in plan.weeks for activity in week.activities]
+        assert scheduled, "the generated plan schedules at least one activity"
+        before = _counts(mounted.engine)
+
+        read = mounted.client.get(
+            _activities_path(journey_id, draft_version), headers=ROUTE_LEARNER.headers()
+        )
+
+        assert read.status_code == 200, read.text
+        result = read.json()["result"]
+        assert set(result) == ACTIVITIES_FIELDS
+        assert result["plan_id"] == plan_id
+        assert result["plan_version"] == draft_version
+        entries = result["activities"]
+        assert [entry["activity_id"] for entry in entries] == [
+            activity.id for _week, activity in scheduled
+        ]
+        # The stored plan is the only source: each published field equals the field it holds.
+        for entry, (week, activity) in zip(entries, scheduled, strict=True):
+            assert set(entry) == ACTIVITY_ENTRY_FIELDS
+            assert entry["week"] == week
+            assert entry["title"] == activity.title
+            assert entry["activity_type"] == activity.activity_type
+            assert entry["objective_ids"] == list(activity.objective_ids)
+            assert entry["minutes"] == activity.minutes
+            assert entry["deliverable"] == activity.deliverable
+            assert entry["rationale"] == activity.rationale
+            assert entry["depends_on"] == list(activity.depends_on)
+        # A read writes nothing: no record, key or run row moved.
+        assert _counts(mounted.engine) == before
+
+
+def test_the_activities_read_joins_the_rubric_the_generation_froze(migrated_db_path: Path) -> None:
+    """F-WEB-09a: assessed activities carry the frozen rubric; the reading one carries null."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        journey_id, plan_id, draft_version = _route_created_draft(
+            mounted,
+            ROUTE_LEARNER,
+            journey_key=ROUTE_LEARNER_JOURNEY_KEY,
+            plan_key=ROUTE_PLAN_KEY,
+        )
+        scope = Scope(owner_id=ROUTE_LEARNER.owner_id, journey_id=journey_id)
+        rubrics = [
+            record.payload
+            for record in SqliteRecordStore(mounted.engine).list(scope, RecordType.RUBRIC)
+            if isinstance(record.payload, Rubric)
+        ]
+        assert rubrics, "the generation froze at least one rubric"
+        frozen = {rubric.activity_id: rubric for rubric in rubrics}
+
+        read = mounted.client.get(
+            _activities_path(journey_id, draft_version), headers=ROUTE_LEARNER.headers()
+        )
+
+        assert read.status_code == 200, read.text
+        assert read.json()["result"]["plan_id"] == plan_id
+        assert read.json()["result"]["plan_version"] == draft_version
+        entries = read.json()["result"]["activities"]
+        # The join covers exactly the activities a rubric was frozen for, and no other.
+        assert {entry["activity_id"] for entry in entries if entry["rubric_id"] is not None} == set(
+            frozen
+        )
+        reading = [entry for entry in entries if entry["activity_type"] == "reading"]
+        assert len(reading) == 1
+        # The reading activity has no frozen rubric, so both members are null rather than a rubric
+        # the read would have had to invent for it.
+        assert reading[0]["rubric_id"] is None
+        assert reading[0]["rubric_version"] is None
+        assert reading[0]["activity_id"] not in frozen
+        for entry in entries:
+            rubric = frozen.get(entry["activity_id"])
+            if rubric is None:
+                continue
+            assert entry["rubric_id"] == rubric.id
+            assert entry["rubric_version"] == rubric.version
+        # The criteria stay in the rubric record: the document publishes its reference, never its
+        # judging text.
+        published = read.text
+        for rubric in rubrics:
+            for criterion in rubric.criteria:
+                assert criterion.statement not in published
+                assert criterion.observable_evidence not in published
+
+
+def test_a_second_current_rubric_for_one_activity_refuses_the_activities_read(
+    migrated_db_path: Path,
+) -> None:
+    """Plan §7.1 keys one rubric per activity: two current rubrics are `INVALID_DOCUMENT`."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        journey_id, _plan_id, draft_version = _route_created_draft(
+            mounted,
+            ROUTE_LEARNER,
+            journey_key=ROUTE_LEARNER_JOURNEY_KEY,
+            plan_key=ROUTE_PLAN_KEY,
+        )
+        scope = Scope(owner_id=ROUTE_LEARNER.owner_id, journey_id=journey_id)
+        store = SqliteRecordStore(mounted.engine)
+        assessed = cast(
+            "ActivityId",
+            next(
+                entry["activity_id"]
+                for entry in mounted.client.get(
+                    _activities_path(journey_id, draft_version),
+                    headers=ROUTE_LEARNER.headers(),
+                ).json()["result"]["activities"]
+                if entry["rubric_id"] is not None
+            ),
+        )
+        store.put(
+            scope,
+            SECOND_RUBRIC,
+            Rubric(
+                id=SECOND_RUBRIC,
+                activity_id=assessed,
+                version="1",
+                criteria=(
+                    RubricCriterion(
+                        id="rubric:second-judge-rule",
+                        statement="States the rule again.",
+                        observable_evidence="The answer repeats the stored rule.",
+                        required=True,
+                        critical=False,
+                    ),
+                ),
+            ),
+            created_at=SEEDED_AT,
+            expected_version=None,
+        )
+        after_write = _counts(mounted.engine)
+
+        refused = mounted.client.get(
+            _activities_path(journey_id, draft_version), headers=ROUTE_LEARNER.headers()
+        )
+
+        assert refused.status_code == 422, refused.text
+        assert _failure_code(refused) == ErrorCode.INVALID_DOCUMENT.value
+        assert _details(refused) == {"record_id": assessed, "field": "rubric"}
+        # The refusal is a read: the second rubric is the test's own write and nothing else moved.
+        assert _counts(mounted.engine) == after_write

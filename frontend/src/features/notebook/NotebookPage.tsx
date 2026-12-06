@@ -9,6 +9,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { AssessmentLink } from "./AssessmentLink";
 import { LessonPanel } from "./LessonPanel";
 import { PanelFailure } from "./PanelFailure";
+import { PlanActivitiesPanel } from "./PlanActivitiesPanel";
 import { SourceInspector } from "./SourceInspector";
 import { SourceUpload } from "./SourceUpload";
 import { SourcesPanel } from "./SourcesPanel";
@@ -33,6 +34,7 @@ const NO_SESSION =
 /** The sentence one bootstrap step is described with when the page reports its refusal. */
 const FAILURE_TITLES: Readonly<Record<BootstrapStep, string>> = {
   progress: "The next action could not be read",
+  activities: "The plan's activities could not be read",
   pack: "The source pack could not be prepared",
   lesson: "The lesson could not be materialised",
   session: "The study session could not be started or resumed",
@@ -42,11 +44,18 @@ const FAILURE_TITLES: Readonly<Record<BootstrapStep, string>> = {
  * The notebook and tutor page: the lesson, the rubric, the persistent conversation and the one
  * place a citation's exact passage is shown.
  *
- * The page owns no lesson, rubric, turn, citation or pack status of its own. It reads the four
- * bootstrap documents in the contract's order, keeps them as the server returned them, and renders
- * each region from those values. Nothing is seeded and nothing is persisted: a reload repeats the
- * same progress, pack, lesson and session calls, and the server's own reuse and replay are what
- * restore the lesson, the last turn and the retained draft.
+ * The page owns no lesson, rubric, turn, citation or pack status of its own. It reads the progress
+ * report, the plan's scheduled activities, then the pack, lesson and session for an activity the
+ * read proved assessable, keeps those documents as the server returned them, and renders each
+ * region from those values. Nothing is seeded and nothing is persisted: a reload repeats the same
+ * calls, and the server's own reuse and replay are what restore the lesson, the last turn and the
+ * retained draft.
+ *
+ * **The activity is chosen from the plan's read, not from its type.** The runtime's recommendation
+ * may be a reading activity, which the lesson route refuses because the plan froze no rubric for
+ * it. The activities panel lists every scheduled activity with its stored type and marks the one
+ * this page teaches; an assessable activity that is not already being taught can be opened, which
+ * re-runs the pack, lesson and session chain for that activity and its own objective.
  *
  * The page also shares the notebook read with the sources panel and the upload flow, so the source
  * inspector's publisher, retrieval date, access state and rights come from the same record the
@@ -96,10 +105,11 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
           Notebook and tutor
         </h1>
         <p className={styles.lede}>
-          This page shows the lesson the runtime materialised for the next activity, the rubric it
-          is judged against, and the persistent conversation with the tutor. Answers are
-          provisional until the server commits them, and every cited passage is read from the stored
-          index rather than from a fresh copy of the source.
+          This page shows the lesson the runtime materialised for an activity the plan scheduled and
+          that carries a frozen rubric, the rubric it is judged against, and the persistent
+          conversation with the tutor. Answers are provisional until the server commits them, and
+          every cited passage is read from the stored index rather than from a fresh copy of the
+          source.
         </p>
       </header>
 
@@ -153,7 +163,7 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
               : bootstrap.state.preparation.pack.unresolved_facets.join(", ")}
           </p>
           <button className={styles.button} onClick={bootstrap.restart} type="button">
-            Try the four steps again
+            Try the five steps again
           </button>
         </div>
       ) : null}
@@ -224,6 +234,24 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
         </div>
       ) : null}
 
+      {/* A plan whose activities all lack a frozen rubric is announced; nothing is materialised. */}
+      {bootstrap.state.kind === "no_assessable_activity" ? (
+        <EmptyState title="No assessed activity in this plan">
+          <p>
+            The plan <span className={styles.mono}>{bootstrap.state.report.plan_id}</span> at version{" "}
+            {String(bootstrap.state.report.plan_version)} schedules{" "}
+            {bootstrap.state.activities.length}{" "}
+            {bootstrap.state.activities.length === 1 ? "activity" : "activities"}, and the plan
+            froze no rubric for any of them. Nothing here can be taught and judged against a
+            published rubric, so no pack was prepared, no lesson was materialised and no session was
+            started. This page does not invent a lesson for a reading activity.
+          </p>
+          <button className={styles.button} onClick={bootstrap.restart} type="button">
+            Read the plan&rsquo;s activities again
+          </button>
+        </EmptyState>
+      ) : null}
+
       {/* A refusal names the step that failed and keeps its typed code. */}
       {bootstrap.state.kind === "failed" ? (
         <section className={styles.region} aria-labelledby={failureTitleId}>
@@ -233,11 +261,20 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
           <PanelFailure
             failure={bootstrap.state.failure}
             onRetry={bootstrap.restart}
-            retryLabel="Try the four steps again"
+            retryLabel="Try the five steps again"
             title={FAILURE_TITLES[bootstrap.state.step]}
           />
         </section>
       ) : null}
+
+      {/* The plan's own activities, with the one this page teaches and the way to open another. */}
+      {session === null || bootstrap.plan === null ? null : (
+        <PlanActivitiesPanel
+          busy={bootstrap.state.kind === "reading"}
+          onChoose={bootstrap.chooseActivity}
+          plan={bootstrap.plan}
+        />
+      )}
 
       {/* Ready: the pinned lesson, the conversation, the inspector and the source regions. */}
       {session === null || outcome === null ? null : (
@@ -265,7 +302,7 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
           />
           <SourceInspector onClose={inspector.close} sourceOf={sourceOf} state={inspector.state} />
           <SourcesPanel
-            activityId={outcome.action.activity_id}
+            activityId={outcome.chosen.activity_id}
             journeyId={journeyId}
             objectiveId={outcome.objectiveId}
             session={session}
