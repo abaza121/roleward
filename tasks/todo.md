@@ -969,6 +969,11 @@ and its evidence is recorded in the ledger.
   confirmation is the exact signed-in email and is never the default focus, a stale refusal keeps the
   typed text, and the receipt is rendered before one sign-out. Only the availability claims changed on
   the data page; the stored/provider/retention/telemetry paragraphs are pinned byte-identical by test.
+  **W.11b mount:** `296a9f1` (merge `33847e2`) renders the region inside the page's main landmark so the
+  copy's `#account-deletion` anchor resolves; 28 settings tests green. Its report found the Playwright
+  `shell.spec.ts` data-page assertions stale (five h2, "export is not available", zero buttons), fixed
+  under the boundary-change rule in `13898bf`: 16 shell tests and the whole 26-test browser suite pass
+  and the build is green.
 
 - [x] **W.09 · Wire the core-path shell** · orchestrator/lane B · est 0.5 · deps: W.01, W.04
   Add the plan and notebook routes behind the session guard; one top-level heading per page;
