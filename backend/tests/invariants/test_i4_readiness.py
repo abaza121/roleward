@@ -1965,7 +1965,9 @@ def test_a_proposed_plan_version_is_refused_and_never_approved(
     assert raised.value.code is ErrorCode.POLICY_REJECTED
     after = records.read(scope, PLAN, version=DRAFT_VERSION)
     assert after.payload == before.payload
-    assert after.payload.approval_state is PlanApprovalState.PROPOSED
+    # The record store decodes a `RecordType.PLAN` row through its registered model, so the payload
+    # of this read is the frozen `PlanVersion` whose approval state the row stores.
+    assert cast("PlanVersion", after.payload).approval_state is PlanApprovalState.PROPOSED
     assert readiness_store.stored_readiness(scope, PLAN, PLAN_VERSION) is None
     assert _projection_count(engine, READINESS_PROJECTION_KIND) == 0
 

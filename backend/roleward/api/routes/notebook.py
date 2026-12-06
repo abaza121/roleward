@@ -807,11 +807,15 @@ def _refusal(fallback: PasteFallback) -> RolewardError:
     Raises:
         ValueError: If the fallback names a refusal kind the two source ports do not define.
     """
-    if isinstance(fallback.reason, PreviewRefusal):
-        return PdfPreviewError(fallback.reason, fallback.message)
-    if isinstance(fallback.reason, AcquisitionRefusal):
-        return SourceAcquisitionError(fallback.reason, fallback.message)
-    raise ValueError("a notebook preview returned a refusal kind no source port defines")
+    # One class pattern per refusal kind, so a fallback carrying a kind no port defines raises
+    # instead of being read as the other port's refusal.
+    match fallback.reason:
+        case PreviewRefusal():
+            return PdfPreviewError(fallback.reason, fallback.message)
+        case AcquisitionRefusal():
+            return SourceAcquisitionError(fallback.reason, fallback.message)
+        case _:
+            raise ValueError("a notebook preview returned a refusal kind no source port defines")
 
 
 def _previewed(outcome: NotebookMaterialOutcome) -> NotebookPreviewDocument:

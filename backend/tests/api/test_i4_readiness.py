@@ -255,7 +255,9 @@ class _Surface:
         empty_progress: True to answer that nothing in the plan is schedulable.
     """
 
-    calls: list[tuple[str, Scope, int | None]] = field(default_factory=list)
+    calls: list[tuple[str, Scope, int | None]] = field(
+        default_factory=list[tuple[str, Scope, int | None]]
+    )
     readiness_error: ValidationFailure | ConflictFailure | NotFoundFailure | None = None
     progress_error: ValidationFailure | ConflictFailure | NotFoundFailure | None = None
     empty_progress: bool = False
@@ -344,7 +346,7 @@ def _settings(database_path: Path) -> Settings:
     """
     # pydantic-settings accepts `_env_file` at runtime, but its stub does not declare it.
     return Settings(  # type: ignore[call-arg]
-        _env_file=None,
+        _env_file=None,  # pyright: ignore[reportCallIssue]
         env=TEST_ENVIRONMENT,
         llm_mode=LlmMode.FIXTURE,
         db_path=database_path,

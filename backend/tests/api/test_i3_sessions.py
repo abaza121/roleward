@@ -36,7 +36,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Generator, Iterator
+from collections.abc import AsyncGenerator, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -64,7 +64,11 @@ from roleward.api.auth import (
 from roleward.api.errors import register_error_handlers
 from roleward.api.middleware import add_http_middleware
 from roleward.api.routes import sessions as session_routes
-from roleward.api.routes.sessions import _event_stream
+
+# The disconnect test drives the route's own SSE generator, which is the only code that calls
+# `TutorTurnOperation.close` on a dropped connection. The public surface exposes the route, not its
+# generator, so this test imports the private generator instead of adding a test-only hook to it.
+from roleward.api.routes.sessions import _event_stream  # pyright: ignore[reportPrivateUsage]
 from roleward.api.sessions import (
     MAX_SESSION_BODY_BYTES,
     MAX_TURN_BODY_BYTES,
@@ -115,6 +119,7 @@ from roleward.engine.runtime.errors import (
     ConflictFailure,
     NotFoundFailure,
     PermissionFailure,
+    RolewardError,
 )
 from roleward.engine.runtime.session import (
     ExposureKind,
@@ -479,12 +484,12 @@ class _Operation:
         closed: True once `close` was called.
     """
 
-    def __init__(self, *, owner_id: str, failure: Exception | None = None) -> None:
+    def __init__(self, *, owner_id: str, failure: RolewardError | None = None) -> None:
         """Seed the operation with its owner, deltas and optional failure.
 
         Args:
             owner_id: Owner the operation belongs to.
-            failure: Error the stream raises after its deltas, when set.
+            failure: Typed refusal the stream raises after its deltas, when set.
         """
         self._owner_id = owner_id
         self._session_id: SessionId = STUDY_SESSION
@@ -496,10 +501,10 @@ class _Operation:
         self._collector: list[str] = []
         self._committed: TutorTurnCommitted | None = None
         self.draft: SessionDraft | None = None
-        self.failure: Exception | None = None
+        self.failure: RolewardError | None = None
         self.state: TurnOperationState = TurnOperationState.RUNNING
         self.closed: bool = False
-        self.scripted_failure: Exception | None = failure
+        self.scripted_failure: RolewardError | None = failure
 
     @property
     def run_id(self) -> RunId:
@@ -574,7 +579,7 @@ class _Surface:
         session_error: Error `start_session` raises instead of answering, when set.
         exposure_error: Error `record_exposure` raises instead of answering, when set.
         turn_error: Error `start_turn` raises instead of answering, when set.
-        turn_failure: Error the started operation raises after its deltas, when set.
+        turn_failure: Typed refusal the started operation raises after its deltas, when set.
     """
 
     def __init__(self) -> None:
@@ -585,7 +590,7 @@ class _Surface:
         self.session_error: Exception | None = None
         self.exposure_error: Exception | None = None
         self.turn_error: Exception | None = None
-        self.turn_failure: Exception | None = None
+        self.turn_failure: RolewardError | None = None
         self.started_sessions: list[SessionStartBody] = []
 
     def _require(self, scope: Scope) -> None:
@@ -756,7 +761,7 @@ def _settings(database_path: Path) -> Settings:
     """
     # pydantic-settings accepts `_env_file` at runtime, but its stub does not declare it.
     return Settings(  # type: ignore[call-arg]
-        _env_file=None,
+        _env_file=None,  # pyright: ignore[reportCallIssue]
         env=TEST_ENVIRONMENT,
         llm_mode=LlmMode.FIXTURE,
         db_path=database_path,
@@ -1418,7 +1423,9 @@ def test_closing_the_stream_retains_an_interrupted_draft_and_no_turn(
 
     async def scenario() -> None:
         """Consume one frame and close the route's stream generator."""
-        stream = _event_stream(operation)
+        # `_event_stream` is an async generator function, so the iterator it returns always
+        # supports `aclose`; the route declares the wider `AsyncIterator` its caller consumes.
+        stream = cast("AsyncGenerator[str]", _event_stream(operation))
         first = await anext(stream)
         assert "event: text_delta" in first
         await stream.aclose()

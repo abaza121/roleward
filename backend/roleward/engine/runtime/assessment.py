@@ -2149,7 +2149,7 @@ class ReviewNoteKey:
             raise ValueError("a review key names one EvaluationReviewKind member")
         if type(self.material) is not bool:
             raise ValueError("a review key records materiality as a boolean, never a truthy value")
-        if isinstance(self.reviewed_version, bool) or not isinstance(self.reviewed_version, int):
+        if type(self.reviewed_version) is not int:
             raise ValueError("a review key names an integer record version of the judgement read")
         if self.reviewed_version < 1:
             raise ValueError("a review names the positive record version of the judgement it read")

@@ -68,6 +68,7 @@ from roleward.api.auth import (
 )
 from roleward.api.deletion import (
     DELETION_SURFACE_ATTRIBUTE,
+    MAX_DELETION_BODY_BYTES,
     DeletionResult,
 )
 from roleward.api.errors import register_error_handlers
@@ -290,8 +291,10 @@ class _ExportSurface:
         missing: True to answer that no note is filed at all.
     """
 
-    calls: list[tuple[str, Scope, int | None]] = field(default_factory=list)
-    filed: dict[int, StoredExport] = field(default_factory=dict)
+    calls: list[tuple[str, Scope, int | None]] = field(
+        default_factory=list[tuple[str, Scope, int | None]]
+    )
+    filed: dict[int, StoredExport] = field(default_factory=dict[int, StoredExport])
     render_error: ConflictFailure | NotFoundFailure | None = None
     missing: bool = False
 
@@ -382,8 +385,8 @@ class _DeletionSurface:
         deletion_error: Optional typed refusal the deletion answers with.
     """
 
-    calls: list[tuple[Scope, int]] = field(default_factory=list)
-    removed: set[str] = field(default_factory=set)
+    calls: list[tuple[Scope, int]] = field(default_factory=list[tuple[Scope, int]])
+    removed: set[str] = field(default_factory=set[str])
     deletion_error: ConflictFailure | None = None
 
     def delete_journey(self, scope: Scope, *, expected_version: int) -> DeletionResult:
@@ -446,7 +449,7 @@ def _settings(database_path: Path) -> Settings:
     """
     # pydantic-settings accepts `_env_file` at runtime, but its stub does not declare it.
     return Settings(  # type: ignore[call-arg]
-        _env_file=None,
+        _env_file=None,  # pyright: ignore[reportCallIssue]
         env=TEST_ENVIRONMENT,
         llm_mode=LlmMode.FIXTURE,
         db_path=database_path,
@@ -972,7 +975,7 @@ def test_a_deletion_refuses_a_foreign_journey_before_the_body(harness: _Harness)
 
 def test_the_deletion_body_has_an_explicit_bound(harness: _Harness) -> None:
     """Prove an oversize deletion body never reaches the surface."""
-    oversized = b"{" + b"a" * (deletion_routes.MAX_DELETION_BODY_BYTES + 1) + b"}"
+    oversized = b"{" + b"a" * (MAX_DELETION_BODY_BYTES + 1) + b"}"
     refused = harness.client.request(
         "DELETE",
         _deletion_path(LEARNER_JOURNEY),
@@ -981,7 +984,7 @@ def test_the_deletion_body_has_an_explicit_bound(harness: _Harness) -> None:
     )
     assert refused.status_code == 413
     assert _error_code(refused) is ErrorCode.PAYLOAD_TOO_LARGE
-    assert refused.json()["result"]["details"]["limit"] == deletion_routes.MAX_DELETION_BODY_BYTES
+    assert refused.json()["result"]["details"]["limit"] == MAX_DELETION_BODY_BYTES
     assert harness.deletion_surface.calls == []
 
 

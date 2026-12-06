@@ -287,8 +287,8 @@ def _settings(database_path: Path) -> Settings:
         Validated settings with telemetry off, so a test leaves no telemetry file behind.
     """
     # pydantic-settings accepts `_env_file` at runtime, but its stub does not declare it.
-    return Settings(  # type: ignore[call-arg]  # pyright: ignore[reportCallIssue]
-        _env_file=None,
+    return Settings(  # type: ignore[call-arg]
+        _env_file=None,  # pyright: ignore[reportCallIssue]
         env=TEST_ENVIRONMENT,
         llm_mode=LlmMode.FIXTURE,
         db_path=database_path,

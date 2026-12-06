@@ -2181,7 +2181,10 @@ def _evidence_id_of(event_id: EventId) -> EvidenceId:
         ValueError: If the event identifier is not its own contract value. That is a composition
             defect, never a stored learner value.
     """
-    if not isinstance(event_id, str) or not event_id.startswith("event:"):
+    # `type(...) is not str` rather than `isinstance`: `EventId` is already declared as text, so
+    # narrowing it would be a redundant check, while the identity test still refuses a runtime value
+    # that is not the contract's own plain string.
+    if type(event_id) is not str or not event_id.startswith("event:"):
         raise ValueError("an exposure evidence identifier is derived from one event identifier")
     return f"evidence:{event_id.removeprefix('event:')}"
 
@@ -2284,11 +2287,29 @@ def compose_i2_i4(
         else None,
         fixture_research=fixture_research,
     )
+
+    def gateway_factory(
+        *, live_model: LiveModelConfig | None, limits: RuntimeLimits
+    ) -> ModelGateway:
+        """Answer the gateway this composition already serves.
+
+        Args:
+            live_model: Provider facts the composition derived; unused, because the caller built the
+                gateway before asking this mode to compose over it.
+            limits: Secret-free runtime limits; unused for the same reason.
+
+        Returns:
+            The gateway passed to `compose_i2_i4`, so the composition and its services share one
+            adapter instead of building a second one behind the caller's back.
+        """
+        del live_model, limits
+        return gateway
+
     composition = EngineComposition(
         settings=settings,
         new_run_id=new_run_id,
         handlers=services.handlers,
-        gateway_factory=lambda *, live_model, limits: gateway,
+        gateway_factory=gateway_factory,
     )
     services.attach_runner(
         composition.build_operation_runner(

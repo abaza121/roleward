@@ -71,7 +71,6 @@ from roleward.engine.contracts.planning import (
 from roleward.engine.contracts.sources import (
     SourceAccessState,
     SourceReusePolicy,
-    SourceTitle,
 )
 from roleward.engine.runtime.errors import ConflictFailure, ValidationFailure
 from roleward.engine.runtime.export import (
@@ -393,8 +392,10 @@ def _source(
     return SourceManifestEntry(
         snapshot_id=snapshot_id,
         version=version,
-        title=SourceTitle(title),
-        publisher=None if publisher is None else SourceTitle(publisher),
+        # `SourceTitle` is an `Annotated[str, ...]` contract alias, so the plain string is the
+        # value the entry validates; the constraints are checked by the model that receives it.
+        title=title,
+        publisher=publisher,
         locator=locator,
         fetched_at=INSTANT,
         access_state=access,
@@ -692,15 +693,16 @@ def _effect_recorder() -> Generator[list[str]]:
         active["recording"] = False
 
 
-def _appendix(exported: JourneyExport, appendix: PlanAppendix) -> str:
+def _appendix(exported: JourneyExport | PlanDocument, appendix: PlanAppendix) -> str:
     """Return the Markdown of one appendix the export carries.
 
     Args:
-        exported: Export to read.
+        exported: Export or plan document to read; both carry the same three appendices, so one
+            test can compare the export's copy against the document it rendered from.
         appendix: Which of the three appendices to return.
 
     Returns:
-        The appendix body. `JourneyExport` requires all three in canonical order.
+        The appendix body. Both models carry the same three appendices in canonical order.
     """
     for entry in exported.appendices:
         if entry.appendix is appendix:

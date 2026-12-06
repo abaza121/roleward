@@ -295,25 +295,6 @@ def _evaluation(attempt: Attempt) -> Evaluation:
     )
 
 
-def _review(kind: EvaluationReviewKind = EvaluationReviewKind.DISPUTE) -> EvaluationReview:
-    """Build one synthetic filing against the judgement.
-
-    Args:
-        kind: Whether the learner disputes the judgement or supplies a correction.
-
-    Returns:
-        The review as the engine would record it, with its rationale.
-    """
-    return EvaluationReview(
-        evaluation_id=EVALUATION,
-        attempt_id=FIRST_ATTEMPT,
-        kind=kind,
-        rationale=f"I read the criterion differently. {RATIONALE_SENTINEL}",
-        material=True,
-        requested_at=SEEDED_AT,
-    )
-
-
 def _submission(
     *, response: str = f"A plan-first answer. {ATTEMPT_SENTINEL}", lesson: int = 1
 ) -> dict[str, object]:
@@ -396,11 +377,15 @@ class _Surface:
         assessor_failure: Optional provider refusal the assessment route answers with.
     """
 
-    calls: list[tuple[str, Scope]] = field(default_factory=list)
-    attempts: dict[str, Attempt] = field(default_factory=dict)
-    fingerprints: dict[str, tuple[object, ...]] = field(default_factory=dict)
-    judged: dict[str, Evaluation] = field(default_factory=dict)
-    filed: dict[tuple[str, EvaluationReviewKind], EvaluationReview] = field(default_factory=dict)
+    calls: list[tuple[str, Scope]] = field(default_factory=list[tuple[str, Scope]])
+    attempts: dict[str, Attempt] = field(default_factory=dict[str, Attempt])
+    fingerprints: dict[str, tuple[object, ...]] = field(
+        default_factory=dict[str, tuple[object, ...]]
+    )
+    judged: dict[str, Evaluation] = field(default_factory=dict[str, Evaluation])
+    filed: dict[tuple[str, EvaluationReviewKind], EvaluationReview] = field(
+        default_factory=dict[tuple[str, EvaluationReviewKind], EvaluationReview]
+    )
     stale_lesson: int = 1
     visible_sessions: frozenset[str] = frozenset({STUDY_SESSION})
     assessor_failure: ProviderFailure | None = None
@@ -635,7 +620,7 @@ def _settings(database_path: Path) -> Settings:
     """
     # pydantic-settings accepts `_env_file` at runtime, but its stub does not declare it.
     return Settings(  # type: ignore[call-arg]
-        _env_file=None,
+        _env_file=None,  # pyright: ignore[reportCallIssue]
         env=TEST_ENVIRONMENT,
         llm_mode=LlmMode.FIXTURE,
         db_path=database_path,
