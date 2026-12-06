@@ -1,5 +1,9 @@
 import { render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionView } from "../../api/client";
+import { SESSION_VIEW } from "../../test/apiStubs";
+import { SessionContext } from "../auth/sessionContext";
+import type { SessionContextValue } from "../auth/sessionContext";
 import { SettingsDataPage } from "./SettingsDataPage";
 
 /** The five disclosures the page must carry, in document order. */
@@ -112,14 +116,69 @@ const FORBIDDEN_PHRASES = [
  */
 const CONFIGURATION_TERMS = ["VITE_", "ROLEWARD_", "api_key", "Bearer "] as const;
 
+/** Label of the link the availability copy offers into the account deletion region. */
+const ACCOUNT_LINK_LABEL = "Go to the account deletion control";
+
+/** Accessible name of the region the mounted account control renders on the page. */
+const ACCOUNT_REGION_NAME = "Delete your account";
+
+/** Label of the one control that opens the deletion confirmation step. */
+const OPEN_LABEL = "Open the deletion confirmation";
+
+/** Label of the destructive action the closed step must not offer or focus. */
+const DELETE_LABEL = "Delete this account and all of its data";
+
+/** Label of the typed confirmation the closed step must not render. */
+const CONFIRM_LABEL = "Type the email address of this account to confirm";
+
 const fetchMock = vi.fn<typeof fetch>();
 
 /**
- * Renders the page and returns the region its top-level heading names.
- * @returns The page's own section element.
+ * Refuses a session operation a page render never performs.
+ * @param operation Name the failure message prints.
+ * @throws Error Always; a page render does not change the session.
  */
-function renderPage(): HTMLElement {
-  render(<SettingsDataPage />);
+function unusedSessionOperation(operation: string): never {
+  throw new Error(`A page render does not ${operation}.`);
+}
+
+/**
+ * Builds the session services a page render is given.
+ *
+ * The page tests supply the session view in memory instead of mounting `SessionProvider`, which
+ * would read the session route on mount. That keeps the page's own guarantee true in the test: the
+ * disclosures and the mounted control render with no network answer, because the only reads the
+ * control makes are the ones a reader requests by opening its confirmation. None of the five
+ * operations below runs in a page render, so reaching one is a test mistake rather than a
+ * behaviour to simulate.
+ * @param session In-memory view the mounted control reads, or null for an anonymous visitor.
+ * @returns The context value the page subtree reads.
+ */
+function pageSession(session: SessionView | null): SessionContextValue {
+  return {
+    status: session === null ? "anonymous" : "authenticated",
+    session,
+    failureCode: null,
+    notice: null,
+    signIn: () => unusedSessionOperation("sign in"),
+    register: () => unusedSessionOperation("register"),
+    signOut: () => unusedSessionOperation("sign out"),
+    retrySessionCheck: () => unusedSessionOperation("retry the session check"),
+    expireSession: () => unusedSessionOperation("expire a session"),
+  };
+}
+
+/**
+ * Renders the page in the session context the shell provides and returns its disclosures region.
+ * @param session View the mounted account control reads, or null for an anonymous visitor.
+ * @returns The page's own region: the five disclosures.
+ */
+function renderPage(session: SessionView | null = null): HTMLElement {
+  render(
+    <SessionContext.Provider value={pageSession(session)}>
+      <SettingsDataPage />
+    </SessionContext.Provider>,
+  );
   return screen.getByRole("region", { name: "Data and privacy" });
 }
 
@@ -130,6 +189,24 @@ function renderPage(): HTMLElement {
  */
 function disclosureText(name: string): string {
   return screen.getByRole("region", { name }).textContent ?? "";
+}
+
+/**
+ * Reads the account deletion region the page mounts.
+ * @returns The region element, which is also the element the availability copy's anchor names.
+ */
+function accountRegion(): HTMLElement {
+  return screen.getByRole("region", { name: ACCOUNT_REGION_NAME });
+}
+
+/**
+ * Reports whether one element precedes another in document order.
+ * @param first Element expected before `second`.
+ * @param second Element expected after `first`.
+ * @returns True when `first` precedes `second` in the rendered document.
+ */
+function precedes(first: HTMLElement, second: HTMLElement): boolean {
+  return (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 }
 
 beforeEach(() => {
@@ -154,6 +231,44 @@ describe("SettingsDataPage", () => {
     expect(topLevel).toHaveLength(1);
     expect(within(page).getByRole("heading", { level: 1, name: "Data and privacy" })).toBeDefined();
     expect(sections.map((heading) => heading.textContent)).toEqual([...DISCLOSURE_HEADINGS]);
+  });
+
+  it("mounts the account deletion region that the availability copy links to", () => {
+    // Arrange
+    renderPage();
+
+    // Act
+    const region = accountRegion();
+    const link = screen.getByRole("link", { name: ACCOUNT_LINK_LABEL });
+    const target = document.getElementById("account-deletion");
+    const heading = within(region).getByRole("heading", {
+      level: 2,
+      name: ACCOUNT_REGION_NAME,
+    });
+
+    // Assert: the anchor the copy publishes resolves to the region's own wrapper, which owns
+    // exactly one heading, so the control the copy names is reachable from the interface.
+    expect(link.getAttribute("href")).toBe("#account-deletion");
+    expect(target).toBe(region);
+    expect(within(region).getAllByRole("heading")).toHaveLength(1);
+    expect(heading).toBeDefined();
+  });
+
+  it("mounts the account region after the availability copy below one top-level heading", () => {
+    // Arrange
+    const page = renderPage();
+    const controls = screen.getByRole("region", { name: "Export and deletion controls" });
+
+    // Act
+    const region = accountRegion();
+    const topLevel = screen.getAllByRole("heading", { level: 1 });
+
+    // Assert: the availability copy precedes the region it links to, the page keeps exactly one h1,
+    // and the mounted region's heading sits one level below it rather than being a second title.
+    expect(precedes(page, region)).toBe(true);
+    expect(precedes(controls, region)).toBe(true);
+    expect(topLevel.map((heading) => heading.textContent)).toEqual(["Data and privacy"]);
+    expect(within(region).queryByRole("heading", { level: 1 })).toBeNull();
   });
 
   it("names the local database and every category this build really stores", () => {
@@ -338,6 +453,41 @@ describe("SettingsDataPage", () => {
     renderPage();
 
     // Assert
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("renders the disclosures and the account region with no network answer", () => {
+    // Arrange: the view is supplied in memory, so the fetch stub holds no answer and a read would
+    // receive no document at all.
+    const page = renderPage();
+
+    // Act
+    const headings = within(page)
+      .getAllByRole("heading", { level: 2 })
+      .map((heading) => heading.textContent);
+
+    // Assert: every disclosure and the mounted control render, from the static copy alone.
+    expect(headings).toEqual([...DISCLOSURE_HEADINGS]);
+    expect(disclosureText("What this build stores")).toBe(STORED_DISCLOSURE);
+    expect(accountRegion()).toBeDefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("opens without focusing or offering the destructive account action", () => {
+    // Arrange: a signed-in view renders the closed step, which offers only the separate opener.
+    renderPage(SESSION_VIEW);
+    const region = accountRegion();
+
+    // Act
+    const opener = within(region).getByRole("button", { name: OPEN_LABEL });
+    const focused = document.activeElement;
+
+    // Assert: the destructive action and its typed confirmation do not exist before the reader
+    // opens the step, nothing focused the opener, and no account read was sent.
+    expect(within(region).queryByRole("button", { name: DELETE_LABEL })).toBeNull();
+    expect(within(region).queryByLabelText(CONFIRM_LABEL)).toBeNull();
+    expect(focused).not.toBe(opener);
+    expect(focused instanceof HTMLButtonElement).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
