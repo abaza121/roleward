@@ -2,12 +2,12 @@
   "created_at": "2026-12-05T09:00:00Z",
   "files": {
     "citations.json": {
-      "bytes": 28244,
-      "sha256": "474735374b47b01939bac82b4e7219a3a897616fbb9f995f394863f317d7930e"
+      "bytes": 36985,
+      "sha256": "05fd0a48b349a7c89c2805ef6ed2c66faab31d490c324f5349f281f299e9a3e7"
     },
     "corpus.json": {
-      "bytes": 28574,
-      "sha256": "92b5f58da5b34e290853ee7a48cbd9c84607d81dea836b0aa22d8520cca32b80"
+      "bytes": 41233,
+      "sha256": "8d86d5acf4ca23c87762552a6da36e796a54e9bc4866de970f7e56f035cd2c18"
     },
     "sources/api-circuit-breaker.md": {
       "bytes": 854,
@@ -69,6 +69,30 @@
       "bytes": 879,
       "sha256": "e0a3f5032d4c1e626a56fe1ec1b723a384d85508fb555257e1f81068ed5f9dbe"
     },
+    "sources/game-fixed-step-accumulator.md": {
+      "bytes": 1152,
+      "sha256": "8b62cbeb975363fbbd03552d1e379407152a64880763857c7fa05b033ccd5540"
+    },
+    "sources/game-frame-time-build-7-2.md": {
+      "bytes": 1022,
+      "sha256": "1f5f1a301f8c2cfb06fd689e266abe22d00071aa115a184f3bbadd3ab7a65bfc"
+    },
+    "sources/game-frame-time-build-8-0.md": {
+      "bytes": 1060,
+      "sha256": "d8c8f10699d1daf7f1b6778528460115c52653f8c0107c55ab53d609037bccbd"
+    },
+    "sources/game-input-sampling-engine-3.md": {
+      "bytes": 1009,
+      "sha256": "94faf20f4151a3974708f942eee5de25e69a6078319f627448238e9cf04a9407"
+    },
+    "sources/game-input-sampling-fixed-step.md": {
+      "bytes": 1122,
+      "sha256": "11dc9b77f086361ae12d93391ed7a4d5ccea39dfea98b03667b7e566cde6f288"
+    },
+    "sources/game-object-pool-ownership.md": {
+      "bytes": 1199,
+      "sha256": "a36ad81b6c416039dd814452b3b597923350f15b51adba0c66d39575645a779a"
+    },
     "sources/gpu-coalesced-tile-reads.md": {
       "bytes": 1371,
       "sha256": "47982f39c7fd77a17c147244be9b2d66d238f9ee9814c5377d0e2254e7241810"
@@ -94,6 +118,6 @@
       "sha256": "28ea1d151f7de23cfe5aeffc226c213fa5402de35825003ce75be0261cc8015b"
     }
   },
-  "notes": "Synthetic seed corpus for X.07, grown by P.01a stage 1: eight objective packs in two domains (backend engineering and GPU accelerator engineering), exact passages and sixteen labelled questions (six adequate, three missing, four conflicting and three version-sensitive). This remains smaller than LKRES \u00a710, which proposes twelve packs, twenty-four questions and three domains: it is not a gold benchmark and no retrieval metric has been measured over it. The corpus registry in evaluations/manifests records the counts and hashes. Every passage is invented documentation written for this repository; no real source, CV, advert or personal data is included.",
+  "notes": "Synthetic corpus for X.07, grown by P.01a stage 2: twelve objective packs in three domains (backend engineering, GPU accelerator engineering and game engineering), exact passages and twenty-four labelled questions (ten adequate, five missing, five conflicting and four version-sensitive). This reaches the size LKRES \u00a710 proposes, but it is a synthetic hand-written corpus rather than a reviewed gold benchmark, and no retrieval metric has been measured over it. The corpus registry in evaluations/manifests records the counts and hashes. Every passage is invented documentation written for this repository; no real source, CV, advert or personal data is included.",
   "synthetic": true
 }
