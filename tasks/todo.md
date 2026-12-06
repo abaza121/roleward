@@ -1241,6 +1241,23 @@ are green. Live work is explicitly opt-in, never in CI, and stops at the $30 led
   Allowlist: `backend/roleward/prompts/tasks/**`, `evaluations/live/**`,
   `docs/evidence/i2/cp13/prompt-optimization.json`, `backend/tests/adapters/test_i2_i4_assets.py`.
 
+- [x] **LIVE.06 · Raise the live completion ceiling to 32,768 and re-measure** · lane A · deps: LIVE.05
+  Deploy accepted `max_tokens: 32768` with HTTP 200, so the documented provider ceiling and
+  `MAX_EXTRACTION_OUTPUT_TOKENS` move to 32,768 — the latter a recorded deviation from Engine Spec §4.4's
+  2,000, with the specification unedited. The labelled set was re-measured into a new report so the first
+  one stays byte-unchanged.
+  Acceptance: the live-gateway and provider-probe modules, `export-schemas --check`, the probe call and the
+  rerun command.
+  Allowlist: the two constant modules, the probe, two test modules, the new report and an addendum.
+  **Done:** `4674859` (merge `32ccd99`). **v1 passed 8 of 9 at 26,757 µUSD** against 6 at the old ceiling
+  and v2 6 of 9 at 31,621, so nothing is promoted and v1 stays the pin; every labelled planner and lesson
+  request produced visible content. Card spend 64,266 µUSD, shared ledger 29,841,490 remaining; the
+  ledger's cumulative charge line reads 158,510 because ten earlier unknown-cost rows were re-valued at
+  the higher per-call ceiling, which is accounting rather than new spend. One synthetic prompt still
+  answers empty at 32,768, so the risk is narrowed, not eliminated (F-LIVE-03). The obsolete 2,000-token
+  assertion now reads its bound from the constant under the boundary-change rule, and the full backend
+  suite is **3044 passed**, 1 platform skip, 1 deselected.
+
 - [ ] **Wave 5 checkpoint · Internal** — Live probe and smoke succeed; usage and micro-USD cost recorded;
   the $30 cap refuses the next call; optimization report has pass rates and cost per variant; only
   evidence-backed prompt versions are published; no secret is present in any receipt.
