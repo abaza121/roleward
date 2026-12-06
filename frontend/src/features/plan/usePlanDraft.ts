@@ -18,9 +18,9 @@
  * failed with a typed reason, absent, empty, ready — so the page renders a distinct state for each
  * instead of guessing from a truthy value, and the compiler proves every branch is handled.
  *
- * **Reload is explicit.** `reloadStored` re-reads the collection and lets the default choice apply.
- * Nothing re-reads on its own, a timer or a focus change, so a version that moved on is never
- * replaced underneath the learner while they are reading it.
+ * **Reload is explicit.** `reloadStored` re-reads the collection and `reloadJourney` re-reads the
+ * journey list. Nothing re-reads on its own, a timer or a focus change, so a version that moved on
+ * is never replaced underneath the learner while they are reading it.
  */
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
@@ -65,10 +65,17 @@ export type PlanDocumentState =
   | { readonly kind: "failed"; readonly failure: FailureInfo }
   | { readonly kind: "ready"; readonly read: PlanVersionRead };
 
-/** Everything the plan page needs from its reads, and the three actions it may take on them. */
+/** Everything the plan page needs from its reads, and the actions it may take on them. */
 export type PlanDraftController = {
   /** The journey the collection belongs to, or null before the list answered. */
   readonly journeyId: string | null;
+  /**
+   * The version of the journey this read returned, or null before the list answered.
+   *
+   * A generation states this version, so the plan is planned from the constraints the page read
+   * rather than from a value the page derives or remembers.
+   */
+  readonly journeyVersion: number | null;
   /** The account's journey read. */
   readonly journey: JourneyState;
   /** The displayed journey's plan collection. */
@@ -95,6 +102,12 @@ export type PlanDraftController = {
    * @returns The summaries the server now reports, or null when the re-read failed.
    */
   reloadStored(): Promise<readonly PlanVersionSummary[] | null>;
+  /**
+   * Re-reads the journey list, which is what an explicit reload after a stale generation does.
+   * @returns The journey version the server now reports, or null when the re-read failed or the
+   * account holds no journey.
+   */
+  reloadJourney(): Promise<number | null>;
 };
 
 /**
@@ -112,6 +125,7 @@ export function usePlanDraft(ownerId: string | null): PlanDraftController {
     enabled: ownerId !== null,
   });
   const journeyId = journeys.data?.[0]?.journey_id ?? null;
+  const journeyVersion = journeys.data?.[0]?.version ?? null;
 
   const collectionKey = useMemo(
     () => [...journeysKey, "plans", journeyId],
@@ -236,8 +250,19 @@ export function usePlanDraft(ownerId: string | null): PlanDraftController {
     return result.data ?? NO_VERSIONS;
   }, [refetchCollection]);
 
+  const reloadJourney = useCallback(async (): Promise<number | null> => {
+    const result = await refetchJourneys();
+    if (result.error !== null) {
+      return null;
+    }
+    // The list's own first entry is the journey this page reads, so the version reported here is
+    // the version a later generation would state rather than a value this hook remembered.
+    return result.data?.[0]?.version ?? null;
+  }, [refetchJourneys]);
+
   return {
     journeyId,
+    journeyVersion,
     journey: journeyState,
     collection: collectionState,
     choice,
@@ -249,5 +274,6 @@ export function usePlanDraft(ownerId: string | null): PlanDraftController {
     retryCollection,
     retryDocument,
     reloadStored,
+    reloadJourney,
   };
 }
