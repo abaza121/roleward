@@ -547,23 +547,43 @@ test("keyboard-only navigation reaches the data and privacy page", async ({ page
   await expect(page).toHaveURL(/\/settings\/data$/);
 });
 
-test("the data and privacy page states its disclosures and offers no deletion control", async ({
+test("the data and privacy page states its disclosures and offers the account control", async ({
   page,
 }) => {
+  // Arrange: the page is static, but the account control it now mounts reads the account's own
+  // journeys to derive the generation, so that one read is answered here.
+  await stubSignedInSession(page);
+  await page.route("**/api/v1/journeys", (route) =>
+    route.fulfill({ json: envelope({ schema_version: 1, journeys: [] }) }),
+  );
+
   // Act
   await page.goto("/settings/data");
 
   // Assert
   await expect(page.getByRole("heading", { level: 1, name: "Data and privacy" })).toBeVisible();
-  await expect(page.getByRole("heading", { level: 2 })).toHaveCount(5);
+  // Five disclosures plus the account deletion region the page now mounts below them.
+  await expect(page.getByRole("heading", { level: 2 })).toHaveCount(6);
   await expect(page.getByRole("link", { name: "Data and privacy" })).toHaveAttribute(
     "aria-current",
     "page",
   );
   await expect(page.getByText(/no purge job exists yet/i)).toBeVisible();
-  await expect(page.getByText(/export is not available/i)).toBeVisible();
+  // The availability copy names the controls this build has; the deletion is reachable but is a
+  // two-step control whose opening action is never the default focus, which is what keeps it from
+  // being a dark pattern rather than merely absent.
+  const controls = page.getByRole("region", { name: "Export and deletion controls" });
+  await expect(controls.getByText(/deleting one journey from the interface is not available/i)).toBeVisible();
+  await expect(
+    controls.getByText(/renders an approved plan version as\s+one Markdown note/i),
+  ).toBeVisible();
   await expect(page.getByText(/one active journey/i)).toBeVisible();
-  await expect(page.getByRole("button")).toHaveCount(0);
+  const account = page.getByRole("region", { name: "Delete your account" });
+  const opener = account.getByRole("button", { name: "Open the deletion confirmation" });
+  await expect(opener).toBeVisible();
+  // One control in the region, and it opens a separate step rather than deleting anything.
+  await expect(account.getByRole("button")).toHaveCount(1);
+  await expect(opener).not.toBeFocused();
 
   // H5's opt-in local sink is disclosed as it exists: off by default, one allowlisted JSON line per
   // event, and a 30-day helper no scheduler calls. The stale "nothing is recorded" copy must be gone.
