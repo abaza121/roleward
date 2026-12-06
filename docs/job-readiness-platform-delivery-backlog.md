@@ -244,6 +244,12 @@ With the standard 20% reserve the addition is **204 h**. It is additional to the
 315 h base; that is why M5 should carry **two owner gates**: a goal-layer gate after I6/L6/S7 and a
 beta-readiness gate after the evidence and deployment work.
 
+**Notebook experience (owner-directed 2026-12-06).** The owner added a chat-first notebook layout,
+a small private notes API and a one-click `Start learning` starter plan: five cards, about 6.2 agent
+hours (W5.12–W5.14, I5.14, L5.06). This is a layout pass; visual styling is a separate phase. The
+human estimate is not re-baselined here; the cards carry the agent estimates and the plan carries
+the evidence.
+
 **Ordering.** L6-01 (content review) starts first because the gap and path are only truthful once the
 edges and templates exist; I6-01 can proceed in parallel. S7-01 is independent of the engine and
 can land first. No path or gap screen ships as authoritative while L6-01 is unmerged; it shows the

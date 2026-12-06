@@ -44,6 +44,11 @@ not this milestone.
 7. **No unplanned blockers.** Every owner decision needed to run is recorded in §6 as a
    pre-authorisation. Cards that would need a new decision are `parked: owner` and are never
    dispatched. Each lane has a ready queue, and a blocked card never idles a worker.
+8. **One notebook experience.** The notebook is the learner's workspace: a persistent tutor chat,
+   a collapsible lesson card, a Sources/Your notes rail and a docked composer. Lessons show no
+   inline references; the validated sources stay one click away in the rail and inspector. Notes
+   are private and never evidence. After journey setup, one explicit `Start learning` action
+   creates a starter plan and opens the first lesson.
 
 ## 2. Scope
 
@@ -54,6 +59,9 @@ not this milestone.
 | Learning path and progress | Deterministic path; step states; next step; change preview/approval | I6-03/I6-04, US-27/US-28 |
 | Graph content | Reviewed edges and goal templates | L6-01 |
 | Onboarding and landing | Five-step rail; public `/`; workspace `/app` | S7-01/S7-02, US-25/US-29, ADR-015/016 |
+| Notebook experience | Chat-first layout, collapsible lesson card, Sources/Your notes rail, docked composer, source drawers | US-11/US-19/US-20, LKRES §8 |
+| Notebook notes | Small private notes API and panel; never evidence | LKRES §8 |
+| One-click start | Starter plan and first lesson after journey setup | US-09 |
 | E0 evidence | Full corpus, benchmark, live smoke, release report | L5-01, I5-05/E0, P.01/P.02 |
 | P0 gaps | Progress read, journey/source deletion UI, URL transport, scanner, search rights | S5-03, S6-03, S2-01/S2-02, L1-01/L1-02 |
 | Beta operations | Retention, backup/restore, deployed-QA suite, runbook, local production shape | S6-03 remainder, S6-04, S6-05, S6-07 |
@@ -105,6 +113,11 @@ by a rule, a pre-authorisation or a parked card; none needs the owner during the
 | **Seed acceptance** | The owner cannot review the authored graph/templates before CP14. | D-30's conditional acceptance applies only if the structural gate passes. If the orchestrator does not accept it, the content lands as `pending_review` and the gap/path answer `not_covered`; the engine, API and UI still land and are tested against a test-accepted fixture. |
 | **Landing reference** | The visual reference is missing. | W5.02 builds the content-first page from US-29 with no invented brand assets; the visual/copy review is a CP14 residual. |
 | **Live and network** | The provider or free search hosts may be unavailable overnight. | B5.12 is the only live card; a timeout, 429, key or ledger refusal records a partial and the lane continues. Every other card is offline. |
+| **Root `.env` is ignored from `backend/`** | `DEFAULT_ENV_FILE` is `.env` relative to the working directory; the repo-root `.env` is not read by the documented `cd backend && uv run python -m roleward.api` start. The Brave key and `live/brave` values are present but the app reads fixture/free/empty. | X5.07 resolves the repo-root `.env` (or documents and tests `uv run --env-file ../.env`) and proves the key is read without echoing it; B5.07 accepts the `BRAVE_API_KEY` alias; B5.12 asserts `provider_family=brave`. The offline suite stays fixture. |
+| **No notebook notes API** | `NotebookNote` and the `note` record type exist, but there is no `save_note`/`list_notes` route, so the reference's "Your notes" panel cannot be built honestly. | I5.14 adds the private, versioned notes operations and routes; W5.13 adds the panel; the notes are never evidence. |
+| **Planner/lesson assets are backend-01-only** | `planner/v1` has one `response-backend-01.json`; a project/new-stack starter plan and the three-goal golden cannot run without new exact-key assets. | L5.06 authors the planner/lesson/assessor assets for the CUDA/game role, project, new-stack and gameplay goals; I5.12 and W5.14 depend on it. The backend role goal can start first on the existing asset. |
+| **Lesson references** | The current lesson body has inline citation markers and a citation list; removing them from the lesson card must not remove the validated sources. | The layout hides inline lesson references; the right-rail Sources and the source inspector keep every validated passage one click away. The tutor's claim citations remain. No grounding rule changes. |
+| **Reference nav is not a route rewrite** | The reference's five-item left nav drops Assessment/Progress/Readiness/Export. | W5.12 treats the reference as a layout guide, keeps every existing route reachable (group/rename as needed), and deletes no destination. |
 | **No skill or goal-template read route** | The UI cannot select canonical skills or a project/new-stack template; no existing route lists the reviewed catalog. | X5.03 adds `SkillCatalog`/`GoalTemplateCatalog`; X5.05 and **I5.13** add `list_skill_catalog` and `list_goal_templates` (`GET /api/v1/skills`, `GET /api/v1/goal-templates`); X5.06 publishes the client reads. W5.03–W5.06 consume them. |
 | **CV and job-url before the journey exists** | The intake routes are journey-scoped; the rail's steps 2–3 run before the journey is created at step 5, so a CV or advert cannot be uploaded there without an orphan path. | The rail captures only goal type/title/outcome and the skill profile; a role goal's advert and CV are added on the goal page immediately after step 5, using the existing intake routes. W5.03/W5.05 state this; no new upload endpoint and no draft table. |
 | **Concurrent I2–I4 work** | The integration tree has uncommitted backend paths from an active worker. | X5.01 commits only its own docs paths and never `git add -A`; X5.02 branches from the last commit and merges the I2–I4 tip forward once the worker commits. The baseline gate decides whether the missing paths are required; they are not silently copied. |
@@ -137,6 +150,9 @@ the default; live work is opt-in and bounded.
 | 13 | Retention, backup/restore and the local production shape are proved without real data | `uv run pytest tests/invariants/test_i5_retention.py tests/invariants/test_i5_backup.py -q` |
 | 14 | The grounding benchmark reports reviewed and pending labels with denominators, and the live smoke is bounded and recorded | `uv run python -m roleward.dev.benchmark --report docs/evidence/i5/cp14/grounding.json` then opt-in `uv run pytest -m live tests/live/test_i5_grounding.py -q` |
 | 15 | The beta operations pack exists and names every open limitation | `docs/evidence/i5/cp15/README.md` |
+| 16 | The notebook is chat-first: the tutor is the main column, the lesson is a collapsible card, Sources/Your notes are the rail, and the composer is docked; lesson inline references are hidden while every validated source is one click away | `npm run test -- --run src/features/notebook && npm run test:e2e -- tests/e2e/i5-journey.spec.ts` plus one axe pass |
+| 17 | Notes are private, versioned and never evidence; the panel creates and edits with the expected version | `uv run pytest tests/api/test_i5_notes.py tests/invariants/test_i5_notes.py -q` and `npm run test -- --run src/features/notebook/NotesPanel.test.tsx` |
+| 18 | One `Start learning` action generates and approves a starter plan for a role goal and opens the first lesson; a failure shows the plan page and writes nothing; project/new-stack wait for L5.06 | `npm run test -- --run src/features/journey/StartLearning.test.tsx` and `uv run pytest tests/invariants/test_i5_golden.py -q` |
 
 ## 5. Architecture and boundaries
 
@@ -178,6 +194,10 @@ milestone decisions.
 | D-37 | **Live work is opt-in and bounded.** The $30 ledger applies; a failed live call records a partial and never blocks a lane. |
 | D-38 | **Absorb, don't duplicate, the tail.** L5.04/L5.05/W5.11 close P.01/P.02/P.03 if still open. P.04–P.07 land ahead of I5; I5 reuses their diff/approval and targeted-diagnostic mechanisms. |
 | D-40 | **One diff, one diagnostic.** `PathChangePreview` and the P.04 plan revision share added/removed/reordered/minutes vocabulary; a `validate` step is satisfied by the P.06 diagnostic or the existing unassisted assessment, never a third flow. |
+| D-41 | **Chat-first notebook.** The tutor is the main column, not a tab; the lesson is a context line plus a collapsible card; Sources and Your notes are the right rail; the source inspector, upload, research and plan-activity selector are drawers. Lesson inline references are hidden; validated sources remain in the rail. |
+| D-42 | **Private notes, never evidence.** A small `save_note`/`list_notes` API stores `NotebookNote` records under the journey scope, bounded and versioned. The UI labels notes as private preparation, never assessment evidence. |
+| D-43 | **One-click starter plan.** `Start learning` is the explicit approval of a starter plan; it generates and approves in one action, then opens the notebook. The full plan page remains for review. The backend role goal works first on the existing planner asset; the CUDA/game role, project and new-stack wait for L5.06. |
+| D-44 | **Reference as guide.** The reference supplies the three-column notebook target; the shell nav (left rail or grouped top nav) is chosen by the layout pass against the existing routes. No route is deleted, secondary destinations stay reachable and the existing tokens/components are reused. Visual styling is the next phase. |
 | D-39 | **Blocker policy.** §9 governs: pre-authorised mechanical consequences, ready queues, and `parked: owner` cards are never dispatched. |
 
 **Owner pre-authorisations for this run.** These remove the mid-run decisions that would otherwise
@@ -260,6 +280,8 @@ events; a step state is a fold.
 | `delete_source` | journey, source, expected version | source payload deleted, retrieval excluded, citations honestly unavailable |
 | `list_skill_catalog` | authenticated owner | the reviewed shared skills and concepts with ids, labels, domains and status; no private data |
 | `list_goal_templates` | authenticated owner | the reviewed role/project/new-stack templates with canonical targets and document version |
+| `save_note` | journey, note text, optional lesson ref, expected version | one private `note:<uuid7>` record; never evidence |
+| `list_notes` | journey | the journey's private notes, newest first, with versions |
 
 No new `ErrorCode`; refusals use the closed set (`NOT_FOUND`, `STALE_VERSION`, `INVALID_DOCUMENT`,
 `POLICY_REJECTED`, `BUDGET_EXCEEDED`, `PROVIDER_UNAVAILABLE`, `UNKNOWN_REFERENCE`).
@@ -288,6 +310,9 @@ Only these cards edit the shared files:
 | `api/app.py`, `api/routes/__init__.py`, `openapi.json`, `frontend/src/api/generated.d.ts` | W5.09a |
 | `frontend/src/app/routes.tsx`, shell navigation | W5.01 (public/guarded split) and W5.09b (new I5 entries) |
 | `frontend/src/api/skillProfile.ts`, `goal.ts`, `path.ts`, `progress.ts` | X5.06 (W5.09b reconciles with generated types) |
+| `frontend/src/features/notebook/**`, `components/Layout.tsx`, notebook CSS | W5.12 (layout; W5.13 owns the notes panel) |
+| `frontend/src/features/journey/**` start action | W5.14 |
+| `backend/roleward/api/notebook.py`, `routes/notebook.py`, notes registry | I5.14 |
 
 ### 7.6 Deployment shape
 
@@ -300,8 +325,8 @@ provider, TLS, domain or managed database. B5.08 is a stretch card and never blo
 | Wave | Lane A (foundation/engine) | Lane B (knowledge/path/benchmark) | Lane C (onboarding/landing) | Lane D (beta backend) | Lane E (benchmark/deployment/path UI/QA) |
 |---|---|---|---|---|---|
 | 0 | X5.03 → X5.04 → X5.05 | L5.01 → L5.02 | W5.01 → W5.02 | X5.07 → B5.01 → B5.02 | B5.10 → B5.08 → B5.09 |
-| 1 | I5.01 → I5.02 → I5.03 → I5.04 | L5.03 → L5.04 | X5.06 → W5.03 → W5.04 | B5.03 → B5.04 → B5.05 → B5.06 | L5.05 when I5.05 lands |
-| 2 | I5.09 → I5.13 → I5.10 → I5.11 → W5.09a | I5.05 → I5.06 → I5.07 → I5.08 | W5.09b | B5.07 | W5.05 → W5.06 → W5.07 → W5.08 |
+| 1 | I5.01 → I5.02 → I5.03 → I5.04 | L5.03 → L5.04 | X5.06 → W5.03 → W5.04 → W5.12 | B5.03 → B5.04 → B5.05 → B5.06 | L5.05 when I5.05 lands |
+| 2 | I5.09 → I5.13 → I5.10 → I5.11 → I5.14 → W5.09a | I5.05 → I5.06 → I5.07 → I5.08 → L5.06 | W5.09b → W5.13 → W5.14 | B5.07 | W5.05 → W5.06 → W5.07 → W5.08 |
 | 3 | G5.01 → G5.03 | B5.11 → B5.12 → B5.13 | W5.11 | ready queue | W5.10 → I5.12 → G5.02 → G5.04 |
 | 4 | Orchestrator: G5.05, CP14/CP15 | | | | |
 
@@ -342,9 +367,9 @@ migration-manifest hash, a route-list test, a schema-inventory assertion, a rout
 
 **When a dependency is missing,** the lane picks the next ready card:
 
-- Lane A fallback: I5.09 observation minting → I5.11 isolation → G5.01 regression.
-- Lane B fallback: L5.04 corpus → B5.10 harness → B5.11 benchmark run.
-- Lane C fallback: W5.11 mobile → W5.02 copy polish → landing accessibility audit.
+- Lane A fallback: I5.09 observation minting → I5.13 catalogue reads → I5.11 isolation → I5.14 notes API → G5.01 regression.
+- Lane B fallback: L5.04 corpus → L5.06 starter assets → B5.10 harness → B5.11 benchmark run.
+- Lane C fallback: W5.12 notebook layout → W5.13 notes panel → W5.14 one-click start → W5.11 mobile.
 - Lane D fallback: B5.07 search rights → B5.06 scanner → B5.05 URL acquisition.
 - Lane E fallback: B5.10 benchmark harness → B5.08 deployment shape → B5.09 runbook → W5.05 goal page → L5.05 gameplay.
 
@@ -381,6 +406,8 @@ failure or an exhausted ledger records a partial and the lane continues.
 | US-27, I6-03, L6-01 | L5.01–L5.03, I5.05, W5.07 |
 | US-28, I6-04 | I5.06–I5.07, W5.08 |
 | US-29, S7-01, ADR-016 | W5.01–W5.02, W5.10 |
+| US-11/US-19/US-20, LKRES §8 | I5.14, W5.12, W5.13 |
+| US-09, one-click start | W5.14, L5.06 |
 | US-14, S5-03 | I5.08, W5.07 |
 | US-17, S6-03 | B5.02, B5.04 |
 | US-02/US-03, S2-01/S2-02 | B5.05, B5.06 |
@@ -408,13 +435,17 @@ failure or an exhausted ledger records a partial and the lane continues.
 | Live spend or a hung call | High | One opt-in card; pre-call ledger check; timeout; partial recorded; offline lane continues |
 | Retention deletes too much or too little | High | Injected clock, dry-run, per-journey transaction, idempotent, restore drill; provider purge excluded |
 | P1 and I5 grow two diff or diagnostic mechanisms | High | D-40: one vocabulary and one review component; `I5.06`/`W5.08` import the P.04/P.07 work, and `I5.07`/`W5.07` use the P.06 diagnostic |
+| The notebook layout refactor breaks the existing notebook/assessment flows | High | W5.12 keeps every route and action; the existing NotebookPage/TutorChat/LessonPanel suites are updated, not deleted; the browser journey still reaches assessment and export. |
+| The notes panel is mistaken for evidence | High | Notes are labelled private, the contract marks them non-evidence, and the evidence fold never reads `note` records. |
+| One-click start silently approves a plan | High | The button is the explicit click; the plan page remains the review surface; a generation failure shows the plan page and writes nothing. |
 | The run runs out of night before CP14 | Medium | Core target is waves 0–2; wave 3 continues; the ledger records what is unrun |
 
 ## 13. Out of scope and owner-gated
 
 **Explicitly out:** E1 graph A/B; E2 semantic/temporal memory; L5-02 vector comparison; US-19–US-23;
 multiple goals; cross-device rail drafts; real data; learner-code execution; a paid search vendor;
-graph/vector databases.
+graph/vector databases; visual restyling (fonts, colours, textures) of the notebook reference, which
+is the next phase; deleting or renaming existing destinations to match the reference nav.
 
 **`parked: owner`:** cloud hosting/TLS/domain/Postgres/multi-worker; provider-side purge and backup
 expiry; real-data enablement (D-3…D-7); the final seed acceptance review; the landing page visual
@@ -432,6 +463,10 @@ reference; any prompt/template beyond the three seeded domains; a budget increas
 | A-06 | The seed acceptance is conditional on the structural gate and the owner's CP14 review. |
 | A-07 | Cloud deployment, provider purge and real data stay owner-gated. |
 | A-08 | P.04–P.07 are delivered ahead of I5 and reused; P.01–P.03 are absorbed if still open. |
+| A-09 | Notebook layout: the lesson body/exercise/rubric is a collapsible card in the chat; the tutor is the main column; Sources/Your notes are the right rail; references are not in the lesson body. |
+| A-10 | Notes: add a small private notes API; notes are never evidence. |
+| A-11 | One-click start: yes; the role goal runs first on the existing planner asset, and L5.06 covers project/new-stack/gameplay. |
+| A-12 | The reference nav is a guide, not a route rewrite; keep every destination reachable; styling is the next phase. |
 
 ## 15. Approval
 

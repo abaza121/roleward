@@ -286,6 +286,9 @@ review rather than rebuilding it.
 - **AC:** Research does not disclose CVs, private notes or answers in public queries; no access bypass or unsupported full-text reuse.
 
 **US-20 · P0 · Learn with inspectable citations.** As a learner, I want NotebookLM-style dialogue grounded in my selected sources.
+
+**M5 note:** the notebook presents the lesson as a collapsible card and may hide inline lesson reference markers; every validated source remains available in the Sources rail and inspector, and the tutor's claim citations remain visible. The grounding rule is unchanged.
+
 - **AC:** Material factual claims cite authorised retrieved passages, or are explicitly qualified/omitted when support is insufficient; citations resolve to the exact version and passage/locator.
 - **AC:** Tutor reuses existing material before live search and respects source exclusions, selected-only mode and research budgets.
 - **AC:** On source or provider failure, drafts, conversation and attempts survive; no fabricated references or automatic mastery.

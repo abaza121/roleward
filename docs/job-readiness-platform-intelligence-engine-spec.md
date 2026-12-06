@@ -263,6 +263,8 @@ Errors are structured: `SOURCE_UNAVAILABLE`, `INVALID_DOCUMENT`, `INVALID_MODEL_
 | `approve_plan` / policy | draft ID and expected input versions | approved active version; stale approvals denied |
 | `prepare_source_pack` / Lesson Researcher | active objective, selected sources, version and budget | coverage, immutable pack or limited/blocked state (LKRES §5) |
 | `select_notebook_sources` / policy | scoped selection and expected version | new pack/selection revision; exclusions enforced |
+| `save_note` (M5) | journey, note text, optional lesson ref, expected version | one private `note:<uuid7>` record, bounded and versioned; never evidence |
+| `list_notes` (M5) | journey | the journey's private notes with versions; never evidence |
 | `retrieve_passages` / library | selected snapshots, query, scope and token budget | permitted ranked passages and manifest |
 | `validate_citations` / policy + support check | draft claims and passage manifest | validated citations, repair or qualified response |
 | `materialise_lesson` / Tutor prep | active activity, scoped context, source pack | versioned lesson, exercise, visible rubric, references; no target expansion |

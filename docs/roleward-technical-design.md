@@ -155,6 +155,9 @@ REST routes below are suggested transport mappings, not new authoritative operat
 | `GET /api/v1/operations/{id}` | Poll persisted operation status |
 | `GET /api/v1/operations/{id}/events` | SSE stream for operation progress/turn text |
 | `POST /api/v1/sessions/{id}/attempts` | Submit answer and request assessment |
+| `GET /api/v1/journeys/{id}/notes` | Read the journey's private notebook notes |
+| `POST /api/v1/journeys/{id}/notes` | Create one private, versioned notebook note |
+| `PUT /api/v1/journeys/{id}/notes/{note_id}` | Update one note with its expected version |
 | `GET /api/v1/journeys/{id}/readiness` | Evidence-linked progress/readiness |
 | `GET /api/v1/journeys/{id}/export` | UTF-8 Obsidian output |
 | `DELETE /api/v1/journeys/{id}` | Scoped deletion workflow |
@@ -185,7 +188,7 @@ a role goal with an advert also carries the requirements and readiness pages. Th
 removes and reviews target skills without inventing canonical knowledge. The path page shows ordered
 steps with kind, prerequisite, state and next step, and a change preview before anything applies.
 
-Desktop notebook: left navigation for weeks/objectives, centre chat/lesson/exercise, right source inspector and evidence panel. On smaller screens use accessible tabs/drawers; the chat stays primary. Sources show actual title, version, selected state, authority and limited-mode warning. Citation interactions open the exact passage and source locator, not just the homepage. Progress distinguishes completion from demonstrated skill; no invented readiness percentage. Preserve user's draft, scroll position and selected source state appropriately. Provide explicit retry/error UI, visible model/research state and clear hint vs solution controls.
+Desktop notebook: a chat-first three-column workspace — the shell navigation, the tutor chat as the main column with a collapsible lesson card, and a Sources/Your notes rail. Source upload, research/selection and the source inspector open as drawers; the composer is docked. Lesson inline reference markers and the lesson citation list are hidden; the validated sources stay one click away in the rail and inspector, and the tutor's claim citations remain. The visual styling pass is separate. On smaller screens the rail becomes a drawer and the chat stays primary. Sources show actual title, version, selected state, authority and limited-mode warning. Citation interactions open the exact passage and source locator, not just the homepage. Progress distinguishes completion from demonstrated skill; no invented readiness percentage. Preserve user's draft, scroll position and selected source state appropriately. Provide explicit retry/error UI, visible model/research state and clear hint vs solution controls.
 
 Markdown: support GFM tables, lists, fenced code, links and checkboxes with react-markdown + remark-gfm. Use safe renderers and disable raw HTML by default; sanitise any allowed extensions and validate URLs. Syntax highlight code without evaluating it. Render Mermaid only from validated fenced blocks in strict/sandboxed mode, with size/time limits and a text fallback; no arbitrary scripts. Consider KaTeX only if maths lessons need it. Never treat user/LLM text as trusted HTML; enforce safe links, CSP, keyboard navigation and screen-reader announcements that do not spam each token. Use server-authoritative progress; do not derive mastery by parsing chatbot text.
 

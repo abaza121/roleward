@@ -122,7 +122,9 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `skill_profile_saved`, `goal_saved`, `goal_targets_revised`, `learning_path_derived`,
   `path_change_previewed`, `path_change_applied`, `path_step_skipped`) with allowlisted keys and no
   skill/goal text, and the retention/timeout settings for 90/30/14 days and the live smoke timeout.
-  `BRAVE_API_KEY` remains a later alias in B5.07.
+  Resolve the repo-root `.env` from the backend working directory (or document and test
+  `uv run --env-file ../.env`) so the documented start actually reads `ROLEWARD_SEARCH_*`; prove the
+  Brave key is read without echoing it. `BRAVE_API_KEY` remains a later alias in B5.07.
   Acceptance: `uv run pytest tests/test_telemetry.py tests/test_settings.py -q`.
   Allowlist: `backend/roleward/api/telemetry.py`, `backend/roleward/api/settings.py`, `.env.example`,
   `backend/tests/**`.
@@ -174,12 +176,24 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `evaluations/**`, `backend/tests/invariants/test_i5_corpus.py`,
   `backend/tests/invariants/test_i2_i4_corpus.py` (direct count/hash assertions only).
 
-- [ ] **L5.05 · Run `gameplay-01` through the goal path** · lane E · est 1.0 · deps: I5.05, L5.03 (absorbs P.02)
+- [ ] **L5.05 · Run `gameplay-01` through the goal path** · lane E · est 1.0 · deps: I5.05, L5.03, L5.06 (absorbs P.02)
   A second scenario through goal → gap → path → plan → lesson → attempt → progress, proving the
   contracts are not overfit to `backend-01`. If P.02 landed, extend it with the goal layer.
   Acceptance: `uv run pytest tests/invariants/test_i5_gameplay.py -q`.
   Allowlist: `backend/tests/invariants/test_i5_gameplay.py`, `evaluations/scenarios/gameplay-01/**`
   (fixture additions only), `evaluations/manifests/**`.
+
+- [ ] **L5.06 · Author the starter plan and lesson assets for the new goals** · lane B · est 1.5 · deps: L5.02, L5.04
+  Add exact-key scripted planner, lesson-materialiser and assessor responses for the project,
+  new-stack, gameplay and non-backend role goal templates. The backend role goal keeps the existing
+  `response-backend-01.json` asset. Each proposal must pass the existing composer and validator and map to canonical targets;
+  mark any human label `pending_review` and keep v1 assets readable. This unblocks the three-goal
+  golden (`I5.12`), the gameplay run (`L5.05`) and the project/new-stack branch of `W5.14`.
+  Acceptance: `uv run pytest tests/invariants/test_i5_goal_assets.py -q` and the `I5.12` golden.
+  Allowlist: `backend/roleward/prompts/tasks/planner/v1/**`,
+  `backend/roleward/prompts/tasks/lesson-materialiser/v1/**`,
+  `backend/roleward/prompts/tasks/assessor/v1/**`, `evaluations/live/cases/**`,
+  `backend/tests/invariants/test_i5_goal_assets.py`.
 
 ## Engine
 
@@ -293,6 +307,21 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `backend/roleward/api/catalog.py`, `backend/roleward/api/routes/catalog.py`,
   `backend/tests/api/test_i5_catalog.py`.
 
+- [ ] **I5.14 · Save and read notebook notes** · lane A · est 0.9 · deps: X5.05
+  Add `save_note` and `list_notes` operations and `GET /journeys/{id}/notes`,
+  `POST /journeys/{id}/notes` and `PUT /journeys/{id}/notes/{note_id}` on the existing notebook
+  router. A note is a private, journey-scoped, versioned `note:<uuid7>` record built from the
+  existing `NotebookNote` contract; the body is bounded (8 KiB), writes carry CSRF and an expected
+  version, and the response is the note with its version. A note is never evidence, never enters
+  telemetry and is removed with the journey. Reuse the existing notebook surface and store; no new
+  contract version.
+  Acceptance: `uv run pytest tests/api/test_i5_notes.py tests/invariants/test_i5_notes.py -q`.
+  Allowlist: `backend/roleward/engine/runtime/notebook.py`,
+  `backend/roleward/engine/runtime/operation_registry.py`,
+  `backend/roleward/adapters/persistence/notebook.py`, `backend/roleward/api/notebook.py`,
+  `backend/roleward/api/routes/notebook.py`, `backend/tests/api/test_i5_notes.py`,
+  `backend/tests/invariants/test_i5_notes.py`.
+
 - [ ] **I5.10 · Expose the profile, goal, gap, path and progress routes (unmounted)** · lane A · est 1.0 · deps: I5.04, I5.06, I5.07
   Define `GET/PUT /api/v1/skill-profile` with owner scope only (no journey parameter), and
   `POST/GET /api/v1/journeys/{id}/goal`, `PUT .../goal-targets`, `GET .../goal-gap`, `GET .../path`,
@@ -311,7 +340,7 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Acceptance: `uv run pytest tests/invariants/test_i5_isolation.py -q`.
   Allowlist: `backend/tests/invariants/test_i5_isolation.py`, `backend/tests/security/**`.
 
-- [ ] **I5.12 · Prove the golden engine journeys for three goals** · lane E · est 1.2 · deps: I5.10, L5.03
+- [ ] **I5.12 · Prove the golden engine journeys for three goals** · lane E · est 1.2 · deps: I5.10, L5.03, L5.06
   Through the real factory over a migrated temporary database: role goal (job advert + profile),
   project goal (template), new-stack goal (template + learner-added target). Each runs profile →
   goal → gap → path → plan → lesson → attempt → progress → export, restarts over the same file and
@@ -392,8 +421,9 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Acceptance: `npm run test -- --run src/features/path/PathChange.test.tsx`.
   Allowlist: `frontend/src/features/path/**`.
 
-- [ ] **W5.09a · Mount the I5 backend surface and publish artifacts** · lane A · est 1.0 · deps: I5.10, B5.04
-  Mount the profile, goal, catalogue and source-delete routers once; update the router docstring;
+- [ ] **W5.09a · Mount the I5 backend surface and publish artifacts** · lane A · est 1.0 · deps: I5.10, I5.14, B5.04
+  Mount the profile, goal, catalogue and source-delete routers once; the notes paths are added to the
+  already-mounted notebook router, so no second notes router exists. Update the router docstring;
   wire the goal-catalog start-up seed; regenerate `openapi.json` and `generated.d.ts`; add the
   registration, auth and CSRF tests. Merge the I2–I4 tip into the lane immediately before this card so the
   concurrent `app.py` changes are present; resolve only mechanical conflicts. This is the only card
@@ -430,6 +460,42 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `frontend/src/features/landing/**`, `frontend/src/features/onboarding/**`,
   `frontend/src/features/goal/**`, `frontend/src/features/path/**`,
   `frontend/tests/e2e/i5-mobile.spec.ts`.
+
+- [ ] **W5.12 · Restructure the notebook into a chat-first workspace** · lane C · est 2.0 · deps: W5.01
+  Use the reference as the layout guide: the notebook becomes three columns — a shell navigation
+  that keeps every existing destination reachable, a main tutor chat column, and a right rail with
+  `Sources` and `Your notes`. Compare the reference's left rail with the existing top nav and keep
+  the one that fits without a second navigation system; do not delete a route. The lesson is a context line plus a collapsible `LessonCard` in the chat; the lesson
+  body, exercise and rubric live there, with no inline citation markers or lesson citation list.
+  The card is expanded by default when the activity is assessable, so the rubric is visible before
+  submission; the learner may collapse it, and the assessment action stays in the card. The
+  right-rail Sources and the source inspector keep every validated passage one click away; the
+  tutor's claim citations remain. Move source upload, research/selection, the source inspector and
+  the plan-activity selector into drawers; move the assessment link into the lesson card. The
+  composer is docked; hint/solution and mock interview become compact chat actions, not a large
+  modes block. Use existing tokens/components and no visual restyling. Keyboard, axe 0, 375 px and
+  reduced motion.
+  Acceptance: `npm run test -- --run src/features/notebook && npm run typecheck` plus one axe pass
+  on the new layout.
+  Allowlist: `frontend/src/features/notebook/**`, `frontend/src/components/Layout.tsx`.
+
+- [ ] **W5.13 · Build the Your notes panel** · lane C · est 0.8 · deps: I5.14, W5.12, W5.09a
+  Add the right-rail `Your notes` panel: list the journey's notes, create or edit one, save with the
+  expected version, label it private preparation and never evidence, keep the draft on a stale
+  version, and show an empty state. The panel is keyboard operable and works in the 375 px drawer.
+  Acceptance: `npm run test -- --run src/features/notebook/NotesPanel.test.tsx && npm run typecheck`.
+  Allowlist: `frontend/src/features/notebook/**`, `frontend/src/api/notebook.ts`.
+
+- [ ] **W5.14 · Add one-click Start learning after journey setup** · lane C · est 1.2 · deps: W5.12, W5.03, I5.10, L5.06
+  After the rail's step 5 or a saved journey, show one explicit `Start learning` action. It generates
+  a starter plan for the current goal, polls the existing operation, approves the plan under the
+  click, and routes to the notebook with the first assessable activity. The click is the approval;
+  the full plan page remains available. The backend role goal uses the existing planner asset; the
+  CUDA/game role, project and new-stack goals enable the action only when L5.06 is merged. A generation or approval failure shows
+  the plan page with the recoverable error and writes nothing.
+  Acceptance: `npm run test -- --run src/features/journey/StartLearning.test.tsx && npm run typecheck`.
+  Allowlist: `frontend/src/features/journey/**`, `frontend/src/features/onboarding/**`,
+  `frontend/src/api/plans.ts`.
 
 ## Beta readiness
 
@@ -493,8 +559,9 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
 
 - [ ] **B5.07 · Complete the search rights registry and quotas** · lane D · est 1.0 · deps: X5.07
   Add a provider registry with per-provider rights/licence, attribution, quota and refresh policy;
-  accept the `BRAVE_API_KEY` alias; keep `pending_review` rights visible; a 429 or missing key
-  degrades to `limited`, never a paid fallback. No new vendor and no key in a log.
+  accept the `BRAVE_API_KEY` alias when `ROLEWARD_SEARCH_API_KEY` is blank; keep `pending_review`
+  rights visible; a 429 or missing key degrades to `limited`, never a paid fallback. Prove both key
+  names select Brave and that no key, prefix or length reaches a log or error. No new vendor.
   Acceptance: `uv run pytest tests/adapters/test_i5_search_registry.py tests/invariants/test_i5_search_rights.py -q`.
   Allowlist: `backend/roleward/adapters/search/**`, `backend/roleward/api/settings.py`,
   `backend/roleward/engine/contracts/research.py`,
@@ -539,12 +606,15 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `docs/evidence/i5/cp14/**`, `evaluations/benchmark/**`.
 
 - [ ] **B5.12 · Run the bounded live grounding smoke** · lane B · est 0.8 · deps: B5.11 (opt-in)
-  One opt-in live run: one goal with a missing facet, one free-source search, one extraction and one
-  cited answer, plus a model smoke if the ledger permits. Record provider, queries, source snapshots,
-  rights, tokens, micro-USD and any partial. A timeout, 429 or ledger refusal records a partial and
-  does not fail the lane. No key, prompt or response text in the record.
-  Acceptance: `ROLEWARD_ALLOW_NETWORK=1 uv run pytest -m live tests/live/test_i5_grounding.py -q` and
-  a sanitiser scan over the evidence.
+  One opt-in live run with the configured family (Brave when the key is present, otherwise the free
+  composite): one goal with a missing facet, one search, one extraction and one cited answer, plus a
+  model smoke if the ledger permits. Record `provider_family`, queries, source snapshots, rights,
+  tokens, micro-USD and any partial. A timeout, 429 or ledger refusal records a partial and does not
+  fail the lane. A Brave run that falls back to free is recorded as `free`, never as `brave`. No key,
+  prompt or response text in the record.
+  Acceptance: from `backend/`, `ROLEWARD_ALLOW_NETWORK=1 uv run --env-file ../.env pytest -m live
+  tests/live/test_i5_grounding.py -q` (the root `.env` selects live/brave) and a sanitiser scan over
+  the evidence; the record names `provider_family`.
   Allowlist: `backend/tests/live/test_i5_grounding.py`, `docs/evidence/i5/cp14/**`.
 
 - [ ] **B5.13 · Write the E0 release-readiness report** · lane B · est 0.8 · deps: B5.11
@@ -615,9 +685,9 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
 
 | Lane | Queue |
 |---|---|
-| A | I5.09 → I5.13 → I5.11 → G5.01 → W5.09a → G5.03 |
-| B | L5.04 → B5.11 → B5.12 → B5.13 |
-| C | W5.09b → W5.11 → W5.02 copy polish → landing accessibility audit |
+| A | I5.09 → I5.13 → I5.11 → I5.14 → G5.01 → W5.09a → G5.03 |
+| B | L5.04 → L5.06 → B5.11 → B5.12 → B5.13 |
+| C | W5.12 → W5.09b → W5.13 → W5.14 → W5.11 |
 | D | B5.07 → B5.06 → B5.05 → B5.01 |
 | E | B5.10 → B5.08 → B5.09 → W5.05 → L5.05 |
 
