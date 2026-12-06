@@ -132,8 +132,14 @@ export type NotebookSourcesModel = {
   readonly pick: (snapshotId: string, choice: SelectionChoice) => void;
   /** Records the learner's own reason for the change. */
   readonly setReason: (reason: string) => void;
-  /** Prepares the pack, or researches it again when one is already displayed. */
+  /** Prepares the pack as a resume: the runtime reuses an adequate pack when it has one. */
   readonly prepare: () => void;
+  /**
+   * Starts a new research run for the objective, skipping the runtime's pack reuse.
+   *
+   * This is the panel's explicit research action; the plain `prepare` never sends the flag.
+   */
+  readonly researchAgain: () => void;
   /** Sends the draft selection at the version the read returned. */
   readonly commitSelection: () => void;
   /** Re-reads the notebook after a stale refusal, keeping the learner's draft. */
@@ -141,6 +147,9 @@ export type NotebookSourcesModel = {
   /** Re-reads the notebook after a failed read. */
   readonly retryRead: () => void;
 };
+
+/** Which preparation this panel sends: a plain resume, or an explicit research request. */
+type PreparationIntent = "resume" | "research_again";
 
 /** Sentence announced while a preparation is in flight. */
 const PREPARING_NOTICE = "Preparing the source pack; the panel is waiting for the runtime.";
@@ -227,41 +236,59 @@ export function useNotebookSources(options: UseNotebookSourcesOptions): Notebook
   const summary =
     document === null ? null : summarise(document.sources, document.notebook, draft);
 
+  const startPreparation = useCallback(
+    (intent: PreparationIntent): void => {
+      if (document === null || csrfToken === null || preparingRef.current) {
+        return;
+      }
+      // The plan pin is the notebook's own, and the objective is the one the caller says this panel
+      // serves; the request names no owner, journey, activity, budget or model instruction.
+      const body: PackPrepareBody = {
+        schema_version: 1,
+        plan_id: document.notebook.plan_id,
+        plan_version: document.notebook.plan_version,
+        objective_id: objectiveId,
+      };
+      preparingRef.current = true;
+      setPreparing(true);
+      setPrepareFailure(null);
+      prepareSourcePack({
+        journeyId,
+        activityId,
+        body,
+        // The transport adds the member only for the research intent; a resume omits it.
+        researchAgain: intent === "research_again",
+        csrfToken,
+      }).then(
+        (preparation) => {
+          // The flag is released either way; only the state write waits for the mounted check.
+          preparingRef.current = false;
+          if (mounted.current) {
+            setPreparing(false);
+            setPack({ kind: "prepared", preparation });
+          }
+        },
+        (error: unknown) => {
+          preparingRef.current = false;
+          if (mounted.current) {
+            setPreparing(false);
+            // The displayed pack is deliberately untouched: a failed retry keeps what the learner
+            // was reading, and the failure is announced beside it.
+            setPrepareFailure(failureInfo(error, PREPARE_FALLBACK));
+          }
+        },
+      );
+    },
+    [document, csrfToken, journeyId, activityId, objectiveId],
+  );
+
   const prepare = useCallback((): void => {
-    if (document === null || csrfToken === null || preparingRef.current) {
-      return;
-    }
-    // The plan pin is the notebook's own, and the objective is the one the caller says this panel
-    // serves; the request names no owner, journey, activity, budget or model instruction.
-    const body: PackPrepareBody = {
-      schema_version: 1,
-      plan_id: document.notebook.plan_id,
-      plan_version: document.notebook.plan_version,
-      objective_id: objectiveId,
-    };
-    preparingRef.current = true;
-    setPreparing(true);
-    setPrepareFailure(null);
-    prepareSourcePack({ journeyId, activityId, body, csrfToken }).then(
-      (preparation) => {
-        // The flag is released either way; only the state write waits for the mounted check.
-        preparingRef.current = false;
-        if (mounted.current) {
-          setPreparing(false);
-          setPack({ kind: "prepared", preparation });
-        }
-      },
-      (error: unknown) => {
-        preparingRef.current = false;
-        if (mounted.current) {
-          setPreparing(false);
-          // The displayed pack is deliberately untouched: a failed retry keeps what the learner
-          // was reading, and the failure is announced beside it.
-          setPrepareFailure(failureInfo(error, PREPARE_FALLBACK));
-        }
-      },
-    );
-  }, [document, csrfToken, journeyId, activityId, objectiveId]);
+    startPreparation("resume");
+  }, [startPreparation]);
+
+  const researchAgain = useCallback((): void => {
+    startPreparation("research_again");
+  }, [startPreparation]);
 
   const refetch = read.refetch;
 
@@ -346,6 +373,7 @@ export function useNotebookSources(options: UseNotebookSourcesOptions): Notebook
     pick,
     setReason,
     prepare,
+    researchAgain,
     commitSelection,
     reloadNotebook,
     retryRead,

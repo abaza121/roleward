@@ -121,6 +121,7 @@ each decision to its record. No specification was edited to accommodate them.
 | Date | Amendment | Record |
 |---|---|---|
 | 2026-12-06 | The prompt-optimization cycle is capped at **$5 USD** instead of the $30 stated in O-3. The milestone's shared live ledger cap stays $30 and remains the stop for every live call; only the optimization pass is narrowed. | [ADR-013](ADR-013-live-provider-budget-prompt-optimization.md) amendment; LIVE.04 runs `optimize-prompts --budget-usd 5` and the CP13 report states the cap and the actual spend. |
+| 2026-12-06 | The **live completion ceiling is 32,768 tokens** (owner), because the pinned provider's reasoning channel consumes the whole budget at 16,384 and returns empty visible content. `MAX_EXTRACTION_OUTPUT_TOKENS` is raised from Engine Spec §4.4's 2,000 to that ceiling as a recorded deviation; the specification is not edited. Reasoning mode is unchanged (no `reasoning_effort` sent). | [ADR-013](ADR-013-live-provider-budget-prompt-optimization.md) amendment; LIVE.06 raises the constants, proves the endpoint accepts the request and re-runs the labelled set under a 100,000 µUSD allowance. |
 
 **Gate record.** CP11 passed 2026-12-05 on the owner's signature after the baseline and lane
 synchronisation were recorded. The I1 CP10 pass is the entry condition (O-1).

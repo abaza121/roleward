@@ -33,8 +33,8 @@ export type SourcesPanelProps = {
  * behalf after a refusal: a stale version is answered by an explicit reload the learner presses.
  *
  * A pack is prepared only when the learner asks. The route is a write that can spend research
- * budget, so mounting the panel reads the notebook and stops; the first preparation and every later
- * one are the same explicit action, and the runtime decides whether a pack can be reused.
+ * budget, so mounting the panel reads the notebook and stops; the first preparation is a resume,
+ * and the explicit research action beside a displayed pack asks the runtime to research again.
  * @param props Journey, activity, objective and the session view the host page holds.
  * @returns The panel, or the sentence announcing why its regions cannot be shown.
  */
@@ -50,6 +50,9 @@ export function SourcesPanel(props: SourcesPanelProps): JSX.Element {
 
   const document = model.notebook.kind === "ready" ? model.notebook.document : null;
   const preparation = model.pack.kind === "prepared" ? model.pack.preparation : null;
+  // A retry repeats the intent of the action that failed: before any pack exists the preparation
+  // is a resume, and once a pack is displayed the only preparation left is an explicit research.
+  const prepareRetry = preparation === null ? model.prepare : model.researchAgain;
   const summary = model.summary;
   const busy = model.busy;
   const stale = model.commit.kind === "stale" ? model.commit : null;
@@ -165,7 +168,7 @@ export function SourcesPanel(props: SourcesPanelProps): JSX.Element {
         {model.prepareFailure === null ? null : (
           <PanelFailure
             failure={model.prepareFailure}
-            onRetry={busy ? undefined : model.prepare}
+            onRetry={busy ? undefined : prepareRetry}
             retryLabel="Prepare the source pack again"
             title="The source pack could not be prepared"
           />
@@ -193,14 +196,15 @@ export function SourcesPanel(props: SourcesPanelProps): JSX.Element {
             <button
               className={styles.button}
               disabled={busy || document === null}
-              onClick={model.prepare}
+              onClick={model.researchAgain}
               type="button"
             >
               Research the pack again
             </button>
             <p className={styles.notice}>
-              Researching again re-prepares the pack; the runtime decides whether research is
-              needed. A failure leaves this pack on screen unchanged.
+              Researching again starts a new research run: it asks the runtime to skip pack reuse
+              and research this objective&rsquo;s material again. A failure leaves this pack on
+              screen unchanged.
             </p>
           </>
         )}

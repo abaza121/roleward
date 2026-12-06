@@ -3,7 +3,10 @@
 Every test proves one clause of the card:
 
 * an adequate library pack is `ready` and is published without calling the research adapter at all;
-* a second preparation of the same selection reuses the pack version instead of writing another one;
+* a second preparation of the same request reuses the stored pack version, whatever its status, so
+  a limited or blocked pack is not researched again on every page load; only the learner's explicit
+  `research_again` writes another version, and a changed exclusion or objective version is a new
+  request rather than a silent reuse;
 * a missing facet publishes `limited` with its label and a reason, and a scope with no usable
   evidence publishes `blocked`, without inventing a passage to look complete;
 * a refresh writes a new pack version and leaves the old one readable and citable;
@@ -114,6 +117,12 @@ BREAKER_NOTE: Final[str] = "api-circuit-breaker"
 #: The two idempotency notes used where the exact facet mapping is not the point.
 KEY_NOTE: Final[str] = "idempotency-request-key"
 OUTCOME_NOTE: Final[str] = "idempotency-outcome-replay"
+
+#: One idempotency criterion no seeded note covers, so the pack that derives it stays `limited`.
+UNCOVERED_IDEMPOTENCY_CRITERION: Final[str] = (
+    "Explains how two instances agree that only one of them runs the handler for one key, for "
+    "example a unique constraint or a serialised transaction."
+)
 
 #: The derived facet label of the circuit-breaker criterion in the API objective.
 BREAKER_FACET: Final[str] = "a circuit breaker fails fast"
@@ -263,6 +272,8 @@ def _request(
     rubric: Rubric | None = None,
     domain_hints: tuple[str, ...] = ("backend",),
     budget: ResearchBudget | None = None,
+    objective: LearningObjective | None = None,
+    research_again: bool = False,
 ) -> pack.PackPreparationRequest:
     """Build one preparation request for a corpus objective.
 
@@ -271,6 +282,8 @@ def _request(
         rubric: Optional frozen rubric that adds its criteria as facets.
         domain_hints: Public domain hints for a research run.
         budget: Research budget; the contract default when omitted.
+        objective: Objective to prepare, or the corpus entry's own one when omitted.
+        research_again: Whether the request asks for research instead of a reuse.
 
     Returns:
         The request the runtime operation accepts.
@@ -279,10 +292,11 @@ def _request(
         plan_id=PLAN,
         plan_version=1,
         activity_id=entry.pack.activity_id,
-        objective=entry.objective,
+        objective=entry.objective if objective is None else objective,
         rubric=rubric,
         domain_hints=domain_hints,
         budget=ResearchBudget() if budget is None else budget,
+        research_again=research_again,
     )
 
 
@@ -866,6 +880,164 @@ def test_second_preparation_reuses_the_adequate_pack_version(
     assert _pack_rows(engine) == (f"{PACK_ID}@1",)
 
 
+def test_a_second_identical_preparation_reuses_a_limited_pack(
+    scenario: ScenarioInputs,
+    engine: Engine,
+    scope: Scope,
+    library: SqliteNotebookLibrary,
+    index: SqlitePassageIndex,
+) -> None:
+    """Prove a limited pack is reused unchanged, because the same request deserves one answer."""
+    entry = _corpus_pack(scenario, IDEMPOTENCY_OBJECTIVE)
+    rubric = _rubric(entry.pack.activity_id, (UNCOVERED_IDEMPOTENCY_CRITERION,))
+    _seed_sources(library, scope, scenario, (KEY_NOTE, OUTCOME_NOTE))
+    request = _request(entry, rubric=rubric)
+    research = _ScriptedResearch()
+
+    first = _prepare(scope, request, library=library, index=index, research=research)
+
+    assert first.pack.status is LessonSourcePackStatus.LIMITED
+    assert first.researched is True
+    assert first.pack.research_run_ids == (RUN_ID,)
+    assert first.pack.unresolved_facets
+    assert len(research.requests) == 1
+
+    # A reload prepares the same request again: no second version, no research request, no budget.
+    second = _prepare(scope, request, library=library, index=index, research=_NeverCalledResearch())
+
+    assert second.reused is True
+    assert second.researched is False
+    assert second.research_run is None
+    assert second.pack == first.pack
+    assert second.pack.version == 1
+    assert second.pack.status is LessonSourcePackStatus.LIMITED
+    assert second.pack.unresolved_facets == first.pack.unresolved_facets
+    assert second.pack.research_run_ids == (RUN_ID,)
+    assert second.facets == first.facets
+    assert _pack_rows(engine) == (f"{PACK_ID}@1",)
+
+
+def test_a_second_identical_preparation_reuses_a_blocked_pack(
+    scenario: ScenarioInputs,
+    engine: Engine,
+    scope: Scope,
+    library: SqliteNotebookLibrary,
+    index: SqlitePassageIndex,
+) -> None:
+    """Prove a blocked pack is reused unchanged instead of searching an empty library again."""
+    entry = _corpus_pack(scenario, API_OBJECTIVE)
+    request = _request(entry)
+    research = _ScriptedResearch()
+
+    first = _prepare(scope, request, library=library, index=index, research=research)
+
+    assert first.pack.status is LessonSourcePackStatus.BLOCKED
+    assert first.researched is True
+    assert len(research.requests) == 1
+
+    second = _prepare(scope, request, library=library, index=index, research=_NeverCalledResearch())
+
+    assert second.reused is True
+    assert second.researched is False
+    assert second.research_run is None
+    assert second.pack == first.pack
+    assert second.pack.selected_snapshot_ids == ()
+    assert _pack_rows(engine) == (f"{PACK_ID}@1",)
+
+
+def test_research_again_writes_a_new_version_and_records_the_run(
+    scenario: ScenarioInputs,
+    engine: Engine,
+    scope: Scope,
+    library: SqliteNotebookLibrary,
+    index: SqlitePassageIndex,
+) -> None:
+    """Prove the learner's explicit research-again skips reuse and commits a documented run."""
+    entry = _corpus_pack(scenario, IDEMPOTENCY_OBJECTIVE)
+    rubric = _rubric(entry.pack.activity_id, (UNCOVERED_IDEMPOTENCY_CRITERION,))
+    _seed_sources(library, scope, scenario, (KEY_NOTE, OUTCOME_NOTE))
+
+    first = _prepare(
+        scope,
+        _request(entry, rubric=rubric),
+        library=library,
+        index=index,
+        research=_ScriptedResearch(),
+    )
+
+    assert first.pack.status is LessonSourcePackStatus.LIMITED
+    research = _ScriptedResearch()
+    second = _prepare(
+        scope,
+        _request(entry, rubric=rubric, research_again=True),
+        library=library,
+        index=index,
+        research=research,
+        run_id=SECOND_RUN_ID,
+    )
+
+    assert second.reused is False
+    assert second.researched is True
+    assert second.research_run is not None
+    assert second.research_run.id == SECOND_RUN_ID
+    assert second.pack.id == first.pack.id
+    assert second.pack.version == first.pack.version + 1
+    assert second.pack.research_run_ids == (SECOND_RUN_ID,)
+    assert research.requests, "a forced preparation spends one bounded public research request"
+    assert _pack_rows(engine) == (f"{PACK_ID}@2", f"{PACK_ID}@1")
+
+
+def test_a_changed_objective_version_refreshes_a_reused_limited_pack(
+    scenario: ScenarioInputs,
+    engine: Engine,
+    scope: Scope,
+    library: SqliteNotebookLibrary,
+    index: SqlitePassageIndex,
+) -> None:
+    """Prove a moved objective version is a new request, never a silent reuse of the old pack."""
+    entry = _corpus_pack(scenario, IDEMPOTENCY_OBJECTIVE)
+    rubric = _rubric(entry.pack.activity_id, (UNCOVERED_IDEMPOTENCY_CRITERION,))
+    _seed_sources(library, scope, scenario, (KEY_NOTE, OUTCOME_NOTE))
+
+    first = _prepare(
+        scope,
+        _request(entry, rubric=rubric),
+        library=library,
+        index=index,
+        research=_ScriptedResearch(),
+    )
+    reused = _prepare(
+        scope,
+        _request(entry, rubric=rubric),
+        library=library,
+        index=index,
+        research=_NeverCalledResearch(),
+    )
+
+    assert reused.reused is True
+    assert reused.pack.version == 1
+
+    moved = _request(
+        entry,
+        rubric=rubric,
+        objective=entry.objective.model_copy(update={"version": entry.objective.version + 1}),
+    )
+    refreshed = _prepare(
+        scope,
+        moved,
+        library=library,
+        index=index,
+        research=_ScriptedResearch(),
+        run_id=SECOND_RUN_ID,
+    )
+
+    assert refreshed.reused is False
+    assert refreshed.pack.id == first.pack.id
+    assert refreshed.pack.version == first.pack.version + 1
+    assert refreshed.pack.objective_version == entry.objective.version + 1
+    assert _pack_rows(engine) == (f"{PACK_ID}@2", f"{PACK_ID}@1")
+
+
 def test_missing_facet_publishes_limited_with_its_reason(
     scenario: ScenarioInputs,
     engine: Engine,
@@ -875,13 +1047,7 @@ def test_missing_facet_publishes_limited_with_its_reason(
 ) -> None:
     """Prove a facet no passage covers stays named, reasoned about and unresolved."""
     entry = _corpus_pack(scenario, IDEMPOTENCY_OBJECTIVE)
-    rubric = _rubric(
-        entry.pack.activity_id,
-        (
-            "Explains how two instances agree that only one of them runs the handler for one key, "
-            "for example a unique constraint or a serialised transaction.",
-        ),
-    )
+    rubric = _rubric(entry.pack.activity_id, (UNCOVERED_IDEMPOTENCY_CRITERION,))
     _seed_sources(library, scope, scenario, (KEY_NOTE, OUTCOME_NOTE))
     research = _ScriptedResearch()
 

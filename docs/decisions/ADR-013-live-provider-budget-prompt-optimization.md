@@ -81,3 +81,28 @@ command can never spend more than the ledger holds, and it stops at whichever is
 argument or the remaining balance.
 
 The CP13 live report states this cap, the actual optimization spend and the remaining balance.
+
+## Amendment — 2026-12-06: the live completion ceiling is 32,768
+
+LIVE.05 established that the pinned provider bills its reasoning channel as completion tokens and that
+the largest planner and lesson prompts spent the entire 16,384-token completion budget on reasoning,
+returning HTTP 200 with empty visible content at every ceiling tried (512 to 16,384) and with a JSON
+response format. The ordinary prompts answer at 512 tokens.
+
+The owner therefore authorised a **32,768-token completion ceiling** for live generation, with a bounded
+re-run: one call at that ceiling costs at most 5,971 µUSD at the published rate, and up to twelve attempts
+fit a 100,000 µUSD (0.10 USD) allowance inside the unchanged 30 USD ledger.
+
+Consequences recorded here because they deviate from a documented number:
+
+- `DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS` becomes 32,768 once the endpoint is proved to accept
+  `max_tokens: 32768`; if the probe refuses it, the constant stays 16,384 and the limitation stands.
+- `MAX_EXTRACTION_OUTPUT_TOKENS` — Engine Spec §4.4's 2,000-token completion ceiling — is raised to the
+  same live ceiling, because every product generation path passes that constant and a 2,000-token request
+  can never carry a reasoning answer. **The specification is not edited**; this decision governs the
+  implementation until a specification revision says otherwise, and it is a recorded deviation.
+- The reasoning mode is unchanged: no `reasoning_effort` field is sent on generation calls, so the model
+  runs at the provider's default. The capability probe measures whether `reasoning_effort: "low"` is
+  accepted; using it remains a separate owner decision.
+- A ceiling is not a guarantee: if the model still spends 32,768 tokens on reasoning, the live result stays
+  a reported limitation, never a retried loop.

@@ -447,8 +447,15 @@ export async function readNotebook(journeyId: string): Promise<NotebookDocument>
  * The body states only the approved plan version and the objective from which the application
  * resolves the activity's rubric; the runtime decides readiness, coverage, the sources and whether
  * research was needed. Nothing here narrows that decision: the prepared pack is returned as sent.
- * @param options Journey and activity from the caller's scope, the pack request and the session
- * token the route requires in `X-CSRF-Token`.
+ *
+ * **Resume by default, research only on request.** The route reuses an adequate pack whatever its
+ * status, so a caller that wants the same material back omits the member; only the caller's
+ * explicit research action adds `research_again: true`, which makes the runtime skip reuse and
+ * start a new run. The flag is never invented here: an absent or false argument leaves the body
+ * exactly as the caller built it.
+ * @param options Journey and activity from the caller's scope, the pack request, the caller's
+ * explicit research request when it has one, and the session token the route requires in
+ * `X-CSRF-Token`.
  * @returns The prepared or reused pack, its assessed sources and the research run it spent.
  * @throws ApiError With `NOT_FOUND` for an activity or plan this session cannot see,
  * `UNAUTHENTICATED` for an expired session, `ACCESS_DENIED` for a rejected CSRF token,
@@ -458,8 +465,13 @@ export async function prepareSourcePack(options: {
   readonly journeyId: string;
   readonly activityId: string;
   readonly body: PackPrepareBody;
+  readonly researchAgain?: boolean;
   readonly csrfToken: string;
 }): Promise<PackPreparation> {
+  // Only an explicit `true` asks for research; omitting the member is the route's documented
+  // resume, so a bootstrap prepare never spends research budget by accident.
+  const body: PackPrepareBody =
+    options.researchAgain === true ? { ...options.body, research_again: true } : options.body;
   const result = await request(preparePath(options.journeyId, options.activityId), {
     method: "POST",
     headers: {
@@ -467,7 +479,7 @@ export async function prepareSourcePack(options: {
       "Content-Type": "application/json",
       "X-CSRF-Token": options.csrfToken,
     },
-    body: JSON.stringify(options.body),
+    body: JSON.stringify(body),
   });
   // The envelope check proves the discriminant; the payload is the generated result document.
   return result as PackPreparation;

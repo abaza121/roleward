@@ -1125,6 +1125,28 @@ backend proof. G.03–G.06 follow the web cards.
   NOT_MET/PARTIALLY_MET/MET. The phrase-rule test now proves itself with its own forbidding criterion
   (F-WEB-10-PROPOSAL-TEST).
 
+- [x] **F-WEB-14a · Reuse an unchanged source pack, with an explicit research-again** · lane B · deps: none
+  Prepare reused a pack only when coverage was adequate, so a limited pack was researched again on every
+  page load, minting a research run, a pack version and a lesson version; a browser reload could not
+  resume. Reuse now compares only the request's own inputs (policy, activity, objective id and version,
+  exclusions, facet labels, passage resolvability) and `research_again: true` forces research.
+  Acceptance: the notebook, pack-lifecycle, live-search and limits modules plus the OpenAPI gate.
+  Allowlist: the engine, API module and route, the two regenerated artifacts, and the two named test
+  modules; one authorised line in `api/app.py` and two authorised test-call changes.
+  **Done:** `c3531f6` (merge `84060a6`). 72 focused tests and 3043 backend tests pass, `export-openapi
+  --check` clean, `gen:api` no further diff. F-WEB-15 records that forcing research on an already-adequate
+  pack bumps the version without a run.
+
+- [x] **F-WEB-14b · Send research-again from the panel retry** · lane D · deps: F-WEB-14a
+  The sources panel's research action now sends `research_again: true`, while the page bootstrap omits it
+  so a load is a resume.
+  Acceptance: `npm run test -- --run src/features/notebook/SourcesPanel.test.tsx
+  src/features/notebook/NotebookPage.test.tsx && npm run typecheck`.
+  Allowlist: `frontend/src/features/notebook/**`, `frontend/src/api/notebook.ts`.
+  **Done:** `2878231` (merge `d8cb17f`). Verified in the integration tree: 50 tests passed, typecheck and
+  lint clean, 507 Vitest. The retry body carries the flag and the bootstrap body omits it, each asserted
+  exactly.
+
 - [ ] **G.04 · Run the full regression and drift gates** · lane D · est 0.8 · deps: G.01, G.02, G.03
   Run every backend and frontend command in plan §10 from a clean shell and a temporary database;
   record the exact counts, skips, advisories and exit codes; re-run the bundle secret scan against the

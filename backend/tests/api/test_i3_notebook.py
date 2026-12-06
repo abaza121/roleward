@@ -549,6 +549,8 @@ class _Surface:
         stale_version: When set, a selection is refused as stale with both versions.
         prepare_error: Error `prepare_pack` raises instead of answering, when set.
         notebook_error: Error `read_notebook` raises instead of answering, when set.
+        pack_requests: Every validated pack body the transport passed, in order, so a test can
+            prove which members reached the surface.
     """
 
     def __init__(self) -> None:
@@ -562,6 +564,7 @@ class _Surface:
         self.stale_version: int | None = None
         self.prepare_error: Exception | None = None
         self.notebook_error: Exception | None = None
+        self.pack_requests: list[PackPrepareBody] = []
 
     def _require(self, scope: Scope) -> None:
         """Refuse a scope that names another journey.
@@ -591,7 +594,7 @@ class _Surface:
         Raises:
             Exception: The error a test scripted, when one is set.
         """
-        del request
+        self.pack_requests.append(request)
         self.calls.append(("prepare_pack", scope))
         self._require(scope)
         if self.prepare_error is not None:
@@ -1357,6 +1360,37 @@ def test_pack_preparation_returns_coverage_and_research_provenance(harness: _Har
     assert forbidden.status_code == 422
     assert _error_code(forbidden) is ErrorCode.INVALID_DOCUMENT
     assert len(harness.surface.calls) == 1
+
+
+def test_the_pack_route_carries_the_research_again_request_to_the_surface(
+    harness: _Harness,
+) -> None:
+    """Prove `research_again` is a typed request member the route hands to the notebook surface."""
+    default = harness.client.post(
+        _prepare_path(LEARNER_JOURNEY),
+        json=_pack_body(),
+        headers=LEARNER.write_headers(),
+    )
+    assert default.status_code == 200
+    assert harness.surface.pack_requests[0].research_again is False
+
+    forced = harness.client.post(
+        _prepare_path(LEARNER_JOURNEY),
+        json=_pack_body(research_again=True),
+        headers=LEARNER.write_headers(),
+    )
+    assert forced.status_code == 200
+    assert forced.json()["result"]["reused"] is False
+    assert harness.surface.pack_requests[1].research_again is True
+
+    mistyped = harness.client.post(
+        _prepare_path(LEARNER_JOURNEY),
+        json=_pack_body(research_again="yes"),
+        headers=LEARNER.write_headers(),
+    )
+    assert mistyped.status_code == 422
+    assert _error_code(mistyped) is ErrorCode.INVALID_DOCUMENT
+    assert len(harness.surface.pack_requests) == 2
 
 
 def test_notebook_read_lists_the_selected_source_without_text(harness: _Harness) -> None:

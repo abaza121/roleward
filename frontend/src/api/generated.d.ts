@@ -227,7 +227,7 @@ export interface paths {
         put?: never;
         /**
          * Prepare or reuse one immutable source pack
-         * @description Prepare the activity's source pack from the approved plan version and objective the body names. An adequate current pack whose policy, activity, objective version, exclusions and facet labels still match is reused without research. A prepared pack publishes its closed ready, limited or blocked status with the coverage and the sources it assessed; no private query, candidate detail or answer text reaches research. The response is uncacheable.
+         * @description Prepare the activity's source pack from the approved plan version and objective the body names. A current pack whose policy, activity, objective version, exclusions and facet labels still match is reused without research, whatever its status, so preparing the same request twice answers the same pack version and spends no research budget; the body's `research_again` is the learner's explicit request to skip reuse and research again. A prepared pack publishes its closed ready, limited or blocked status with the coverage and the sources it assessed, and a reused pack reports the coverage as currently assessed; no private query, candidate detail or answer text reaches research. The response is uncacheable.
          */
         post: operations["prepareActivitySourcePack"];
         delete?: never;
@@ -4809,8 +4809,8 @@ export interface components {
          *         pack: The committed or reused `LessonSourcePack` version, with its coverage and status.
          *         activity_id: Activity the path named, repeated so a client can prove the pack answers it.
          *         sources: Every source the preparation assessed or selected, in identifier order.
-         *         reused: True when the current pack still described this selection and no version was
-         *             written.
+         *         reused: True when the current pack was written for this exact request, whatever its status,
+         *             and no version was written.
          *         researched: True only when a bounded research run was made.
          *         research_run: The one research run this call made, or `None` when the library was adequate.
          *         search_mode: Which research seam the preparation used; `fixture` contacted nothing.
@@ -8486,7 +8486,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description The approved plan version and objective the pack serves, plus at most three public domain hints. No member names an owner, a journey, an activity, a budget or a model instruction. */
+        /** @description The approved plan version and objective the pack serves, at most three public domain hints, and the learner's explicit research-again request. No member names an owner, a journey, an activity, a budget or a model instruction. */
         requestBody: {
             content: {
                 "application/json": {
@@ -8500,6 +8500,11 @@ export interface operations {
                     /** Plan Id */
                     plan_id: string;
                     plan_version: components["schemas"]["RecordVersion"];
+                    /**
+                     * Research Again
+                     * @default false
+                     */
+                    research_again?: boolean;
                     /**
                      * Schema Version
                      * @default 1
