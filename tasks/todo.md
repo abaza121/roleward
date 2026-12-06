@@ -844,6 +844,13 @@ and its evidence is recorded in the ledger.
   operation/decision/limit/count/window and no identifiers; the $30 live ledger is untouched.
   **Follow-up `X.11-WIRE`:** the mounted surfaces were outside this card's allowlist, so the counters are
   not yet attached to the live routes; that wiring is dispatched separately.
+  **X.11-WIRE done 2026-12-05:** `7a157c6` (merge `24a111b`). The composition's `OwnerOperationLedger` is
+  wired into the mounted plan runner plus the notebook, session and export surfaces; each of the four
+  live routes spends one slot and returns 429 `BUDGET_EXCEEDED` with `Retry-After` at the ceiling, while
+  same-key replays and uncounted reads are unaffected. `export-openapi --check` clean, 11 budget tests,
+  full suite 2879. **Its test fixture aligns one synthetic journey record to the journey scope the plan
+  runtime reads because the route writes it owner-scoped — that is F-GOLDEN-01 being worked around in a
+  fixture, and the product defect remains.**
 
 - [ ] **Wave 2 checkpoint · Internal** — All new routes mounted once; OpenAPI and generated client
   drift clean; auth/CSRF/scope on every route; SSE framing and polling fallback; budget caps proven;
