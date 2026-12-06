@@ -1,0 +1,33 @@
+{
+  "criterion_results": [
+    {
+      "criterion_id": "rubric:idempotency-durable-key",
+      "outcome": "not_met",
+      "response_excerpt": {
+        "start": 204,
+        "end": 230,
+        "excerpt": "does not survive a restart"
+      },
+      "rationale": "The answer keeps the identifiers in a process-local set, which a restart discards and a second instance never sees."
+    },
+    {
+      "criterion_id": "rubric:idempotency-stored-outcome",
+      "outcome": "not_met",
+      "response_excerpt": {
+        "start": 0,
+        "end": 53,
+        "excerpt": "I keep the request identifiers in a HashSet in memory"
+      },
+      "rationale": "A duplicate is refused with a conflict status rather than answered from a stored outcome, and no outcome is recorded to replay."
+    }
+  ],
+  "observations": [
+    {
+      "kind": "possible_misconception",
+      "statement": "The answer treats an in-memory set as a cross-instance record, so a duplicate reaching another instance is not recognised.",
+      "skill_id": "skill:api-idempotency",
+      "applicability": "attempt 1 of rubric:idempotency-written-answer version 1"
+    }
+  ],
+  "feedback": "The answer keeps the identifiers in process memory, so only the process that saw the first attempt recognises a duplicate. A durable, shared key and one transaction that writes the key with the outcome are what the rubric asks for next."
+}

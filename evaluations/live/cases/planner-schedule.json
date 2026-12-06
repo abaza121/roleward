@@ -1,0 +1,13 @@
+{
+  "case": "planner-schedule",
+  "task": "planner",
+  "scorer": "schedule_feasibility",
+  "input": "# Plan generation context\n\nconstraints_version: 1\nobjective_catalogue_version: 1\njob_requirement: Reliable HTTP APIs that a sibling team can call without reading our source\ncandidate_claim: Built an internal write API that a sibling team called from scripts\ntarget_skills:\n- skill:api-idempotency\n- skill:distributed-systems\nweekly_minutes: 150\nweeks: 2\ntotal_cap_minutes: 300\n\npermitted_passages:\n- span_id: span:0192c0de-2000-7000-8000-0000000007d5\n  snapshot_id: source:0192c0de-1000-7000-8000-0000000003ed\n  locator: IDM-02 section 2, Guidance\n  excerpt: \"The service stores the request key with the status code and body the handler produced, and writes\\nthat record in the same transaction as the effect itself. A later request that presents an existing\\nkey receives the stored status code and body, and the handler does not run again. Because the record\\nand the effect commit together, a stored outcome never describes a write that did not happen, and a\\ncrash before the commit leaves neither.\"\n",
+  "schedule": {
+    "week_capacity_minutes": [
+      150,
+      150
+    ],
+    "total_cap_minutes": 300
+  }
+}
