@@ -647,10 +647,11 @@ def test_routers_are_complete_and_the_factory_exposes_no_export_or_deletion_path
         "POST": _export_path("{journey_id}"),
         "GET": _export_path("{journey_id}"),
     }
+    # I4.09 adds the account deletion path to the same router; both belong here.
     deletion_paths = sorted(
         route.path for route in deletion_routes.router.routes if isinstance(route, APIRoute)
     )
-    assert deletion_paths == [_deletion_path("{journey_id}")]
+    assert deletion_paths == ["/api/v1/account", _deletion_path("{journey_id}")]
     for route in (*export_routes.router.routes, *deletion_routes.router.routes):
         if isinstance(route, APIRoute):
             assert route.operation_id is not None
