@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { JSX, MouseEvent } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { getMeta } from "../api/client";
 import { useSession } from "../features/auth/sessionContext";
 import sessionStyles from "../features/auth/ShellSession.module.css";
@@ -32,6 +32,13 @@ const UNKNOWN = "unknown";
  * read is shown as a retryable alert in the banner instead of being treated as a sign-out, so a
  * network failure cannot look like a lost account, and the email is the only identity text the
  * shell renders.
+ *
+ * A navigation that keeps the shell mounted changes the address inside the same document, so the
+ * browser leaves focus where the previous page's control was. When the path changes, focus is
+ * therefore moved to the new page's own top-level heading — made focusable for that purpose — and
+ * to the main landmark if the page has no heading. The first render moves nothing: nothing changed
+ * position yet, and taking focus at load would skip past the skip link the shell invites. No
+ * transition is animated, so the move holds under `prefers-reduced-motion` as it is.
  * @returns The layout element with the active route inside its main landmark.
  */
 export function Layout(): JSX.Element {
@@ -39,6 +46,34 @@ export function Layout(): JSX.Element {
   const metadata = useQuery({ queryKey: ["meta"], queryFn: getMeta });
   const { status, session, failureCode, signOut, retrySessionCheck } = useSession();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const focusedPath = useRef<string | null>(null);
+
+  /**
+   * Moves focus to the new page's heading when the address changes within the shell.
+   *
+   * The heading is a `h1` the page owns, so it is made focusable here rather than in every page; a
+   * page that renders no heading still receives focus, on the main landmark, so a keyboard user is
+   * never left at the previous page's control.
+   */
+  useEffect(() => {
+    // The first render records the address without moving focus; only a change moves it.
+    if (focusedPath.current === null) {
+      focusedPath.current = pathname;
+      return;
+    }
+    if (focusedPath.current === pathname) {
+      return;
+    }
+    focusedPath.current = pathname;
+    const heading = mainRef.current?.querySelector("h1") ?? null;
+    if (heading === null) {
+      mainRef.current?.focus();
+      return;
+    }
+    heading.setAttribute("tabindex", "-1");
+    heading.focus();
+  }, [pathname]);
 
   /**
    * Moves focus to the main landmark when the skip link is activated.
@@ -130,6 +165,20 @@ export function Layout(): JSX.Element {
               <li>
                 <NavLink className={styles.navLink} to="/journey">
                   Journey
+                </NavLink>
+              </li>
+            ) : null}
+            {authenticated ? (
+              <li>
+                <NavLink className={styles.navLink} to="/journey/plan">
+                  Plan
+                </NavLink>
+              </li>
+            ) : null}
+            {authenticated ? (
+              <li>
+                <NavLink className={styles.navLink} to="/journey/notebook">
+                  Notebook and tutor
                 </NavLink>
               </li>
             ) : null}
