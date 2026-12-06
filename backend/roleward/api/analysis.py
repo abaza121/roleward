@@ -293,6 +293,15 @@ from roleward.engine.runtime.topic_research import (
     research_topic,
 )
 
+#: `app.state` attribute holding the composed live model gateway, or `None` in fixture mode.
+#:
+#: The analysis routes resolve their gateway from the application instead of constructing one, so a
+#: live deployment reaches the provider and a fixture deployment keeps the task-pinned scripted
+#: adapters. The attribute is `None` rather than absent in fixture mode: the route's fallback is the
+#: fixture composition it already owned, and publishing an explicit `None` keeps "no live gateway"
+#: distinguishable from a half-composed application.
+ANALYSIS_GATEWAY_ATTRIBUTE: Final[str] = "analysis_live_gateway"
+
 #: Budget every fixture analysis run spends: a small, explicit subset of the Engine Spec §4.4
 #: ceilings, so a bounded call is visible in the run and a runaway attempt cannot happen.
 FIXTURE_EXTRACTION_LIMITS: Final[ExtractionLimits] = ExtractionLimits(
@@ -303,14 +312,28 @@ FIXTURE_EXTRACTION_LIMITS: Final[ExtractionLimits] = ExtractionLimits(
     max_transient_retries=0,
 )
 
+
+def budget_document(limits: ExtractionLimits) -> Mapping[str, int]:
+    """Render one extraction budget as the JSON view a pinned run records.
+
+    Args:
+        limits: Budget the service will spend, already validated against the Engine Spec ceilings.
+
+    Returns:
+        The immutable mapping the run row pins and a status read reports. It names limits only, so
+        it carries nothing from a source, a prompt or a model.
+    """
+    return {
+        "max_calls": limits.max_calls,
+        "max_context_tokens": limits.max_context_tokens,
+        "max_output_tokens": limits.max_output_tokens,
+        "max_repairs": limits.max_repairs,
+        "max_transient_retries": limits.max_transient_retries,
+    }
+
+
 #: The JSON view of `FIXTURE_EXTRACTION_LIMITS` a pinned run records and a status read reports.
-FIXTURE_BUDGET: Final[Mapping[str, int]] = {
-    "max_calls": FIXTURE_EXTRACTION_LIMITS.max_calls,
-    "max_context_tokens": FIXTURE_EXTRACTION_LIMITS.max_context_tokens,
-    "max_output_tokens": FIXTURE_EXTRACTION_LIMITS.max_output_tokens,
-    "max_repairs": FIXTURE_EXTRACTION_LIMITS.max_repairs,
-    "max_transient_retries": FIXTURE_EXTRACTION_LIMITS.max_transient_retries,
-}
+FIXTURE_BUDGET: Final[Mapping[str, int]] = budget_document(FIXTURE_EXTRACTION_LIMITS)
 
 #: Payload and options the facade accepts. Options are closed and empty at this milestone, so one
 #: immutable instance is reused instead of constructing an equal value per call.
@@ -1632,6 +1655,7 @@ class AnalysisService:
         _catalog: Read-only reviewed knowledge catalog.
         _acquisition: Replaceable public passage acquisition port.
         _gateway: Model gateway the analyst operations call.
+        _limits: Budget every extraction attempt of this service spends.
         _new_run_id: Source of facade run identifiers.
         _new_record_id: Source of the identifiers a minted requirement or claim carries.
         _clock: Source of every instant a run records.
@@ -1649,6 +1673,7 @@ class AnalysisService:
         gateway: ModelGateway,
         new_run_id: Callable[[], RunId],
         clock: Callable[[], datetime],
+        limits: ExtractionLimits | None = None,
         record_ids: Callable[[str], str] = mint_record_id,
     ) -> None:
         """Bind the analysis operations to their collaborators and register their handlers.
@@ -1661,6 +1686,10 @@ class AnalysisService:
             gateway: Model gateway; the scripted adapter in the application.
             new_run_id: Source of facade run identifiers.
             clock: Source of every instant a run records, never read inside a write transaction.
+            limits: Budget every extraction attempt spends. `None` keeps the small committed
+                fixture budget; a live deployment passes the Engine Spec ceilings, because the
+                reasoning model bills its reasoning channel against the same completion budget and
+                the fixture budget leaves no visible content.
             record_ids: Source of the identifiers a minted record carries; it receives the record's
                 type prefix and returns the application-issued value. The default mints a UUIDv7,
                 which is the same source the other application identifiers come from.
@@ -1670,6 +1699,7 @@ class AnalysisService:
         self._catalog = catalog
         self._acquisition = acquisition
         self._gateway = gateway
+        self._limits = FIXTURE_EXTRACTION_LIMITS if limits is None else limits
         self._new_run_id = new_run_id
         self._new_record_id = record_ids
         self._clock = clock
@@ -2279,7 +2309,7 @@ class AnalysisService:
                 prompt_version=ANALYST_PROMPT_VERSION,
                 output_schema_name=job_analysis.OUTPUT_SCHEMA_NAME,
                 output_schema_version=job_analysis.OUTPUT_SCHEMA_VERSION,
-                budget=FIXTURE_BUDGET,
+                budget=budget_document(self._limits),
                 started_at=self._clock(),
             ),
         )
@@ -2293,7 +2323,7 @@ class AnalysisService:
                 job=captured,
                 catalog_version=catalog_version,
                 idempotency_key=opened.run.idempotency_key,
-                limits=FIXTURE_EXTRACTION_LIMITS,
+                limits=self._limits,
             )
         else:
             try:
@@ -2303,7 +2333,7 @@ class AnalysisService:
                     job=captured,
                     catalog_version=catalog_version,
                     idempotency_key=payload.idempotency_key,
-                    limits=FIXTURE_EXTRACTION_LIMITS,
+                    limits=self._limits,
                 )
             except RolewardError as error:
                 self._runs.fail_run(
@@ -2357,7 +2387,7 @@ class AnalysisService:
                 prompt_version=ANALYST_PROMPT_VERSION,
                 output_schema_name=CANDIDATE_OUTPUT_SCHEMA_NAME,
                 output_schema_version=CANDIDATE_OUTPUT_SCHEMA_VERSION,
-                budget=FIXTURE_BUDGET,
+                budget=budget_document(self._limits),
                 started_at=self._clock(),
             ),
         )
@@ -2373,7 +2403,7 @@ class AnalysisService:
                 captured,
                 catalog_version=catalog_version,
                 idempotency_key=opened.run.idempotency_key,
-                limits=FIXTURE_EXTRACTION_LIMITS,
+                limits=self._limits,
             )
         else:
             try:
@@ -2383,7 +2413,7 @@ class AnalysisService:
                     captured,
                     catalog_version=catalog_version,
                     idempotency_key=payload.idempotency_key,
-                    limits=FIXTURE_EXTRACTION_LIMITS,
+                    limits=self._limits,
                 )
             except RolewardError as error:
                 self._runs.fail_run(
@@ -2514,7 +2544,7 @@ class AnalysisService:
                 prompt_version=None,
                 output_schema_name=None,
                 output_schema_version=None,
-                budget=FIXTURE_BUDGET,
+                budget=budget_document(self._limits),
                 started_at=self._clock(),
             ),
         )
@@ -2645,7 +2675,7 @@ class AnalysisService:
                 prompt_version=GAP_PROMPT_VERSION,
                 output_schema_name=gap_analysis.GAP_ANALYST_TASK.output_schema_name,
                 output_schema_version=gap_analysis.GAP_ANALYST_TASK.output_schema_version,
-                budget=FIXTURE_BUDGET,
+                budget=budget_document(self._limits),
                 started_at=self._clock(),
             ),
         )
@@ -2669,7 +2699,7 @@ class AnalysisService:
                     inputs=(),
                     context=gap_analysis.gap_analysis_context(attempt),
                     idempotency_key=payload.idempotency_key,
-                    limits=FIXTURE_EXTRACTION_LIMITS,
+                    limits=self._limits,
                 )
             # The composition runs before the commit, so a proposal the pinned records no longer
             # support mints nothing at all. The records it derives then ride that one commit: it
@@ -3012,6 +3042,7 @@ def build_analysis_service(
     clock: Callable[[], datetime],
     acquisition: TopicAcquisition | None = None,
     gateway: ModelGateway | None = None,
+    limits: ExtractionLimits | None = None,
     record_ids: Callable[[str], str] = mint_record_id,
 ) -> AnalysisService:
     """Build the analysis service with the fixture-backed collaborators.
@@ -3025,6 +3056,7 @@ def build_analysis_service(
         acquisition: Passage acquisition port to use; `None` uses the frozen fixture corpus.
         gateway: Model gateway to use; `None` uses the committed scripted manifest through the
             task-pinned fixture gateway, so each task resolves the prompt version it pins.
+        limits: Budget every attempt spends; `None` keeps the committed fixture budget.
         record_ids: Source of the identifiers a minted requirement or claim carries; `None` is not
             accepted because the application must never leave the choice to a caller payload.
 
@@ -3038,6 +3070,7 @@ def build_analysis_service(
         catalog=catalog,
         acquisition=FixtureTopicAcquisition() if acquisition is None else acquisition,
         gateway=fixture_gateway(catalog) if gateway is None else gateway,
+        limits=limits,
         new_run_id=new_run_id,
         clock=clock,
         record_ids=record_ids,

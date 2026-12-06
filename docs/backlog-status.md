@@ -1,9 +1,37 @@
-# Backlog status — I0, S1, I1 and the active I2–I4 plan
+# Backlog status — I0, S1, I1, the active I2–I4 plan and the M5 goal layer
 
 > **Active plan: I2–I4 on `milestone-i2-i4`.** I1 is closed at CP10. The active plan and task
 > list are [tasks/plan.md](../tasks/plan.md) and [tasks/todo.md](../tasks/todo.md); the I1 sections
 > below are historical. The I2–I4 ledger is complete for waves 0–4 and part-done for wave 5; the
 > current handoff is [tasks/handoff-i2-i4.md](../tasks/handoff-i2-i4.md).
+
+## M5 scope addition (owner-directed, 2026-12-06)
+
+The owner added the goal-first layer to M5 and directed that the specifications be amended for it:
+
+1. **Skill profile** — store skills, closed self-reported levels, experience and a goal (a role, a
+   project or a new stack).
+2. **Goal gap** — the skills missing for the goal, derived from the reviewed skill graph, with
+   learner add/remove revisions.
+3. **Learning path** — the ordered route to the missing skills.
+4. **Progress check** — when a step is done, what comes next and what a path change does.
+5. **Onboarding rail** — guided steps instead of one save-the-form screen.
+6. **Landing page** — a public entry page; the owner's visual/content reference was not supplied in
+   the request, so the design is blocked on it.
+
+Recorded in [ADR-014](decisions/ADR-014-goal-first-profile-gap-and-path.md),
+[ADR-015](decisions/ADR-015-onboarding-rail-and-skill-profile.md) and
+[ADR-016](decisions/ADR-016-public-landing-page.md) (all `proposed`). PRD US-24–US-29, IDD §3.2/§5.4,
+Engine Spec I6-01–I6-04/L6-01, LKRES LK-15/L6-01, Technical Design §6–§7 and Delivery Backlog §10
+now carry the scope. **Blocker:** the reviewed seed has 45 skills and **no relation edges or goal
+templates**, so the gap and path are `not_covered` until L6-01's reviewed content lands. The plan is
+[`tasks/plan-i5.md`](../tasks/plan-i5.md) with [`tasks/todo-i5.md`](../tasks/todo-i5.md): the branch
+and cards are **I5**, while the spec amendment calls the same scope **M5**. P1 (P.04–P.07) is being
+delivered ahead of I5 by owner direction; I5 reuses its plan-revision diff and targeted diagnostic
+rather than growing a second mechanism. The plan records the
+owner's conditional seed acceptance, the content-first landing fallback and the owner-gated deployment
+items. The historical `M1`–`M7` rows in the evidence log are repair-card labels, not milestone
+numbers.
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
 [docs/decisions/index.md](decisions/index.md) · Last evidence: the **CP13 regression receipt** at

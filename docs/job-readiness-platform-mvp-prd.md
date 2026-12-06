@@ -93,38 +93,66 @@ An engineer who has applied or has an interview booked. They value short diagnos
 
 ### 3.1 Primary journey
 
+**M5 goal-first entry (owner-directed 2026-12-06).** Onboarding starts from a **goal** — a role, a
+project or a new stack — plus a **skill profile**, not from an employer advert. A role goal may use a
+job advert; project and new-stack goals do not. The gap and the learning path derive from the
+reviewed skill graph. See [ADR-014](decisions/ADR-014-goal-first-profile-gap-and-path.md),
+[ADR-015](decisions/ADR-015-onboarding-rail-and-skill-profile.md) and US-24–US-28.
+
 ```mermaid
 flowchart TD
-  A[Create journey] --> B[Provide job description and experience]
-  B --> C[Extract requirements and candidate evidence]
-  C --> D[Review and correct skill assessment]
-  D --> E{Need baseline evidence?}
-  E -->|Yes| F[Optional short diagnostic]
-  E -->|No| G[Build time-bounded plan]
-  F --> G
-  G --> H[User approves plan]
-  H --> N[Prepare lesson source pack]
-  N --> I[Source-grounded notebook lesson and practice]
-  I --> J[Rubric-based assessment]
-  J --> K[Record activity and skill evidence]
-  K --> L[Update readiness report]
-  L --> M{Next priority}
-  M -->|Revise or continue| I
-  M -->|Time or goal changed| G
+  A[Create account] --> B[Set goal and skill profile]
+  B --> C{Goal type}
+  C -->|Role| D[Optional job advert and CV]
+  C -->|Project or new stack| E[Reviewed goal template]
+  D --> F[Derive the goal gap from the skill graph]
+  E --> F
+  F --> G[Review, add or remove target skills]
+  G --> H[Show the learning path]
+  H --> I[Set availability and build the plan]
+  I --> J[User approves plan]
+  J --> N[Prepare lesson source pack]
+  N --> K[Source-grounded notebook lesson and practice]
+  K --> L[Rubric-based assessment]
+  L --> M[Record activity and skill evidence]
+  M --> O[Progress check and readiness report]
+  O --> P{Next step}
+  P -->|Continue| K
+  P -->|Goal, profile or time changed| H
 ```
 
 ### 3.2 Flow A — onboarding and plan generation
 
-1. User creates account, signs in, chooses **Career Transition** or **Interview Sprint**.
-2. User enters role/job URL or description, résumé PDF or experience text; optional LinkedIn-derived copy and project links.
-3. System safely attempts to retrieve public job text; inaccessible URLs trigger a paste-description fallback, never a blank failure.
-4. System extracts job requirements, required/desirable distinction, and candidate evidence with source attribution and uncertainty labels.
-5. User views comparison and can edit, confirm, dispute, or mark skills “not assessed”.
-6. User sets duration (weeks or interview date), available hours/week, and focus preferences.
-7. Plan generator produces versioned weeks, activities, hour totals, outcomes, resources, practice and check criteria.
-8. User reviews plan and activates it; only then do activities become scheduled.
+**The onboarding rail (M5).** Onboarding is a five-step rail with no explicit save; each step
+validates before Continue and never discards earlier answers. The skill profile is committed at the
+end of step 3 and the journey at the end of step 5. See US-25 and
+[ADR-015](decisions/ADR-015-onboarding-rail-and-skill-profile.md).
 
-**Alternative paths:** Unsupported/scanned PDF: ask for pasted text. No verified job text: request description. Unrealistic time budget: clearly mark uncovered requirements and offer narrowed preparation. Research unavailable: label resources as unverified rather than inventing citations. Generation fails: retry with bounded attempts; inputs remain saved.
+1. User creates an account and signs in (step 1).
+2. User sets a **goal** (step 2): a role, a project or a new stack, with a short title and a target
+   outcome. A role goal may add a job URL/description and a résumé PDF or experience text; project
+   and new-stack goals use a reviewed goal template and need no advert.
+3. User records **skills, levels and experience** (step 3): canonical skills from the reviewed
+   catalogue, a self-reported level for each, and optional source-backed experience. The profile is
+   saved owner-scoped; levels are labelled self-reported and never read as evidence.
+4. User sets **availability** (step 4): Career Transition or Interview Sprint, duration (weeks or
+   interview date), hours/week or explicit weekly minutes, and focus preferences.
+5. User reviews the goal, target-skill count, assumptions and time budget and creates the journey
+   (step 5). Nothing is generated or activated by the rail.
+6. System derives the **goal gap** from the reviewed skill graph: target skills plus their
+   prerequisites, minus accepted evidence. A job advert, when present, adds exact employer
+   requirements; template targets stay labelled inferred (US-26).
+7. User reviews the gap and may add a canonical skill or remove any target. A removed employer
+   requirement is still shown as uncovered, never deleted.
+8. System shows the **learning path**: a deterministic prerequisite order with learn, practise,
+   assess and validate steps (US-27). The learner may then generate and approve a time-bounded plan
+   from that path (US-08/US-09).
+
+**Alternative paths:** Unsupported/scanned PDF: ask for pasted text. No verified job text: request
+paste. A goal outside the reviewed catalogue: show an explicit `not_covered` state and request
+review, never invent a skill. Unrealistic time budget: clearly mark uncovered objectives and offer
+a narrowed preparation. Research unavailable: label resources as unverified rather than inventing
+citations. Generation fails: retry with bounded attempts; inputs remain saved.
 
 ### 3.3 Flow B — learning session and evaluation
 
@@ -149,8 +177,12 @@ flowchart TD
 
 ### 3.5 Information architecture
 
-- **My Journey / Dashboard:** job, mode, next action, remaining time, activity progress, evidenced-skill counts.
-- **Requirements & Skills:** source-linked job requirements, candidate evidence, confidence, disputes and diagnostics.
+- **Landing:** public value proposition, how it works, the evidence-not-mastery rule, privacy position and sign-in/register calls to action (US-29).
+- **Onboarding rail:** goal, skill profile, availability and review, in five resumable steps (US-25).
+- **My Journey / Dashboard:** goal and mode, next path step, remaining time, activity progress, evidenced-skill counts.
+- **Goal & Skills:** the goal, its target skills with basis (job requirement, template or added by you), self-reported levels, the derived gap, and add/remove actions.
+- **Learning Path:** ordered steps with learn/practise/assess/validate kinds, prerequisites, step state, next step and change previews.
+- **Requirements & Skills:** source-linked job requirements, candidate evidence, confidence, disputes and diagnostics (role goals with an advert).
 - **Roadmap:** weeks, effort budget, dependencies, lessons and plan version history.
 - **Learning Notebook / Study Workspace:** Sources, Tutor, Progress; source selection and coverage, inline citations, persistent dialogue, exercise, submission, rubric, feedback and notes. Studio artefacts are P1.
 - **Readiness Report:** grouped requirement statuses, evidence, unresolved gaps and interview prep.
@@ -161,6 +193,10 @@ flowchart TD
 **Priority definitions:** **P0 / Must** = cannot launch a credible private beta without it. **P1 / Should** = build if P0 is secure and stable; otherwise next release. **P2 / Later** = explicitly deferred.
 
 ### Epic A — account and journey setup
+
+**M5 note:** first-run onboarding is the five-step rail in US-25; US-01 and US-04 describe the same
+account and constraints the rail collects, and the existing journey form remains the later edit
+surface.
 
 **US-01 · P0 · Register and resume a journey.** As a learner, I want an account and saved journey so my work persists.
 - **AC:** Given a new account, when I sign in, I can create one active journey and return to its last saved state.
@@ -194,6 +230,10 @@ flowchart TD
 - **AC:** User can confirm, correct or remove a mapping; corrections are retained for future plan versions.
 
 **US-07 · P1 · Perform a targeted baseline diagnostic.** As a learner, I want a short challenge to clarify uncertain skills.
+
+**M5 note:** this diagnostic is the implementation of a self-reported skill's `validate` step in the
+US-27 path. A diagnostic result is evidence, never mastery (US-27/US-28).
+
 - **AC:** A diagnostic targets no more than three high-impact gaps per session and is skippable.
 - **AC:** Feedback references a published rubric; skipping is not equivalent to failing.
 - **AC:** Diagnostic results are stored as evidence, with method and timestamp.
@@ -212,6 +252,11 @@ flowchart TD
 - **AC:** The latest approved plan version remains stable until the user approves a revision.
 
 **US-10 · P1 · Replan when circumstances change.** As a learner, I want a new schedule when I lose time or change a deadline.
+
+**M5 note:** the goal path's change preview and approval are P0 in US-28. US-10 remains the full
+plan-revision workflow for an approved timed plan; the two must share one diff/approval mechanism
+rather than growing two. P1 is being delivered ahead of M5, so US-28 imports the P.04/P.07 diff and
+review rather than rebuilding it.
 - **AC:** Changing hours or date produces a preview, rationale and impact on postponed skills.
 - **AC:** Original assessment evidence and completed exercises remain attached to stable IDs after replan.
 - **AC:** User can decline the change without altering the active plan.
@@ -273,6 +318,52 @@ flowchart TD
 - **AC:** Job text, résumé, draft answers and approved plan survive failed generation.
 - **AC:** No partial generated plan is silently committed as an approved plan.
 
+### M5 — Goal-first preparation (owner-directed 2026-12-06)
+
+These stories are **P0 for M5**. They extend Epics A, B, C and E; no existing story is withdrawn and
+no existing ID is renumbered. The design is recorded in ADR-014–ADR-016.
+
+**US-24 · P0 · Record my skills, levels and goal.** As a learner, I want my skills, experience and goal saved so the product can plan around me.
+- **AC:** The account holds one durable, versioned skill profile: canonical skills each with a closed self-reported level, optional source-backed experience, and the learner's corrections.
+- **AC:** The skill profile is separate from the reviewed CV claims: a CV-derived claim and a self-report are labelled differently, and neither is an assessment.
+- **AC:** A self-reported level is labelled self-reported everywhere and is never shown as assessed, demonstrated or evidence; it can prioritise but never satisfy a prerequisite.
+- **AC:** A goal has a closed type — **role**, **project** or **new stack** — a short title and a target outcome; a role goal accepts a job URL/description and a CV, while project and new-stack goals do not require an advert.
+- **AC:** A goal target is a canonical skill from the reviewed catalogue. A target outside the catalogue yields an explicit `not_covered` state with a review request; the system never invents a skill, template or edge.
+
+**US-25 · P0 · Onboard in guided steps.** As a new learner, I want a step-by-step start that does not make me save a form.
+- **AC:** Onboarding is a five-step rail (account → goal → skills and experience → availability → review and create) with no explicit Save control; each step validates before Continue and never discards earlier input.
+- **AC:** The rail is keyboard operable, announces step changes politely, focuses a linked error summary when a step is invalid, works at 375 px without horizontal scroll, and respects reduced motion.
+- **AC:** The review step shows the goal, target-skill count, self-report assumptions and time budget before one explicit create; no plan is generated or activated without a separate approval.
+- **AC:** Going Back and changing an earlier step preserves later answers; the committed skill profile survives an abandoned rail and prefills the next visit.
+
+**US-26 · P0 · See an editable gap for my goal, from the skill graph.** As a learner, I want to know which skills I am missing and correct the list.
+- **AC:** The gap lists missing skills for the goal from the reviewed skill graph, each with its target basis: job requirement with an exact span, reviewed goal template, or added by the learner.
+- **AC:** Evidence only removes a skill from the gap at the target's stated depth and scope; narrow, partial or assisted evidence leaves it in the gap.
+- **AC:** The learner can add any canonical skill from the reviewed catalogue and remove any target; both actions are versioned and auditable, and the gap states the consequence of a removal.
+- **AC:** Removing an employer-derived target never deletes the requirement; the gap and readiness report show that requirement as uncovered by the learner's choice.
+- **AC:** A self-reported skill is shown as self-reported/unvalidated, not as evidenced, and a missing résumé mention is never inferred as a missing competency.
+- **AC:** The gap states unknown and insufficient evidence explicitly and never fabricates a source or a requirement.
+
+**US-27 · P0 · Follow a learning path.** As a learner, I want an ordered path that takes me from where I am to the goal.
+- **AC:** The path orders the target skills by explicit `HAS_PREREQUISITE` edges from the reviewed graph and shows each step's kind (learn, practise, assess, validate), objectives, prerequisites and commitment.
+- **AC:** A skill the learner self-reports as known receives a validation step, not a silent skip; an unvalidated self-report stays labelled.
+- **AC:** The path is deterministic and versioned by goal, graph, profile and policy versions; rebuilding at the same versions produces the same path.
+- **AC:** A cycle, a missing prerequisite or an out-of-catalogue skill is refused or shown as an explicit limitation; nothing is silently dropped or expanded.
+
+**US-28 · P0 · Check progress and see what a path change does.** As a learner, I want to know when a step is done, what comes next and what changes if my goal or time changes.
+- **AC:** Each step shows **not started**, **in progress**, **done**, **skipped** or **blocked**; `done` is defined by the step kind, and no step state upgrades a skill by itself.
+- **AC:** The check names the next step and why, with the evidence and prerequisites it follows from; step completion and projected skill state are shown as separate metrics.
+- **AC:** Changing the goal, profile or availability produces a preview of added, removed and reordered steps, the time delta, and the affected evidence and rubrics; nothing is written until the learner approves.
+- **AC:** Approving a change preserves the previous path, plan and evidence versions; declining leaves the active path untouched.
+
+**US-29 · P0 · Understand the product before signing in.** As a visitor, I want a public page that explains what Roleward does and does not claim.
+- **AC:** The unauthenticated landing page states the value proposition, how it works, the evidence-not-mastery rule, the privacy position and the current limitations, with sign-in and register calls to action.
+- **AC:** It makes no fabricated testimonial, user-count, hiring-probability, certification or “trusted by” claim; only reviewed copy and real product facts appear.
+- **AC:** It is keyboard operable, has one `h1` and sequential headings, reports axe zero violations at every impact, works at 375 px and respects reduced motion; it reads no journey, profile or session data.
+- **AC:** The built bundle contains no secret, no private fixture text and no anonymous tracking pixel or third-party embed.
+- **AC:** The signed-in workspace stays behind the session guard; `/` is public and the workspace moves to an authenticated route.
+- **Reference pending:** the owner supplies the visual/content reference and brand assets before design starts (ADR-016).
+
 ### Explicitly deferred stories
 
 - **US-19 · P2:** GitHub OAuth and repository-based objective checks.
@@ -292,6 +383,9 @@ flowchart TD
 4. Weak or contradictory evidence triggers “needs review” or a requested follow-up, never a hidden numeric penalty.
 5. Replanning uses approved skill states, time budget, must-have importance and remaining deadlines. It proposes a **diff** and seeks consent to apply it.
 6. Readiness is a **coverage summary** (requirements with adequate evidence, partial evidence, missing evidence) and an actionable practice list. Never a percentage probability of receiving a job offer.
+7. **Self-report is not evidence.** A self-reported skill level sets a starting point and priority only. It never satisfies a prerequisite, never removes a path step and never appears as a projected skill state.
+8. **Goal targets carry provenance.** A target is an employer requirement with an exact snapshot span, a reviewed goal template, or a learner addition. Template and learner targets are labelled inferred and never counted as employer requirements.
+9. **Step completion is not skill state.** A path step may be done, skipped or blocked; only an accepted assessment under the evidence policy can change what a skill is demonstrated at.
 
 ### Example evaluation rubric
 
@@ -338,10 +432,18 @@ Assessment results: `met`, `partially_met`, `not_met`, `insufficient_evidence`, 
 erDiagram
     USER ||--o{ JOURNEY : owns
     USER ||--o{ CANDIDATE_PROFILE_VERSION : has
+    USER ||--o{ SKILL_PROFILE_VERSION : records
+    JOURNEY ||--|| GOAL : sets
+    GOAL ||--o{ GOAL_TARGET : includes
+    GOAL_TARGET }o--|| SKILL : targets
+    GOAL ||--o{ SKILL_PATH_VERSION : derives
+    SKILL_PATH_VERSION ||--o{ PATH_STEP : orders
+    PATH_STEP ||--o{ PROGRESS_CHECK : tracks
     JOURNEY ||--|| JOB_SNAPSHOT : targets
     JOURNEY ||--o{ REQUIREMENT : includes
     JOURNEY ||--o{ PLAN_VERSION : has
     PLAN_VERSION ||--o{ ACTIVITY : schedules
+    ACTIVITY ||--o{ PATH_STEP : advances
     JOURNEY ||--|| LEARNING_NOTEBOOK : owns
     LEARNING_NOTEBOOK ||--o{ SOURCE_PACK : contains
     ACTIVITY ||--o{ SOURCE_PACK : selects
@@ -358,6 +460,9 @@ erDiagram
     JOURNEY ||--o{ READINESS_REPORT : produces
 ```
 
+Prerequisite edges (`HAS_PREREQUISITE`) are typed relations between skills, omitted from the diagram
+to keep it readable; they are what the path orders and they must be acyclic.
+
 **Minimum fields:**
 
 - `Journey`: id, ownerId, mode, status, selectedProfileVersionId, selectedJobSnapshotId, targetDate, hoursPerWeek, timezone.
@@ -371,6 +476,12 @@ erDiagram
 - `Submission` and `Evaluation`: attempts, rubricVersion, result, rationale, evaluator provenance.
 - `SkillEvidence`: id, skillId, source/evaluation, state, confidence descriptor, timestamp, supersededBy.
 - `ReadinessReport`: id, planVersionId, requirements coverage and recommendations.
+- `SkillProfileVersion` (M5): owner, version, skills (skillId, closed self-reported level, optional experience refs), experience summaries and corrections; durable across journeys and deleted with the account.
+- `Goal` (M5): journey, closed type (role/project/new stack), title, target outcome, optional job snapshot, optional reviewed template, version and status.
+- `GoalTarget` (M5): goal, skillId, basis (job requirement, role/project/stack template, learner addition), priority, depth, learner add/remove action, source ref and version.
+- `SkillPathVersion` (M5): goal version, graph version, profile version, policy version, ordered steps and content hash; derived and reproducible.
+- `PathStep` (M5): skill, kind (learn/practise/assess/validate), prerequisite step refs, objective refs, optional activity ref, minutes, state and evidence refs.
+- `ProgressCheck` (M5): watermark, per-step state, nextStepId and reason; separate from the skill projection.
 - `FileAsset` and `AuditEvent`: storage IDs, ownership, deletion and access actions.
 
 **Versioning invariant:** New plan versions reference stable activities/skills and may supersede scheduling, but never delete past submissions or evidence.
@@ -384,6 +495,14 @@ erDiagram
 | POST | `/api/profiles/resume` | Upload résumé and extract text |
 | POST | `/api/journeys/{id}/analyse` | Start structured analysis job |
 | PATCH | `/api/journeys/{id}/skills` | Accept/correct skill mapping |
+| PUT | `/api/v1/skill-profile` | Save the owner-scoped, versioned skill profile |
+| POST | `/api/v1/journeys/{id}/goal` | Set the journey goal and its type |
+| GET | `/api/v1/journeys/{id}/goal-gap` | Read the derived goal gap |
+| PUT | `/api/v1/journeys/{id}/goal-targets` | Add or remove target skills |
+| GET | `/api/v1/journeys/{id}/path` | Read the versioned learning path |
+| GET | `/api/v1/journeys/{id}/progress` | Read step progress and the next step |
+| POST | `/api/v1/journeys/{id}/path/preview-change` | Preview a goal/profile/availability change |
+| POST | `/api/v1/journeys/{id}/path/apply-change` | Approve and apply the previewed change |
 | POST | `/api/journeys/{id}/plans` | Generate draft plan |
 | POST | `/api/plans/{id}/activate` | Approve version |
 | GET | `/api/journeys/{id}/notebook/sources` | Inspect notebook sources and coverage |
@@ -507,6 +626,22 @@ Long-running operations return a job ID, status and polling endpoint; they must 
 
 **Sprint demo:** A complete end-to-end journey, exported and deletable, with readiness summary.
 
+### M5 — Goal-first onboarding and skill path (owner-directed 2026-12-06)
+
+This milestone adds US-24–US-29 ahead of the beta rows. It reuses the existing engine rather than
+replacing it: the goal gap and path are deterministic projections over the reviewed skill graph, the
+existing plan stays the timed schedule, and the existing evidence policy is unchanged.
+
+| Area | Deliverable | Exit evidence |
+|---|---|---|
+| Engine | Goal, skill profile, goal gap, path and progress contracts and operations (I6-01–I6-04) | T31–T36; reproducible path; self-report never evidence |
+| Knowledge | Reviewed `HAS_PREREQUISITE`/`IS_SPECIALISATION_OF` edges and role/project/stack goal templates (L6-01) | Reviewed seed manifest; cycle test; goal templates resolve to canonical skills only |
+| Web | Landing page, onboarding rail, skill profile/gap editor, path/progress view, path-change preview (S7-01–S7-05) | axe 0, keyboard, 375 px, no secret in the bundle |
+| Gate | Gap and path truthful for a role, a project and a new-stack goal | Criterion 10 |
+
+Estimates and dependencies live in the Delivery Backlog §10. This milestone is additive to the beta
+remainder; it is not a substitute for L5-01, deployment, retention or privacy closure.
+
 ### Scope cut order if delivery slips
 
 1. Cut auto-replanning (P1); retain manual adjustment and explicit plan regeneration.
@@ -528,15 +663,16 @@ Long-running operations return a job ID, status and polling endpoint; they must 
 
 ### Private-beta release gates
 
-1. Tester can complete: job + résumé → correction → approved roadmap → tutor exercise → assessment → readiness → export.
+1. Tester can complete the onboarding rail (goal → skills → availability) and, for a role goal, **job + résumé → correction → approved roadmap → tutor exercise → assessment → readiness → export**; for a project or new-stack goal, **goal → gap → path → plan → assessment → progress**.
 2. Every displayed claim of demonstrated skill links to evidence, and every unverified claim is labelled.
 3. No cross-account file/journey access, unsafe code execution or prompt-driven external action.
 4. AI request limits and model spend budgets are configurable and observed.
 5. Generated plans validate structurally and do not overbook weekly hours.
 6. User can delete data and can understand processing/retention policy.
-7. Representative browser/mobile, keyboard and accessibility checks completed.
+7. Representative browser/mobile, keyboard and accessibility checks completed, including the public landing page and the onboarding rail.
 8. Incident response and rollback plan exist, and tester support channel is staffed.
 9. A learner completes a cited notebook lesson using a reusable source pack; a missing-source scenario exercises bounded live research or honest limited mode; all LKRES critical safety/citation invariants pass. Search and indexing cost limits and source deletion are verified.
+10. The goal layer is truthful: a self-reported level never appears as evidence; a removed employer target stays uncovered; the path is reproducible from its pinned versions and a path change is previewed and approved before it applies.
 
 ## 11. Risks, dependencies and unresolved decisions
 
@@ -553,6 +689,9 @@ Long-running operations return a job ID, status and polling endpoint; they must 
 | Incorrect or stale technical teaching | Medium / High | Versioned source packs, coverage and claim-level citation review |
 | Research costs and reuse restrictions | Medium / High | Bounded acquisition, permitted indexing only, explicit limited mode |
 | Subjective readiness overclaims | Medium / High | Explain evidence quality; no hiring probabilities |
+| A self-reported level is read as evidence | High / High | A closed self-reported vocabulary, a separate profile record, and tests that prove it never satisfies a prerequisite or a skill state (ADR-014) |
+| The reviewed seed has no prerequisite edges or goal templates | High / High | L6-01 authors and reviews them before the gap/path screens ship; until then an out-of-catalogue goal answers `not_covered`, never an invented path |
+| Goal-first scope delays the beta evidence and deployment work | High / Medium | Two M5 gates: the goal layer first, then E0 evidence, deployment and privacy; the plan states the split instead of hiding it |
 
 **Decisions to resolve during discovery:**
 

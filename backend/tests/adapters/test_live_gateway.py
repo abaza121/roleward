@@ -25,6 +25,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from roleward.adapters.llm.capabilities import LiveProbeRecord
 from roleward.adapters.llm.live import (
     MAX_LIVE_RETRIES,
     PROBE_MAX_OUTPUT_TOKENS,
@@ -33,6 +34,7 @@ from roleward.adapters.llm.live import (
     LiveFailureKind,
     LiveGateway,
     LiveProviderError,
+    ProbeOnFirstCall,
     ProviderUsage,
 )
 from roleward.adapters.llm.scripted import MissingFixtureError
@@ -1029,3 +1031,76 @@ def test_constructor_rejects_an_unsafe_endpoint_or_bound(tmp_path: Path) -> None
             max_retries=1,
             prompts_root=tmp_path,
         )
+
+
+def test_probe_on_first_call_measures_before_delegating_and_only_once(tmp_path: Path) -> None:
+    """The app's wrapper satisfies ADR-013 without probing at construction or on every call."""
+    _write_prompt(tmp_path, "contract-probe")
+    double = DeployDouble(
+        generation=[
+            _completion_response('{"headline": "first", "items": ["a"]}'),
+            _completion_response('{"headline": "second", "items": ["b"]}'),
+        ],
+    )
+    gateway = ProbeOnFirstCall(_gateway(double, prompts_root=tmp_path))
+
+    assert double.requests == []
+
+    first = gateway.generate("contract-probe", SYNTHETIC_CONTEXT, LiveProbeProposal, LIMITS)
+    probe_calls = len(double.requests) - len(double.generation_requests())
+
+    assert first.output.headline == "first"
+    assert probe_calls > 0
+    # The generation is the last request, so every probe call preceded it.
+    assert double.requests[-1] is double.generation_requests()[-1]
+
+    second = gateway.generate("contract-probe", SYNTHETIC_CONTEXT, LiveProbeProposal, LIMITS)
+
+    assert second.output.headline == "second"
+    assert len(double.generation_requests()) == 2
+    # The second generation reuses the first measurement: no further probe calls were made.
+    assert len(double.requests) - len(double.generation_requests()) == probe_calls
+
+
+def test_probe_on_first_call_retries_a_failed_probe_on_the_next_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A provider that cannot be measured fails that call and is measured again next time."""
+    _write_prompt(tmp_path, "contract-probe")
+    double = DeployDouble(
+        generation=[_completion_response('{"headline": "after", "items": ["retry"]}')],
+    )
+    inner = _gateway(double, prompts_root=tmp_path)
+    gateway = ProbeOnFirstCall(inner)
+    attempts: list[str] = []
+
+    def refuse() -> LiveProbeRecord:
+        """Record the measurement and refuse it, standing in for an unreachable provider.
+
+        Returns:
+            Nothing: the call raises before a record exists.
+
+        Raises:
+            LiveProviderError: Always, as an unmeasurable provider does.
+        """
+        attempts.append("probe")
+        raise LiveProviderError(
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            "the synthetic provider could not be measured",
+            kind=LiveFailureKind.CONNECTION,
+        )
+
+    monkeypatch.setattr(inner, "probe", refuse)
+
+    with pytest.raises(LiveProviderError):
+        gateway.generate("contract-probe", SYNTHETIC_CONTEXT, LiveProbeProposal, LIMITS)
+
+    assert attempts == ["probe"]
+    assert double.requests == []
+
+    monkeypatch.undo()
+
+    result = gateway.generate("contract-probe", SYNTHETIC_CONTEXT, LiveProbeProposal, LIMITS)
+
+    assert result.output.headline == "after"
+    assert attempts == ["probe"]

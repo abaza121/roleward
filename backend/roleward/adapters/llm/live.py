@@ -1708,3 +1708,103 @@ class LiveGateway:
                 "failure_kind": failure_kinds[-1],
             },
         )
+
+
+class ProbeOnFirstCall:
+    """Measure the live backend on its first generation, then serve every call from it.
+
+    ADR-013 requires a measured backend before any live call, and `LiveGateway` enforces that by
+    refusing a generation until `probe` has run. Something has to run it, and doing so in a
+    constructor would make building the application contact the provider — `create_app` must stay
+    offline so `--check` can prove the wiring without a socket. This wrapper supplies the
+    measurement at the moment the first generation needs it instead: the probe runs once, under a
+    lock, before that call is delegated, and a probe failure propagates unchanged while leaving the
+    next call free to measure again.
+
+    Capabilities are forwarded without measuring, because the live adapter's declared record is
+    safe to read before the probe and the engine reads it while planning a generation.
+
+    Attributes:
+        _gateway: The live adapter every call is delegated to.
+        _lock: Serialises the one probe so two concurrent first calls cannot measure twice.
+        _probed: Whether this process has already completed the probe.
+    """
+
+    def __init__(self, gateway: LiveGateway) -> None:
+        """Wrap one live adapter without contacting the provider.
+
+        Args:
+            gateway: Constructed live adapter. Its own constructor opens no socket, so wrapping it
+                adds no start-up call.
+        """
+        self._gateway = gateway
+        self._lock = Lock()
+        self._probed = False
+
+    def generate[ProposalT: StrictModel](
+        self,
+        task: str,
+        context: str,
+        output_schema: type[ProposalT],
+        limits: GenerationLimits,
+    ) -> ModelResult[ProposalT]:
+        """Probe once, then produce one validated proposal through the live adapter.
+
+        Args:
+            task: Task slug selecting the versioned prompt asset.
+            context: Prompt-ready engine context; untrusted data.
+            output_schema: Strict model the response must satisfy.
+            limits: Generation budget, including the single permitted repair.
+
+        Returns:
+            The live adapter's validated proposal.
+
+        Raises:
+            RolewardError: Whatever the probe raises when the provider cannot be measured.
+            ModelGatewayError: When the response and its single permitted repair both fail.
+        """
+        self._measure()
+        return self._gateway.generate(task, context, output_schema, limits)
+
+    def stream(self, task: str, context: str, limits: GenerationLimits) -> TutorStream:
+        """Probe once, then stream the one task the live adapter streams.
+
+        Args:
+            task: Task slug; only `tutor` is streamed.
+            context: Prompt-ready engine context; untrusted data.
+            limits: Generation budget, including the single permitted repair.
+
+        Returns:
+            The live adapter's tutor stream.
+
+        Raises:
+            RolewardError: Whatever the probe raises when the provider cannot be measured.
+            ModelGatewayError: When the response and its single permitted repair both fail.
+            NotImplementedError: When the task is not the streamed one.
+        """
+        self._measure()
+        return self._gateway.stream(task, context, limits)
+
+    def capabilities(self) -> Capabilities:
+        """Return the live adapter's capability record without measuring it.
+
+        Returns:
+            The declared record before the probe, or the measured one afterwards.
+        """
+        return self._gateway.capabilities()
+
+    def _measure(self) -> None:
+        """Run the probe once, serialising concurrent first calls.
+
+        Raises:
+            RolewardError: Whatever the adapter's probe raises. The flag is set only after a
+                successful measurement, so a failed probe is retried by the next call rather than
+                leaving the process permanently unusable.
+        """
+        if self._probed:
+            return
+        with self._lock:
+            if self._probed:
+                return
+            self._gateway.probe()
+            self._probed = True

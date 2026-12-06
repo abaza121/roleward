@@ -165,6 +165,13 @@ sequenceDiagram
 
 Retrieval order: selected lesson pack -> eligible shared/private library (only sources allowed by learner selection policy) -> live research if coverage or freshness requires it. Explicitly deselected sources stay excluded; if new sources are needed, show the new pack and its rationale. If learner has enabled a selected-sources-only mode, never broaden silently; offer an explicit research action. Search queries are public-safe even if the user's original question contains personal information. For retrieval: scope filter before search and again before context construction, resolve exact objective aliases, lexical match and optional semantic rerank, dedup, enforce version applicability, reserve tokens for actual source spans and mandatory rubric/evidence. Use per-turn context manifests with source IDs/versions, ranking, omissions and budget. Context size target remains 6,100 input tokens (IDD/Engine Spec); split the existing 1,200 knowledge allotment into 400 graph/concept and 800 passage tokens initially, expandable by dropping optional history. Never truncate mandatory rubric or relevant contradicting evidence silently.
 
+**Goal-derived facets (M5).** When a goal has no job requirement — a project or new-stack goal — the
+missing facet labels come from the goal target and its prerequisite steps, not from an employer
+advert. The query planner may name the target technology, version and the missing prerequisite, and
+it still sees only public fields: no CV text, private notes, learner answers, employer identity or
+URL. The same LK-06 and LK-14 rules apply; a goal target outside the reviewed catalogue is
+`not_covered` rather than researched as if it existed.
+
 Dynamic tutor prompt sections: immutable system/teaching policy; current objective and target scope; minimal candidate strengths/preferences; relevant evidence/possible misconceptions; source passages marked untrusted with opaque IDs; current exercise/rubric; recent dialogue. Tutor should teach incrementally, allow hints/direct solution on request, cite material factual claims, explain limitations, distinguish source facts from generated examples/analogies, and never present unsupported facts as source-backed. A grounded-only lesson can still say it cannot answer a question. Save dialogue and assistance; use the existing attempt/assessment workflow. No automatic grade from ordinary chat. The assessor receives a frozen rubric, answer, relevant references and assistance flags; not the tutor's prior suggested grade.
 
 ## 7. Citation integrity
@@ -218,6 +225,7 @@ Quality numbers are exploratory targets, not achieved benchmarks. All structural
 | LK-12 | Tutor hint then independent attempt | Source-aware tutoring, assistance recorded, evidence policy unchanged |
 | LK-13 | Local fixture replay and live adapter | Deterministic manifests offline; live acquisition recorded separately |
 | LK-14 | Selected-sources-only mode | No silent library expansion or external search |
+| LK-15 | Project or new-stack goal with no advert | Facets derive from the goal target and prerequisite labels; queries stay public-safe; an out-of-catalogue target is `not_covered`, not fabricated |
 
 ## 11. Implementation backlog and dependencies
 
@@ -234,6 +242,7 @@ These tasks elaborate existing engine milestones and PRD sprints, not a separate
 | L4-01 | E0/P0 | Frozen references in assessment, export and deletion integration | L3-02, I4-01 | LK-09/11/12 |
 | L5-01 | E0/P0 | Grounding benchmark, live research smoke test and safety report | L4-01 | All LK invariants; metrics reported |
 | L5-02 | E2/P1 | Compare vector/managed retrieval, study artefacts | L5-01 | Measured incremental benefit |
+| L6-01 | M5/P0 | Reviewed prerequisite edges and role/project/stack goal templates over the seeded domains | L0-01, L1-02 | Reviewed manifest; every target resolves to a canonical skill; cycle probe refuses; no invented source |
 
 Prototype CLI extensions (proposed, not implemented): `readiness notebook sources`, `readiness notebook add --file notes.pdf`, `readiness lesson research`, `readiness notebook select --source ID`, `readiness tutor ask --text '...'`, `readiness eval grounding`. Existing lesson command may automatically prepare pack. Run with frozen fixture adapters first, then a bounded live provider. E0 completion requires a real source-grounded teaching loop with valid citations, limited-mode recovery, evidence update and export; live search smoke test and all critical LK invariants before beta. The graph is not required for this loop.
 

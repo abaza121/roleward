@@ -1,11 +1,17 @@
 # Decision log
 
 This log records the decisions already confirmed in [plan §17](../../tasks/plan.md) so a reviewer can
-see why the foundation is shaped this way. The architecture decision records (ADRs) here do **not**
-make new policy, reopen a confirmed decision or edit a specification: they record the context,
-decision, alternatives, consequences, status and revisit trigger of choices taken in the
-implementation plan. Specification conflicts found during planning are listed below with their
-proposed resolution and current status; the specifications remain unchanged.
+see why the foundation is shaped this way. The architecture decision records (ADRs) here record the
+context, decision, alternatives, consequences, status and revisit trigger of choices taken in the
+implementation plan or directed by the owner. Specification conflicts found during planning are
+listed below with their proposed resolution and current status.
+
+**Governance change, 2026-12-06.** The owner directed the M5 goal-first scope (skill profile, goal
+gap, learning path, progress check, onboarding rail and landing page) and instructed that the
+specifications be amended for it. PRD, IDD, Engine Spec, LKRES, Technical Design and Delivery
+Backlog therefore gain additive M5 requirements and rows under ADR-014–ADR-016; existing story,
+test, milestone and requirement IDs are preserved on purpose. The earlier "specifications remain
+unchanged" rule still governs every pre-M5 decision.
 
 All six I0 ADRs were accepted at CP1 on 2026-12-04, where a human reviewed the layout, the pinned
 versions and the green CI run. ADR-007 records H4's inventory and retention position: D-1 is accepted,
@@ -30,6 +36,9 @@ force. Local journey and account deletion and the journey export now exist from 
 | [ADR-011](ADR-011-derived-retrieval-deletion-search.md) | Derived retrieval, scoped deletion and search rights | `accepted` | FTS5 over authorised passages only, hard journey/account deletion with a hashed receipt, and a free allowlisted search path that is request-budgeted and citation-only. |
 | [ADR-012](ADR-012-additive-identity-one-export-projection.md) | Additive identity and one export projection | `accepted` | No new identifier prefix; lessons and projections are keyed by existing identifiers, and the web roadmap and `obsidian.md` render from one deterministic plan document. |
 | [ADR-013](ADR-013-live-provider-budget-prompt-optimization.md) | Deploy live provider, hard budget, measured optimization | `accepted` | A probed OpenAI-compatible adapter over `httpx`, an integer micro-USD ledger that refuses at $30, and deterministic prompt-variant scoring with no in-budget judge loop. |
+| [ADR-014](ADR-014-goal-first-profile-gap-and-path.md) | Goal-first profile, graph gap and learning path | `proposed` | A goal is a role, project or new stack; targets carry a closed basis; self-reported levels are never evidence; the gap and path derive deterministically from a reviewed prerequisite graph; path changes need a preview and approval. |
+| [ADR-015](ADR-015-onboarding-rail-and-skill-profile.md) | Step-rail onboarding and owner-scoped skill profile | `proposed` | A five-step rail with no Save button; the profile is committed at step 3 and the journey at step 5; no server-side draft in M5; the existing form stays the edit surface. |
+| [ADR-016](ADR-016-public-landing-page.md) | Public landing page and route split | `proposed`, blocked on the owner's reference | `/` becomes a public, unauthenticated landing page; the workspace moves under `/app`; only provable claims, no tracking, accessible and secret-scan clean. |
 
 ADR-005 and ADR-006 record confirmed positions from plan §7 and §9 that carry no `D-xx` identifier;
 the ten numbered decisions map to the other four ADRs below.

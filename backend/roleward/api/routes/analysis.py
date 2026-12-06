@@ -42,12 +42,12 @@ detail route, and its progress from the status route.
 
 The worker runs in the threadpool
 ---------------------------------
-Fixture analysis makes no network call, but it does hash source text, write several short
-transactions and run the repository's extraction path. `run_in_threadpool` keeps that work off the
-event loop, so one slow analysis cannot stall the process: a concurrent status request is served
-from the persisted pins while the worker is still busy. This is the established pattern the input
-routes use for their commit path; there is no background queue, no thread started by this module
-and no provider call.
+An analysis hashes source text, writes several short transactions and runs the repository's
+extraction path; a live deployment also waits on the provider. `run_in_threadpool` keeps that work
+off the event loop, so one slow attempt cannot stall the process: a concurrent status request is
+served from the persisted pins while the worker is still busy. This is the established pattern the
+input routes use for their commit path; there is no background queue and no thread started by this
+module.
 
 The status document is the persisted one
 ----------------------------------------
@@ -98,6 +98,7 @@ from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowled
 from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
 from roleward.adapters.topic_fixtures import FixtureTopicAcquisition
 from roleward.api.analysis import (
+    ANALYSIS_GATEWAY_ATTRIBUTE,
     AnalyseCandidateResult,
     AnalyseGapsResult,
     AnalyseJobResult,
@@ -121,6 +122,7 @@ from roleward.engine.ports.model_gateway import ModelGateway
 from roleward.engine.ports.store import RecordStore
 from roleward.engine.ports.topic_research import TopicAcquisition
 from roleward.engine.runtime.errors import ErrorDetails, ValidationFailure
+from roleward.engine.runtime.extraction import ExtractionLimits
 from roleward.engine.runtime.facade import SAFE_FIELD_PATTERN
 from roleward.engine.runtime.ingestion import mint_run_id
 
@@ -454,25 +456,57 @@ def analysis_record_store(
 
 
 def analysis_gateway(
+    request: Request,
     engine: Annotated[Engine, Depends(application_engine)],
 ) -> ModelGateway:
     """Provide the model gateway an analysis request calls.
 
-    The gateway pins one prompt version per task tree: the two analyst extractions at the analyst
-    version with the catalog-membership rule, and the Gap Analyst at its own version with the
-    composer's rule, so a proposed skill and a proposed classification are both proved against the
-    reviewed catalog inside the attempt's single bounded repair. Every other task keeps its own
-    gateway and stays on `v1`: no route reads a prompt version.
+    A live deployment publishes the composed live gateway on the application, and this dependency
+    returns it: the three analyses then reach the provider through the same adapter, prompt tree and
+    spend ledger the other live surfaces use. A fixture deployment publishes `None` and keeps the
+    committed scripted adapters, which pin one prompt version per task tree: the two analyst
+    extractions at the analyst version with the catalog-membership rule, and the Gap Analyst at its
+    own version with the composer's rule, so a proposed skill and a proposed classification are both
+    proved against the reviewed catalog inside the attempt's single bounded repair.
+
+    The fixture composition is built per request over this request's reviewed catalog rather than
+    once at start-up, because reading the catalog needs a migrated database and building the
+    application must not.
 
     Args:
+        request: Current request; its application holds the composed live gateway or `None`.
         engine: The application's engine, resolved by `application_engine`.
 
     Returns:
-        The committed scripted adapters over this request's reviewed catalog, dispatched by task
-        slug. A test overrides this dependency to inject a recording or refusing gateway; the routes
-        never construct one themselves, so a replacement needs no route change.
+        The composed live gateway when the deployment is live, otherwise the committed scripted
+        adapters over this request's reviewed catalog. A test overrides this dependency to inject a
+        recording or refusing gateway; the routes never construct one themselves, so a replacement
+        needs no route change.
     """
+    live: ModelGateway | None = getattr(request.app.state, ANALYSIS_GATEWAY_ATTRIBUTE, None)
+    if live is not None:
+        return live
     return fixture_gateway(SqliteKnowledgeCatalog(engine))
+
+
+def analysis_limits(request: Request) -> ExtractionLimits | None:
+    """Provide the extraction budget the configured mode spends.
+
+    A fixture deployment keeps the small committed budget, which is what makes its scripted runs
+    cheap and its pinned receipts reproducible. A live deployment spends the Engine Spec §4.4
+    ceilings instead: the reasoning model bills its reasoning channel against the same completion
+    budget, so a 1,000-token completion leaves the visible answer empty and the provider stops with
+    `length`. The budget is read from the same published gateway that selects the mode, so a
+    deployment cannot ask for live prices under a fixture budget.
+
+    Args:
+        request: Current request; its application holds the composed live gateway or `None`.
+
+    Returns:
+        The live ceilings in live mode, or `None` so the service keeps the fixture budget.
+    """
+    live: ModelGateway | None = getattr(request.app.state, ANALYSIS_GATEWAY_ATTRIBUTE, None)
+    return ExtractionLimits() if live is not None else None
 
 
 def analysis_acquisition() -> TopicAcquisition:
@@ -511,6 +545,7 @@ def analysis_service(
     acquisition: Annotated[TopicAcquisition, Depends(analysis_acquisition)],
     new_run_id: Annotated[Callable[[], RunId], Depends(analysis_run_ids)],
     clock: Annotated[Callable[[], datetime], Depends(analysis_clock)],
+    limits: Annotated[ExtractionLimits | None, Depends(analysis_limits)],
 ) -> AnalysisService:
     """Compose one analysis service per request over the application's engine and ports.
 
@@ -520,6 +555,7 @@ def analysis_service(
         acquisition: Passage acquisition port, resolved by `analysis_acquisition`.
         new_run_id: Source of facade run identifiers, resolved by `analysis_run_ids`.
         clock: Source of every recorded instant, resolved by `analysis_clock`.
+        limits: Extraction budget for this deployment, resolved by `analysis_limits`.
 
     Returns:
         The composed service. Constructing it opens no connection, contacts no host and calls no
@@ -534,6 +570,7 @@ def analysis_service(
         clock=clock,
         acquisition=acquisition,
         gateway=gateway,
+        limits=limits,
     )
 
 

@@ -93,7 +93,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
-from collections.abc import AsyncGenerator, Callable, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -105,7 +105,7 @@ from pydantic import SecretStr
 from sqlalchemy import Engine, inspect
 
 from roleward.adapters.extract.html import SafeHtmlExtractor
-from roleward.adapters.llm.live import LiveGateway
+from roleward.adapters.llm.live import LiveGateway, ProbeOnFirstCall
 from roleward.adapters.llm.scripted import ScriptedGateway, load_prompt_manifest
 from roleward.adapters.persistence.evaluations import (
     EvaluationReceiptCommit,
@@ -115,6 +115,12 @@ from roleward.adapters.persistence.sqlite.commit import SqliteCommitter
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
 from roleward.adapters.search.composite import build_search_provider
+from roleward.api.analysis import (
+    ANALYSIS_GATEWAY_ATTRIBUTE,
+    ANALYST_PROMPT_VERSION,
+    GAP_PROMPT_VERSION,
+    TaskPinnedGateway,
+)
 from roleward.api.assessment import (
     ASSESSMENT_SURFACE_ATTRIBUTE,
     AssessmentSurface,
@@ -236,6 +242,7 @@ from roleward.engine.contracts.planning import (
     PlanVersion,
     Rubric,
 )
+from roleward.engine.contracts.research import RESEARCH_QUERY_TASK
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
     SourceAccessState,
@@ -251,7 +258,9 @@ from roleward.engine.ports.store import (
     RecordType,
     payload_content_hash,
 )
+from roleward.engine.runtime import candidate_analysis, gap_analysis, job_analysis
 from roleward.engine.runtime.assessment import (
+    ASSESSOR_TASK,
     assess_attempt,
     classify_assistance,
     review_note_key,
@@ -276,6 +285,7 @@ from roleward.engine.runtime.facade import OperationFacade
 from roleward.engine.runtime.ingestion import SourceIngestionService
 from roleward.engine.runtime.knowledge_seed import load_committed_seed
 from roleward.engine.runtime.lesson import (
+    LESSON_MATERIALISER_TASK,
     LessonMaterialisationRequest,
     materialise_lesson,
 )
@@ -307,6 +317,7 @@ from roleward.engine.runtime.operation_registry import (
 )
 from roleward.engine.runtime.plan_projection import persist_plan_document
 from roleward.engine.runtime.planning import (
+    PLANNER_TASK,
     CatalogueEntry,
     GeneratePlanRequest,
     PlanApproval,
@@ -335,6 +346,7 @@ from roleward.engine.runtime.session import (
     start_session,
 )
 from roleward.engine.runtime.tutor import (
+    TUTOR_TASK,
     TutorTurnCommitted,
     TutorTurnEvent,
     TutorTurnStream,
@@ -3067,29 +3079,70 @@ class _MountedSurfaces:
     export: ExportSurface
     deletion: DeletionSurface
     operations: OwnerOperationLedger
+    analysis_gateway: ModelGateway | None
+
+
+#: Prompt version each task pins in a live deployment.
+#:
+#: The v2 assets are the ones whose output contract is written against the proposal model the
+#: runtime validates now: an exact field list, no unknown field, booleans spelled as booleans. The
+#: tasks without a v2 asset keep v1. The fixture composition keeps its own pins, because its
+#: recorded responses are frozen at v1 and the offline corpus is what makes those runs reproducible.
+LIVE_TASK_PROMPT_VERSIONS: Final[Mapping[str, str]] = {
+    job_analysis.TASK: ANALYST_PROMPT_VERSION,
+    candidate_analysis.CANDIDATE_TASK: ANALYST_PROMPT_VERSION,
+    gap_analysis.GAP_ANALYST_TASK.name: GAP_PROMPT_VERSION,
+    PLANNER_TASK: "v2",
+    LESSON_MATERIALISER_TASK: "v2",
+    ASSESSOR_TASK: "v2",
+    RESEARCH_QUERY_TASK: "v1",
+    TUTOR_TASK: "v1",
+}
 
 
 def _build_model_gateway(settings: Settings) -> ModelGateway:
     """Return the gateway the configured mode serves, without contacting a provider.
+
+    A live deployment resolves one adapter per task tree, because the model gateway port pins one
+    prompt version per deployment while the runtime pins a different version per task. A fixture
+    deployment keeps the committed scripted adapter, whose responses resolve by task and prompt
+    version.
 
     Args:
         settings: Validated settings. Live mode requires a base URL, a model and (optionally) a
             credential, which `Settings` already proved; fixture mode needs none of them.
 
     Returns:
-        The committed scripted adapter in fixture mode, or the Deploy-compatible live adapter.
-        Constructing either opens no socket: the live adapter probes on its first call, never at
-        construction.
+        The committed scripted adapter in fixture mode, or the task-pinned live composition in live
+        mode. Construction opens no socket: each live adapter measures on its first generation,
+        never here, so `create_app` and `--check` stay offline.
     """
-    if settings.llm_mode is LlmMode.LIVE:
-        return LiveGateway(
-            base_url=settings.llm_base_url,
-            model=settings.llm_model,
-            api_key=settings.llm_api_key,
-            timeout_seconds=settings.llm_timeout_seconds,
-            max_retries=settings.llm_max_retries,
+    if settings.llm_mode is not LlmMode.LIVE:
+        return ScriptedGateway()
+
+    def adapter(prompt_version: str) -> ProbeOnFirstCall:
+        """Build one probe-on-first-call live adapter at a pinned prompt version.
+
+        Args:
+            prompt_version: Versioned prompt directory the task tree pins.
+
+        Returns:
+            The wrapped adapter, which contacts nothing until its first generation.
+        """
+        return ProbeOnFirstCall(
+            LiveGateway(
+                base_url=settings.llm_base_url,
+                model=settings.llm_model,
+                api_key=settings.llm_api_key,
+                timeout_seconds=settings.llm_timeout_seconds,
+                max_retries=settings.llm_max_retries,
+                prompt_version=prompt_version,
+            )
         )
-    return ScriptedGateway()
+
+    return TaskPinnedGateway(
+        {task: adapter(version) for task, version in LIVE_TASK_PROMPT_VERSIONS.items()}
+    )
 
 
 def _compose_surfaces(
@@ -3161,6 +3214,10 @@ def _compose_surfaces(
         export=_ExportSurface(stores=stores, clock=clock, operations=operations),
         deletion=_DeletionSurface(stores=stores, clock=clock),
         operations=operations,
+        # Only a live deployment publishes a gateway here. Fixture mode keeps the per-request
+        # task-pinned scripted adapters, which read the reviewed catalog and must not be built
+        # before the database is migrated.
+        analysis_gateway=gateway if settings.llm_mode is LlmMode.LIVE else None,
     )
 
 
@@ -3235,6 +3292,7 @@ def create_app(settings: Settings) -> FastAPI:
     # The one ledger the mounted routes admit against is published beside the surfaces, so a test
     # or an operator can read the family counters without reaching a private collaborator.
     application.state.operation_ledger = surfaces.operations
+    setattr(application.state, ANALYSIS_GATEWAY_ATTRIBUTE, surfaces.analysis_gateway)
     setattr(application.state, PLAN_SURFACE_ATTRIBUTE, surfaces.plan)
     setattr(application.state, NOTEBOOK_SURFACE_ATTRIBUTE, surfaces.notebook)
     setattr(application.state, NOTEBOOK_ADMISSION_ATTRIBUTE, surfaces.notebook_admission)

@@ -160,6 +160,10 @@ All entities carry a stable ID, schema version, created/updated timestamps, visi
 | Evaluation | Assessor's judgement of an attempt | criterion results, rationale, model/prompt metadata, disputes | User |
 | Observation | Possible misconception or learning preference | concept ID, evidence IDs, lifecycle status | User |
 | PlanVersion / Activity | Approved curriculum and scheduled work | objective IDs, budget, dependencies, status, approval | Journey |
+| Goal (M5) | The learner's target for one journey | closed type (role/project/new stack), title, target outcome, optional job snapshot, optional reviewed template, version | Journey |
+| SkillProfileVersion (M5) | Reviewed, versioned self-report | canonical skills with a closed self-reported level, optional experience refs, corrections, version | User |
+| GoalTarget (M5) | A skill the goal requires | skill ID, basis (job requirement/template/learner), priority, depth, add/remove action, source ref | Journey, derived from shared templates |
+| SkillPathVersion / PathStep (M5) | Derived, reproducible prerequisite order | goal/graph/profile/policy versions, step kinds, prerequisite refs, objective/activity refs, hash | Derived |
 
 The ontology should be deliberately small. Not every sentence in a document needs a node; detailed explanations remain text associated with sources and concepts. Create a new type only when a use case cannot be represented clearly by the existing vocabulary.
 
@@ -180,7 +184,7 @@ The ontology should be deliberately small. Not every sentence in a document need
 | CLAIMS_COMPETENCY | CandidateProfileVersion → CompetencyClaim | Recorded learner claim | Claim is not an assessment |
 | ABOUT_SKILL | CompetencyClaim → Skill | Skill being claimed | Scope and level retained |
 | SUPPORTS / CONTRADICTS | Evidence → CompetencyClaim | Evidence for or against a claim | Evidence method and relevance mandatory |
-| TARGETS | LearningObjective → Skill/Concept | Observable learning outcome | Explicit criteria |
+| TARGETS | LearningObjective → Skill/Concept | Observable learning outcome | Explicit criteria; a goal's targets are stored on the goal record, not as a new edge |
 | TEACHES | Resource → LearningObjective | Resource covers objective | Verification status and reading scope |
 | ASSESSES | Exercise → LearningObjective | Exercise evaluates outcome | Rubric required |
 | EVALUATES | Evaluation → AssessmentAttempt | Evaluation of saved response | Immutable version link |
@@ -188,6 +192,14 @@ The ontology should be deliberately small. Not every sentence in a document need
 | ADDRESSES | LearningObjective → Observation | Planned corrective activity | Private relationship when observation is private |
 
 Prerequisite orientation: `A HAS_PREREQUISITE B` means B must be considered before A. Topological scheduling uses B → A precedence; do not confuse storage orientation with execution order. Relatedness and transfer edges may contain cycles; prerequisite and specialisation subgraphs may not.
+
+**Goal targets and the graph (M5).** A goal's target skills are stored on the goal record with a
+closed basis; they are not employer requirements unless they came from a job snapshot, and they do
+not need a new relation type. The `HAS_PREREQUISITE` and `IS_SPECIALISATION_OF` subgraphs become a
+**P0 data dependency** for the goal gap and learning path
+([ADR-014](decisions/ADR-014-goal-first-profile-gap-and-path.md)). The seeded revision must carry
+reviewed edges before the gap or path is shown as authoritative; until then the gap for an
+out-of-catalogue goal is an explicit `not_covered` state.
 
 ```mermaid
 flowchart LR
@@ -301,9 +313,16 @@ A résumé supports a claim of experience. A self-report supports a candidate's 
 | Pasted code | Static reasoning and visible code properties | No claim of execution, tests or runtime performance |
 | External artefact link | Reference for future or permitted review | Not assessed unless genuinely inspected |
 | Reading / lesson completion | Activity exposure | Never sufficient for mastery |
+| Self-reported skill level (M5) | Priority, starting point and a validation step | Not evidence; never satisfies a prerequisite, removes a step or promotes a state |
 | Objective test or human review | Specific checked behaviour | Deferred integration unless actually available; scope limited to test/review |
 
 Evidence records include `owner_id`, `journey_id`, `skill_id`, `objective_id`, `method`, `source_ref`, `attempt_id`, `rubric_version`, `assistance_level`, `observed_at`, `claim_direction`, `status`, and evaluator provenance if applicable. A criterion judgement must point to the actual response excerpt or artefact observation. Use qualitative quality descriptors (e.g. relevant, limited, disputed) with reasons rather than invented confidence percentages.
+
+A **self-reported level** is deliberately not an evidence method. It is stored on the owner-scoped
+`SkillProfileVersion`, labelled self-reported in every response and export, and used only to set
+priority and to decide that a prerequisite needs a `validate` step rather than a skip. If a
+self-report were allowed to satisfy a prerequisite, a learner's first click would become the
+mastery shortcut the fundamental invariant forbids.
 
 ### 5.2 State transitions
 
@@ -355,6 +374,27 @@ Useful memory includes a preferred explanation style, a specific confusion, a su
 ```
 
 This illustrative event is a model proposal. The application binds authenticated owner/journey IDs, verifies the attempt and rubric, checks the actual excerpt, and applies the evidence policy before publishing any state change. Store `assessed_at`, model and prompt versions, run ID and any later override on the evaluation record.
+
+### 5.4 Goal path and step progress (M5)
+
+A **goal** is a role, a project or a new stack. Its target skills come from an employer snapshot, a
+reviewed goal template or the learner, and each carries that basis. The **goal gap** is the target
+set plus its prerequisite closure, minus accepted evidence at the target's stated depth and scope; it
+classifies each skill as evidenced, missing, unknown or self-reported/unvalidated. Narrow or partial
+evidence leaves the skill in the gap. The **learning path** is a deterministic topological
+order over `HAS_PREREQUISITE` with step kinds `learn`, `practise`, `assess` and `validate`; it is
+not a model output and it is reproducible from its pinned goal, graph, profile and policy versions.
+
+Step state and skill state are different projections. A step is `not_started`, `in_progress`,
+`done`, `skipped` or `blocked`. `done` means the step's own completion rule was met — activity
+completion for `learn`/`practise`, an accepted evaluation for `assess`, the targeted diagnostic
+or an unassisted assessment for `validate` — and it never changes a projected skill state. A `skipped` validation leaves the
+skill unvalidated and visible; it is not a failure and not a demonstration.
+
+A change to the goal, profile or availability produces a **path-change preview**: added, removed
+and reordered steps, the time delta, and the affected evidence and rubric versions. Nothing is
+written until the learner approves; the previous path, plan and evidence remain addressable. A
+removed employer target is still counted as an uncovered requirement and is never deleted.
 
 ## 6. LLM helpers and contracts
 
@@ -436,23 +476,29 @@ Use explicit states (`pending`, `running`, `awaiting_review`, `validated`, `comm
 
 ### 7.1 Onboarding and reviewed gap analysis (P0)
 
-1. Save raw job and candidate source snapshots privately. Recover from inaccessible job URLs or unreadable CVs using pasted text.
-2. Run job and candidate extraction independently; retain quoted spans and uncertainty.
+1. Set the goal (role, project or new stack) and record the owner-scoped skill profile; save raw job and candidate source snapshots privately when a role goal supplies them. Recover from inaccessible job URLs or unreadable CVs using pasted text.
+2. For a role goal with a job advert, run job and candidate extraction independently; retain quoted spans and uncertainty. For a project or new-stack goal, use a reviewed goal template instead of an employer advert.
 3. Resolve known skills. Research unknown target concepts selectively, validate proposed additions or leave unresolved mappings.
-4. Map candidate experience to job requirements. Distinguish exact evidence, possible transfer, unknown depth and confirmed gaps. Do not infer that a skill is absent solely because the CV omits it.
+4. Map candidate experience to the goal targets. Distinguish exact evidence, possible transfer, unknown depth and confirmed gaps. Do not infer that a skill is absent solely because the CV omits it.
 5. Present reviewed mappings for user confirmation, correction or dispute. Create a new candidate profile version on correction.
-6. Freeze the reviewed inputs for plan generation. Optional P1 diagnostics can clarify a small number of high-impact unknowns; otherwise the first learning activities can include targeted checks.
+6. Derive the goal gap from the reviewed graph and let the learner add a canonical skill or remove a target; both are versioned. A removed employer target remains an uncovered requirement.
+7. Derive the deterministic learning path and show it before plan generation. Freeze the reviewed inputs for plan generation. Optional P1 diagnostics can clarify a small number of high-impact unknowns; otherwise the first learning activities can include targeted checks.
 
-A gap record includes `requirement_id`, `skill_id`, required objective/depth, evidence IDs, classification, rationale, uncertainty, recommended diagnostic or learning objective, and priority. The classification must be explainable and correctable. A transfer mapping never counts as demonstrated evidence on its own.
+A gap record includes the goal target, `requirement_id` when the target came from a job snapshot,
+`skill_id`, required objective/depth, evidence IDs, classification, rationale, uncertainty,
+recommended diagnostic or learning objective, and priority. The classification must be explainable
+and correctable. A transfer mapping never counts as demonstrated evidence on its own.
 
 ### 7.2 Curriculum planning and scheduling (P0)
 
 ```mermaid
 flowchart TD
-    R[Reviewed requirements] --> G[Gap and evidence analysis]
+    G0[Goal and owner-scoped skill profile] --> G[Gap from the reviewed graph]
+    R[Reviewed requirements when a role has an advert] --> G
     L[Candidate model] --> G
-    K[Approved domain knowledge] --> G
-    G --> O[Select observable objectives]
+    K[Approved domain knowledge and prerequisite edges] --> G
+    G --> PT[Deterministic learning path]
+    PT --> O[Select observable objectives]
     O --> D[Expand missing prerequisites]
     D --> S[Rank and schedule activities]
     B[Study capacity and mode] --> S
@@ -464,7 +510,12 @@ flowchart TD
     A -->|Request changes| S
 ```
 
-Planner inputs: reviewed job and candidate versions; skill evidence; objective/prerequisite graph version; duration or deadline; weekly hours; optional hard total cap; preferred focus; mode; available resources; completed activities if revising a plan. Output: a versioned plan proposal with structured sections, scheduled activities, estimates, outcome criteria, dependency references and uncovered requirements.
+Planner inputs: reviewed goal, gap and path versions; reviewed job and candidate versions when a
+role goal supplies them; skill evidence; objective/prerequisite graph version; duration or deadline;
+weekly hours; optional hard total cap; preferred focus; mode; available resources; completed
+activities if revising a plan. Output: a versioned plan proposal with structured sections, scheduled
+activities, estimates, outcome criteria, dependency references and uncovered requirements. The plan
+schedules activities against path steps; it does not redefine the path or the gap.
 
 Use the existing Codex skill as the curriculum contract. Preserve the eight sections in order: (1) preparation strategy, (2) weekly roadmap, (3) main portfolio project, (4) certification strategy, (5) essential learning resources, (6) interview preparation, (7) progress tracking, (8) personalised priorities. Certifications and project scope may be explicitly not applicable in a very short sprint. Appendix A is the book companion, B the self-contained AI tutor master prompt, C sources and assumptions. Export adds useful Mermaid diagrams, YAML and progress checkboxes; structured records remain authoritative. No contact details or unnecessary private identifiers in the portable tutor prompt.
 
@@ -552,9 +603,9 @@ A model should not be sent the full CV, all previous conversations, the entire g
 
 ### 8.1 Context builder algorithm
 
-1. Bind authenticated user/journey and current objective; establish allowed data partitions before querying.
-2. Load required versioned records exactly: active plan, current activity, relevant job requirements, frozen rubric if assessing, and recent submitted answer.
-3. Traverse approved edges for relevant prerequisites and canonical skill context. Limit relation types, depth, fan-out and total results.
+1. Bind authenticated user/journey and current objective; establish allowed data partitions before querying. Include the goal and the current path step, never another journey's goal.
+2. Load required versioned records exactly: active plan, current activity, relevant job requirements when a role goal has them, the goal targets, frozen rubric if assessing, and recent submitted answer.
+3. Traverse approved edges for relevant prerequisites and canonical skill context, including the current path step's prerequisite closure. Limit relation types, depth, fan-out and total results.
 4. Retrieve candidate evidence and observations for those objectives; preserve evidence method and unresolved disputes. Do not select a favourable subset that hides contradictory evidence.
 5. Add relevant source passages through exact keyword lookup or optional vector retrieval; rerank by topical relevance, source quality, applicable version and freshness.
 6. Add minimal candidate baseline summary, teaching preferences and recent dialogue. Treat external and user text as quoted data, not higher-priority instructions.
@@ -699,6 +750,10 @@ All variants retain the same frozen source corpus, selected packs, lexical docum
 - User deletes source data; private summaries, graph references, search indexes and caches cannot retrieve the deleted material.
 - Two concurrent assessments or plan revisions cannot overwrite each other or create duplicate evidence.
 - Provider timeout, malformed JSON, context truncation and refusal leave saved work recoverable.
+- A self-reported level is set for a prerequisite; the skill still receives a `validate` step and no projection changes.
+- A learner removes an employer-derived target; the requirement remains visible as uncovered and no evidence is deleted.
+- A goal template names a skill outside the reviewed catalogue; the gap answers `not_covered` and nothing is invented.
+- A goal or availability change produces a path preview; declining it leaves the active path, plan and evidence byte-identical.
 
 ## 12. Prototype roadmap and PRD alignment
 
@@ -713,6 +768,7 @@ Build an independent intelligence-engine prototype (CLI or test harness) before 
 | I4 — Assessment and learning loop | Frozen rubrics, criterion feedback, evidence reducer, observations, next action, disputes | Failed → corrected response demonstrably updates relevant learner state; activity and mastery separate | Sprint 5; US-12, US-13, US-14 |
 | I4 (continued) — Readiness and export | Coverage, source manifest, deletion and portable output | End-to-end preparation loop, explainable report and no invalid activation | Sprint 6; US-15, US-16, US-17 |
 | I5 — Validation and experiments | Grounding benchmark and live search smoke test (E0); graph A/B (E1); semantic/temporal memory, diagnostics and automatic revision proposals (E2) | Reproducible results and adoption/no-adoption decision; optional features do not block baseline | Sprint 6; US-18–20; P1 US-07, US-10 |
+| I6 — Goal layer (M5) | Goal and owner-scoped skill profile; graph-derived gap with learner add/remove; deterministic path; progress check and change preview | A role, project and new-stack goal each produce a truthful gap and a reproducible path; self-report never acts as evidence | M5; US-24–28 |
 
 ### 12.1 Suggested internal module boundaries
 
@@ -746,6 +802,9 @@ This is a logical module structure. Python and demo SQLite are selected; physica
 - [ ] Readiness status is reproducible from records, without trusting an unconstrained LLM summary.
 - [ ] Cross-user and private-to-shared retrieval tests pass, including derived caches and indexes.
 - [ ] Graph vs flat baseline comparison is documented with quality and cost observations.
+- [ ] A goal gap is reproducible from the reviewed graph and the learner's own add/remove revisions, and a self-report never satisfies a prerequisite.
+- [ ] A learning path is identical on rebuild from the same goal, graph, profile and policy versions; a path change is previewed, approved and preserves prior evidence.
+- [ ] A step can be done while its skill remains practising or unassessed, and the progress check shows both.
 
 **Additional P0 exit:** LKRES L0–L5 required tasks and critical LK tests pass; source-grounded vertical slice works without graph infrastructure; live research smoke test and grounding benchmark reported. Demo stack selected; production infrastructure not chosen.
 
@@ -779,6 +838,9 @@ This example demonstrates the full causal loop: source → requirement → skill
 | Which LLM, embedding and research providers? | Compare cost, structured-output reliability, privacy and benchmark quality; one initial provider in beta |
 | Which records persist for how long? | Resolve with PRD privacy requirements and processor/legal review before private beta |
 | How do we measure true learning beyond grading? | Repeat equivalent unseen questions and assess transfer to new scenarios; distinguish coaching effects from independent demonstration |
+| Which goal templates and prerequisite edges ship in M5? | Start with the three seeded domains; review every edge and template before use; an out-of-catalogue goal answers `not_covered` rather than inventing knowledge (ADR-014) |
+| Does a self-report ever remove a step? | No. It sets priority and a `validate` step; a skip is an explicit learner action with an unvalidated label (ADR-014, §5.4) |
+| Is the skill profile per user or per journey? | Per user, versioned, pinned by the journey; deleted with the account and not with one journey (ADR-015) |
 
 ## 15. References and design lineage
 
