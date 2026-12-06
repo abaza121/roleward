@@ -211,10 +211,11 @@ PLAN_METRICS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
     }
 )
 
-#: Source of the extraction metric: the committed proposal and the reviewed annotation.
+#: Source of the extraction metric: the committed proposal against the reviewed expectation set,
+#: whose requirement labels restate the annotation under the benchmark's own manifest.
 SOURCE_REQUIREMENT_EXTRACTION: Final[str] = (
     "backend/roleward/prompts/tasks/analyse-job/v2/response-backend-01.json against "
-    "evaluations/annotations/backend-01/requirements.json"
+    "evaluations/benchmark/i2-i4.expectations.v1.json requirement labels"
 )
 
 #: Source of the provenance metric: the committed proposal, whose spans are the measured provenance.
@@ -2276,7 +2277,7 @@ def _minted_identifier(prefix: str, position: int) -> ActivityId:
         A lowercase UUIDv7-shaped identifier with a fixed tail, so two runs mint the same value and
         no clock or random source is read.
     """
-    return ActivityId(f"{prefix}:0190f3a0-0000-7000-8000-{position:012x}")
+    return f"{prefix}:0190f3a0-0000-7000-8000-{position:012x}"
 
 
 def _measure_assessment(

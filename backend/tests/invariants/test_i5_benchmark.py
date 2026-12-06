@@ -218,7 +218,8 @@ def test_every_metric_carries_a_numerator_a_denominator_and_a_source(
         # The source names what was measured, so a reader can reproduce the figure.
         assert metric.source.strip()
         assert "\\" not in metric.source, metric.source
-        assert metric.rate() is None or 0.0 <= metric.rate() <= 1.0
+        rate = metric.rate()
+        assert rate is None or 0.0 <= rate <= 1.0
         # A failure is always named, and the denominator always counts it.
         assert len(metric.failures) <= metric.denominator
 
