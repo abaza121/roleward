@@ -1,0 +1,772 @@
+{
+  "document": "roleward.goal-templates",
+  "version": 1,
+  "seed_version": 1,
+  "comment": "Version 1 of the reviewed goal templates over the canonical skill seed. A role goal needs a template when its advert has not been analysed yet, and a project or new-stack goal has no advert at all, so their target skills have to come from reviewed data rather than from a model or a guess. Every template says which kind of goal it serves, which seed entries its targets are built from and what the learner must be able to do with each skill; every target is a canonical identifier from knowledge_seed.v1.json, so no target can name knowledge the catalogue does not hold. The document carries no employer, person, company, salary or location: a template is authored preparation advice, and it is never presented as an employer requirement.",
+  "change_note": "First template version: nine templates over the 45 seed entries, three for each goal type and one per goal type in each of the three seeded domains, with 57 targets in total. Thirty-three targets are essential, twenty-two desirable and two uncertain, and every template carries at least one essential target. Each target names the seed entry it is taken from, and each template names the set of seed entries its targets resolve to, so a reviewer reads the delta against the seed rather than a restatement of it. Nothing here reproduces published text, so no excerpt and no citation is claimed; the seed entry a target names is the only provenance the template needs.",
+  "review_status": "accepted",
+  "templates": [
+    {
+      "slug": "backend-service-api",
+      "type": "role",
+      "title": "Backend service API engineer",
+      "summary": "A role preparing to design and operate the HTTP surface of a backend service. The template targets the modelling, durability and observability skills such a role exercises daily, not any particular product or employer.",
+      "document_version": 1,
+      "provenance": {
+        "basis": "seed_entries",
+        "seed_entries": [
+          "skill:rest-resource-modelling",
+          "skill:api-idempotency",
+          "skill:relational-schema-design",
+          "skill:sql-query-indexing",
+          "skill:structured-logging",
+          "skill:http-conditional-requests",
+          "skill:http-retry-with-backoff"
+        ],
+        "note": "Built from the seven backend-engineering seed entries whose reviewed definitions describe the work of exposing and operating a service's HTTP interface."
+      },
+      "targets": [
+        {
+          "skill_id": "skill:rest-resource-modelling",
+          "priority": "essential",
+          "depth": "explain and apply",
+          "rationale": "The learner must be able to model a service's resources and operations so the HTTP surface stays predictable for its callers.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:rest-resource-modelling"
+          }
+        },
+        {
+          "skill_id": "skill:api-idempotency",
+          "priority": "essential",
+          "depth": "apply and debug",
+          "rationale": "The learner must be able to make a repeated write safe to retry and to diagnose a write that is not.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:api-idempotency"
+          }
+        },
+        {
+          "skill_id": "skill:relational-schema-design",
+          "priority": "essential",
+          "depth": "apply and debug",
+          "rationale": "The learner must be able to shape the stored data of a service so its records stay consistent under change.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:relational-schema-design"
+          }
+        },
+        {
+          "skill_id": "skill:structured-logging",
+          "priority": "essential",
+          "depth": "apply",
+          "rationale": "The learner must be able to emit logs a service operator can filter and correlate after an incident.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:structured-logging"
+          }
+        },
+        {
+          "skill_id": "skill:sql-query-indexing",
+          "priority": "desirable",
+          "depth": "apply and debug",
+          "rationale": "The learner should be able to choose and check an index for a documented query path instead of guessing at one.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:sql-query-indexing"
+          }
+        },
+        {
+          "skill_id": "skill:http-conditional-requests",
+          "priority": "desirable",
+          "depth": "explain and apply",
+          "rationale": "The learner should be able to answer a read with a conditional response so a caller can reuse what it already holds.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:http-conditional-requests"
+          }
+        },
+        {
+          "skill_id": "skill:http-retry-with-backoff",
+          "priority": "desirable",
+          "depth": "explain and apply",
+          "rationale": "The learner should be able to space and bound a caller's retries so a failing dependency is not overwhelmed.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:http-retry-with-backoff"
+          }
+        }
+      ]
+    },
+    {
+      "slug": "cuda-kernel-engineer",
+      "type": "role",
+      "title": "CUDA kernel engineer",
+      "summary": "A role preparing to write and tune compute kernels that run on a GPU. The template targets launch configuration, memory behaviour, occupancy and measurement, which are the skills such a role is judged on rather than the details of one accelerator model.",
+      "document_version": 1,
+      "provenance": {
+        "basis": "seed_entries",
+        "seed_entries": [
+          "skill:cuda-kernel-launch-configuration",
+          "skill:gpu-memory-coalescing",
+          "skill:gpu-occupancy-tuning",
+          "skill:shared-memory-tiling",
+          "skill:warp-divergence-control",
+          "skill:gpu-profiling-with-nsight-compute",
+          "skill:cuda-error-checking"
+        ],
+        "note": "Built from the seven CUDA/GPU seed entries whose reviewed definitions describe writing and tuning a kernel rather than a wider systems responsibility."
+      },
+      "targets": [
+        {
+          "skill_id": "skill:cuda-kernel-launch-configuration",
+          "priority": "essential",
+          "depth": "apply and debug",
+          "rationale": "The learner must be able to choose a grid and block shape for a problem and explain why a different shape performs differently.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:cuda-kernel-launch-configuration"
+          }
+        },
+        {
+          "skill_id": "skill:gpu-memory-coalescing",
+          "priority": "essential",
+          "depth": "apply and evaluate",
+          "rationale": "The learner must be able to order a thread's accesses so neighbouring threads touch neighbouring addresses and to show that the change helped.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:gpu-memory-coalescing"
+          }
+        },
+        {
+          "skill_id": "skill:gpu-occupancy-tuning",
+          "priority": "essential",
+          "depth": "explain and apply",
+          "rationale": "The learner must be able to reason about how many warps a kernel keeps resident and to trade register use against that number.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:gpu-occupancy-tuning"
+          }
+        },
+        {
+          "skill_id": "skill:gpu-profiling-with-nsight-compute",
+          "priority": "essential",
+          "depth": "apply and evaluate",
+          "rationale": "The learner must be able to profile a kernel and read which resource is limiting it instead of assuming one.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:gpu-profiling-with-nsight-compute"
+          }
+        },
+        {
+          "skill_id": "skill:cuda-error-checking",
+          "priority": "essential",
+          "depth": "apply",
+          "rationale": "The learner must be able to check every launch and memory call so a failing kernel reports a cause rather than a stale status.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:cuda-error-checking"
+          }
+        },
+        {
+          "skill_id": "skill:shared-memory-tiling",
+          "priority": "desirable",
+          "depth": "apply and evaluate",
+          "rationale": "The learner should be able to stage reused values in shared memory and to measure whether the extra step pays for itself.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:shared-memory-tiling"
+          }
+        },
+        {
+          "skill_id": "skill:warp-divergence-control",
+          "priority": "desirable",
+          "depth": "explain and apply",
+          "rationale": "The learner should be able to recognise a branch that splits a warp and to restructure it where the cost matters.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:warp-divergence-control"
+          }
+        }
+      ]
+    },
+    {
+      "slug": "gameplay-systems-engineer",
+      "type": "role",
+      "title": "Gameplay systems engineer",
+      "summary": "A role preparing to build the code that advances a game world and responds to the player. The template targets loop timing, simulation, structure and frame cost, which decide whether a gameplay system feels and performs as intended.",
+      "document_version": 1,
+      "provenance": {
+        "basis": "seed_entries",
+        "seed_entries": [
+          "skill:game-loop-timing",
+          "skill:fixed-timestep-physics",
+          "skill:entity-component-system-structure",
+          "skill:frame-budget-profiling",
+          "skill:object-pooling-allocation-control",
+          "skill:gameplay-input-buffering"
+        ],
+        "note": "Built from the six game-engineering seed entries whose reviewed definitions describe the runtime behaviour of gameplay rather than content authoring or online services."
+      },
+      "targets": [
+        {
+          "skill_id": "skill:game-loop-timing",
+          "priority": "essential",
+          "depth": "explain and apply",
+          "rationale": "The learner must be able to separate simulation time from rendering time so game behaviour does not change with frame rate.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:game-loop-timing"
+          }
+        },
+        {
+          "skill_id": "skill:fixed-timestep-physics",
+          "priority": "essential",
+          "depth": "apply and debug",
+          "rationale": "The learner must be able to run a fixed-step simulation and explain why a variable step destabilises it.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:fixed-timestep-physics"
+          }
+        },
+        {
+          "skill_id": "skill:entity-component-system-structure",
+          "priority": "essential",
+          "depth": "apply and evaluate",
+          "rationale": "The learner must be able to separate data from behaviour in a gameplay system and judge when that separation helps.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:entity-component-system-structure"
+          }
+        },
+        {
+          "skill_id": "skill:frame-budget-profiling",
+          "priority": "essential",
+          "depth": "apply and evaluate",
+          "rationale": "The learner must be able to measure where a frame's time goes and to say whether a system fits its share.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:frame-budget-profiling"
+          }
+        },
+        {
+          "skill_id": "skill:object-pooling-allocation-control",
+          "priority": "desirable",
+          "depth": "apply",
+          "rationale": "The learner should be able to reuse short-lived objects so steady-state gameplay stops allocating.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:object-pooling-allocation-control"
+          }
+        },
+        {
+          "skill_id": "skill:gameplay-input-buffering",
+          "priority": "desirable",
+          "depth": "explain and apply",
+          "rationale": "The learner should be able to buffer player input so an action near a frame boundary is not lost.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:gameplay-input-buffering"
+          }
+        }
+      ]
+    },
+    {
+      "slug": "idempotent-write-endpoint",
+      "type": "project",
+      "title": "Idempotent write endpoint project",
+      "summary": "A project goal to build one write endpoint that a client can safely retry. The outcome is a small service where a repeated request applies once, which is checkable without an advert and without a full backend product.",
+      "document_version": 1,
+      "provenance": {
+        "basis": "seed_entries",
+        "seed_entries": [
+          "skill:api-idempotency",
+          "skill:concurrency-fundamentals",
+          "skill:rest-resource-modelling",
+          "skill:transaction-isolation",
+          "skill:structured-logging",
+          "skill:http-retry-with-backoff"
+        ],
+        "note": "Built from the six backend-engineering seed entries a single retry-safe write exercise actually needs, so the project stays bounded."
+      },
+      "targets": [
+        {
+          "skill_id": "skill:api-idempotency",
+          "priority": "essential",
+          "depth": "apply and debug",
+          "rationale": "The learner must be able to make the endpoint apply a repeated request once and to prove it with a repeated call.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:api-idempotency"
+          }
+        },
+        {
+          "skill_id": "skill:concurrency-fundamentals",
+          "priority": "essential",
+          "depth": "explain and apply",
+          "rationale": "The learner must be able to explain how two concurrent attempts at the same write interact and to hold that interaction to one outcome.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:concurrency-fundamentals"
+          }
+        },
+        {
+          "skill_id": "skill:rest-resource-modelling",
+          "priority": "essential",
+          "depth": "explain and apply",
+          "rationale": "The learner must be able to name the resource and the operation the endpoint exposes so its contract is legible.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:rest-resource-modelling"
+          }
+        },
+        {
+          "skill_id": "skill:transaction-isolation",
+          "priority": "desirable",
+          "depth": "explain",
+          "rationale": "The learner should be able to say which isolation level the write depends on and what an overlapping transaction could observe without it.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:transaction-isolation"
+          }
+        },
+        {
+          "skill_id": "skill:structured-logging",
+          "priority": "desirable",
+          "depth": "apply",
+          "rationale": "The learner should be able to log each attempt against one key so a reviewer can see which request actually applied.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:structured-logging"
+          }
+        },
+        {
+          "skill_id": "skill:http-retry-with-backoff",
+          "priority": "desirable",
+          "depth": "apply and debug",
+          "rationale": "The learner should be able to write a client that retries with a bounded delay and to show it succeeding against the endpoint.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:http-retry-with-backoff"
+          }
+        }
+      ]
+    },
+    {
+      "slug": "gpu-histogram-optimisation",
+      "type": "project",
+      "title": "GPU histogram optimisation project",
+      "summary": "A project goal to take one counting or reduction kernel from a slow first version to a measured faster one. The outcome is a kernel with its before and after timings, which shows optimisation work rather than a finished product.",
+      "document_version": 1,
+      "provenance": {
+        "basis": "seed_entries",
+        "seed_entries": [
+          "skill:gpu-atomic-contention",
+          "skill:shared-memory-tiling",
+          "skill:gpu-memory-coalescing",
+          "skill:gpu-reduction-kernel-design",
+          "skill:cuda-error-checking",
+          "skill:gpu-profiling-with-nsight-compute"
+        ],
+        "note": "Built from the six CUDA/GPU seed entries a single measured optimisation exercise needs, leaving occupancy and multi-stream work to the wider role template."
+      },
+      "targets": [
+        {
+          "skill_id": "skill:gpu-atomic-contention",
+          "priority": "essential",
+          "depth": "apply and evaluate",
+          "rationale": "The learner must be able to show that many threads updating one counter contend and to reduce that contention by construction.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:gpu-atomic-contention"
+          }
+        },
+        {
+          "skill_id": "skill:shared-memory-tiling",
+          "priority": "essential",
+          "depth": "apply and evaluate",
+          "rationale": "The learner must be able to accumulate per-block partial counts in shared memory and to justify the extra stage with a measurement.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:shared-memory-tiling"
+          }
+        },
+        {
+          "skill_id": "skill:gpu-memory-coalescing",
+          "priority": "essential",
+          "depth": "apply and debug",
+          "rationale": "The learner must be able to make the input reads of the kernel coalesced and to explain the resulting change in traffic.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:gpu-memory-coalescing"
+          }
+        },
+        {
+          "skill_id": "skill:cuda-error-checking",
+          "priority": "essential",
+          "depth": "apply",
+          "rationale": "The learner must be able to check each launch and copy so an experiment that fails reports its own cause.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:cuda-error-checking"
+          }
+        },
+        {
+          "skill_id": "skill:gpu-reduction-kernel-design",
+          "priority": "desirable",
+          "depth": "explain and apply",
+          "rationale": "The learner should be able to combine partial results in a tree rather than one thread, and to say what that changes.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:gpu-reduction-kernel-design"
+          }
+        },
+        {
+          "skill_id": "skill:gpu-profiling-with-nsight-compute",
+          "priority": "desirable",
+          "depth": "apply and evaluate",
+          "rationale": "The learner should be able to record a profile of both versions and read the limiting resource from it.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:gpu-profiling-with-nsight-compute"
+          }
+        }
+      ]
+    },
+    {
+      "slug": "multiplayer-lobby-prototype",
+      "type": "project",
+      "title": "Multiplayer lobby prototype project",
+      "summary": "A project goal to build a small shared lobby where two clients see consistent movement. The outcome is a prototype whose synchronisation and prediction choices the learner can defend with observed behaviour rather than with a claim.",
+      "document_version": 1,
+      "provenance": {
+        "basis": "seed_entries",
+        "seed_entries": [
+          "skill:network-state-synchronisation",
+          "skill:client-side-prediction",
+          "skill:game-loop-timing",
+          "skill:fixed-timestep-physics",
+          "skill:network-lag-compensation",
+          "skill:save-state-serialisation"
+        ],
+        "note": "Built from the six game-engineering seed entries about shared runtime state, and it stops short of matchmaking, which no seed entry covers."
+      },
+      "targets": [
+        {
+          "skill_id": "skill:network-state-synchronisation",
+          "priority": "essential",
+          "depth": "apply and evaluate",
+          "rationale": "The learner must be able to send just enough state for both clients to agree and to show where they still diverge.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:network-state-synchronisation"
+          }
+        },
+        {
+          "skill_id": "skill:client-side-prediction",
+          "priority": "essential",
+          "depth": "apply and debug",
+          "rationale": "The learner must be able to run the player's own input ahead of the server and to reconcile when the authoritative state arrives.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:client-side-prediction"
+          }
+        },
+        {
+          "skill_id": "skill:game-loop-timing",
+          "priority": "essential",
+          "depth": "explain and apply",
+          "rationale": "The learner must be able to keep the simulation clock stable while a network reply arrives late or out of order.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:game-loop-timing"
+          }
+        },
+        {
+          "skill_id": "skill:fixed-timestep-physics",
+          "priority": "desirable",
+          "depth": "apply and debug",
+          "rationale": "The learner should be able to simulate both clients on the same fixed step so a prediction can be compared at all.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:fixed-timestep-physics"
+          }
+        },
+        {
+          "skill_id": "skill:network-lag-compensation",
+          "priority": "desirable",
+          "depth": "explain",
+          "rationale": "The learner should be able to explain how a delayed view of other players is corrected without claiming more than the prototype shows.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:network-lag-compensation"
+          }
+        },
+        {
+          "skill_id": "skill:save-state-serialisation",
+          "priority": "desirable",
+          "depth": "apply",
+          "rationale": "The learner should be able to write and reload the shared state so a session can be reproduced for a comparison.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:save-state-serialisation"
+          }
+        }
+      ]
+    },
+    {
+      "slug": "csharp-background-service",
+      "type": "new_stack",
+      "title": "Move into a C# background service",
+      "summary": "A new-stack goal for a learner arriving at a typed backend language and its dependency container. The outcome is a small service that runs work off the request path, which is the shape this stack is usually met in.",
+      "document_version": 1,
+      "provenance": {
+        "basis": "seed_entries",
+        "seed_entries": [
+          "skill:csharp",
+          "skill:dependency-injection",
+          "skill:constructor-injection",
+          "skill:aspnet-core-dependency-injection",
+          "concept:dependency-inversion-principle",
+          "skill:background-job-processing",
+          "skill:structured-logging"
+        ],
+        "note": "Built from the seven backend-engineering seed entries that describe entering this language and container, and it names the framework container separately so the technique is not confused with it."
+      },
+      "targets": [
+        {
+          "skill_id": "skill:csharp",
+          "priority": "essential",
+          "depth": "apply and debug",
+          "rationale": "The learner must be able to write and correct a small program in the language before any framework behaviour is meaningful.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:csharp"
+          }
+        },
+        {
+          "skill_id": "skill:dependency-injection",
+          "priority": "essential",
+          "depth": "explain and apply",
+          "rationale": "The learner must be able to receive a collaborator instead of constructing it and to say what that buys the caller.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:dependency-injection"
+          }
+        },
+        {
+          "skill_id": "skill:constructor-injection",
+          "priority": "essential",
+          "depth": "apply",
+          "rationale": "The learner must be able to wire a service through its constructor so its dependencies are visible in its signature.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:constructor-injection"
+          }
+        },
+        {
+          "skill_id": "skill:background-job-processing",
+          "priority": "essential",
+          "depth": "apply and debug",
+          "rationale": "The learner must be able to move slow work off the request path and to handle a job that fails on its first attempt.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:background-job-processing"
+          }
+        },
+        {
+          "skill_id": "skill:aspnet-core-dependency-injection",
+          "priority": "desirable",
+          "depth": "explain and apply",
+          "rationale": "The learner should be able to register and resolve a service through the framework's own container and to state its lifetime.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:aspnet-core-dependency-injection"
+          }
+        },
+        {
+          "skill_id": "concept:dependency-inversion-principle",
+          "priority": "desirable",
+          "depth": "explain",
+          "rationale": "The learner should be able to explain why a module depends on an abstraction here, so the container is a consequence rather than a ritual.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "concept:dependency-inversion-principle"
+          }
+        },
+        {
+          "skill_id": "skill:structured-logging",
+          "priority": "desirable",
+          "depth": "apply",
+          "rationale": "The learner should be able to log a background job with its own identifiers so a failure can be traced across processes.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:structured-logging"
+          }
+        }
+      ]
+    },
+    {
+      "slug": "gpu-acceleration-first-pass",
+      "type": "new_stack",
+      "title": "First GPU acceleration pass",
+      "summary": "A new-stack goal for a learner moving an existing computation onto a graphics processor for the first time. The outcome is one working accelerated path with its correctness checked and its gain measured, not a tuned production kernel.",
+      "document_version": 1,
+      "provenance": {
+        "basis": "seed_entries",
+        "seed_entries": [
+          "skill:cuda-kernel-launch-configuration",
+          "skill:gpu-memory-coalescing",
+          "skill:cuda-error-checking",
+          "skill:unified-memory-page-migration",
+          "skill:gpu-profiling-with-nsight-compute",
+          "skill:mixed-precision-numerics"
+        ],
+        "note": "Built from the six CUDA/GPU seed entries an entry-level acceleration exercise needs, and it leaves occupancy and stream work to the role template."
+      },
+      "targets": [
+        {
+          "skill_id": "skill:cuda-kernel-launch-configuration",
+          "priority": "essential",
+          "depth": "apply and debug",
+          "rationale": "The learner must be able to size a launch for a data set and to explain why the chosen shape fits it.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:cuda-kernel-launch-configuration"
+          }
+        },
+        {
+          "skill_id": "skill:gpu-memory-coalescing",
+          "priority": "essential",
+          "depth": "apply and debug",
+          "rationale": "The learner must be able to map threads to data so neighbouring threads read neighbouring addresses.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:gpu-memory-coalescing"
+          }
+        },
+        {
+          "skill_id": "skill:cuda-error-checking",
+          "priority": "essential",
+          "depth": "apply",
+          "rationale": "The learner must be able to check launches and copies so a first attempt reports what went wrong instead of crashing.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:cuda-error-checking"
+          }
+        },
+        {
+          "skill_id": "skill:unified-memory-page-migration",
+          "priority": "desirable",
+          "depth": "explain",
+          "rationale": "The learner should be able to explain why a shared address space can still migrate pages and cost more than expected.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:unified-memory-page-migration"
+          }
+        },
+        {
+          "skill_id": "skill:gpu-profiling-with-nsight-compute",
+          "priority": "desirable",
+          "depth": "apply",
+          "rationale": "The learner should be able to record a profile so the gain is reported from measurement rather than from belief.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:gpu-profiling-with-nsight-compute"
+          }
+        },
+        {
+          "skill_id": "skill:mixed-precision-numerics",
+          "priority": "uncertain",
+          "depth": "explain",
+          "rationale": "The learner may need to explain what a narrower numeric type costs, and the template does not make that requirement essential.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:mixed-precision-numerics"
+          }
+        }
+      ]
+    },
+    {
+      "slug": "data-oriented-game-loop",
+      "type": "new_stack",
+      "title": "Move into a data-oriented game loop",
+      "summary": "A new-stack goal for a learner arriving at a game engine that is organised around data and systems. The outcome is one gameplay subsystem rebuilt in that style with its frame cost measured before and after.",
+      "document_version": 1,
+      "provenance": {
+        "basis": "seed_entries",
+        "seed_entries": [
+          "skill:entity-component-system-structure",
+          "skill:object-pooling-allocation-control",
+          "skill:game-loop-timing",
+          "skill:frame-budget-profiling",
+          "skill:gameplay-input-buffering",
+          "skill:animation-state-machine-authoring"
+        ],
+        "note": "Built from the six game-engineering seed entries that describe entering a data-oriented engine, and it is domain-spanning only in that it assumes general programming experience."
+      },
+      "targets": [
+        {
+          "skill_id": "skill:entity-component-system-structure",
+          "priority": "essential",
+          "depth": "apply and evaluate",
+          "rationale": "The learner must be able to restructure one subsystem into data held apart from the code that advances it.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:entity-component-system-structure"
+          }
+        },
+        {
+          "skill_id": "skill:object-pooling-allocation-control",
+          "priority": "essential",
+          "depth": "apply",
+          "rationale": "The learner must be able to stop allocating per frame so the restructured subsystem holds a steady state.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:object-pooling-allocation-control"
+          }
+        },
+        {
+          "skill_id": "skill:game-loop-timing",
+          "priority": "essential",
+          "depth": "explain and apply",
+          "rationale": "The learner must be able to place the subsystem in the frame at a defined time so its behaviour does not depend on frame rate.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:game-loop-timing"
+          }
+        },
+        {
+          "skill_id": "skill:frame-budget-profiling",
+          "priority": "desirable",
+          "depth": "apply and evaluate",
+          "rationale": "The learner should be able to measure both versions of the subsystem and report the difference against a frame budget.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:frame-budget-profiling"
+          }
+        },
+        {
+          "skill_id": "skill:gameplay-input-buffering",
+          "priority": "desirable",
+          "depth": "explain and apply",
+          "rationale": "The learner should be able to feed buffered input into the new subsystem so responsiveness survives the change.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:gameplay-input-buffering"
+          }
+        },
+        {
+          "skill_id": "skill:animation-state-machine-authoring",
+          "priority": "uncertain",
+          "depth": "explain",
+          "rationale": "The learner may have to reach an authored animation state machine, which this template does not treat as required for the stack move.",
+          "provenance": {
+            "basis": "seed_entry",
+            "seed_entry": "skill:animation-state-machine-authoring"
+          }
+        }
+      ]
+    }
+  ]
+}
