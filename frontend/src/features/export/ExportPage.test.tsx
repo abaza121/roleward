@@ -35,8 +35,9 @@ import { ExportPage } from "./ExportPage";
  * The tests are the page's acceptance: the committed Markdown previewed through the sanitised
  * pipeline inside a bounded, focusable region, the eight named sections marked present or absent,
  * every warning listed with its own code and message, the metadata-only sources, the omissions the
- * export makes for privacy, the download of the filed note as UTF-8 under the server's filename, the
- * one replay key a retried render reuses, and a separate announced state for each refusal.
+ * export makes for privacy, the download of the filed note as UTF-8 under the server's filename that
+ * the copy promises, the one replay key a retried render reuses, and a separate announced state for
+ * each refusal.
  */
 
 /** Session route the shell reads before the page may render anything. */
@@ -77,6 +78,9 @@ const DOWNLOAD_PATH = `${EXPORT_PATH}?plan_version=${String(PLAN_VERSION)}`;
 
 /** Filename the download response's attachment header carries, built from the plan version. */
 const DOWNLOAD_FILENAME = `journey-export-plan-v${String(PLAN_VERSION)}.md`;
+
+/** Accessible name of the download control, which names the version the file is served under. */
+const DOWNLOAD_BUTTON_NAME = `Download the export note for plan version ${String(PLAN_VERSION)}`;
 
 /** The note the download route serves; it differs from the preview so the two sources are told apart. */
 const DOWNLOADED_NOTE =
@@ -683,7 +687,7 @@ describe("ExportPage", () => {
     await readyPage();
 
     // Act
-    fireEvent.click(screen.getByRole("button", { name: "Download the obsidian.md note" }));
+    fireEvent.click(screen.getByRole("button", { name: DOWNLOAD_BUTTON_NAME }));
     await screen.findByText(/The download started with the filename/);
 
     // Assert the download route was read, not the preview, and the browser got the server's file.
@@ -699,8 +703,11 @@ describe("ExportPage", () => {
     expect(blob?.type).toBe("text/markdown;charset=utf-8");
     expect(await blob?.text()).toBe(DOWNLOADED_NOTE);
     const panel = region("Download the note");
-    expect(panel.textContent).toContain("it is the obsidian.md artefact for this plan version");
-    expect(within(panel).getByText(DOWNLOAD_FILENAME)).toBeDefined();
+    // The panel promises the name the server declares, not the vault destination name, and states it
+    // twice once the download lands: in the copy and in the announced outcome.
+    expect(panel.textContent).toContain(`the server sends it as ${DOWNLOAD_FILENAME}`);
+    expect(panel.textContent).toContain("is the name you may save it as in a vault");
+    expect(within(panel).getAllByText(DOWNLOAD_FILENAME)).toHaveLength(2);
   });
 
   it("downloads the version the artefact was filed under when the page pinned none", async () => {
@@ -716,7 +723,7 @@ describe("ExportPage", () => {
     const renderRequest = requestOf("POST");
 
     // Act
-    fireEvent.click(screen.getByRole("button", { name: "Download the obsidian.md note" }));
+    fireEvent.click(screen.getByRole("button", { name: DOWNLOAD_BUTTON_NAME }));
     await screen.findByText(/The download started with the filename/);
 
     // Assert the body pinned nothing and the download addressed the filed version.
@@ -743,7 +750,7 @@ describe("ExportPage", () => {
     await readyPage();
 
     // Act
-    fireEvent.click(screen.getByRole("button", { name: "Download the obsidian.md note" }));
+    fireEvent.click(screen.getByRole("button", { name: DOWNLOAD_BUTTON_NAME }));
     const alert = await screen.findByRole("alert");
 
     // Assert the failure is announced and no file was handed to the browser.
@@ -771,7 +778,7 @@ describe("ExportPage", () => {
     await readyPage();
 
     // Act
-    fireEvent.click(screen.getByRole("button", { name: "Download the obsidian.md note" }));
+    fireEvent.click(screen.getByRole("button", { name: DOWNLOAD_BUTTON_NAME }));
     const alert = await screen.findByRole("alert");
 
     // Assert the wrong charset is a typed readable failure, not a mojibake file.
@@ -794,7 +801,7 @@ describe("ExportPage", () => {
     await readyPage();
 
     // Act
-    fireEvent.click(screen.getByRole("button", { name: "Download the obsidian.md note" }));
+    fireEvent.click(screen.getByRole("button", { name: DOWNLOAD_BUTTON_NAME }));
     const alert = await screen.findByRole("alert");
 
     // Assert an unnamed file is a failure, and no file of this page's own naming is saved.
@@ -1136,9 +1143,7 @@ describe("ExportPage", () => {
     ]) {
       expect(region(name)).toBeDefined();
     }
-    expect(screen.getByRole("button", { name: "Download the obsidian.md note" }).tagName).toBe(
-      "BUTTON",
-    );
+    expect(screen.getByRole("button", { name: DOWNLOAD_BUTTON_NAME }).tagName).toBe("BUTTON");
     // The preview is the page's own tab stop; the only other ones are blocks the Markdown renderer
     // makes focusable because they scroll on their own: a fenced block (`PRE`) and the gutter around
     // a published table, which scrolls sideways instead of widening the document. The gutter is
