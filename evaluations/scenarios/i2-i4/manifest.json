@@ -2,12 +2,12 @@
   "created_at": "2026-12-05T09:00:00Z",
   "files": {
     "citations.json": {
-      "bytes": 19321,
-      "sha256": "170602da205df8534f3afeb3df61e39a193c96dcfd306564f37d0300da9c4e61"
+      "bytes": 28244,
+      "sha256": "474735374b47b01939bac82b4e7219a3a897616fbb9f995f394863f317d7930e"
     },
     "corpus.json": {
-      "bytes": 14763,
-      "sha256": "26bd8a67a75bc89e457eede52429a0b35538279c4a7ed2a7a08d9bfa9f54257f"
+      "bytes": 28574,
+      "sha256": "92b5f58da5b34e290853ee7a48cbd9c84607d81dea836b0aa22d8520cca32b80"
     },
     "sources/api-circuit-breaker.md": {
       "bytes": 854,
@@ -20,6 +20,22 @@
     "sources/api-retry-jitter.md": {
       "bytes": 881,
       "sha256": "5472e48a6490616bcc480a1f6e96b61ea621b7f74e144cfe6ef4a9411f3941c3"
+    },
+    "sources/cuda-launch-geometry.md": {
+      "bytes": 1150,
+      "sha256": "d47717631ac56e5d7bbdd36b5b19e2dd92f200e38b1d9a3e1b10b17ad0a83825"
+    },
+    "sources/cuda-shared-memory-tile.md": {
+      "bytes": 1149,
+      "sha256": "b6d7f67f52d2730cefd1e715d8f5b92c003c0b6b4b8b821f10af23239cc6886d"
+    },
+    "sources/cuda-toolkit-5-launch.md": {
+      "bytes": 1008,
+      "sha256": "df809e23d5b3a71a411952b4088ccae077cb4a65c11fd52551b6c95fa4374137"
+    },
+    "sources/cuda-toolkit-6-flattened-launch.md": {
+      "bytes": 1039,
+      "sha256": "68ec3cd1e0853e3a17e01f70e0652a18e3c07e2e6c6a589f9b0a67addc412eac"
     },
     "sources/di-captive-dependency.md": {
       "bytes": 922,
@@ -53,6 +69,14 @@
       "bytes": 879,
       "sha256": "e0a3f5032d4c1e626a56fe1ec1b723a384d85508fb555257e1f81068ed5f9dbe"
     },
+    "sources/gpu-coalesced-tile-reads.md": {
+      "bytes": 1371,
+      "sha256": "47982f39c7fd77a17c147244be9b2d66d238f9ee9814c5377d0e2254e7241810"
+    },
+    "sources/gpu-occupancy-latency-hiding.md": {
+      "bytes": 1087,
+      "sha256": "684193c9a5be61209a3626145d665c68ebb590dd273c6fa7c064b275f11ffd86"
+    },
     "sources/idempotency-outcome-replay.md": {
       "bytes": 870,
       "sha256": "df0abc4799a5b2b59cd0459ab512e324581ae42a59e1e94d115c4cd98c15aaca"
@@ -70,6 +94,6 @@
       "sha256": "28ea1d151f7de23cfe5aeffc226c213fa5402de35825003ce75be0261cc8015b"
     }
   },
-  "notes": "Synthetic seed corpus for X.07: four objective packs (API reliability, idempotency, dependency-injection lifetimes, distributed systems), fifteen exact passages and eight labelled questions (two adequate, two missing, two conflicting, two version-sensitive). This is a reduced seed against LKRES \u00a710, which proposes twelve packs, twenty-four questions and three domains: it is one backend domain and is not a gold benchmark. The corpus registry in evaluations/manifests records the counts and hashes. Every passage is invented documentation written for this repository; no real source, CV, advert or personal data is included.",
+  "notes": "Synthetic seed corpus for X.07, grown by P.01a stage 1: eight objective packs in two domains (backend engineering and GPU accelerator engineering), exact passages and sixteen labelled questions (six adequate, three missing, four conflicting and three version-sensitive). This remains smaller than LKRES \u00a710, which proposes twelve packs, twenty-four questions and three domains: it is not a gold benchmark and no retrieval metric has been measured over it. The corpus registry in evaluations/manifests records the counts and hashes. Every passage is invented documentation written for this repository; no real source, CV, advert or personal data is included.",
   "synthetic": true
 }
