@@ -60,6 +60,26 @@ commits (ADR-008) — but planning, rubrics and projections are new surfaces wit
 - **Trusting a model-supplied overall grade.** Rejected: it is unauditable and makes the runtime's
   aggregate redundant.
 
+## Amendment 2026-12-05 — supersession by a later independent result
+
+The golden journey found that the fold treated an earlier judged `not_met` as a material contradiction
+that froze the skill at `needs_review`, so a learner who failed, practised and then passed an
+**independent, unassisted** attempt could never reach `demonstrated`. That reading was wrong: results at
+different times are not conflicting evidence about the same moment.
+
+The rule is now explicit. A later independent, unassisted evaluation that meets every required
+criterion at the stated scope **supersedes** an earlier `not_met` for that objective. The earlier
+attempt, its evaluation and its evidence stay at their original versions and remain readable; only their
+effect on the current projection changes, and the retry is the support the projection names.
+
+`needs_review` is reserved for genuine conflict: two judgements of the same attempt, results that claim
+the same state at the same time, or a failure **after** the latest demonstration. An assisted retry
+stays `practising`, a weaker later attempt changes neither state nor support, and a self-reported
+contradiction still needs an explicit resolution.
+
+Evidence: `ed4f194`, six tests across `tests/invariants/test_i4_evidence.py` and
+`test_i4_disputes.py`.
+
 ## Revisit trigger
 
 Revisit if a product requirement needs a schedule shape greedy packing cannot express (for example
