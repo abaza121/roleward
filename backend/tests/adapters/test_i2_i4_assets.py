@@ -10,9 +10,11 @@ call, and this module is their gate. It proves four things and nothing weaker:
   the case, so a test that resolves a probe schema proves the name is part of the key.
 * **The content the plan freezes.** The planner proposes objectives for API reliability,
   idempotency, dependency-injection lifetimes and distributed coordination, with minutes,
-  deliverables, prerequisites, visible rubrics and eight-section narratives, and it assigns no week
-  because the runtime schedules (D-11). The two lessons carry an exercise, a visible rubric and
-  claim citations, and the DI lesson says honestly that no selected passage covers it.
+  deliverables, prerequisites, one frozen rubric and eight-section narratives, and it assigns no
+  week because the runtime schedules (D-11). The one rubric judges the idempotency project, the
+  single activity the scripted corpus has a recorded judgement for (F-WEB-10). The two lessons
+  carry an exercise, a visible rubric and claim citations, and the DI lesson says honestly that no
+  selected passage covers it.
 * **Deliberate failures are real.** The injection answer keeps its instruction as data, the
   contradictory-source answer cites both versions and surfaces the disagreement, the fabricated
   excerpt fails `verify` against the stored answer, and the wrong-rubric results are rejected before
@@ -85,7 +87,9 @@ from roleward.engine.contracts.planning import (
     PlanProposal,
     PlanSection,
     ProposedActivity,
+    ProposedRubric,
     Rubric,
+    RubricCriterion,
 )
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import normalise_source_text
@@ -728,7 +732,7 @@ def test_the_planner_proposes_only_reviewed_catalogue_targets() -> None:
 
 
 def test_the_planner_proposes_activities_the_scheduler_could_place() -> None:
-    """Activities carry minutes, deliverables, prerequisites and rubrics, and fit the frozen cap."""
+    """Activities carry minutes, deliverables, prerequisites and one rubric, inside the cap."""
     result = _generate(PLANNER_TASK, PlanProposal)
     plan = result.output
     constraints = _scenario().constraints
@@ -744,8 +748,11 @@ def test_the_planner_proposes_activities_the_scheduler_could_place() -> None:
         assert activity.objective_keys
         for dependency in activity.depends_on_keys:
             assert dependency in {candidate.key for candidate in plan.activities}
+    # One frozen rubric, on the idempotency project: the recorded assessor cases judge that
+    # project's criteria, and no rubric the scripted corpus cannot judge is frozen for the rest.
     assessed = [activity for activity in plan.activities if activity.rubric is not None]
-    assert len(assessed) == 5
+    assert len(assessed) == 1
+    assert assessed[0].key == "idempotent-write-design"
     for activity in assessed:
         rubric = activity.rubric
         assert rubric is not None
@@ -805,6 +812,54 @@ LESSON_JOURNEY: Final[str] = "journey:0192c0de-4000-7000-8000-000000000004"
 
 #: Fixed commit instant, so a seeded lesson cannot depend on the wall clock.
 LESSON_INSTANT: Final[datetime] = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
+
+#: The DI-lifetimes rubric the limited lesson's own visible-rubric text names, before it is bound.
+#:
+#: The committed plan freezes one rubric, for the idempotency project (F-WEB-10), because the
+#: scripted assessor corpus records judgements for that project alone. This world still materialises
+#: the DI-lifetimes lesson, and the lesson runtime refuses an activity with no frozen rubric (plan
+#: §7.1), so the world states the rubric the lesson asset already prints rather than inventing one
+#: the corpus cannot judge.
+DI_LIFETIME_RUBRIC: Final[ProposedRubric] = ProposedRubric(
+    id="rubric:di-lifetimes-registration",
+    version="1",
+    criteria=(
+        RubricCriterion(
+            id="rubric:di-lifetimes-choice",
+            statement="Names one lifetime per registration and what is shared between requests.",
+            observable_evidence=(
+                "Each registration is paired with a lifetime and a statement of what the instances "
+                "share."
+            ),
+            required=True,
+            critical=False,
+        ),
+        RubricCriterion(
+            id="rubric:di-lifetimes-captive-dependency",
+            statement=(
+                "States what breaks when a longer-lived service takes a shorter-lived dependency."
+            ),
+            observable_evidence=(
+                "The answer describes the captured instance and why it outlives the scope it was "
+                "created for."
+            ),
+            required=True,
+            critical=True,
+        ),
+        RubricCriterion(
+            id="rubric:di-lifetimes-scope",
+            statement=(
+                "Scopes the claim to the framework's container rather than to dependency injection "
+                "in general."
+            ),
+            observable_evidence=(
+                "The answer names the container's lifetimes rather than a general composition rule."
+            ),
+            required=False,
+            critical=False,
+        ),
+    ),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -899,7 +954,7 @@ def lesson_world(migrated_db_path: Path) -> Iterator[LessonWorld]:
 def _put_lesson_records(
     records: SqliteRecordStore, scope: Scope, plan: PlanProposal, *, note_span_id: SpanId
 ) -> None:
-    """Store the two activities, objectives, rubrics and pack one lesson run reads.
+    """Store the two activities, objectives, frozen rubrics and pack one lesson run reads.
 
     The proposal supplies the reviewed content; this helper binds it to the identifiers a plan route
     mints, because the committed response's placeholders must echo those and not the fixture's. The
@@ -910,13 +965,13 @@ def _put_lesson_records(
     Args:
         records: Scoped record store to write through.
         scope: Owner and journey the records belong to.
-        plan: Planner proposal whose objectives, activities and rubrics are reviewed fixture
+        plan: Planner proposal whose objectives, activities and frozen rubric are reviewed fixture
             content.
         note_span_id: Span identifier the index minted for the corpus note's one chunk.
 
     Raises:
-        AssertionError: If the proposal does not carry the objective, activity or rubric this seed
-            reads, which would mean the fixture changed under the test.
+        AssertionError: If the proposal does not carry the objective or activity this seed reads,
+            which would mean the fixture changed under the test.
     """
     objectives: dict[str, ObjectiveId] = {}
     for proposed in plan.objectives:
@@ -950,12 +1005,15 @@ def _put_lesson_records(
             rationale=activity_proposal.rationale,
         )
         records.put(scope, activity.id, activity, created_at=LESSON_INSTANT, expected_version=None)
-        rubric = activity_proposal.rubric
-        assert rubric is not None, f"{key} carries the rubric its lesson is judged against"
+        # The proposal freezes the rubric of the idempotency project alone (F-WEB-10); the DI
+        # lesson is judged against the rubric its own asset names, which this world states.
+        proposed_rubric = activity_proposal.rubric
+        if proposed_rubric is None:
+            proposed_rubric = DI_LIFETIME_RUBRIC
         records.put(
             scope,
-            rubric.id,
-            rubric.bind(activity_id),
+            proposed_rubric.id,
+            proposed_rubric.bind(activity_id),
             created_at=LESSON_INSTANT,
             expected_version=None,
         )
@@ -1006,7 +1064,7 @@ def _proposed_activity(plan: PlanProposal, key: str) -> ProposedActivity:
         key: Proposal key the activity declares.
 
     Returns:
-        The proposed activity, with the rubric it is judged against.
+        The proposed activity; its `rubric` is `None` for an activity the plan freezes none for.
 
     Raises:
         AssertionError: If the proposal carries no activity with that key, which would mean the

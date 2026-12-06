@@ -1109,7 +1109,7 @@ def _require_write_lock_free(database: Path) -> None:
 def test_generation_commits_a_draft_plan_with_its_objectives_activities_and_rubrics(
     engine: Engine,
 ) -> None:
-    """One generation writes the plan, four objectives, six activities and five rubrics."""
+    """One generation writes the plan, four objectives, six activities and one rubric."""
     _seed_owner(engine)
     _seed_journey_row(engine)
     _seed_run(engine, RUN_ONE)
@@ -1131,7 +1131,7 @@ def test_generation_commits_a_draft_plan_with_its_objectives_activities_and_rubr
         RecordType.PLAN.value: 1,
         RecordType.OBJECTIVE.value: 4,
         RecordType.ACTIVITY.value: 6,
-        RecordType.RUBRIC.value: 5,
+        RecordType.RUBRIC.value: 1,
     }
     # The draft read back is exactly the plan the scheduler placed: same weeks, same minutes.
     assert sum(activity.minutes for activity in draft.activities) == 585
@@ -1435,7 +1435,7 @@ def test_a_run_killed_before_its_commit_resumes_without_a_second_model_call(
         RecordType.PLAN.value: 1,
         RecordType.OBJECTIVE.value: 4,
         RecordType.ACTIVITY.value: 6,
-        RecordType.RUBRIC.value: 5,
+        RecordType.RUBRIC.value: 1,
     }
     assert _snapshot(engine, RUN_ONE).attempt_count == 2
     assert draft.plan.approval_state is PlanApprovalState.PROPOSED

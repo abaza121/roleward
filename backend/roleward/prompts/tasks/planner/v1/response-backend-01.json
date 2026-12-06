@@ -72,27 +72,7 @@
       "rationale": "The frozen analysis records the cross-instance question as uncovered, so it is named explicitly before a pattern is chosen.",
       "depends_on_keys": [
         "read-idempotency-note"
-      ],
-      "rubric": {
-        "id": "rubric:coordination-gap",
-        "version": "1",
-        "criteria": [
-          {
-            "id": "rubric:coordination-gap-named",
-            "statement": "Names the cross-instance coordination question the selected note excludes.",
-            "observable_evidence": "The paragraph states that the note does not say which instance runs the handler for one key.",
-            "required": true,
-            "critical": false
-          },
-          {
-            "id": "rubric:coordination-gap-candidate",
-            "statement": "Proposes one coordination primitive and states what it guarantees.",
-            "observable_evidence": "The paragraph names a unique constraint or a serialised transaction and says what it prevents.",
-            "required": true,
-            "critical": false
-          }
-        ]
-      }
+      ]
     },
     {
       "key": "idempotent-write-design",
@@ -162,27 +142,7 @@
       "rationale": "The advert asks for reliable APIs other teams can depend on, and refusing a stale write is the reliability behaviour the reviewed catalogue names for that.",
       "depends_on_keys": [
         "idempotent-write-design"
-      ],
-      "rubric": {
-        "id": "rubric:api-conditional-write",
-        "version": "1",
-        "criteria": [
-          {
-            "id": "rubric:api-conditional-write-validator",
-            "statement": "Names the validator the client sends and the header it travels in.",
-            "observable_evidence": "The request example carries the validator and the answer names its header.",
-            "required": true,
-            "critical": false
-          },
-          {
-            "id": "rubric:api-conditional-write-refusal",
-            "statement": "States the status a stale write receives and that the newer value is not overwritten.",
-            "observable_evidence": "The response example shows the refusal status and the answer states the stored value is unchanged.",
-            "required": true,
-            "critical": false
-          }
-        ]
-      }
+      ]
     },
     {
       "key": "di-lifetime-exercise",
@@ -194,34 +154,7 @@
       "minutes": 120,
       "deliverable": "A written answer choosing a lifetime for a shared cache and for a request-scoped unit of work, with what each lifetime shares.",
       "rationale": "The advert asks for framework familiarity and the reviewed catalogue names lifetime choice as the observable behaviour, so it is one written exercise.",
-      "depends_on_keys": [],
-      "rubric": {
-        "id": "rubric:di-lifetimes-registration",
-        "version": "1",
-        "criteria": [
-          {
-            "id": "rubric:di-lifetimes-choice",
-            "statement": "Names one lifetime per registration and what is shared between requests.",
-            "observable_evidence": "Each registration is paired with a lifetime and a statement of what the instances share.",
-            "required": true,
-            "critical": false
-          },
-          {
-            "id": "rubric:di-lifetimes-captive-dependency",
-            "statement": "States what breaks when a longer-lived service takes a shorter-lived dependency.",
-            "observable_evidence": "The answer describes the captured instance and why it outlives the scope it was created for.",
-            "required": true,
-            "critical": true
-          },
-          {
-            "id": "rubric:di-lifetimes-scope",
-            "statement": "Scopes the claim to the framework's container rather than to dependency injection in general.",
-            "observable_evidence": "The answer names the container's lifetimes rather than a general composition rule.",
-            "required": false,
-            "critical": false
-          }
-        ]
-      }
+      "depends_on_keys": []
     },
     {
       "key": "coordination-pattern-comparison",
@@ -236,34 +169,7 @@
       "rationale": "Cross-instance coordination is the uncovered facet, and comparing two primitives is the smallest exercise that states a guarantee and a residual failure.",
       "depends_on_keys": [
         "coordination-gap-note"
-      ],
-      "rubric": {
-        "id": "rubric:distributed-coordination-comparison",
-        "version": "1",
-        "criteria": [
-          {
-            "id": "rubric:coordination-guarantee",
-            "statement": "States what each pattern guarantees about the loser of the race.",
-            "observable_evidence": "The comparison names what the losing instance receives under each pattern.",
-            "required": true,
-            "critical": false
-          },
-          {
-            "id": "rubric:coordination-residual-failure",
-            "statement": "Names a failure each pattern leaves to the application.",
-            "observable_evidence": "The comparison names a failure such as a lost response after commit and what the application must do about it.",
-            "required": true,
-            "critical": false
-          },
-          {
-            "id": "rubric:coordination-no-mastery-claim",
-            "statement": "Makes no claim of distributed-systems mastery beyond the compared patterns.",
-            "observable_evidence": "The answer stays with the two patterns and claims no broader ability.",
-            "required": false,
-            "critical": false
-          }
-        ]
-      }
+      ]
     }
   ],
   "narratives": [
