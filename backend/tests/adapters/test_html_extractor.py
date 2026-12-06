@@ -36,6 +36,8 @@ import pytest
 
 from roleward.adapters.extract.html import (
     DEFAULT_HOST_RIGHTS,
+    EXTRACTION_PAGE_HOSTS,
+    HEURISTIC_FALLBACK_PROFILES,
     MAX_DOM_DEPTH,
     PROFILE_SELECTORS,
     REQUEST_HEADERS,
@@ -91,6 +93,14 @@ PUBLIC_ADDRESS: Final[str] = "93.184.216.34"
 #: The default locator a test extracts when it does not care which approved path it uses.
 LEARN_URL: Final[str] = "https://learn.microsoft.com/en-us/dotnet/example"
 
+#: A synthetic Stack Overflow question locator: the page host a Stack Exchange API result links to.
+STACK_OVERFLOW_URL: Final[str] = "https://stackoverflow.com/questions/1000001/synthetic-async"
+
+#: The same synthetic question on the `www` form of the page host.
+STACK_OVERFLOW_WWW_URL: Final[str] = (
+    "https://www.stackoverflow.com/questions/1000001/synthetic-async"
+)
+
 #: Addresses the resolved-address gate must refuse.
 UNSAFE_ADDRESSES: Final[tuple[str, ...]] = (
     "127.0.0.1",  # Loopback.
@@ -107,6 +117,27 @@ UNSAFE_ADDRESSES: Final[tuple[str, ...]] = (
     "64:ff9b::7f00:1",  # NAT64-translated IPv4 loopback.
     "64:ff9b::a9fe:a9fe",  # NAT64-translated IPv4 metadata.
 )
+
+#: Locators outside the extraction allowlist and the typed refusal each must keep producing. The
+#: mapping is pinned so a later widening shows up as a member that stops refusing instead of
+#: passing silently: sibling Stack Exchange sites, `www` look-alikes, a numeric-only host and a
+#: zero port are all still refused, and the two admitted page hosts are the only members the
+#: allowlist gained.
+REFUSED_LOCATORS: Final[Mapping[str, ExtractionRefusal]] = {
+    "https://example.com/example": ExtractionRefusal.HOST_NOT_ALLOWED,
+    "https://learn.microsoft.com.evil.test/example": ExtractionRefusal.HOST_NOT_ALLOWED,
+    "https://sub.learn.microsoft.com/example": ExtractionRefusal.HOST_NOT_ALLOWED,
+    "https://stackexchange.com/questions/1": ExtractionRefusal.HOST_NOT_ALLOWED,
+    "https://meta.stackoverflow.com/questions/1": ExtractionRefusal.HOST_NOT_ALLOWED,
+    "https://synthetic.stackoverflow.com/questions/1": ExtractionRefusal.HOST_NOT_ALLOWED,
+    "https://stackoverflow.com.example.test/questions/1": ExtractionRefusal.HOST_NOT_ALLOWED,
+    "https://www.stackoverflow.com.example.test/questions/1": ExtractionRefusal.HOST_NOT_ALLOWED,
+    "https://api.search.brave.com/res/v1/web/search?q=synthetic": (
+        ExtractionRefusal.HOST_NOT_ALLOWED
+    ),
+    "https://stackoverflow.com:0/questions/1": ExtractionRefusal.INVALID_LOCATOR,
+    "http://stackoverflow.com/questions/1": ExtractionRefusal.UNSUPPORTED_SCHEME,
+}
 
 #: Calls an adapter that executes untrusted markup or a shell might use.
 FORBIDDEN_CALLS: Final[frozenset[str]] = frozenset(
@@ -301,6 +332,69 @@ def response(
     return httpx.Response(status, content=body, headers=merged)
 
 
+def stack_overflow_page(
+    title: str = "Synthetic async question",
+    *paragraphs: str,
+    extra_head: str = "",
+) -> str:
+    """Build one synthetic Stack Overflow-shaped question page.
+
+    Args:
+        title: Page title and question heading.
+        paragraphs: Post-body paragraphs; two synthetic ones when none are supplied.
+        extra_head: Additional markup inserted into `<head>`, for robots tests.
+
+    Returns:
+        A complete HTML document whose post body is a single `.js-post-body` element, with a site
+        header, navigation, a question sidebar and a footer outside it. The content is synthetic;
+        no text is copied from a real question.
+    """
+    post_paragraphs = paragraphs or (
+        "First synthetic post paragraph.",
+        "Second synthetic post paragraph.",
+    )
+    body = "".join(f"<p>{paragraph}</p>" for paragraph in post_paragraphs)
+    return (
+        "<!doctype html><html><head>"
+        f"<title>{title} - Stack Overflow</title>{extra_head}"
+        "</head><body>"
+        '<header class="s-topbar">Synthetic site header</header>'
+        '<nav class="s-navigation">Site navigation</nav>'
+        '<div id="mainbar">'
+        f"<h1>{title}</h1>"
+        '<div class="js-post-body">'
+        f"{body}<pre><code>await fetchSynthetic();</code></pre>"
+        "</div>"
+        "</div>"
+        '<aside class="sidebar">Related questions sidebar</aside>'
+        "<footer>Site footer</footer>"
+        "</body></html>"
+    )
+
+
+def stack_overflow_page_without_post_body(title: str = "Synthetic heuristic question") -> str:
+    """Build one synthetic Stack Overflow page with no documented post-body class.
+
+    Args:
+        title: Page title and question heading.
+
+    Returns:
+        A document without `.js-post-body`, `.s-prose` or `article`, but with a `main` region, so
+        only the generic heuristic list can select a container. The content is synthetic.
+    """
+    return (
+        "<!doctype html><html><head>"
+        f"<title>{title} - Stack Overflow</title>"
+        "</head><body>"
+        '<nav class="s-navigation">Site navigation</nav>'
+        f"<main><h1>{title}</h1>"
+        '<div class="post-layout"><p>Heuristic synthetic paragraph.</p></div>'
+        "</main>"
+        '<aside class="sidebar">Related questions sidebar</aside>'
+        "</body></html>"
+    )
+
+
 def extractor_for(
     responder: Callable[[httpx.Request], httpx.Response],
     *,
@@ -409,6 +503,28 @@ def assert_metadata_only(result: ExtractedSource, reason: ExtractionReason) -> N
     assert result.attribution
 
 
+def refusal_kind(locator: str) -> ExtractionRefusal:
+    """Return the typed refusal one locator produces, proving no resolution or request happened.
+
+    Args:
+        locator: Locator the pinned allowlist must refuse.
+
+    Returns:
+        The closed refusal kind the extractor raised for that locator.
+
+    Raises:
+        AssertionError: If the locator is admitted or resolved, which would mean the allowlist
+            widened past what `REFUSED_LOCATORS` pins.
+    """
+    resolver = AddressBook()
+    extractor, requests = extractor_for(lambda request: response(learn_page()), resolver=resolver)
+    with pytest.raises(ExtractionError) as caught:
+        extractor.extract(extraction_request(locator))
+    assert resolver.calls == []
+    assert requests == []
+    return caught.value.kind
+
+
 def imported_roots(path: Path) -> frozenset[str]:
     """Collect the top-level module names one source file imports.
 
@@ -469,20 +585,23 @@ def test_the_extractor_pins_the_d24_budget_and_the_exact_allowlist() -> None:
         }
     )
     assert OPTIONAL_ALLOWED_HOSTS == frozenset({"api.search.brave.com"})
+    assert EXTRACTION_PAGE_HOSTS == frozenset({"stackoverflow.com", "www.stackoverflow.com"})
+    assert HEURISTIC_FALLBACK_PROFILES == frozenset({SelectorProfile.STACK_OVERFLOW})
 
 
 def test_default_rights_cover_every_approved_host_and_stay_citation_only() -> None:
     """Prove every approved host has a reviewed publisher, licence and citation-only reuse."""
-    assert set(DEFAULT_HOST_RIGHTS) >= BASE_ALLOWED_HOSTS | OPTIONAL_ALLOWED_HOSTS
-    for host in BASE_ALLOWED_HOSTS | OPTIONAL_ALLOWED_HOSTS:
+    approved = BASE_ALLOWED_HOSTS | OPTIONAL_ALLOWED_HOSTS | EXTRACTION_PAGE_HOSTS
+    assert set(DEFAULT_HOST_RIGHTS) >= approved
+    for host in approved:
         rights = DEFAULT_HOST_RIGHTS[host]
         assert rights.publisher
         assert rights.licence
         assert rights.reuse is PassageReuse.CITATION_ONLY
-    assert SafeHtmlExtractor().allowed_hosts == BASE_ALLOWED_HOSTS
+    assert SafeHtmlExtractor().allowed_hosts == BASE_ALLOWED_HOSTS | EXTRACTION_PAGE_HOSTS
     assert (
         SafeHtmlExtractor(allow_brave=True).allowed_hosts
-        == BASE_ALLOWED_HOSTS | OPTIONAL_ALLOWED_HOSTS
+        == BASE_ALLOWED_HOSTS | EXTRACTION_PAGE_HOSTS | OPTIONAL_ALLOWED_HOSTS
     )
 
 
@@ -605,7 +724,8 @@ def test_a_non_https_scheme_is_refused_before_a_request(locator: str) -> None:
     "locator",
     [
         "https://example.com/example",
-        "https://stackoverflow.com/questions/1",
+        "https://stackexchange.com/questions/1",
+        "https://sub.stackoverflow.com/questions/1",
         "https://sub.learn.microsoft.com/example",
         "https://learn.microsoft.com.evil.test/example",
         "https://api.search.brave.com/res/v1/web/search?q=synthetic",
@@ -626,6 +746,25 @@ def test_a_non_allowlisted_host_is_refused_before_resolution_or_request(locator:
     assert caught.value.details["field"] == "locator"
     assert resolver.calls == []
     assert requests == []
+
+
+def test_the_page_hosts_are_the_only_new_allowlist_members() -> None:
+    """Prove the allowlist gained exactly the two page hosts and that no refused locator changed.
+
+    The refused set is pinned in `REFUSED_LOCATORS`, so a widening that admits one of its members
+    fails this test instead of passing silently. The allowlist difference from the port's base set
+    is exactly `EXTRACTION_PAGE_HOSTS`; the optional host still depends on `allow_brave` alone.
+    """
+    assert EXTRACTION_PAGE_HOSTS == frozenset({"stackoverflow.com", "www.stackoverflow.com"})
+    assert SafeHtmlExtractor().allowed_hosts == BASE_ALLOWED_HOSTS | EXTRACTION_PAGE_HOSTS
+    assert SafeHtmlExtractor().allowed_hosts.difference(BASE_ALLOWED_HOSTS) == (
+        EXTRACTION_PAGE_HOSTS
+    )
+    assert SafeHtmlExtractor(allow_brave=True).allowed_hosts == (
+        BASE_ALLOWED_HOSTS | EXTRACTION_PAGE_HOSTS | OPTIONAL_ALLOWED_HOSTS
+    )
+    observed = {locator: refusal_kind(locator) for locator in REFUSED_LOCATORS}
+    assert observed == REFUSED_LOCATORS
 
 
 def test_a_zero_port_locator_is_refused_before_resolution() -> None:
@@ -669,6 +808,32 @@ def test_a_private_loopback_link_local_metadata_or_multicast_address_is_refused(
     assert caught.value.code is ErrorCode.POLICY_REJECTED
     assert caught.value.details["field"] == "locator"
     assert resolver.calls == [("learn.microsoft.com", 443)]
+    assert requests == []
+
+
+@pytest.mark.parametrize("address", UNSAFE_ADDRESSES)
+@pytest.mark.parametrize("locator", [STACK_OVERFLOW_URL, STACK_OVERFLOW_WWW_URL])
+def test_the_page_host_refuses_the_same_unsafe_resolved_addresses(
+    address: str,
+    locator: str,
+) -> None:
+    """Prove admitting the page host did not relax the resolved-address rule.
+
+    Args:
+        address: Resolved address the gate must refuse.
+        locator: Admitted page-host locator that resolves to the refused address.
+    """
+    host = locator.removeprefix("https://").split("/", 1)[0]
+    resolver = AddressBook(mapping={host: (address,)})
+    extractor, requests = extractor_for(
+        lambda request: response(stack_overflow_page()), resolver=resolver
+    )
+    with pytest.raises(ExtractionError) as caught:
+        extractor.extract(extraction_request(locator))
+    assert caught.value.kind is ExtractionRefusal.UNSAFE_ADDRESS
+    assert caught.value.code is ErrorCode.POLICY_REJECTED
+    assert caught.value.details["field"] == "locator"
+    assert resolver.calls == [(host, 443)]
     assert requests == []
 
 
@@ -825,6 +990,43 @@ def test_a_redirect_chain_over_the_hop_cap_is_refused() -> None:
     assert caught.value.details["field"] == "redirect"
     assert caught.value.details["limit"] == MAX_REDIRECTS
     assert len(requests) == MAX_REDIRECTS + 1
+
+
+def test_a_redirect_into_the_page_host_is_followed_after_revalidation() -> None:
+    """Prove a redirect from an approved host to the page host is revalidated and then extracted."""
+    resolver = AddressBook()
+
+    def responder(request: httpx.Request) -> httpx.Response:
+        """Redirect the first hop to the Stack Overflow question and answer it next."""
+        if request.url.path == "/start":
+            return response(status=302, headers={"location": STACK_OVERFLOW_URL})
+        return response(stack_overflow_page())
+
+    extractor, requests = extractor_for(responder, resolver=resolver)
+    result = extractor.extract(extraction_request("https://learn.microsoft.com/start"))
+    assert result.mode is ExtractionMode.FULL
+    assert result.locator == STACK_OVERFLOW_URL
+    assert [str(request.url) for request in requests] == [
+        "https://learn.microsoft.com/start",
+        STACK_OVERFLOW_URL,
+    ]
+    # The hop is resolved and address-checked again, exactly like any other approved destination.
+    assert resolver.calls == [("learn.microsoft.com", 443), ("stackoverflow.com", 443)]
+
+
+def test_a_redirect_out_of_the_page_host_to_another_host_is_refused() -> None:
+    """Prove a redirect that leaves the page host is refused before the second request."""
+    extractor, requests = extractor_for(
+        lambda request: response(
+            status=302, headers={"location": "https://example.com/questions/1"}
+        )
+    )
+    with pytest.raises(ExtractionError) as caught:
+        extractor.extract(extraction_request(STACK_OVERFLOW_URL))
+    assert caught.value.kind is ExtractionRefusal.HOST_NOT_ALLOWED
+    assert caught.value.details["field"] == "redirect"
+    assert len(requests) == 1
+    assert str(requests[0].url) == STACK_OVERFLOW_URL
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1084,6 +1286,80 @@ def test_each_per_host_selector_extracts_main_content_and_excludes_navigation(
     assert len(requests) == 1
 
 
+@pytest.mark.parametrize("locator", [STACK_OVERFLOW_URL, STACK_OVERFLOW_WWW_URL])
+def test_the_stack_overflow_page_host_is_admitted_and_extracts_its_post_body(
+    locator: str,
+) -> None:
+    """Prove an HTTPS Stack Overflow page and its `www` form are fetched and extracted.
+
+    Args:
+        locator: Admitted page-host locator naming the synthetic question.
+    """
+    host = locator.removeprefix("https://").split("/", 1)[0]
+    resolver = AddressBook()
+    extractor, requests = extractor_for(
+        lambda request: response(stack_overflow_page()), resolver=resolver
+    )
+    result = extractor.extract(extraction_request(locator))
+    assert result.mode is ExtractionMode.FULL
+    assert result.reason is None
+    assert result.is_metadata_only is False
+    assert result.title == "Synthetic async question"
+    assert result.publisher == "Stack Overflow"
+    assert result.locator == locator
+    assert result.snapshot.extraction_status == "extracted"
+    assert result.text == (
+        "First synthetic post paragraph.\n\n"
+        "Second synthetic post paragraph.\n\n"
+        "await fetchSynthetic();"
+    )
+    # Chrome outside `.js-post-body` is never part of the quote.
+    assert "Synthetic site header" not in result.text
+    assert "Site navigation" not in result.text
+    assert "Related questions sidebar" not in result.text
+    assert "Site footer" not in result.text
+    assert_exact_spans(result)
+    assert resolver.calls == [(host, 443)]
+    assert len(requests) == 1
+    assert str(requests[0].url) == locator
+
+
+def test_the_page_host_rights_stay_citation_only_with_attribution() -> None:
+    """Prove the admitted page hosts keep citation-only reuse and a stated attribution."""
+    for host in ("stackoverflow.com", "www.stackoverflow.com"):
+        rights = DEFAULT_HOST_RIGHTS[host]
+        assert rights.profile is SelectorProfile.STACK_OVERFLOW
+        assert rights.reuse is PassageReuse.CITATION_ONLY
+        assert rights.reuse.allows_redistribution is False
+        assert rights.licence
+    extractor, _ = extractor_for(lambda request: response(stack_overflow_page()))
+    result = extractor.extract(extraction_request(STACK_OVERFLOW_URL))
+    assert result.reuse is PassageReuse.CITATION_ONLY
+    assert result.reuse.allows_redistribution is False
+    assert result.snapshot.reuse_policy is SourceReusePolicy.PERMITTED
+    assert "Synthetic async question" in result.attribution
+    assert "Stack Overflow" in result.attribution
+    assert "CC BY-SA 4.0" in result.attribution
+
+
+def test_a_metadata_only_rights_override_still_gates_the_page_host() -> None:
+    """Prove a reviewed metadata-only override on the page host suppresses every excerpt."""
+    rights = {
+        "stackoverflow.com": HostRights(
+            publisher="Stack Overflow",
+            licence="Synthetic licence, not reviewed for reuse",
+            reuse=PassageReuse.METADATA_ONLY,
+            profile=SelectorProfile.STACK_OVERFLOW,
+        )
+    }
+    extractor, _ = extractor_for(lambda request: response(stack_overflow_page()), rights=rights)
+    result = extractor.extract(extraction_request(STACK_OVERFLOW_URL))
+    assert_metadata_only(result, ExtractionReason.RIGHTS_METADATA_ONLY)
+    assert result.snapshot.access_state is SourceAccessState.AVAILABLE
+    assert result.licence == "Synthetic licence, not reviewed for reuse"
+    assert "First synthetic post paragraph." not in result.attribution
+
+
 def test_the_selected_container_is_not_treated_as_its_own_chrome() -> None:
     """Prove a selected main container survives a class token that marks chrome deeper down."""
     body = (
@@ -1146,6 +1422,39 @@ def test_a_missing_per_host_selector_degrades_to_metadata_only() -> None:
     result = extractor.extract(extraction_request())
     assert_metadata_only(result, ExtractionReason.NO_MAIN_CONTENT)
     assert result.title == "Learn fallback"
+    assert result.snapshot.access_state is SourceAccessState.UNAVAILABLE
+    assert result.content_hash == raw_content_hash(body.encode("utf-8"))
+
+
+def test_an_overflow_page_without_the_post_body_class_is_marked_heuristic() -> None:
+    """Prove a page without `.js-post-body` uses the generic list and reports a weaker boundary."""
+    body = stack_overflow_page_without_post_body()
+    extractor, _ = extractor_for(lambda request: response(body))
+    result = extractor.extract(extraction_request(STACK_OVERFLOW_URL))
+    assert result.mode is ExtractionMode.HEURISTIC
+    assert result.is_heuristic is True
+    assert result.reason is ExtractionReason.GENERIC_FALLBACK
+    assert result.snapshot.extraction_status == "heuristic"
+    assert result.text == "Synthetic heuristic question\n\nHeuristic synthetic paragraph."
+    # The boundary is the main region the page actually has: nothing is invented from the locator.
+    assert "Site navigation" not in result.text
+    assert "Related questions sidebar" not in result.text
+    assert result.reuse is PassageReuse.CITATION_ONLY
+    assert_exact_spans(result)
+
+
+def test_an_overflow_page_without_post_body_or_main_content_is_metadata_only() -> None:
+    """Prove the fallback degrades to metadata-only instead of quoting page chrome."""
+    body = (
+        "<html><head><title>Synthetic empty question</title></head><body>"
+        '<nav class="s-navigation">Site navigation</nav>'
+        '<aside class="sidebar">Related questions sidebar</aside>'
+        "</body></html>"
+    )
+    extractor, _ = extractor_for(lambda request: response(body))
+    result = extractor.extract(extraction_request(STACK_OVERFLOW_URL))
+    assert_metadata_only(result, ExtractionReason.NO_MAIN_CONTENT)
+    assert result.title == "Synthetic empty question"
     assert result.snapshot.access_state is SourceAccessState.UNAVAILABLE
     assert result.content_hash == raw_content_hash(body.encode("utf-8"))
 
@@ -1289,6 +1598,45 @@ def test_spans_are_exact_slices_and_re_extraction_is_deterministic() -> None:
         "Naïve café text stays in one paragraph."
     )
     assert len(first_paragraph.excerpt) == first_paragraph.end - first_paragraph.start
+    assert len(first_requests) == len(second_requests) == 1
+
+
+@pytest.mark.parametrize("locator", [STACK_OVERFLOW_URL, STACK_OVERFLOW_WWW_URL])
+def test_the_page_host_spans_are_exact_and_re_extraction_is_deterministic(
+    locator: str,
+) -> None:
+    """Prove exact spans and an identical content hash when the page host is re-extracted.
+
+    Args:
+        locator: Admitted page-host locator naming the synthetic question.
+    """
+    body = stack_overflow_page(
+        "Synthetic async question",
+        "Naïve café paragraph stays one block.",
+        "Second synthetic post paragraph.",
+    )
+    first_extractor, first_requests = extractor_for(lambda request: response(body))
+    second_extractor, second_requests = extractor_for(lambda request: response(body))
+    first = first_extractor.extract(extraction_request(locator))
+    second = second_extractor.extract(extraction_request(locator))
+    assert first.mode is ExtractionMode.FULL
+    assert first.spans_complete is True
+    assert_exact_spans(first)
+    assert first.text == second.text
+    assert first.content_hash == second.content_hash
+    assert first.spans == second.spans
+    assert first.excerpts == (
+        "Naïve café paragraph stays one block.",
+        "Second synthetic post paragraph.",
+        "await fetchSynthetic();",
+    )
+    # The multi-byte paragraph proves the offsets are code points of the extracted text.
+    multi_byte_span = first.spans[0]
+    assert first.text is not None
+    assert first.text[multi_byte_span.start : multi_byte_span.end] == (
+        "Naïve café paragraph stays one block."
+    )
+    assert len(multi_byte_span.excerpt) == multi_byte_span.end - multi_byte_span.start
     assert len(first_requests) == len(second_requests) == 1
 
 

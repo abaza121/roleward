@@ -29,13 +29,20 @@ paragraph span is a precise slice of it.
 
 Per-host selectors and the generic fallback
 -------------------------------------------
-Microsoft Learn, MDN, Wikipedia and the Stack Exchange API each have a selector list derived from
-the publisher's documented markup. A selector that does not match does **not** fall through to a
-guess:
-the result is metadata-only, because an inferred boundary on a page whose own structure is absent
-would be a fabricated passage. The generic fallback exists for an allowlisted host with no dedicated
-profile — the optional Brave search host today — and reports `ExtractionMode.HEURISTIC` with
-`ExtractionReason.GENERIC_FALLBACK`, so a caller can treat its boundary as weaker evidence.
+Microsoft Learn, MDN, Wikipedia and Stack Exchange each have a selector list derived from the
+publisher's documented markup. A selector that does not match does **not** fall through to a guess
+by default: the result is metadata-only, because an inferred boundary on a page whose own structure
+is absent would be a fabricated passage. Two explicit exceptions exist. The generic fallback serves
+an allowlisted host with no dedicated profile — the optional Brave search host today — and a host in
+`HEURISTIC_FALLBACK_PROFILES` — Stack Overflow today — uses that same list when none of its own
+selectors matches, so a page served without its documented post-body class still yields an honest
+boundary. Both report `ExtractionMode.HEURISTIC` with `ExtractionReason.GENERIC_FALLBACK`, so a
+caller can treat the boundary as weaker evidence.
+
+A Stack Exchange result's locator is the page host where the post lives, not the API host, so
+`stackoverflow.com` and `www.stackoverflow.com` are admitted for extraction beside the API host.
+Both page hosts are reviewed here, where their selector and rights record live, and are
+citation-only like every other approved publisher.
 
 Rights-first metadata-only
 --------------------------
@@ -312,6 +319,27 @@ PROFILE_SELECTORS: Final[Mapping[SelectorProfile, tuple[str, ...]]] = MappingPro
     }
 )
 
+#: Profiles whose own selectors may fall back to the generic list when none of them matches. A
+#: Stack Overflow page served without `.js-post-body` is still a real page, so its generic boundary
+#: is used and reported heuristic instead of discarding the whole source; a profile not named here
+#: stays metadata-only, because an inferred boundary on a page without its documented structure
+#: would be a fabricated passage.
+HEURISTIC_FALLBACK_PROFILES: Final[frozenset[SelectorProfile]] = frozenset(
+    {SelectorProfile.STACK_OVERFLOW}
+)
+
+#: Page hosts this adapter admits for extraction in addition to the port's base allowlist. The
+#: port's `BASE_ALLOWED_HOSTS` names the endpoints of the free search composite; the locator a Stack
+#: Exchange result carries is the page host where the post lives, so that host is reviewed and
+#: admitted here, where its selector and rights record live. Membership is fixed data and exact,
+#: never a suffix or a pattern, so this addition reaches no host that the two entries do not name.
+EXTRACTION_PAGE_HOSTS: Final[frozenset[str]] = frozenset(
+    {
+        "stackoverflow.com",
+        "www.stackoverflow.com",
+    }
+)
+
 
 @dataclass(frozen=True, slots=True)
 class HostRights:
@@ -374,6 +402,18 @@ DEFAULT_HOST_RIGHTS: Final[Mapping[str, HostRights]] = MappingProxyType(
         "api.stackexchange.com": HostRights(
             publisher="Stack Exchange",
             licence="CC BY-SA 4.0 (Stack Exchange network; older posts may be 2.5 or 3.0)",
+            reuse=PassageReuse.CITATION_ONLY,
+            profile=SelectorProfile.STACK_OVERFLOW,
+        ),
+        "stackoverflow.com": HostRights(
+            publisher="Stack Overflow",
+            licence="CC BY-SA 4.0 (Stack Overflow posts; older posts may be 2.5 or 3.0)",
+            reuse=PassageReuse.CITATION_ONLY,
+            profile=SelectorProfile.STACK_OVERFLOW,
+        ),
+        "www.stackoverflow.com": HostRights(
+            publisher="Stack Overflow",
+            licence="CC BY-SA 4.0 (Stack Overflow posts; older posts may be 2.5 or 3.0)",
             reuse=PassageReuse.CITATION_ONLY,
             profile=SelectorProfile.STACK_OVERFLOW,
         ),
@@ -471,14 +511,29 @@ class _TextState:
     truncated: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class _Selection:
+    """One selected main-content container and the boundary that produced it.
+
+    Attributes:
+        container: Selected main-content element, or `None` when nothing matched.
+        heuristic: True when the generic list produced the container, so the caller marks the
+            extraction heuristic instead of claiming the host's own documented boundary.
+    """
+
+    container: Tag | None
+    heuristic: bool
+
+
 class SafeHtmlExtractor:
     """Bounded `httpx` and BeautifulSoup implementation of the `ContentExtractor` port.
 
     The constructor narrows policy only: a caller may reduce the response cap, the timeout, the
     redirect hops or the retry count for a bounded run, but never widen them past the port's D-24
-    ceilings. The host allowlist is exact and cannot be widened from here; the one optional host is
-    admitted only by `allow_brave=True`, which a caller sets when the optional Brave key is
-    configured.
+    ceilings. The host allowlist is exact and cannot be widened from here: it is the port's base
+    composite set, the fixed `EXTRACTION_PAGE_HOSTS` whose rights and selectors this adapter
+    reviews, and the one optional host admitted only by `allow_brave=True`, which a caller sets
+    when the optional Brave key is configured.
     """
 
     def __init__(
@@ -556,7 +611,7 @@ class SafeHtmlExtractor:
         # The allowlist is assembled from fixed sets only. Rights may override an approved host but
         # cannot add one, so the optional Brave host is the sole conditional entry.
         optional: frozenset[str] = OPTIONAL_ALLOWED_HOSTS if allow_brave else frozenset()
-        allowed: frozenset[str] = BASE_ALLOWED_HOSTS | optional
+        allowed: frozenset[str] = BASE_ALLOWED_HOSTS | EXTRACTION_PAGE_HOSTS | optional
         self._rights = _merge_rights(allowed, rights)
 
     @property
@@ -564,7 +619,8 @@ class SafeHtmlExtractor:
         """Return the exact hosts this extractor may fetch.
 
         Returns:
-            The four mandatory hosts, plus the optional Brave host when it was enabled.
+            The exact set this extractor may fetch: the port's base composite hosts, the fixed
+            extraction page hosts, and the optional Brave host when it was enabled.
         """
         return frozenset(self._rights)
 
@@ -981,10 +1037,12 @@ class SafeHtmlExtractor:
                 access=SourceAccessState.UNAVAILABLE,
                 soup=soup,
             )
-        container = _select_container(soup, rights.profile)
+        selection = _select_container(soup, rights.profile)
+        container = selection.container
         if container is None:
-            # A per-host profile never falls through to a generic guess; that is the difference
-            # between a full extraction and the explicitly heuristic fallback.
+            # A per-host profile falls through to the generic guess only when it is listed in
+            # `HEURISTIC_FALLBACK_PROFILES`, and that result is marked heuristic; every other
+            # profile is metadata-only here rather than quoting an inferred boundary.
             return self._metadata_only(
                 request,
                 page,
@@ -1047,7 +1105,7 @@ class SafeHtmlExtractor:
                 soup=soup,
                 title=title,
             )
-        heuristic = rights.profile is SelectorProfile.GENERIC
+        heuristic = rights.profile is SelectorProfile.GENERIC or selection.heuristic
         # One reason is recorded: a span limit outranks the generic marker because the caller must
         # know the span set is short, while `mode` still reports the heuristic boundary.
         if not spans_complete:
@@ -1528,7 +1586,7 @@ def _source_title(soup: BeautifulSoup) -> str | None:
     return None
 
 
-def _select_container(soup: BeautifulSoup, profile: SelectorProfile) -> Tag | None:
+def _select_container(soup: BeautifulSoup, profile: SelectorProfile) -> _Selection:
     """Select the main-content container for one host profile.
 
     Args:
@@ -1536,15 +1594,21 @@ def _select_container(soup: BeautifulSoup, profile: SelectorProfile) -> Tag | No
         profile: Selector family of the host.
 
     Returns:
-        The first matching container in the profile's fixed selector order, or `None` when no
-        selector matches. A missing match is metadata-only for a per-host profile; it never falls
-        through to the generic guess.
+        The first matching container in the profile's fixed selector order together with whether the
+        generic list produced it. A missing match selects nothing for a per-host profile, so the
+        caller reports metadata-only; only a profile in `HEURISTIC_FALLBACK_PROFILES` may use the
+        generic list, and that selection is marked heuristic.
     """
     for selector in PROFILE_SELECTORS[profile]:
         container = soup.select_one(selector)
         if container is not None:
-            return container
-    return None
+            return _Selection(container=container, heuristic=False)
+    if profile in HEURISTIC_FALLBACK_PROFILES:
+        for selector in PROFILE_SELECTORS[SelectorProfile.GENERIC]:
+            container = soup.select_one(selector)
+            if container is not None:
+                return _Selection(container=container, heuristic=True)
+    return _Selection(container=None, heuristic=False)
 
 
 def _prune(container: Tag) -> None:
