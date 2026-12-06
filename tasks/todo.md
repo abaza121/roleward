@@ -522,7 +522,7 @@ and its evidence is recorded in the ledger.
   polling route, bind the collaborators including a `TutorMemory` adapter, and surface the committed
   turn's manifest, citations, replay flag and context report.
 
-- [ ] **I3.11 · Record exposure and assistance events** · lane C · est 0.5 · deps: I3.06
+- [x] **I3.11 · Record exposure and assistance events** · lane C · est 0.5 · deps: I3.06
   Implement `record_exposure` for a completed reading, a viewed hint and a viewed direct solution,
   persisting an append-only, scoped event with the lesson/objective version. Exposure may move a skill
   to `familiar` at most; a hint or solution changes the assistance recorded on the next attempt. It
@@ -531,6 +531,16 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/runtime/session.py`,
   `backend/roleward/adapters/persistence/sessions.py`, `backend/tests/invariants/test_i3_exposure.py`.
   Backlog: S4-01 · T16/LK-12.
+  **Done 2026-12-05:** `8645ed2` (merge `15cc40b`). Each of the three exposures appends one scoped
+  `exposure_recorded` journal event with the session, activity, exact lesson/objective versions, kind,
+  assistance and time; a replay appends nothing. `assistance_for_next_attempt` folds the activity's
+  exposures to the strongest assistance so the next attempt carries it. 11 tests prove exposure caps a
+  skill at `familiar` even with a met aggregate, a demonstrated fold is not downgraded, no
+  UPDATE/DELETE runs, and no evidence/observation/attempt/evaluation record is created. **Contract
+  mismatch for X.10:** the frozen `RecordExposurePayload` has no session/lesson/kind and its result model
+  is `Evidence`, which this card is forbidden to mint; X.10 must reconcile the payload and result, call
+  `assistance_for_next_attempt` before `submit_attempt`, and add `exposure_recorded` to `JourneyMilestone`
+  if a whole-journal fold must read it.
 
 ### Lane D — Assessment, evidence and readiness
 
