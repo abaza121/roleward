@@ -1,12 +1,12 @@
-"""SQLite implementation of the one-transaction journey deletion (I4.07; D-18).
+"""SQLite implementation of one-transaction journey and account deletion (I4.07/I4.09; D-18/D-22).
 
-`SqliteJourneyDeletionStore` implements `JourneyDeletionStore` from
+`SqliteJourneyDeletionStore` implements `JourneyDeletionStore` and `AccountDeletionStore` from
 `roleward.engine.runtime.deletion` over the tables revisions `0001`–`0005` created. It adds no
 table, column, index, trigger or migration: every family it removes and every receipt column it
 writes already exists.
 
-One transaction, one lock, one commit
--------------------------------------
+Journey deletion
+----------------
 `delete_journey` opens the repository's one write transaction
 (`roleward.adapters.persistence.sqlite.store.write_transaction`), which takes `BEGIN IMMEDIATE`
 before the first read. The journey version is read and compared inside that transaction, so no
@@ -35,22 +35,41 @@ its index row also awaited the trigger. Every statement filters `owner_id` and `
 deletion cannot reach another owner's or another journey's rows, and a row with `journey_id NULL` is
 outside it entirely — that is how public and owner-scoped sources stay.
 
+Account deletion extends the same transaction to every journey
+--------------------------------------------------------------
+`delete_account` filters only on `owner_id` for a journey-scoped family, and additionally requires
+`journey_id IS NOT NULL`, so every journey of the owner is removed while a row whose `journey_id`
+is `NULL` — an owner-scoped public source, its passages and runs — stays exactly as it was. It then
+removes the owner's prior receipts, every session and the credential row. The `owners` anchor stays:
+it is the principal identity the account receipt is scoped to, and the receipt must outlive the
+account it describes. Removing the anchor would cascade the receipt row away through its foreign
+key and leave no readable evidence that the deletion happened.
+
+The account generation
+-----------------------
+No stored column versions an account, so the account generation is derived under the write lock from
+the owner's journeys: the highest `journeys.version` the owner currently reports, or `1` before a
+journey has advanced. A client that read the journey versions can compute it, and a journey edited
+after the learner confirmed the deletion moves it, so a stale confirmation is refused with both
+values instead of removing data the learner had not seen.
+
 Counts before deletes, receipt after
 -------------------------------------
 Under the write lock, every family's row count is measured before any delete runs, so the receipt
 states exactly what the transaction removed rather than what a driver's `rowcount` reported. The
-counts are passed through `receipt_counts`, which fixes their order and refuses a missing family,
-and `DeletionReceipt.build` computes the hash of the same values. The receipt row is scoped to the
-caller's owner and carries only the target, the journey identifier, the counts, the instant and the
-hash; no title, payload, excerpt, locator or claim can reach it.
+counts are passed through `receipt_counts` or `account_receipt_counts`, which fix their order and
+refuse a missing family, and `DeletionReceipt.build` computes the hash of the same values. The
+receipt row carries only the target, the journey identifier (always `NULL` for an account), the
+counts, the instant and the hash; no title, payload, excerpt, locator or claim can reach it.
 
 Errors
 ------
-A journey outside the caller's owner or scope raises the argument-less `NotFoundFailure` before
-anything is written, so deleting a foreign journey is the same response as deleting one that never
-existed. A version mismatch raises `ConflictFailure` with `STALE_VERSION` and both versions. Any
-driver refusal is translated into `JourneyDeletionFailure`, a `ValidationFailure` with safe text,
-after the transaction has rolled back; no SQLAlchemy exception escapes this adapter.
+A journey or account outside the caller's owner or scope raises the argument-less
+`NotFoundFailure` before anything is written, so deleting a foreign record is the same response as
+deleting one that never existed. A version mismatch raises `ConflictFailure` with `STALE_VERSION`
+and both versions. Any driver refusal is translated into `JourneyDeletionFailure` or
+`AccountDeletionFailure`, a `ValidationFailure` with safe text, after the transaction has rolled
+back; no SQLAlchemy exception escapes this adapter.
 """
 
 from __future__ import annotations
@@ -74,6 +93,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import DBAPIError
 
 from roleward.adapters.persistence.sqlite.metadata import (
+    ACCOUNTS,
     DELETION_RECEIPTS,
     EVENTS,
     IDEMPOTENCY_KEYS,
@@ -86,6 +106,7 @@ from roleward.adapters.persistence.sqlite.metadata import (
     PLAN_DOCUMENTS,
     PROJECTIONS,
     RECORDS,
+    SESSIONS,
     SPEND_LEDGER,
 )
 from roleward.adapters.persistence.sqlite.store import (
@@ -97,7 +118,7 @@ from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import RecordVersion
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import ConflictFailure, NotFoundFailure
-from roleward.engine.runtime.deletion import receipt_counts
+from roleward.engine.runtime.deletion import account_receipt_counts, receipt_counts
 from roleward.engine.runtime.errors import ValidationFailure
 
 #: The FTS5 index as a lightweight table clause.
@@ -107,15 +128,21 @@ from roleward.engine.runtime.errors import ValidationFailure
 #: selected.
 _PASSAGE_FTS: Final = table("passage_fts", column("passage_id"), column("text"))
 
-#: Safe text a refused deletion carries; it names no row value and no table content.
+#: Safe text a refused journey deletion carries; it names no row value and no table content.
 DELETION_FAILURE_MESSAGE: Final[str] = (
     "The journey deletion could not be committed in one transaction, so nothing was removed; "
     "reload the journey and retry once the storage failure is resolved."
 )
 
+#: Safe text a refused account deletion carries; it names no row value and no table content.
+ACCOUNT_DELETION_FAILURE_MESSAGE: Final[str] = (
+    "The account deletion could not be committed in one transaction, so nothing was removed; "
+    "reload the account and retry once the storage failure is resolved."
+)
+
 
 class JourneyDeletionFailure(ValidationFailure):
-    """The deletion transaction was refused by storage, so the previous state remains.
+    """The journey deletion transaction was refused by storage, so the previous state remains.
 
     The one exit for a duplicate receipt, a foreign-key refusal and any other driver exception the
     deletion raises. The write transaction has already rolled back when this failure is built, so
@@ -123,8 +150,22 @@ class JourneyDeletionFailure(ValidationFailure):
     """
 
     def __init__(self) -> None:
-        """Build the fixed safe refusal of one rolled-back deletion."""
+        """Build the fixed safe refusal of one rolled-back journey deletion."""
         super().__init__(ErrorCode.INVALID_DOCUMENT, DELETION_FAILURE_MESSAGE)
+
+
+class AccountDeletionFailure(ValidationFailure):
+    """The account deletion transaction was refused by storage, so the previous state remains.
+
+    The one exit for a duplicate receipt, a foreign-key refusal and any other driver exception the
+    account deletion raises. The write transaction has already rolled back when this failure is
+    built, so every journey, the credential, the sessions and the prior receipts are exactly as they
+    were.
+    """
+
+    def __init__(self) -> None:
+        """Build the fixed safe refusal of one rolled-back account deletion."""
+        super().__init__(ErrorCode.INVALID_DOCUMENT, ACCOUNT_DELETION_FAILURE_MESSAGE)
 
 
 class SqliteJourneyDeletionStore:
@@ -239,6 +280,268 @@ class SqliteJourneyDeletionStore:
         except DBAPIError as error:
             raise JourneyDeletionFailure() from error
         return receipt
+
+    def delete_account(
+        self, scope: Scope, expected_version: RecordVersion, *, deleted_at: datetime
+    ) -> DeletionReceipt:
+        """Delete one account's journeys and retained data, then write its hashed receipt.
+
+        Args:
+            scope: Owner authorisation. `scope.journey_id` is required to be `None`; a
+                journey-scoped request is `delete_journey`'s separate operation.
+            expected_version: Account generation the caller last saw, compared under the write lock
+                with the value derived from the owner's stored journeys.
+            deleted_at: Commit instant from the caller's clock; it must carry a timezone and is
+                stored in UTC.
+
+        Returns:
+            The account receipt written in the same transaction, with the measured count of every
+            account inventory family and the hash of exactly those values.
+
+        Raises:
+            ValueError: If the scope names a journey, the version is not positive or the instant is
+                naive.
+            NotFoundFailure: If the account is not visible to this owner. Nothing is written.
+            ConflictFailure: `STALE_VERSION` if the stored account generation differs; nothing is
+                written.
+            AccountDeletionFailure: If storage refuses a row and rolls back. The account and all
+                its data remain.
+        """
+        if scope.journey_id is not None:
+            raise ValueError(
+                "an account deletion needs an owner-scoped authorisation; a journey-scoped scope "
+                "is delete_journey (I4.07), not this operation."
+            )
+        if expected_version < 1:
+            raise ValueError("an account version is positive; expected_version must be at least 1")
+        if deleted_at.utcoffset() is None:
+            raise ValueError(
+                "deleted_at must carry a timezone; a naive instant would be stored as local time "
+                "on one machine and UTC on another"
+            )
+        stored_at = deleted_at.astimezone(UTC)
+        try:
+            with write_transaction(self._engine) as connection:
+                _require_account(connection, scope)
+                stored_version = _account_version(connection, scope)
+                if stored_version != expected_version:
+                    raise ConflictFailure(
+                        expected_version=expected_version, actual_version=stored_version
+                    )
+                run_ids = select(OPERATION_RUNS.c.run_id).where(
+                    *_owned_journey_predicates(OPERATION_RUNS, scope)
+                )
+                passage_ids = select(PASSAGES.c.passage_id).where(
+                    *_owned_journey_predicates(PASSAGES, scope)
+                )
+                # 1. Measure every family before deleting anything. The write lock makes the counts
+                #    exact, and the receipt states all of them in account inventory order.
+                counts = _count_account_inventory(connection, scope, run_ids, passage_ids)
+                # 2. The derived index goes before the rows it indexes, so the receipt can count
+                #    the explicit FTS delete and the passage trigger afterwards finds nothing.
+                _remove_fts(connection, passage_ids)
+                _remove_owned_journey_rows(connection, PASSAGES, scope)
+                # 3. Derived views, accounting and durable run state, the journal, records and the
+                #    journeys all of this owner.
+                _remove_owned_journey_rows(connection, LESSONS, scope)
+                _remove_owned_journey_rows(connection, PLAN_DOCUMENTS, scope)
+                _remove_owned_journey_rows(connection, NOTEBOOKS, scope)
+                _remove_owned_journey_rows(connection, PROJECTIONS, scope)
+                _remove_owned_journey_rows(connection, SPEND_LEDGER, scope)
+                _remove_owned_journey_rows(connection, OPERATION_RUN_CHECKPOINTS, scope)
+                _remove_idempotency_keys(connection, scope, run_ids)
+                _remove_owned_journey_rows(connection, OPERATION_RUNS, scope)
+                _remove_owned_journey_rows(connection, EVENTS, scope)
+                _remove_owned_journey_rows(connection, RECORDS, scope)
+                _remove_owner_rows(connection, JOURNEYS, scope)
+                # 4. The sessions go before the credential they reference, then the retained prior
+                #    receipts are cleared so only the receipt of this deletion survives.
+                _remove_owner_rows(connection, SESSIONS, scope)
+                _remove_owner_rows(connection, ACCOUNTS, scope)
+                _remove_owner_rows(connection, DELETION_RECEIPTS, scope)
+                # 5. The account receipt is written last and commits with every delete above. The
+                #    `owners` anchor deliberately stays: it scopes this receipt to the owner whose
+                #    data was removed, and deleting it would cascade the receipt away.
+                receipt = DeletionReceipt.build(
+                    target=DeletionTarget.ACCOUNT,
+                    journey_id=None,
+                    counts=account_receipt_counts(counts),
+                    deleted_at=stored_at,
+                )
+                connection.execute(
+                    insert(DELETION_RECEIPTS).values(
+                        owner_id=scope.owner_id,
+                        receipt_hash=receipt.receipt_hash,
+                        target=receipt.target.value,
+                        journey_id=None,
+                        counts=[count.model_dump(mode="json") for count in receipt.counts],
+                        deleted_at=_timestamp_text(stored_at),
+                    )
+                )
+        except DBAPIError as error:
+            raise AccountDeletionFailure() from error
+        return receipt
+
+
+class SqliteAccountDeletionStore(SqliteJourneyDeletionStore):
+    """`AccountDeletionStore` over the same tables, under the account operation's own name.
+
+    One store serves both targets because the transaction, the connection, the receipt columns and
+    the error translation are the same; this subclass exists so a composition that composes only the
+    account operation names the seam it uses without hiding the journey method. It adds no state.
+
+    Args:
+        engine: Engine returned by ``create_sqlite_engine``, already migrated to revision 0005.
+    """
+
+    def __init__(self, engine: Engine) -> None:
+        """Store the engine the account deletion transaction runs on.
+
+        Args:
+            engine: Engine returned by ``create_sqlite_engine``.
+        """
+        super().__init__(engine)
+
+
+def _require_account(connection: Connection, scope: Scope) -> None:
+    """Prove the owner still holds a credential row, inside the open write transaction.
+
+    Args:
+        connection: Connection inside `BEGIN IMMEDIATE`.
+        scope: Owner authorisation; its journey must be unset.
+
+    Raises:
+        NotFoundFailure: If no account row of this owner exists. A foreign account and a missing one
+            are the same argument-less failure, and nothing is written.
+    """
+    row = connection.execute(
+        select(ACCOUNTS.c.owner_id).where(ACCOUNTS.c.owner_id == scope.owner_id)
+    ).one_or_none()
+    if row is None:
+        raise NotFoundFailure()
+
+
+def _account_version(connection: Connection, scope: Scope) -> int:
+    """Derive the account generation of one owner from its stored journeys.
+
+    The highest journey version the owner reports is the generation a client that read the journey
+    summaries can send back; an owner whose journeys are all at version one, or that holds no
+    journey at all, has generation one. The value is read inside the write lock, so a concurrent
+    journey edit cannot slip between the check and the deletes.
+
+    Args:
+        connection: Connection inside `BEGIN IMMEDIATE`.
+        scope: Owner authorisation; its journey must be unset.
+
+    Returns:
+        The account generation, always at least one.
+    """
+    highest = connection.execute(
+        select(func.max(JOURNEYS.c.version)).where(JOURNEYS.c.owner_id == scope.owner_id)
+    ).scalar_one()
+    return max(1, int(highest or 0))
+
+
+def _count_account_inventory(
+    connection: Connection,
+    scope: Scope,
+    run_ids: Select[tuple[str]],
+    passage_ids: Select[tuple[str]],
+) -> dict[str, int]:
+    """Measure every account inventory family before the deletion removes any of them.
+
+    Args:
+        connection: Connection inside `BEGIN IMMEDIATE`.
+        scope: Owner authorisation every statement filters on.
+        run_ids: Select of the owner's journey-scoped operation run identifiers.
+        passage_ids: Select of the owner's journey-scoped passage identifiers.
+
+    Returns:
+        Rows per inventory table, keyed exactly as `ACCOUNT_DELETION_TABLES` names them. Every
+        family is present, including one that holds no row. A row whose `journey_id` is `NULL` is
+        not part of the account's journeys and is never counted.
+    """
+    return {
+        "records": _count(connection, RECORDS, *_owned_journey_predicates(RECORDS, scope)),
+        "events": _count(connection, EVENTS, *_owned_journey_predicates(EVENTS, scope)),
+        "operation_runs": _count(
+            connection, OPERATION_RUNS, *_owned_journey_predicates(OPERATION_RUNS, scope)
+        ),
+        "operation_run_checkpoints": _count(
+            connection,
+            OPERATION_RUN_CHECKPOINTS,
+            *_owned_journey_predicates(OPERATION_RUN_CHECKPOINTS, scope),
+        ),
+        # The replay guard has no journey column; its run identifier is the only link, and the run
+        # subquery already excludes the owner's journey-less public runs.
+        "idempotency_keys": _count(
+            connection,
+            IDEMPOTENCY_KEYS,
+            IDEMPOTENCY_KEYS.c.owner_id == scope.owner_id,
+            IDEMPOTENCY_KEYS.c.run_id.in_(run_ids),
+        ),
+        "plan_documents": _count(
+            connection, PLAN_DOCUMENTS, *_owned_journey_predicates(PLAN_DOCUMENTS, scope)
+        ),
+        "notebooks": _count(connection, NOTEBOOKS, *_owned_journey_predicates(NOTEBOOKS, scope)),
+        "lessons": _count(connection, LESSONS, *_owned_journey_predicates(LESSONS, scope)),
+        "passages": _count(connection, PASSAGES, *_owned_journey_predicates(PASSAGES, scope)),
+        "passage_fts": _count_fts(connection, passage_ids),
+        "projections": _count(
+            connection, PROJECTIONS, *_owned_journey_predicates(PROJECTIONS, scope)
+        ),
+        "spend_ledger": _count(
+            connection, SPEND_LEDGER, *_owned_journey_predicates(SPEND_LEDGER, scope)
+        ),
+        "journeys": _count(connection, JOURNEYS, JOURNEYS.c.owner_id == scope.owner_id),
+        "accounts": _count(connection, ACCOUNTS, ACCOUNTS.c.owner_id == scope.owner_id),
+        "sessions": _count(connection, SESSIONS, SESSIONS.c.owner_id == scope.owner_id),
+        "deletion_receipts": _count(
+            connection, DELETION_RECEIPTS, DELETION_RECEIPTS.c.owner_id == scope.owner_id
+        ),
+    }
+
+
+def _owned_journey_predicates(table: Table, scope: Scope) -> tuple[ColumnElement[bool], ...]:
+    """Build the predicates that keep one account statement on the owner's journeys.
+
+    Args:
+        table: Stored table whose `owner_id` and `journey_id` columns are filtered.
+        scope: Owner authorisation; its journey must be unset.
+
+    Returns:
+        `owner_id` equality and `journey_id IS NOT NULL` predicates, applied inside the statement.
+        A row whose journey is `NULL` is an owner-scoped public source or run and stays untouched.
+    """
+    return (table.c.owner_id == scope.owner_id, table.c.journey_id.is_not(None))
+
+
+def _remove_owned_journey_rows(connection: Connection, table: Table, scope: Scope) -> None:
+    """Delete every journey-scoped row of one owner-scoped family.
+
+    Args:
+        connection: Connection inside the write transaction.
+        table: Table whose rows are removed.
+        scope: Owner authorisation; both columns filter the delete.
+
+    Returns:
+        None. The family's rows were measured before the deletes, so no driver row count is used.
+    """
+    connection.execute(delete(table).where(*_owned_journey_predicates(table, scope)))
+
+
+def _remove_owner_rows(connection: Connection, table: Table, scope: Scope) -> None:
+    """Delete every row of one owner-scoped family that has no journey column.
+
+    Args:
+        connection: Connection inside the write transaction.
+        table: Table whose rows are removed, such as `accounts`, `sessions` or the receipts.
+        scope: Owner authorisation; its owner filters the delete.
+
+    Returns:
+        None. The family's rows were measured before the deletes, so no driver row count is used.
+    """
+    connection.execute(delete(table).where(table.c.owner_id == scope.owner_id))
 
 
 def _journey_version(connection: Connection, scope: Scope) -> int:

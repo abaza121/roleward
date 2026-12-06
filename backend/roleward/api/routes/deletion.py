@@ -1,24 +1,29 @@
-"""Unmounted deletion route: remove one journey and its derived data, and return the receipt.
+"""Unmounted deletion routes: remove a journey or an account, and return the hashed receipt.
 
-One path, the transport mapping the technical design proposes for the scoped deletion workflow
-(`DELETE /api/v1/journeys/{id}`):
+Two paths share one scoped, confirmed deletion surface:
 
 * **`DELETE /journeys/{journey_id}`** removes the journey and every derived row it owns in one
   transaction — records, events, operation runs and their checkpoints, idempotency keys, plan
   documents, notebooks, lessons, passages and their lexical index rows, projections, spend rows and
   the journey row — and answers the hashed receipt that transaction wrote. The shared catalog and
   the public or owner-scoped sources that are not journey-owned stay byte for byte.
+* **`DELETE /account`** removes every journey of the authenticated owner with the same inventory,
+  then the credential, every session and the receipts written before it, and answers the hashed
+  account receipt. The session cookie stops authenticating and the `owners` anchor stays only to
+  scope the receipt that proves the deletion. The account comes from the session, never from the
+  body, so the route holds no owner identifier a caller could point at another account.
 
 The request states the version and the confirmation
 ---------------------------------------------------
 The body is `{"expected_version": <positive integer>, "confirmed": true}`. The expected version is
-the one the learner was looking at, so a journey that changed after the decision is refused as
-`STALE_VERSION` with both versions and nothing is removed. The confirmation is `Literal[True]`: a
-missing flag and a `false` one are refused by the request model before any surface is called, so
-this router cannot execute an unconfirmed deletion, and the explicit second act PRD US-17 requires
-stands beside the destructive verb. A body that adds an owner, a journey, an account or a replay key
-is refused as an unknown member, because the journey being deleted is the one the path and the
-session bound.
+the one the learner was looking at — a journey version on the journey route, an owner's account
+*generation* on the account route (the highest journey version the account reports) — so data that
+changed after the decision is refused as `STALE_VERSION` with both versions and nothing is removed.
+The confirmation is `Literal[True]`: a missing flag and a `false` one are refused by the request
+model before any surface is called, so this router cannot execute an unconfirmed deletion, and the
+explicit second act PRD US-17 requires stands beside the destructive verb. A body that adds an
+owner, a journey, an account or a replay key is refused as an unknown member, because the target is
+the one the path and the session bound.
 
 A foreign journey and an unknown one are one answer
 --------------------------------------------------
@@ -41,13 +46,15 @@ status only.
 The seam I4.09 extends
 ----------------------
 Account deletion is a different target with the same shape: an owner-scoped scope, an expected
-version and the same confirmation. I4.09 adds one method to `DeletionSurface` and one route to this
-router at `ACCOUNT_DELETION_PATH`, reusing `DeletionConfirmationBody`, `read_json_body`,
+version and the same confirmation. I4.09 adds `delete_account` to `DeletionSurface` and one route to
+this router at `ACCOUNT_DELETION_PATH`, reusing `DeletionConfirmationBody`, `read_json_body`,
 `validate_body` and `principal_scope` rather than a second body reader or a second tag, and
-answering the same `DeletionResult` whose receipt states its own target. Its response envelope is
-its own, because an account deletion names no journey for this one to report. That is why the router
-carries the `/api/v1` prefix and each route owns its `/journeys` or `/account` path: X.10 includes
-this router once, and I4.09 appends its route to it without a mount change.
+answering its own envelope because an account deletion names no journey for the journey envelope to
+report. That is why the router carries the `/api/v1` prefix and each route owns its `/journeys` or
+`/account` path: X.10 includes this router once and both routes arrive mounted.
+
+The closed telemetry inventory has no account-deletion event yet, so the account route emits none;
+X.10 adds the event with its allowlist row rather than this card inventing a code outside it.
 
 This router is **unmounted**. `create_app` does not include it, so importing the application exposes
 no deletion path and the committed `openapi.json` is unchanged by this module. The acceptance suite
@@ -67,8 +74,9 @@ from pydantic import StringConstraints
 from sqlalchemy import Engine
 from starlette.concurrency import run_in_threadpool
 
-from roleward.api.auth import application_engine
+from roleward.api.auth import application_engine, principal_scope
 from roleward.api.deletion import (
+    ACCOUNT_DELETION_OPERATION,
     ACCOUNT_DELETION_PATH,
     DELETION_SURFACE_ATTRIBUTE,
     JOURNEY_DELETION_OPERATION,
@@ -84,7 +92,7 @@ from roleward.api.routes.auth import CACHE_CONTROL_HEADER, NO_STORE
 from roleward.api.routes.inputs import journey_scope
 from roleward.api.telemetry import TelemetryEvent, emit_domain_event
 from roleward.engine.contracts.base import StrictModel
-from roleward.engine.contracts.deletion import DeletionReceipt
+from roleward.engine.contracts.deletion import DeletionReceipt, DeletionTarget
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.contracts.ids import JourneyId, RunId
 from roleward.engine.contracts.scope import Scope
@@ -138,6 +146,12 @@ NOT_FOUND_RESPONSE_DESCRIPTION: Final[str] = (
     "an unknown identifier are answered identically, and neither decodes a request body."
 )
 
+#: Description of the account route's 404, which is one denial whichever account was named.
+ACCOUNT_NOT_FOUND_RESPONSE_DESCRIPTION: Final[str] = (
+    "No account is visible to the caller. An account already removed and one that never existed "
+    "are answered identically, and neither decodes a request body."
+)
+
 #: Description of the 409 the route documents.
 CONFLICT_RESPONSE_DESCRIPTION: Final[str] = (
     "The journey changed since the version the request asserts, so the code is `STALE_VERSION` "
@@ -182,6 +196,17 @@ DELETION_REQUEST_BODY: Final[dict[str, object]] = {
         "itself "
         "is the one the path and the session bound, and no member names an owner, a journey, an "
         "account or a replay key."
+    ),
+    "content": {JSON_MEDIA_TYPE: {"schema": DeletionConfirmationBody.model_json_schema()}},
+}
+
+#: Request body the account route publishes.
+ACCOUNT_DELETION_REQUEST_BODY: Final[dict[str, object]] = {
+    "required": True,
+    "description": (
+        "The account generation the learner last saw and the explicit confirmation. The account "
+        "is the session's owner, never a value in this body, so no member can name another "
+        "account."
     ),
     "content": {JSON_MEDIA_TYPE: {"schema": DeletionConfirmationBody.model_json_schema()}},
 }
@@ -368,8 +393,135 @@ async def delete_journey(
     )
 
 
+class AccountDeletionEnvelope(StrictModel):
+    """Success envelope of one account deletion.
+
+    The journey envelope carries a `journey_id`; an account deletion names no journey, so this
+    document reports the receipt's own `account` target and one count per account inventory family.
+
+    Attributes:
+        operation: Registered operation that committed the deletion, `delete_account`.
+        run_id: Operation run identifier the receipt's transaction belongs to.
+        status: Always `complete`; a client reads the failure envelope instead on a failure.
+        result: The verified account receipt with one count per inventory family.
+    """
+
+    operation: NonBlankText
+    run_id: RunId
+    status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
+    result: DeletionReceipt
+
+
+def account_deletion_receipt(result: DeletionResult) -> DeletionReceipt:
+    """Return the receipt an account deletion result carries, proven to be an account receipt.
+
+    Args:
+        result: The surface's result for one account deletion.
+
+    Returns:
+        The receipt unchanged, so the response publishes the value the transaction wrote.
+
+    Raises:
+        ValidationFailure: If the receipt's target is not `account` or it names a journey. The
+            engine already verifies a receipt's contents; this check keeps the route from publishing
+            a journey receipt under the account path it was not asked to delete.
+    """
+    receipt = result.receipt
+    if receipt.target is not DeletionTarget.ACCOUNT or receipt.journey_id is not None:
+        raise ValidationFailure(
+            ErrorCode.INVALID_DOCUMENT,
+            "the deletion receipt does not describe the account this request removed, so it "
+            "cannot be reported as evidence that the account was deleted.",
+            details={"field": "deletion_receipt"},
+        )
+    return receipt
+
+
+@router.delete(
+    ACCOUNT_DELETION_PATH,
+    response_model=AccountDeletionEnvelope,
+    status_code=DELETED_STATUS,
+    operation_id="deleteAccount",
+    summary="Delete the account and its retained data",
+    description=(
+        "Remove every journey of the authenticated account with the full journey inventory in one "
+        "transaction: all record versions, the event journal, operation runs and their "
+        "checkpoints, idempotency keys, plan documents, notebooks, lessons, passage rows and their "
+        "lexical index, every projection including the readiness and export caches, and the spend "
+        "rows of the removed runs. Then remove the credential, every server-side session and the "
+        "receipts retained from earlier deletions. The shared catalog and public or owner-scoped "
+        "sources that are not journey-owned stay unchanged. The request states the account "
+        "generation the learner saw and an explicit confirmation: a stale version, a missing "
+        "confirmation or an account of another session is refused and nothing is removed. The "
+        "answer is the hashed account receipt, which states one count per inventory family and "
+        "carries no private payload."
+    ),
+    openapi_extra={"requestBody": ACCOUNT_DELETION_REQUEST_BODY},
+    responses={
+        401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
+        403: {"model": FailureEnvelope, "description": CSRF_RESPONSE_DESCRIPTION},
+        404: {"model": FailureEnvelope, "description": ACCOUNT_NOT_FOUND_RESPONSE_DESCRIPTION},
+        409: {"model": FailureEnvelope, "description": CONFLICT_RESPONSE_DESCRIPTION},
+        413: {"model": FailureEnvelope, "description": CONTENT_TOO_LARGE_RESPONSE_DESCRIPTION},
+        415: {"model": FailureEnvelope, "description": UNSUPPORTED_MEDIA_TYPE_RESPONSE_DESCRIPTION},
+        422: {"model": FailureEnvelope, "description": REJECTED_REQUEST_RESPONSE_DESCRIPTION},
+    },
+)
+async def delete_account(
+    request: Request,
+    response: Response,
+    scope: Annotated[Scope, Depends(principal_scope)],
+    surface: Annotated[DeletionSurface, Depends(application_deletion_surface)],
+) -> AccountDeletionEnvelope:
+    """Delete the authenticated account and its retained data inside the caller's owner.
+
+    Args:
+        request: Request whose body is read once, bounded and never logged or echoed.
+        response: Response the no-store header is attached to.
+        scope: Owner scope the session proves; it always names no journey.
+        surface: The composed deletion surface this application serves.
+
+    Returns:
+        The success envelope with the verified account receipt, uncacheable.
+
+    Raises:
+        NotFoundFailure: `NOT_FOUND` (404) if no account is visible in the caller's owner scope,
+            identical to an account that never existed.
+        ConflictFailure: `STALE_VERSION` (409) when the account generation changed since the stated
+            version; nothing was removed.
+        ValidationFailure: `UNSUPPORTED_MEDIA_TYPE` (415), `PAYLOAD_TOO_LARGE` (413) or
+            `INVALID_DOCUMENT` (422) for a request that does not satisfy the contract, including a
+            missing or false confirmation, an unknown member and a rolled-back transaction. Nothing
+            is removed in any of those cases.
+        PermissionFailure: `UNAUTHENTICATED` (401) without a session or `ACCESS_DENIED` (403)
+            without the session's `X-CSRF-Token`; both are raised before this handler runs.
+    """
+    confirmation = validate_body(
+        await read_json_body(
+            request, limit=MAX_DELETION_BODY_BYTES, oversize_message=OVERSIZE_MESSAGE
+        ),
+        DeletionConfirmationBody,
+    )
+    # The deletion removes rows in one write transaction; the threadpool keeps the loop serving.
+    result = await run_in_threadpool(
+        surface.delete_account,
+        scope,
+        expected_version=confirmation.expected_version,
+    )
+    response.headers[CACHE_CONTROL_HEADER] = NO_STORE
+    receipt = account_deletion_receipt(result)
+    return AccountDeletionEnvelope(
+        operation=ACCOUNT_DELETION_OPERATION,
+        run_id=result.run_id,
+        result=receipt,
+    )
+
+
 __all__ = [
+    "ACCOUNT_DELETION_OPERATION",
     "ACCOUNT_DELETION_PATH",
+    "ACCOUNT_DELETION_REQUEST_BODY",
+    "AccountDeletionEnvelope",
     "DELETED_STATUS",
     "DELETION_REQUEST_BODY",
     "DELETION_SURFACE_ATTRIBUTE",
@@ -378,9 +530,11 @@ __all__ = [
     "JourneyDeletionEnvelope",
     "ROUTER_PREFIX",
     "ROUTER_TAG",
+    "account_deletion_receipt",
     "deletion_record_store",
     "deletion_receipt",
     "deletion_scope",
+    "delete_account",
     "delete_journey",
     "router",
 ]
