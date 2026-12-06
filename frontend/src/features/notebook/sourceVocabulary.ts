@@ -16,6 +16,7 @@
 import type {
   CoverageReport,
   CoverageState,
+  NotebookMaterial,
   PackSearchMode,
   PackStatus,
   ResearchErrorState,
@@ -105,6 +106,26 @@ const CARD_STATES: Readonly<Record<SourceCardState, string>> = {
  */
 export function describeCard(card: SourceCardState): VocabularyEntry<SourceCardState> {
   return { token: card, gloss: CARD_STATES[card] };
+}
+
+/** The three intake paths one preview document names. */
+const MATERIALS: Readonly<Record<NotebookMaterial, string>> = {
+  text: "text the learner pasted, normalised by the input-text rule",
+  pdf: "text extracted from an uploaded PDF behind the upload gates",
+  url: "text the acquisition port resolved from one public locator",
+};
+
+/**
+ * Renders which intake path produced one preview.
+ *
+ * The preview carries its material so a reader can tell an edited note from a fetched page without
+ * inferring it from the shape of the value; this function is the only place that token becomes
+ * prose.
+ * @param material Closed material the preview published.
+ * @returns The token and the sentence explaining what produced the text.
+ */
+export function describeMaterial(material: NotebookMaterial): VocabularyEntry<NotebookMaterial> {
+  return { token: material, gloss: MATERIALS[material] };
 }
 
 /** The two source scopes, with what each one allows. */
