@@ -158,9 +158,7 @@ METADATA_ADDRESSES: Final[frozenset[str]] = frozenset(
 NAT64_PREFIX: Final[ipaddress.IPv6Network] = ipaddress.IPv6Network("64:ff9b::/96")
 
 #: Directives that make a page metadata-only: each one refuses indexing, archiving or a snippet.
-ROBOTS_FORBIDDEN: Final[frozenset[str]] = frozenset(
-    {"noindex", "noarchive", "nosnippet", "none"}
-)
+ROBOTS_FORBIDDEN: Final[frozenset[str]] = frozenset({"noindex", "noarchive", "nosnippet", "none"})
 
 #: Tags removed before text is collected. They either carry code, navigation or page chrome.
 PRUNE_TAGS: Final[frozenset[str]] = frozenset(
@@ -936,7 +934,7 @@ class SafeHtmlExtractor:
         # recursion failure becomes metadata-only; it never escapes as a partial document.
         try:
             soup = BeautifulSoup(text, "html.parser")
-        except (ParserRejectedMarkup, RecursionError, ValueError):
+        except ParserRejectedMarkup, RecursionError, ValueError:
             if rights.reuse is PassageReuse.METADATA_ONLY:
                 return self._metadata_only(
                     request,

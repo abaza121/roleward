@@ -104,9 +104,7 @@ MAX_TRANSIENT_RETRIES: Final[int] = 1
 MAX_SPANS_PER_SOURCE: Final[int] = 512
 
 #: Media types this extractor may parse. Anything else is a typed refusal, not a silent text guess.
-ALLOWED_CONTENT_TYPES: Final[frozenset[str]] = frozenset(
-    {"text/html", "application/xhtml+xml"}
-)
+ALLOWED_CONTENT_TYPES: Final[frozenset[str]] = frozenset({"text/html", "application/xhtml+xml"})
 
 #: Hosts every extractor must allow: the four providers D-23 names for the free search composite.
 BASE_ALLOWED_HOSTS: Final[frozenset[str]] = frozenset(

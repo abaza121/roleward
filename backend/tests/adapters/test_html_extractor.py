@@ -71,14 +71,10 @@ from roleward.engine.ports.topic_research import PassageReuse
 BACKEND_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 
 #: Adapter module the import and call scans read.
-ADAPTER_MODULE_PATH: Final[Path] = (
-    BACKEND_ROOT / "roleward" / "adapters" / "extract" / "html.py"
-)
+ADAPTER_MODULE_PATH: Final[Path] = BACKEND_ROOT / "roleward" / "adapters" / "extract" / "html.py"
 
 #: Port module the import and call scans read.
-PORT_MODULE_PATH: Final[Path] = (
-    BACKEND_ROOT / "roleward" / "engine" / "ports" / "extract.py"
-)
+PORT_MODULE_PATH: Final[Path] = BACKEND_ROOT / "roleward" / "engine" / "ports" / "extract.py"
 
 #: One synthetic snapshot identifier; the extractor never mints one itself.
 SNAPSHOT_ID: Final[str] = "source:0190f3e0-0000-7000-8000-000000000001"
@@ -168,9 +164,7 @@ class AddressBook:
             mapping: Host-to-addresses overrides. A host not named here resolves to `default`.
             default: Addresses a host without an override returns.
         """
-        self._mapping = {
-            host: tuple(addresses) for host, addresses in (mapping or {}).items()
-        }
+        self._mapping = {host: tuple(addresses) for host, addresses in (mapping or {}).items()}
         self._default = tuple(default)
         self.calls: list[tuple[str, int]] = []
 
@@ -624,9 +618,7 @@ def test_a_non_allowlisted_host_is_refused_before_resolution_or_request(locator:
         locator: Locator naming a refused host.
     """
     resolver = AddressBook()
-    extractor, requests = extractor_for(
-        lambda request: response(learn_page()), resolver=resolver
-    )
+    extractor, requests = extractor_for(lambda request: response(learn_page()), resolver=resolver)
     with pytest.raises(ExtractionError) as caught:
         extractor.extract(extraction_request(locator))
     assert caught.value.kind is ExtractionRefusal.HOST_NOT_ALLOWED
@@ -639,9 +631,7 @@ def test_a_non_allowlisted_host_is_refused_before_resolution_or_request(locator:
 def test_a_zero_port_locator_is_refused_before_resolution() -> None:
     """Refuse port zero so the resolved destination and the requested one cannot disagree."""
     resolver = AddressBook()
-    extractor, requests = extractor_for(
-        lambda request: response(learn_page()), resolver=resolver
-    )
+    extractor, requests = extractor_for(lambda request: response(learn_page()), resolver=resolver)
     with pytest.raises(ExtractionError) as caught:
         extractor.extract(extraction_request("https://learn.microsoft.com:0/example"))
     assert caught.value.kind is ExtractionRefusal.INVALID_LOCATOR
@@ -652,9 +642,7 @@ def test_a_zero_port_locator_is_refused_before_resolution() -> None:
 def test_the_optional_brave_host_is_refused_until_enabled() -> None:
     """Prove the optional host is admitted only by the explicit configuration flag."""
     resolver = AddressBook()
-    extractor, requests = extractor_for(
-        lambda request: response(learn_page()), resolver=resolver
-    )
+    extractor, requests = extractor_for(lambda request: response(learn_page()), resolver=resolver)
     with pytest.raises(ExtractionError) as caught:
         extractor.extract(
             extraction_request("https://api.search.brave.com/res/v1/web/search?q=synthetic")
@@ -674,9 +662,7 @@ def test_a_private_loopback_link_local_metadata_or_multicast_address_is_refused(
         address: Resolved address the gate must refuse.
     """
     resolver = AddressBook(default=(address,))
-    extractor, requests = extractor_for(
-        lambda request: response(learn_page()), resolver=resolver
-    )
+    extractor, requests = extractor_for(lambda request: response(learn_page()), resolver=resolver)
     with pytest.raises(ExtractionError) as caught:
         extractor.extract(extraction_request())
     assert caught.value.kind is ExtractionRefusal.UNSAFE_ADDRESS
@@ -873,9 +859,7 @@ def test_a_lying_content_length_still_reaches_the_streaming_byte_cap() -> None:
 def test_a_fetch_reaching_the_time_cap_is_refused() -> None:
     """Refuse a fetch whose injected clock reaches 30 seconds while the body is read."""
     clock = StepClock((0.0, 0.0, MAX_FETCH_SECONDS))
-    extractor, requests = extractor_for(
-        lambda request: response(learn_page()), clock=clock
-    )
+    extractor, requests = extractor_for(lambda request: response(learn_page()), clock=clock)
     with pytest.raises(ExtractionError) as caught:
         extractor.extract(extraction_request())
     assert caught.value.kind is ExtractionRefusal.TIMEOUT
@@ -943,9 +927,7 @@ def test_a_permanent_or_rate_limited_status_is_not_retried(status: int) -> None:
 
 def test_a_partial_content_response_is_refused() -> None:
     """Refuse a 206 response rather than cite a slice the server did not present as whole."""
-    extractor, requests = extractor_for(
-        lambda request: response(learn_page(), status=206)
-    )
+    extractor, requests = extractor_for(lambda request: response(learn_page(), status=206))
     with pytest.raises(ExtractionError) as caught:
         extractor.extract(extraction_request())
     assert caught.value.kind is ExtractionRefusal.HTTP_STATUS
@@ -1140,9 +1122,7 @@ def test_the_generic_fallback_marks_an_unknown_allowlisted_host_as_heuristic() -
         "<html><body><nav>Site navigation</nav><main><h1>Brave result</h1>"
         "<p>Brave explanation.</p></main></body></html>"
     )
-    extractor, _ = extractor_for(
-        lambda request: response(body), allow_brave=True
-    )
+    extractor, _ = extractor_for(lambda request: response(body), allow_brave=True)
     result = extractor.extract(
         extraction_request("https://api.search.brave.com/res/v1/web/search?q=synthetic")
     )
@@ -1226,9 +1206,7 @@ def test_a_robots_directive_degrades_to_metadata_only(
         reason: Expected closed reason.
     """
     body = learn_page("Robots-limited guide", "Not quotable.", extra_head=extra_head)
-    extractor, _ = extractor_for(
-        lambda request: response(body, headers=extra_headers)
-    )
+    extractor, _ = extractor_for(lambda request: response(body, headers=extra_headers))
     result = extractor.extract(extraction_request())
     assert_metadata_only(result, reason)
     assert result.snapshot.access_state is SourceAccessState.AVAILABLE
