@@ -173,6 +173,34 @@ HTML extractor.
 * **Every evaluated source is a card with a state.** `SourceCard` says whether a card is `live`
   (discovered by this run and selected), `selected` (an existing library source the pack selects),
   `discovered` (found but not evidence) or `limited` (metadata kept because no excerpt may exist).
+
+Private notebook sources: preview, confirm, then index
+------------------------------------------------------
+`admit_notebook_source` is the module's admission operation for learner-supplied notebook material.
+The I1 preview path extracts and scans the material in the application layer; this operation takes
+the resolved `NotebookPreview` and a `NotebookConfirmation` and does the three things the engine
+owns:
+
+* **The confirmation is bound to the preview.** The confirmation names the preview handle and the
+  previewed content hash and carries no text field of its own, so the only text that can be stored
+  is the text the learner was shown. A missing handle, another handle or a hash that no longer
+  describes the preview is a typed refusal that writes nothing.
+* **The snapshot is a private notebook upload.** The kind is the fixed `notebook_upload` value,
+  never a caller-chosen string, and the ingestion service records it as `journey_private`, readable
+  and permitted by construction. The preview hash, edited flag and retained-page answer travel
+  beside the text as `CapturedPreviewLineage`, so a reload still reports the preview the text came
+  from. Because the confirmed content is the previewed content, `edited` is always false here: an
+  edit is a second preview and a second confirmation, not an edited confirmation.
+* **The index changes only after the commit.** One `ingest_source` commit runs first and one
+  `PassageIndex.rebuild` runs after it, so a refusal leaves neither a source nor a passage, and no
+  passage can exist for material that was never confirmed. The rebuild is the I3.02 rule: it cuts
+  passages from the stored source text, never from a caller's string, and it is idempotent, so a
+  replayed confirmation rewrites nothing.
+
+The operation writes no log line, keeps no preview state and reaches no model, network or parser:
+the preview already ran behind the I1 gates and this module only reads the value it produced. A
+`NotebookPreview` proves its own invariants (normalised text, matching hash, page locators that
+reconstruct the text), so the admission cannot store a preview that disagrees with itself.
 """
 
 from __future__ import annotations
@@ -236,10 +264,12 @@ from roleward.engine.contracts.research import (
 )
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
+    CapturedPreviewLineage,
     SourceAccessState,
     SourceReusePolicy,
     SourceSnapshot,
     SourceSpan,
+    SourceVisibility,
     normalise_source_text,
 )
 from roleward.engine.library.citations import validate_citation
@@ -259,6 +289,7 @@ from roleward.engine.ports.model_gateway import (
 from roleward.engine.ports.passages import (
     PassageIndex,
     PassageQuery,
+    PassageRebuildReceipt,
     PassageRecord,
     is_passage_id,
     query_terms,
@@ -280,8 +311,22 @@ from roleward.engine.ports.store import (
     InvalidDocumentFailure,
     NotFoundFailure,
 )
-from roleward.engine.runtime.errors import PermissionFailure, ProviderFailure, RolewardError
-from roleward.engine.runtime.input_text import NormalisedText
+from roleward.engine.runtime.errors import (
+    PermissionFailure,
+    ProviderFailure,
+    RolewardError,
+    ValidationFailure,
+)
+from roleward.engine.runtime.ingestion import (
+    ConfirmedSourceSubmission,
+    IngestedSource,
+    SourceIngestionService,
+)
+from roleward.engine.runtime.input_text import (
+    NormalisedText,
+    PrivateInputText,
+    normalise_input_text,
+)
 
 #: Selection policy version this implementation records on every pack it writes.
 #:
@@ -5715,3 +5760,470 @@ def _version_covers(stated: str, target: str) -> bool:
         dotted prefix is compared component by component rather than as a string prefix.
     """
     return stated == target or target.startswith(f"{stated}.") or stated.startswith(f"{target}.")
+
+
+#: Snapshot kind every admitted private notebook source records (I3.10).
+#:
+#: `SourceSnapshot.kind` is a documented free string rather than a closed vocabulary, and this card
+#: does not widen that contract: it fixes the one value its own admission writes, so a notebook
+#: upload is never mistaken for a job text, a CV or a public documentation source.
+NOTEBOOK_UPLOAD_KIND: Final[str] = "notebook_upload"
+
+#: Policy version this admission implements.
+#:
+#: It travels in the result rather than in a stored field, because the snapshot and the lineage are
+#: the persisted facts. Bumping it announces a change to the preview binding, the fixed kind or the
+#: index-after-commit rule.
+NOTEBOOK_ADMISSION_POLICY_VERSION: Final[str] = "notebook-admission:v1"
+
+#: Safe text a confirmation that names no preview handle carries.
+MISSING_PREVIEW_HANDLE_MESSAGE: Final[str] = (
+    "a confirmed notebook source must name the preview handle it was confirmed from; a "
+    "confirmation without that handle cannot prove which preview the learner reviewed"
+)
+
+#: Safe text a confirmation whose hash no longer describes the preview carries.
+CHANGED_PREVIEW_HASH_MESSAGE: Final[str] = (
+    "the confirmed content hash does not describe the previewed text, so the confirmation would "
+    "store content the learner did not review; preview the edited material again before confirming"
+)
+
+#: Safe text a confirmation that names a different preview handle carries.
+FOREIGN_PREVIEW_HANDLE_MESSAGE: Final[str] = (
+    "the confirmed notebook source names a preview handle that is not the preview it was issued "
+    "for, so no content is stored from either value"
+)
+
+#: Safe text an invalid preview value carries.
+INVALID_PREVIEW_MESSAGE: Final[str] = (
+    "a notebook preview needs a handle, a source kind, normalised text that its hash describes, a "
+    "non-blank locator, title and applicability, and page locators that reconstruct its text"
+)
+
+#: Length of the hexadecimal SHA-256 hash a preview and a confirmation must agree on.
+_TEXT_HASH_CHARS: Final[int] = 64
+
+
+class NotebookMaterial(StrEnum):
+    """Which of the three I1 intake paths produced one notebook preview.
+
+    The member travels with the preview so a reader can tell extracted PDF text from a fetched page
+    or a pasted note without inferring it from the shape of the value.
+
+    Attributes:
+        TEXT: Text the learner supplied directly, normalised by the I1 input-text rule.
+        PDF: Text the I1 PDF preview extracted behind the upload gates.
+        URL: Text the I1 fixture transport resolved from one locator.
+    """
+
+    TEXT = "text"
+    PDF = "pdf"
+    URL = "url"
+
+
+@dataclass(frozen=True, slots=True)
+class NotebookPreviewPage:
+    """One page locator of a previewed PDF, in the preview port's own offset space.
+
+    Attributes:
+        page_number: One-based page number inside the document.
+        start: Code-point offset of the page's first character, inclusive.
+        end: Code-point offset one past its last character, exclusive.
+    """
+
+    page_number: int
+    start: int
+    end: int
+
+    def __post_init__(self) -> None:
+        """Refuse a locator no text can address.
+
+        Raises:
+            ValueError: If the page number is not positive, the start is negative or the end does
+                not follow the start. These are programmer errors in the preview composition, not
+                learner outcomes.
+        """
+        if type(self.page_number) is not int or self.page_number < 1:
+            raise ValueError("a preview page is numbered from one")
+        if type(self.start) is not int or self.start < 0:
+            raise ValueError("a preview page starts at a zero or greater code-point offset")
+        if type(self.end) is not int or self.end <= self.start:
+            raise ValueError("a preview page ends after it starts")
+
+
+@dataclass(frozen=True, slots=True)
+class NotebookPreview:
+    """One resolved preview a learner must confirm before it becomes a private notebook source.
+
+    The value is not a snapshot: it has a process-local preview handle rather than a
+    `source:<uuid7>` identifier, nothing about it is stored, and the ingestion service is not called
+    until the confirmation arrives. It carries the exact text the learner saw, the hash that binds a
+    confirmation to it and the lineage the stored snapshot will keep.
+
+    Attributes:
+        preview_id: Process-local `preview:<uuid7>` handle of this preview. It is never persisted
+            and never a record identifier; a confirmation names it so the service can prove which
+            preview was reviewed.
+        material: Which intake path produced the text (`text`, `pdf` or `url`).
+        text: The previewed text, already in the ingest offset space: LF line endings, untrimmed.
+            A confirmation stores exactly this text, never a caller-supplied copy.
+        content_hash: Lowercase SHA-256 of the stored UTF-8 bytes of `text`, computed by the one
+            input-text rule, so it is the hash `ingest_source` recomputes for the same bytes.
+        locator: Canonical locator the text came from: the fixture transport's final hop for a URL,
+            a private upload locator for a PDF, or the learner's paste locator for text.
+        title: Display title the snapshot will record.
+        applicability: What the material applies to.
+        publisher: Publisher or site name when known, otherwise `None`.
+        pages: Page locators for a previewed PDF, in page order; empty for text and a fetched page.
+        page_count: Pages the parser reported for a PDF, or `None` when the material has no pages.
+        parser: Parser identity the PDF gate reported, or `None` when no parser ran.
+        captured_at: Capture date the URL transport reported, or `None` for text and PDF material.
+    """
+
+    preview_id: str
+    material: NotebookMaterial
+    text: str
+    content_hash: str
+    locator: str
+    title: str
+    applicability: str
+    publisher: str | None = None
+    pages: tuple[NotebookPreviewPage, ...] = ()
+    page_count: int | None = None
+    parser: str | None = None
+    captured_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        """Prove the preview is a consistent, storable, hash-matching offset space.
+
+        The checks are the preview port's page invariant plus the input-text hash rule, applied to
+        the value the application layer hands over. A preview that disagrees with itself would let a
+        confirmation store text whose lineage describes something else.
+
+        Raises:
+            ValidationFailure: If the handle, locator, title or applicability is blank, if the
+                publisher is present but blank, or if the text is empty, still carries a carriage
+                return, is over the input ceiling or does not match `content_hash`.
+            ValueError: If the material is not a `NotebookMaterial`, or a page locator is out of
+                order, outside the document or does not reconstruct the text. Those are composition
+                defects, not learner outcomes.
+        """
+        # 1. Identity and the intake path, before any content is inspected.
+        if not self.preview_id.strip():
+            raise _invalid_preview("preview_id")
+        if type(self.material) is not NotebookMaterial:
+            raise ValueError("a notebook preview names one NotebookMaterial")
+        # 2. The descriptive metadata the snapshot will copy, so a blank one is refused here.
+        for name, value in (
+            ("locator", self.locator),
+            ("title", self.title),
+            ("applicability", self.applicability),
+        ):
+            if not value.strip():
+                raise _invalid_preview(name)
+        if self.publisher is not None and not self.publisher.strip():
+            raise _invalid_preview("publisher")
+        # 3. One normalisation, one hash: the preview must already be in the ingest offset space and
+        # its recorded hash must be the one `ingest_source` will recompute for the same bytes.
+        normalised = normalise_input_text(self.text)
+        if normalised.text != self.text:
+            raise _invalid_preview("text")
+        if normalised.content_hash != self.content_hash:
+            raise _invalid_preview("content_hash")
+        if self.captured_at is not None and self.captured_at.utcoffset() is None:
+            raise ValueError("a preview capture date is timezone-aware, or absent")
+        # 4. The page and provenance fields must match the intake path that produced the text.
+        self._require_material_shape()
+
+    def _require_material_shape(self) -> None:
+        """Prove the page and provenance fields agree with the intake path that produced the text.
+
+        Raises:
+            ValueError: If a PDF preview carries no page structure, a text or URL preview invents
+                one, a locator is out of order or outside the text, the page slices do not
+                reconstruct the text, or the capture date contradicts the material.
+        """
+        if self.material is NotebookMaterial.PDF:
+            if self.page_count is None or self.page_count < 1:
+                raise ValueError("a PDF preview reports at least one page")
+            if self.parser is None or not self.parser.strip():
+                raise ValueError("a PDF preview names the parser that extracted its text")
+            if self.captured_at is not None:
+                raise ValueError("a PDF preview has no capture date; only a fetched page has one")
+            self._require_pages()
+            return
+        if self.pages or self.page_count is not None or self.parser is not None:
+            raise ValueError(
+                "only a PDF preview carries page locators, a page count and a parser identity"
+            )
+        if self.material is NotebookMaterial.URL and self.captured_at is None:
+            raise ValueError(
+                "a fetched page preview records the capture date the transport reported"
+            )
+        if self.material is NotebookMaterial.TEXT and self.captured_at is not None:
+            raise ValueError("pasted text has no capture date; it was never fetched")
+
+    def _require_pages(self) -> None:
+        """Prove every page locator addresses the previewed text and reconstructs it exactly.
+
+        Raises:
+            ValueError: If the locators are empty, out of page order, outside the reported page
+                count, outside the text, or their LF-joined slices are not the previewed text.
+        """
+        if not self.pages:
+            raise ValueError("a PDF preview carries one locator per page that produced text")
+        page_count = self.page_count
+        if page_count is None:
+            raise ValueError("a PDF preview reports the page count its locators address")
+        previous = 0
+        for page in self.pages:
+            if page.page_number <= previous or page.page_number > page_count:
+                raise ValueError("a page locator follows page order inside the reported page count")
+            if page.end > len(self.text):
+                raise ValueError("a page locator addresses text the preview does not contain")
+            previous = page.page_number
+        reconstructed = "\n".join(self.text[page.start : page.end] for page in self.pages)
+        if reconstructed != self.text:
+            raise ValueError(
+                "the page locators do not reconstruct the previewed text; a stale locator would "
+                "make the stored lineage claim offsets that address different characters"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class NotebookConfirmation:
+    """The learner's explicit confirmation of exactly one preview.
+
+    The value deliberately carries no text, title or locator: the preview is the source of those
+    facts, so a confirmation cannot change the content or the provenance the learner reviewed. It
+    carries the preview handle, the previewed hash the client echoes and the replay key the commit
+    is idempotent under.
+
+    Attributes:
+        preview_id: Process-local handle of the preview the learner confirmed.
+        content_hash: The previewed SHA-256 the client echoes, in either case. It must describe the
+            preview's text; a changed value is refused rather than stored.
+        idempotency_key: Caller-chosen replay key for the one commit this confirmation may make.
+    """
+
+    preview_id: str
+    content_hash: str
+    idempotency_key: str
+
+    def __post_init__(self) -> None:
+        """Refuse a confirmation that cannot name a preview or a replayable commit.
+
+        Raises:
+            ValidationFailure: If the preview handle or the replay key is blank, or the hash is not
+                a 64-character hexadecimal SHA-256 value. The field travels in `details` and no
+                submitted value is echoed.
+        """
+        if not self.preview_id.strip():
+            raise _invalid_confirmation("preview", MISSING_PREVIEW_HANDLE_MESSAGE)
+        if not self.idempotency_key.strip():
+            raise _invalid_confirmation(
+                "idempotency_key",
+                "a notebook confirmation carries a non-blank replay key so a retried confirmation "
+                "reuses the committed snapshot instead of writing a second one",
+            )
+        if len(self.content_hash) != _TEXT_HASH_CHARS or not _is_hexadecimal(self.content_hash):
+            raise _invalid_confirmation(
+                "content_hash", "a notebook confirmation echoes the previewed SHA-256 hash"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class AdmittedNotebookSource:
+    """One private notebook source committed from a confirmed preview, with its index rebuild.
+
+    Attributes:
+        preview: The preview the learner confirmed. It supplies the hash, title and locator the
+            receipt reports, and it is never re-read from the caller's payload.
+        source: The committed or replayed captured-source record, including its exact text and the
+            lineage stored beside it.
+        index: The passage rebuild that ran after the commit, with its counts and digests.
+        policy_version: Admission policy this result was produced under.
+    """
+
+    preview: NotebookPreview
+    source: IngestedSource
+    index: PassageRebuildReceipt
+    policy_version: str = NOTEBOOK_ADMISSION_POLICY_VERSION
+
+    def __post_init__(self) -> None:
+        """Prove the committed snapshot is the private source this preview describes.
+
+        Returns:
+            None.
+
+        Raises:
+            ValueError: If the snapshot is not a `notebook_upload` source, not journey-private, not
+                the previewed content, or carries no lineage for the preview. Each case would mean
+                the commit path wrote a source this operation did not describe, so it is reported as
+                an engine defect rather than as a learner outcome.
+        """
+        snapshot = self.source.snapshot
+        if snapshot.kind != NOTEBOOK_UPLOAD_KIND:
+            raise ValueError("an admitted notebook source records the notebook_upload kind")
+        if snapshot.visibility is not SourceVisibility.JOURNEY_PRIVATE:
+            raise ValueError("an admitted notebook source is journey-private, never shared")
+        if self.source.content_hash != self.preview.content_hash:
+            raise ValueError("the committed notebook source is not the previewed content")
+        lineage = self.source.lineage
+        if lineage is None or lineage.preview_content_hash != self.preview.content_hash:
+            raise ValueError("an admitted notebook source carries the preview lineage it came from")
+        if lineage.edited:
+            raise ValueError("a notebook confirmation stores the previewed text, which is unedited")
+
+    @property
+    def source_id(self) -> SourceId:
+        """Return the application-issued `source:<uuid7>` snapshot identifier."""
+        return self.source.source_id
+
+    @property
+    def snapshot(self) -> SourceSnapshot:
+        """Return the committed snapshot metadata, including its private visibility."""
+        return self.source.snapshot
+
+    @property
+    def lineage(self) -> CapturedPreviewLineage:
+        """Return the lineage stored beside the text, which names the confirmed preview."""
+        lineage = self.source.lineage
+        if lineage is None:
+            raise ValueError("an admitted notebook source always stores its preview lineage")
+        return lineage
+
+
+def admit_notebook_source(
+    scope: Scope,
+    preview: NotebookPreview,
+    confirmation: NotebookConfirmation,
+    *,
+    ingestion: SourceIngestionService,
+    index: PassageIndex,
+) -> AdmittedNotebookSource:
+    """Commit one confirmed preview as a private notebook source, then index its passages.
+
+    The order is the card's contract: prove the confirmation names this preview and its content,
+    commit one immutable private snapshot through the I1 ingestion service, and only then rebuild
+    the derived passage index. Nothing is written before the confirmation is proved, and nothing is
+    indexed for material that was not stored.
+
+    Args:
+        scope: Owner and journey the source belongs to. A notebook source is journey-scoped, so an
+            owner-only scope is refused rather than widened.
+        preview: The resolved preview the learner was shown, with its handle, text and hash.
+        confirmation: Explicit confirmation naming that preview handle and hash plus the replay key.
+        ingestion: The I1 `ingest_source` service, which owns normalisation, replay and the one
+            commit boundary.
+        index: The derived passage index the rebuild runs against after the commit.
+
+    Returns:
+        The committed source with its lineage and the rebuild receipt. A replayed confirmation
+        returns the same snapshot with `replayed=True`, and the rebuild is idempotent.
+
+    Raises:
+        ValidationFailure: If the confirmation carries no handle, names another preview handle or
+            echoes a hash that does not describe the preview. Nothing is written or indexed.
+        ConflictFailure: If the replay key already committed a different request, or a captured
+            source identifier already has a version. Nothing is written.
+        NotFoundFailure: If the scope names a journey the owner does not hold. Identical to a
+            journey that does not exist.
+        InvalidDocumentFailure: If a stored receipt or source row no longer decodes, or the index
+            refuses a row and rolls its transaction back.
+        ValueError: If the scope is owner-only, an argument is not the type it must be, or the
+            committed result disagrees with the preview. Those are caller or composition defects.
+    """
+    if type(scope) is not Scope:
+        raise ValueError("admit_notebook_source needs one Scope")
+    if scope.journey_id is None:
+        raise ValueError("admit_notebook_source needs a journey-scoped Scope")
+    if type(preview) is not NotebookPreview:
+        raise ValueError("admit_notebook_source needs one NotebookPreview")
+    if type(confirmation) is not NotebookConfirmation:
+        raise ValueError("admit_notebook_source needs one NotebookConfirmation")
+    require_confirmed_notebook_preview(preview, confirmation)
+    # The confirmation carries no text field, so the only text this operation can store is the one
+    # the preview returned. The lineage is derived from that same value, never from the request.
+    submission = ConfirmedSourceSubmission(
+        private_input=PrivateInputText.capture(kind=NOTEBOOK_UPLOAD_KIND, raw=preview.text),
+        title=preview.title,
+        locator=preview.locator,
+        applicability=preview.applicability,
+        publisher=preview.publisher,
+        lineage=CapturedPreviewLineage(
+            preview_content_hash=preview.content_hash,
+            edited=False,
+            page_locators_retained=bool(preview.pages),
+            captured_at=preview.captured_at,
+        ),
+    )
+    committed = ingestion.ingest_source(scope, submission, confirmation.idempotency_key)
+    # The index runs after the commit and reads the stored source, never the preview value, so a
+    # failed or refused commit leaves no passage behind.
+    receipt = index.rebuild(scope)
+    return AdmittedNotebookSource(preview=preview, source=committed, index=receipt)
+
+
+def require_confirmed_notebook_preview(
+    preview: NotebookPreview, confirmation: NotebookConfirmation
+) -> None:
+    """Prove one confirmation names this preview and the content the learner reviewed.
+
+    The check is published because the application layer applies it when it claims a stored preview
+    and the engine applies it again before the commit: both must agree that a confirmation cannot
+    change the content, the handle or the provenance of what was shown.
+
+    Args:
+        preview: The resolved preview the learner was shown.
+        confirmation: The explicit confirmation that names it.
+
+    Raises:
+        ValidationFailure: If the confirmation names another preview handle, or echoes a hash that
+            does not describe the previewed text. `field` names which value disagreed and no
+            submitted value is echoed.
+    """
+    if confirmation.preview_id != preview.preview_id:
+        raise _invalid_confirmation("preview", FOREIGN_PREVIEW_HANDLE_MESSAGE)
+    if confirmation.content_hash.lower() != preview.content_hash:
+        raise _invalid_confirmation("content_hash", CHANGED_PREVIEW_HASH_MESSAGE)
+
+
+def _invalid_preview(field: str) -> ValidationFailure:
+    """Build the typed refusal for one unusable preview field.
+
+    Args:
+        field: Contract field the refusal is about; `field` is an allowlisted detail key.
+
+    Returns:
+        The failure to raise at the call site, so each refusal reads as one statement.
+    """
+    return ValidationFailure(
+        ErrorCode.INVALID_DOCUMENT, INVALID_PREVIEW_MESSAGE, details={"field": field}
+    )
+
+
+def _invalid_confirmation(field: str, message: str) -> ValidationFailure:
+    """Build the typed refusal for one unusable confirmation value.
+
+    Args:
+        field: Contract field the refusal is about; `field` is an allowlisted detail key.
+        message: Safe text naming the rule; it never echoes the submitted value.
+
+    Returns:
+        The failure to raise at the call site.
+    """
+    return ValidationFailure(ErrorCode.INVALID_DOCUMENT, message, details={"field": field})
+
+
+def _is_hexadecimal(value: str) -> bool:
+    """Report whether one value is a SHA-256 hash spelled in hexadecimal.
+
+    Args:
+        value: Candidate hash text, in either case.
+
+    Returns:
+        True when every character is a hexadecimal digit. The length is checked by the caller, so a
+        short all-hexadecimal string is not mistaken for a hash here.
+    """
+    return all(character in "0123456789abcdefABCDEF" for character in value)
