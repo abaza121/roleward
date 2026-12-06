@@ -4,6 +4,7 @@ import {
   failureBody,
   journeySummary,
   jsonResponse,
+  JOURNEY_ID,
   metaResponse,
   SESSION_VIEW,
   stubFetch,
@@ -15,13 +16,37 @@ import { renderRoute } from "../test/renderRoute";
 /** The failure envelope an anonymous visitor's session read receives. */
 const ANONYMOUS = failureBody("UNAUTHENTICATED", "Authentication is required.");
 
+/**
+ * The failure envelope a journey with no approved plan version answers with.
+ *
+ * The mounted pages report on a plan version, and the synthetic journey these tests save has none;
+ * the documented `NOT_FOUND` is the contract's answer for that absence.
+ */
+const NO_PLAN = failureBody("NOT_FOUND", "No approved plan version is visible for this journey.");
+
+/** Progress route the progress page reads, built the way the API module builds it. */
+const PROGRESS_PATH = `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}/progress`;
+
+/** Readiness route the readiness page reads, built the way the API module builds it. */
+const READINESS_PATH = `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}/readiness`;
+
+/** Export route the export page renders, built the way the API module builds it. */
+const EXPORT_PATH = `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}/export`;
+
 /** The answers a shell test needs unless it says otherwise: metadata and an anonymous session. */
 const DEFAULT_STUBS: readonly ApiStub[] = [
   { path: "/api/v1/meta", respond: metaResponse },
   { path: "/api/v1/auth/session", respond: () => jsonResponse(401, ANONYMOUS) },
 ];
 
-/** The answers a signed-in test needs: metadata, the session view and one synthetic journey. */
+/**
+ * The answers a signed-in test needs: metadata, the session view, one synthetic journey, and the
+ * journey reports the mounted pages read.
+ *
+ * The synthetic journey has no approved plan version, so the progress, readiness and export routes
+ * answer with the documented absence; the assessment page needs no answer because a direct visit
+ * carries no frozen target.
+ */
 const SIGNED_IN_STUBS: readonly ApiStub[] = [
   { path: "/api/v1/meta", respond: metaResponse },
   { path: "/api/v1/auth/session", respond: () => jsonResponse(200, successBody(SESSION_VIEW)) },
@@ -30,12 +55,41 @@ const SIGNED_IN_STUBS: readonly ApiStub[] = [
     respond: () =>
       jsonResponse(200, successBody({ schema_version: 1, journeys: [journeySummary()] })),
   },
+  { path: PROGRESS_PATH, respond: () => jsonResponse(404, NO_PLAN) },
+  { path: READINESS_PATH, respond: () => jsonResponse(404, NO_PLAN) },
+  { path: EXPORT_PATH, method: "POST", respond: () => jsonResponse(404, NO_PLAN) },
 ];
 
-/** The core-path pages the navigation must list and whose headings receive focus. */
-const CORE_PAGES: readonly { readonly path: string; readonly title: string }[] = [
+/**
+ * The signed-in destinations the navigation must list, each with the page heading it names.
+ *
+ * A reader who follows an entry is named the same thing by the page they reach, so the label and the
+ * heading are asserted from one table.
+ */
+const JOURNEY_PAGES: readonly { readonly path: string; readonly title: string }[] = [
+  { path: "/journey", title: "Journey" },
   { path: "/journey/plan", title: "Plan" },
   { path: "/journey/notebook", title: "Notebook and tutor" },
+  { path: "/journey/assessment", title: "Assess your work" },
+  { path: "/journey/progress", title: "Progress" },
+  { path: "/journey/readiness", title: "Readiness" },
+  { path: "/journey/export", title: "Export" },
+];
+
+/** The pages listed above whose own data read settles without moving focus. */
+const LANDMARK_PAGES: readonly { readonly path: string; readonly title: string }[] =
+  JOURNEY_PAGES.filter((page) => page.path !== "/journey");
+
+/**
+ * The routes this change adds, each of which states the same heading while it waits and after it
+ * settles: three resolve their journey first and one, the assessment page, states its heading at
+ * once because a direct visit carries no frozen target.
+ */
+const NEW_ROUTES: readonly { readonly path: string; readonly title: string }[] = [
+  { path: "/journey/assessment", title: "Assess your work" },
+  { path: "/journey/progress", title: "Progress" },
+  { path: "/journey/readiness", title: "Readiness" },
+  { path: "/journey/export", title: "Export" },
 ];
 
 /**
@@ -196,25 +250,24 @@ describe("Layout", () => {
     expect(main.id).toBe("main-content");
   });
 
-  it("lists the plan and notebook destinations to a signed-in learner", async () => {
+  it("lists every journey destination to a signed-in learner under its page's heading", async () => {
     // Arrange
     serve(SIGNED_IN_STUBS);
 
     // Act
     renderRoute("/");
     const navigation = await screen.findByRole("navigation", { name: "Main" });
-    await screen.findByRole("link", { name: "Plan" });
+    await screen.findByRole("link", { name: "Export" });
 
-    // Assert: both entries are in the one navigation, each naming the page it opens.
-    const plan = screen.getByRole("link", { name: "Plan" });
-    const notebook = screen.getByRole("link", { name: "Notebook and tutor" });
-    expect(navigation.contains(plan)).toBe(true);
-    expect(navigation.contains(notebook)).toBe(true);
-    expect(plan.getAttribute("href")).toBe("/journey/plan");
-    expect(notebook.getAttribute("href")).toBe("/journey/notebook");
+    // Assert: each destination is inside the one navigation, and its label names the page heading.
+    for (const { path, title } of JOURNEY_PAGES) {
+      const entry = screen.getByRole("link", { name: title });
+      expect(navigation.contains(entry)).toBe(true);
+      expect(entry.getAttribute("href")).toBe(path);
+    }
   });
 
-  it("keeps both core-path destinations out of an anonymous visitor's navigation", async () => {
+  it("keeps every journey destination out of an anonymous visitor's navigation", async () => {
     // Arrange
     serve();
 
@@ -223,11 +276,12 @@ describe("Layout", () => {
     await screen.findByRole("link", { name: "Sign in" });
 
     // Assert: a destination the guard would refuse is not offered as a link.
-    expect(screen.queryByRole("link", { name: "Plan" })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Notebook and tutor" })).toBeNull();
+    for (const { title } of JOURNEY_PAGES) {
+      expect(screen.queryByRole("link", { name: title })).toBeNull();
+    }
   });
 
-  it.each(CORE_PAGES)(
+  it.each(LANDMARK_PAGES)(
     "keeps one banner, one named navigation, one main landmark and one heading on $path",
     async ({ path, title }) => {
       // Arrange
@@ -237,7 +291,7 @@ describe("Layout", () => {
       renderRoute(path);
       await screen.findByRole("heading", { level: 1, name: title });
 
-      // Assert: the shell's landmarks survive the new route and the page owns the only `h1`.
+      // Assert: the shell's landmarks survive the route and the page owns the only `h1`.
       expect(screen.getByRole("banner")).toBeDefined();
       expect(screen.getByRole("navigation", { name: "Main" })).toBeDefined();
       const main = screen.getByRole("main");
@@ -278,4 +332,51 @@ describe("Layout", () => {
     });
     expect(heading.getAttribute("tabindex")).toBe("-1");
   });
+
+  it.each(NEW_ROUTES)(
+    "moves focus to $path's own heading when the address changes",
+    async ({ path, title }) => {
+      // Arrange: the journey is not read yet, so three of these routes open on a waiting heading.
+      serve(SIGNED_IN_STUBS);
+      const router = renderRoute("/");
+      await screen.findByRole("link", { name: "Export" });
+      expect(document.activeElement).toBe(document.body);
+
+      // Act
+      await act(async () => {
+        await router.navigate(path);
+      });
+
+      // Assert: once the page itself is mounted, focus is on the heading it states rather than on
+      // the waiting heading a resolution replaced.
+      await waitFor(() => {
+        expect(screen.queryByText(/This page needs the journey/)).toBeNull();
+      });
+      const heading = screen.getByRole("heading", { level: 1, name: title });
+      expect(document.activeElement).toBe(heading);
+      expect(heading.getAttribute("tabindex")).toBe("-1");
+      expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    },
+  );
+
+  it.each(NEW_ROUTES)(
+    "leaves focus on the document at the first load of $path so the skip link is still first",
+    async ({ path, title }) => {
+      // Arrange
+      serve(SIGNED_IN_STUBS);
+
+      // Act
+      renderRoute(path);
+      await screen.findByRole("heading", { level: 1, name: title });
+      await waitFor(() => {
+        expect(screen.queryByText(/This page needs the journey/)).toBeNull();
+      });
+
+      // Assert: settling the page does not take focus a reader never asked to move.
+      expect(document.activeElement).toBe(document.body);
+      const links = screen.getAllByRole("link");
+      expect(links[0]?.textContent).toBe("Skip to main content");
+      expect(screen.getByRole("heading", { level: 1 }).getAttribute("tabindex")).toBeNull();
+    },
+  );
 });
