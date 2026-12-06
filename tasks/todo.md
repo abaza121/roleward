@@ -1,8 +1,10 @@
 # Roleward I2–I4 task list (combined milestone)
 
-**Status:** active task list for milestone `milestone-i2-i4`, 2026-12-05. I1 is closed at CP10; its
-task list remains in git history on `milestone-I1`. This list replaces it. The plan is
-[tasks/plan.md](plan.md). CP11 is the dispatch gate.
+**Status:** active task list for milestone `milestone-i2-i4`, reconciled 2026-12-06 at `e67b769`.
+I1 is closed at CP10; its task list remains in git history on `milestone-I1`. This list replaces it.
+The plan is [tasks/plan.md](plan.md). CP11 is the dispatch gate and has passed; waves 0–4 are complete
+in code and gates and wave 5 is part-done. A card is `[x]` only when it is merged and its acceptance
+ran; the evidence is the card's own recorded count or the CP13 receipt row named beside it.
 
 **How to read a card.** Each card is one worker session and one logical commit. `est` is agent
 wall-clock, calibrated on I1 actuals, not human effort; the human backlog baseline remains the
@@ -23,10 +25,14 @@ deterministic fixtures, tests named for the behaviour they prove, and no skipped
 reach green. A card is not done until its commit exists, its acceptance ran in the integration tree
 and its evidence is recorded in the ledger.
 
-- [ ] **CP11 · Entry · Owner** — The owner records I1 CP10 as passed. O-1…O-6 are answered in plan
+- [x] **CP11 · Entry · Owner** — The owner records I1 CP10 as passed. O-1…O-6 are answered in plan
   §6.3/§14: I1 closed first, all P0 rows, P1 after CP13, Deploy/GLM live with a $30 cap, full local
   deletion/export, full streaming/evidence, and no morning cutoff. Baseline green. No dispatch before
   this.
+  **Done 2026-12-05 (owner):** `b79a4eb` signs the gate. The
+  [CP11 record](../docs/evidence/i2/cp11/README.md) carries the baseline at `6305ba9`:
+  `uv run pytest -q` → 1739 passed / 1 platform skip and `npm run test -- --run` → 243 passed, with the
+  four lane heads and the owner approvals recorded there.
 
 ## Wave 0 — Preflight and foundations
 
@@ -36,22 +42,26 @@ and its evidence is recorded in the ledger.
   `docs/backlog-status.md`; do not rewrite the I1 evidence.
   Acceptance: `git status --short` clean; every I1 card has a commit and CP10 evidence;
   `docs/evidence/i1/cp10/README.md` exists and names the evidence.
-  **Done 2026-12-05 (orchestrator):** I1.33–I1.36 and CLEANUP-I1 all read `done` in the I1 ledger with
-  worker and merge SHAs, the CP10 record carries the owner's pass, and the two stale merge fragments
-  that gave F-15 and F-16 a fourth table cell are removed. No I1 evidence was rewritten.
+  **Done 2026-12-05 (orchestrator):** `3f2a5b0`; `git status --short` is clean, I1.33–I1.36 and
+  CLEANUP-I1 all read `done` in the I1 ledger with worker and merge SHAs, the CP10 record carries the
+  owner's pass, and the two stale merge fragments that gave F-15 and F-16 a fourth table cell are
+  removed. No I1 evidence was rewritten.
   Allowlist: `docs/backlog-status.md`, `docs/evidence/i1/**`, `tasks/plan.md`, `tasks/todo.md`,
   `tasks/handoff-i1.md`.
 
-- [ ] **X.02 · Record the combined branch and reset the four lanes** · orchestrator · est 0.2 · deps: X.01
+- [x] **X.02 · Record the combined branch and reset the four lanes** · orchestrator · est 0.2 · deps: X.01
   Confirm the current branch is `milestone-i2-i4` from the I1 tip, fast-forward every idle lane, and
   record the baseline: commit, branch, test counts, gate results, Orca run and lane heads. Reuse
   the four existing worktrees (`comber`, `oystercatcher`, `skate`, `terrapin`) or four fresh ones; never
   exceed four workers.
   Acceptance: `git worktree list`, `git -C <lane> diff --stat milestone-i2-i4` empty for every lane,
   baseline receipt committed under `docs/evidence/i2/cp11/`.
+  **Done 2026-12-05:** `5b66e8c`. The [CP11 record](../docs/evidence/i2/cp11/README.md) carries the
+  baseline at `6305ba9`, the backup refs and the four lane heads, each clean with an empty
+  `git diff --stat milestone-i2-i4`.
   Allowlist: `docs/evidence/i2/cp11/**`, `.orca/state.json` (orchestrator only).
 
-- [ ] **X.03 · Freeze the I2–I4 public contracts** · lane A · est 1.5 · deps: X.02
+- [x] **X.03 · Freeze the I2–I4 public contracts** · lane A · est 1.5 · deps: X.02
   Add the planning, rubric, lesson, session, attempt, evaluation, observation, projection, readiness,
   export, deletion and live-spend models named in plan §7.1. Register every new schema in the manifest;
   keep every existing v1 file byte-identical and do not invent a v2 document. Add one contract test
@@ -59,6 +69,9 @@ and its evidence is recorded in the ledger.
   projection vocabulary, export sections, deletion receipt, micro-USD spend arithmetic).
   Acceptance: `uv run python -m roleward.dev export-schemas --check && uv run pytest
   tests/contract/test_i2_i4_contracts.py -q`.
+  **Done 2026-12-05:** `8140227` (merge `432c917`). Fifty additive `schema/v3` documents with every
+  v1/v2 file byte-identical, recorded in the [Internal 0 gate](../docs/evidence/i2/internal-0/README.md);
+  receipt row 8 (`export-schemas --check`) is clean at the milestone head.
   Allowlist: `backend/roleward/engine/contracts/**`, `backend/roleward/engine/contracts/schema/v2/**`,
   `backend/tests/contract/test_i2_i4_contracts.py`, `backend/tests/contract/test_schema_drift.py`
   (direct v2 inventory assertions only).
@@ -135,7 +148,7 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/contracts/live.py`, `backend/roleward/engine/runtime/live_budget.py`,
   `backend/roleward/adapters/persistence/spend.py`, `backend/roleward/dev/live.py`,
   `backend/roleward/dev/cli.py`, `backend/tests/invariants/test_live_budget.py`.
-  **Done 2026-12-05:** `c10e9cf` (merge `c2a40a5`). Integer micro-USD at 50,000/170,000/10,000 per
+  **Done 2026-12-05:** `c10e9cf` (merge `b55d4fc`). Integer micro-USD at 50,000/170,000/10,000 per
   million input/output/cached tokens, per-component ceiling rounding, a `CallCeiling` reserve and a
   `before_call` re-read so a retry after a possibly billed attempt is decided on the current balance.
   Refusal raises `BUDGET_EXCEEDED` with limit/usage and writes nothing; a live call with no
@@ -188,10 +201,10 @@ and its evidence is recorded in the ledger.
   Acceptance: `git diff --check`; every ADR has Context, Decision, Alternatives, Consequences, Status
   and Revisit trigger; the index links every ADR.
   Allowlist: `docs/decisions/**`, `docs/backlog-status.md`, `docs/privacy/data-inventory.md`.
-  **Done 2026-12-05 (orchestrator, not lane D):** the shared-file table reserves `docs/**` for the
-  orchestrator, so the card ran there rather than on the lane. ADR-009–ADR-013 record D-11–D-25, the
-  index maps every decision to its ADR, the change log gained its missing header and the CP11 row, and
-  the data inventory gained the approved-but-unbuilt surfaces.
+  **Done 2026-12-05 (orchestrator, not lane D):** `36ec4d8`. The shared-file table reserves `docs/**`
+  for the orchestrator, so the card ran there rather than on the lane. ADR-009–ADR-013 record
+  D-11–D-25, the index maps every decision to its ADR, and the card's `git diff --check` acceptance is
+  the receipt's Tree state row `Whitespace clean` (exit `0`).
 
 - [x] **X.09 · Implement the single-process durable operation runner** · lane D · est 1.2 · deps: X.04, X.05
   Add claim/lease/retry/recovery over `operation_runs`, a bounded attempt policy, restart recovery and
@@ -209,9 +222,13 @@ and its evidence is recorded in the ledger.
   and unset in the composition default until X.11. The checkpoints table came from `0004`, so no
   migration was needed.
 
-- [ ] **Wave 0 checkpoint · Internal** — Contracts export clean; `0004`→`0005` round-trip; operation
+- [x] **Wave 0 checkpoint · Internal** — Contracts export clean; `0004`→`0005` round-trip; operation
   catalogue registered; assets and corpus hash-clean; runner recovery proven; full backend gate green;
   baseline receipt committed.
+  **Done 2026-12-05:** `42a30f5`, the
+  [Internal 0 record](../docs/evidence/i2/internal-0/README.md): `uv run pytest -q` → 2728 passed / 1
+  platform skip / 1 live deselected, ruff and format clean (262 files), mypy 132 files, and every
+  migration, schema, OpenAPI, fixture and verify gate clean.
 
 ## Wave 1 — Backend verticals
 
@@ -399,7 +416,7 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/runtime/notebook.py`, `backend/roleward/api/notebook.py`,
   `backend/tests/invariants/test_i3_private_source.py`.
   Backlog: S4-06 · US-19.
-  **Done 2026-12-05:** `e7e495c` (merge `db02c76`). Reuses the I1 `IntakeService` PDF preview (type,
+  **Done 2026-12-05:** `e7e495c` (merge `38931a3`). Reuses the I1 `IntakeService` PDF preview (type,
   signature, size, fail-closed scan, page/time/active-content/encryption gates), the fixture URL
   transport and `normalise_input_text` — no second parser or scanner. Preview-before-commit is proved by
   zero records, zero passages and an empty index search until confirmation; a changed hash is refused
@@ -472,7 +489,7 @@ and its evidence is recorded in the ledger.
   no column for them and the card adds no migration. X.10 binds `SqliteLessonStore` behind the
   five-method `LessonStore`.
 
-- [ ] **I3.06 · Start and resume a study session** · lane C · est 0.7 · deps: I3.05
+- [x] **I3.06 · Start and resume a study session** · lane C · est 0.7 · deps: I3.05
   Implement `start_session`: scoped activity/lesson lookup, resume the latest session for the same
   activity, return the last completed turn, exercise, rubric and draft, and create a new session only
   when none is resumable. A complete-but-unrendered run stays resumable; a stale lesson version is
@@ -482,6 +499,8 @@ and its evidence is recorded in the ledger.
   `backend/roleward/adapters/persistence/sessions.py` (new),
   `backend/tests/invariants/test_i3_session.py`.
   Backlog: S4-01 · T15.
+  **Done 2026-12-05:** `7167444` (merge `6340179`). No card-specific count was recorded; the module
+  `tests/invariants/test_i3_session.py` is inside receipt row 5 (3043 passed, 1 platform skip).
 
 - [x] **I3.07 · Extend citation validation to the retrieval manifest** · lane C · est 0.7 · deps: I3.04
   Extend the existing structural validator so a citation must name a passage that was retrieved for
@@ -544,7 +563,7 @@ and its evidence is recorded in the ledger.
 
 ### Lane D — Assessment, evidence and readiness
 
-- [ ] **I4.01 · Submit an immutable attempt** · lane D · est 0.7 · deps: I3.05
+- [x] **I4.01 · Submit an immutable attempt** · lane D · est 0.7 · deps: I3.05
   Implement `submit_attempt`: expected lesson/rubric versions, bounded response text, attempt number,
   activity/session association, assistance classification, and an immutable attempt record. Code is
   text and static review only; a link is an unassessed artefact. Older attempts are never mutated.
@@ -553,6 +572,8 @@ and its evidence is recorded in the ledger.
   `backend/roleward/adapters/persistence/assessment.py` (new),
   `backend/tests/invariants/test_i4_attempts.py`.
   Backlog: I4-01 · T16/T18.
+  **Done 2026-12-05:** `67fd2be` (merge `de9933d`). No card-specific count was recorded; the module
+  `tests/invariants/test_i4_attempts.py` is inside receipt row 5 (3043 passed).
 
 - [x] **I4.02 · Assess against the frozen rubric** · lane D · est 1.0 · deps: I4.01, X.06
   Implement `assess_attempt`: the assessor sees the attempt, rubric and relevant scoped references,
@@ -565,7 +586,7 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/runtime/assessment.py`,
   `backend/tests/invariants/test_i4_assessment.py`.
   Backlog: I4-01 · S5-01 · T17–T19.
-  **Done 2026-12-05:** `4f1068f` (merge `0653393`). The assessor sees the attempt, the frozen rubric and
+  **Done 2026-12-05:** `4f1068f` (merge `87d52a3`). The assessor sees the attempt, the frozen rubric and
   relevant scoped references only; exactly one result per criterion, known ids, enum results, exact
   response excerpts, matching rubric version, no model overall grade, and observations on known
   concepts. The aggregate is runtime-owned: all required met → `met`; critical failure → `not met`;
@@ -640,6 +661,10 @@ and its evidence is recorded in the ledger.
 - [ ] **Wave 1 checkpoint · Internal** — Scheduler T11–T13; generation/approval T10/T14; pack and
   retrieval invariants; lesson/session/citation/tutor paths; assessment T17–T19; evidence T20/T21;
   readiness T26. Full backend gate green. Merge order: A, B, C, D; no mount edits yet.
+  **Not recorded as its own gate:** I3.06 and I4.01 merged after wave 2 had started (`6340179`,
+  `de9933d`), so this wave never closed exactly as written and no gate receipt names it. Its command
+  set is covered by the per-card acceptances above and by later full runs: the Internal 0 gate at
+  `42a30f5` (2728 passed) and CP13 receipt row 5 (3043 passed). Not ticked.
 
 ## Wave 2 — Routes, transport and the remaining I4 services
 
@@ -650,7 +675,7 @@ and its evidence is recorded in the ledger.
   Acceptance: `uv run pytest tests/api/test_i2_plans.py -q`.
   Allowlist: `backend/roleward/api/plans.py`, `backend/roleward/api/routes/plans.py`,
   `backend/tests/api/test_i2_plans.py`.
-  **Done 2026-12-05:** `94d47e8` (merge `0f6f9b4`). Five unmounted paths — generate, list, read one
+  **Done 2026-12-05:** `94d47e8` (merge `18cc1e8`). Five unmounted paths — generate, list, read one
   version, approve, run status — each with its own request/response models, a `PlanSurface` seam bound
   on `app.state`, and **no body parameter on the writes**, so scope and CSRF resolve before a byte is
   parsed. `create_app` and the committed `openapi.json` still carry no plan path; a foreign and an
@@ -668,7 +693,7 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/api/notebook.py`, `backend/roleward/api/routes/notebook.py`,
   `backend/roleward/api/sessions.py`, `backend/roleward/api/routes/sessions.py`,
   `backend/tests/api/test_i3_notebook.py`, `backend/tests/api/test_i3_sessions.py`.
-  **Done 2026-12-05:** `7dead4e` (merge `a2a3c1f`). Nine unmounted surfaces — pack preparation,
+  **Done 2026-12-05:** `7dead4e` (merge `9e53740`). Nine unmounted surfaces — pack preparation,
   notebook read/selection, private preview/confirm, lesson materialisation, session start/resume,
   exposure, tutor turn, SSE stream and polling fallback. Scope and CSRF resolve before any body is
   decoded, foreign and unknown journeys/sessions answer identically, every write has a bounded body and
@@ -678,7 +703,7 @@ and its evidence is recorded in the ledger.
   `notebook_admission_service` and `session_surface`, includes both routers, and regenerates OpenAPI
   and the client types.
 
-- [ ] **SEARCH.03 · Wire live search into pack preparation and the demo** · lane B · est 1.0 · deps: SEARCH.01, SEARCH.02, SEARCH.04, I3.01, I3.02
+- [x] **SEARCH.03 · Wire live search into pack preparation and the demo** · lane B · est 1.0 · deps: SEARCH.01, SEARCH.02, SEARCH.04, I3.01, I3.02
   Switch `prepare_source_pack` between fixture and live search by `ROLEWARD_SEARCH_MODE`, record the
   provider/query/result provenance, index only permitted passages, recompute coverage and expose
   live/discovered/selected/limited source cards. Add the live demo: one objective with a missing
@@ -689,6 +714,10 @@ and its evidence is recorded in the ledger.
   recorded under `docs/evidence/i2/cp13/search-demo.json`.
   Allowlist: `backend/roleward/engine/runtime/notebook.py`, `backend/roleward/dev/search.py`,
   `backend/tests/invariants/test_i3_live_search.py`, `docs/evidence/i2/cp13/search-demo.json`.
+  **Done 2026-12-05:** `eb730e0` (merge `a61fcf3`). The live smoke is
+  [`search-demo.json`](../docs/evidence/i2/cp13/search-demo.json): live mode, outcome `ready`, 2
+  queries, 18 discovered, 5 fetched, 3 selected, 5 captured, one exact citation and 0 refusals;
+  `tests/invariants/test_i3_live_search.py` is inside receipt row 5 (3043 passed).
 
 - [x] **SEARCH.04 · Add the AI research-query planner** · lane B · est 1.0 · deps: SEARCH.01, X.06, I3.01
   Add the `research-query/v1` prompt and typed `ResearchQueryProposal` contract. The planner sees the
@@ -710,7 +739,7 @@ and its evidence is recorded in the ledger.
   the contract suite). Owner-granted `SEARCH.04-SCHEMA` published both models; the boundary rule
   updated the two inventory assertions. 50 v3 schema files, all pre-existing bytes identical.
 
-- [ ] **I4.06 · Render the Obsidian export** · lane C · est 1.2 · deps: I2.05, I4.03
+- [x] **I4.06 · Render the Obsidian export** · lane C · est 1.2 · deps: I2.05, I4.03
   Implement `export_journey` and `JourneyExport`: YAML front matter, eight sections, weekly tables,
   checkboxes, at least three meaningful Mermaid sources, appendices A/B/C, source manifest with
   versions and verification status, master prompt with syllabus and grounding instructions, warnings.
@@ -720,6 +749,8 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/runtime/export.py` (new), `backend/roleward/engine/contracts/export.py`,
   `backend/tests/invariants/test_i4_export.py`.
   Backlog: I4-04 · L4-01 · T26/LK-11.
+  **Done 2026-12-05:** `04e5dfd` (merge `2470e01`). No card-specific count was recorded; the module
+  `tests/invariants/test_i4_export.py` is inside receipt row 5 (3043 passed).
 
 - [x] **I4.07 · Delete a journey and its derived data** · lane D · est 1.0 · deps: X.04, I4.03
   Implement `delete_journey`: expected journey version, scope check, one transaction deleting records,
@@ -755,7 +786,7 @@ and its evidence is recorded in the ledger.
   `backend/roleward/api/routes/deletion.py`, `backend/tests/invariants/test_i4_account_deletion.py`,
   `backend/tests/api/test_i4_account.py`.
   Backlog: S6-03 local core · US-17.
-  **Done 2026-12-05:** `20479c5` (merge `4a1b3f7`). 18 tests (11 invariant, 7 API). One transaction
+  **Done 2026-12-05:** `20479c5` (merge `63561e8`). 18 tests (11 invariant, 7 API). One transaction
   removes every owner journey and its full inventory, then the credential, all sessions and every prior
   receipt, and writes a hashed account receipt; the `owners` anchor is kept deliberately because its
   foreign key would otherwise cascade the receipt away, so the receipt stays readable and owner-scoped.
@@ -786,7 +817,7 @@ and its evidence is recorded in the ledger.
   export is `NOT_FOUND` rather than an empty file. Log and error captures carry no attempt text,
   criterion excerpt, export body or private marker. 30 tests; `create_app` still exposes none of it.
 
-- [ ] **X.10 · Mount the new surface and publish transport artifacts** · orchestrator/lane A · est 1.0 · deps: I2.06, I3.09, I4.08
+- [x] **X.10 · Mount the new surface and publish transport artifacts** · orchestrator/lane A · est 1.0 · deps: I2.06, I3.09, I4.08
   Mount every router once, update the router docstring, regenerate `openapi.json` and
   `frontend/src/api/generated.d.ts`, and add the registration tests. This is the only card that edits
   `app.py`, `openapi.json` or the generated client.
@@ -816,7 +847,7 @@ and its evidence is recorded in the ledger.
   unconsumed because resumption is the idempotency rule; `review_evaluation` maps `expected_version=0`.
   **Not wired:** observation minting from assessments (the assessment returns only the `Evaluation`) and
   the export book manifest (no book store exists).
-  **X.10b done 2026-12-05:** `85198a6` (backend mount) + `014f132` (client), merges `4f2f0b1`/`5d401ab`.
+  **X.10b done 2026-12-05:** `85198a6` (backend mount) + `014f132` (client), merges `33595ca`/`5d401ab`.
   Seven routers mounted under `/api/v1/journeys`, `/api/v1/sessions`, `/api/v1/operations` and
   `/api/v1/account`; seven storage-backed surfaces on `app.state`. Proof: the published 48 operations
   equal exactly the 48 the mounted routers declare with no duplicate path+method (30 are new), every
@@ -828,6 +859,9 @@ and its evidence is recorded in the ledger.
   although the routes name one in the path, so the surface resolves the active session and refuses a
   journey with several active sessions as an explicit ambiguity. The OpenAPI hoist also now compares
   inline definitions with published components after relocating nested refs.
+  **Done 2026-12-05:** X.10a `2cdf0a2` (merge `8fed423`) and X.10b `85198a6` + `014f132` (merges
+  `33595ca`/`5d401ab`): `tests/api` 452, full backend suite 2857, `export-openapi --check` clean and
+  `gen:api` no diff.
 
 - [x] **X.11 · Enforce operation budgets and rate limits** · lane D · est 0.7 · deps: X.09, X.10
   Wire per-owner counters and ceilings for plan generation, research runs, tutor turns and export;
@@ -852,9 +886,13 @@ and its evidence is recorded in the ledger.
   runtime reads because the route writes it owner-scoped — that is F-GOLDEN-01 being worked around in a
   fixture, and the product defect remains.**
 
-- [ ] **Wave 2 checkpoint · Internal** — All new routes mounted once; OpenAPI and generated client
+- [x] **Wave 2 checkpoint · Internal** — All new routes mounted once; OpenAPI and generated client
   drift clean; auth/CSRF/scope on every route; SSE framing and polling fallback; budget caps proven;
   full backend gate green.
+  **Done 2026-12-05:** `fcbcecb` records wave 2 complete. The mount proof is X.10b (`33595ca`): 48
+  published operations equal the 48 mounted routes, 401/403/scope denials hold, `npm run gen:api`
+  produced no diff and `uv run pytest tests/api -q` → 452 passed; the ceilings are wired by X.11-WIRE
+  (`24a111b`) with `uv run pytest -q` → 2879 passed.
 
 ## Wave 3 — Web workspace
 
@@ -1027,14 +1065,19 @@ and its evidence is recorded in the ledger.
   `backend/openapi.json`, `frontend/src/api/generated.d.ts`, the three API test modules and
   `backend/tests/persistence/**`.
   **Done:** `f0ebc17` (merge `d16160a`). Verified in the integration tree: 143 focused backend tests and
-  13 isolation tests passed; `export-openapi --check`, `export-schemas --check` and `check-migrations`
-  clean; `gen:api` produced no diff; typecheck, lint and Pyright 0/0/0 clean. The publisher stays
-  optional because the server accepts a missing one; the four parameters are documented through
+  13 isolation tests passed; `uv run python -m roleward.dev export-openapi --check`,
+  `export-schemas --check` and `check-migrations` clean; `npm run gen:api` produced no diff; typecheck,
+  lint and Pyright 0/0/0 clean. The publisher stays optional because the server accepts a missing one; the four parameters are documented through
   `openapi_extra` so FastAPI's own 422 cannot replace the shared `INVALID_DOCUMENT` envelope.
 
-- [ ] **Wave 3 checkpoint · Internal** — Typecheck, lint, component tests and build green; axe 0 on
+- [x] **Wave 3 checkpoint · Internal** — Typecheck, lint, component tests and build green; axe 0 on
   every new route at every impact; keyboard path through plan → notebook → assessment → progress →
   readiness → export; no console error in the browser run.
+  **Done 2026-12-06:** `9b01ee8` records the wave-3 close: `npm run typecheck`, `npm run lint` and
+  `npm run build` clean, `npm run test -- --run` → 482 Vitest and `npm run test:e2e` → 26 Playwright at
+  that point. The axe and keyboard half ran in G.03's final browser suite (receipt row 18: 36
+  Playwright, axe 0 at every impact on all seven routes, keyboard-only pass), so the checkpoint is
+  ticked on that evidence rather than claimed at `9b01ee8`.
 
 ## Wave 4 — Golden journey, hardening and close
 
@@ -1060,8 +1103,9 @@ backend proof. G.03–G.06 follow the web cards.
   and deletion. Foreign and unknown responses are byte-identical; no trace or log carries content.
   Acceptance: `uv run pytest tests/invariants/test_i2_i4_isolation.py tests/security -q`.
   Allowlist: `backend/tests/invariants/test_i2_i4_isolation.py`, `backend/tests/security/**`.
-  **Done:** `13be8f6` + `1fd280f` + `7360b57` (merged with the milestone base in `d33dfb7`). Verified
-  in the integration tree: **70 passed** (13 isolation + 57 security). The F-GOLDEN-07 assertion is
+  **Done 2026-12-05:** `13be8f6` + `1fd280f` + `7360b57` (merged with the milestone base in `d33dfb7`
+  and integrated at `466fbf6`). Verified in the integration tree: **70 passed** (13 isolation + 57
+  security). The F-GOLDEN-07 assertion is
   unchanged and now proves the refusal, so finding 3 is closed by `478d2ea` rather than by a test
   edit; the module docstring records findings 1–3 as closed.
 
@@ -1144,9 +1188,11 @@ backend proof. G.03–G.06 follow the web cards.
   Acceptance: the notebook, pack-lifecycle, live-search and limits modules plus the OpenAPI gate.
   Allowlist: the engine, API module and route, the two regenerated artifacts, and the two named test
   modules; one authorised line in `api/app.py` and two authorised test-call changes.
-  **Done:** `c3531f6` (merge `84060a6`). 72 focused tests and 3043 backend tests pass, `export-openapi
-  --check` clean, `gen:api` no further diff. F-WEB-15 records that forcing research on an already-adequate
-  pack bumps the version without a run.
+  **Done:** `c3531f6` (merge `84060a6`). `uv run pytest` passes 72 focused tests and the 3043 backend
+  tests, `uv run python -m roleward.dev export-openapi --check` is clean, and `npm run gen:api`
+  produces no further diff. F-WEB-15 records that forcing research on an already-adequate pack bumps
+  the version without a run. This commit also closes **F-WEB-13**, the reload that re-researched a
+  limited pack on every load.
 
 - [x] **F-WEB-14b · Send research-again from the panel retry** · lane D · deps: F-WEB-14a
   The sources panel's research action now sends `research_again: true`, while the page bootstrap omits it
@@ -1158,12 +1204,17 @@ backend proof. G.03–G.06 follow the web cards.
   lint clean, 507 Vitest. The retry body carries the flag and the bootstrap body omits it, each asserted
   exactly.
 
-- [ ] **G.04 · Run the full regression and drift gates** · lane D · est 0.8 · deps: G.01, G.02, G.03
+- [x] **G.04 · Run the full regression and drift gates** · lane D · est 0.8 · deps: G.01, G.02, G.03
   Run every backend and frontend command in plan §10 from a clean shell and a temporary database;
   record the exact counts, skips, advisories and exit codes; re-run the bundle secret scan against the
   build. Repair only regressions introduced by this milestone; record pre-existing issues.
   Acceptance: the full plan §10 receipt is committed under `docs/evidence/i2/cp13/`.
   Allowlist: `docs/evidence/i2/cp13/**`.
+  **Done 2026-12-06:** `b24cc37` (merge `e67b769`), the
+  [CP13 receipt](../docs/evidence/i2/cp13/regression-receipt.md): backend 3043 passed / 1 platform
+  skip / 1 live deselected, the I2–I4 invariant pair 22 passed, Vitest 507 in 30 files, Playwright 36
+  in 3 files, ruff/format/mypy/Pyright, the five migration and drift gates, `verify`, the bundle
+  secret scan and `git diff --check` all clean.
 
 - [ ] **G.05 · Reconcile the ledger, decisions and handoff** · orchestrator · est 0.8 · deps: G.04
   Update `docs/backlog-status.md` with every card's commit and evidence, the I2–I4 rows and the
@@ -1321,36 +1372,111 @@ deferred to its own post-CP13 card; it is never smuggled into an I2 allowlist.
   allowlisted but `stackoverflow.com` was not, although the plan names its `.js-post-body` selector.
   Adds the page host with the existing selector, proves no other host became reachable, and keeps
   reuse citation-only. Acceptance: `uv run pytest tests/adapters/test_html_extractor.py -q`.
-  **Done 2026-12-05:** `e19b440` (merge `5a3a0ea`). Exactly two hosts added
+  **Done 2026-12-05:** `e19b440` (merge `497d2db`). Exactly two hosts added
   (`stackoverflow.com`, `www.stackoverflow.com`) with citation-only rights (CC BY-SA 4.0) and the
   `.js-post-body`/`.s-prose`/`article` selectors; a page without them uses the generic list and is
   marked heuristic rather than fabricating a passage. The pinned refused-locator set is unchanged, all
   13 unsafe addresses still refuse the new host before any request, and exact spans/hash still hold.
   133 tests (95 baseline). No live fetch.
 
-- [ ] **F-GOLDEN-01 · Make plan generation see a route-created journey** · lane A · deps: I2.06
+- [x] **F-GOLDEN-01 · Make plan generation see a route-created journey** · lane A · deps: I2.06
   A route-created journey's `Journey` record row has `records.journey_id` NULL while
   `PlanGenerator._freeze` reads through a journey-scoped filter, so `POST /journeys/{id}/plans` returns
   `NOT_FOUND`. Fix the mismatch without weakening the filter. Acceptance: `uv run pytest
   tests/api/test_i2_plans.py tests/invariants/test_i2_plan_generation.py -q`.
+  **Done 2026-12-05:** `5ba6f4d` (merge `2a1e36b`). Generation resolves the frozen contract in the owner
+  scope the create route stores it in, keeps the journey scope for the reviewed analyses, and still
+  refuses a foreign or unknown journey identically; both named modules are inside receipt row 5
+  (3043 passed).
 - [x] **F-GOLDEN-02 · Supply a fixture research adapter to pack preparation** · lane C (from B) · deps: I3.01
   `_NotebookSurface._fixture_research` is None and no committed `PackResearch` fixture adapter exists, so
   fixture-mode pack preparation always returns `POLICY_REJECTED`. Adapter plus composition seam; the
   `app.py` wiring is `F-GOLDEN-02-WIRE` on lane D. Acceptance: `uv run pytest
   tests/invariants/test_i3_pack_lifecycle.py tests/api/test_i3_notebook.py -q`.
-- [ ] **F-GOLDEN-02-WIRE · Pass the fixture research adapter to the notebook surface** · lane D · deps: F-GOLDEN-02
+  **Done 2026-12-05:** `dfbd3df` (merge `6721c81`); both named modules are inside receipt row 5 (3043
+  passed).
+- [x] **F-GOLDEN-02-WIRE · Pass the fixture research adapter to the notebook surface** · lane D · deps: F-GOLDEN-02
   The `app.py` half, held behind X.11-WIRE's ownership of that file. Acceptance: `uv run pytest
   tests/api/test_i3_notebook.py tests/integration/test_composition_binding.py -q`.
+  **Done 2026-12-05:** `6c206e6` (merge `f3fa002`); both named modules are inside receipt row 5 (3043
+  passed).
 - [x] **F-GOLDEN-03 · Let a later independent pass supersede an earlier failure** · lane D · deps: I4.03
   The fold froze a skill at `needs_review` after any early failure, so demonstration was unreachable.
-  **Done 2026-12-05:** `ed4f194` (merge `c5b8ee3`); six tests; ADR-009 amended in `fa5d151`.
+  **Done 2026-12-05:** `ed4f194` (merge `f07699b`); six tests; ADR-009 amended in `fa5d151`; the
+  evidence module is inside receipt row 5 (`uv run pytest -q` → 3043 passed).
 - [x] **F-GOLDEN-04 · Make the lesson fixture keyed to mintable ids** · lane B · deps: I3.05
   The only registered `Lesson` response pins activity/pack ids the app cannot mint, so the lesson route
   always refuses `INVALID_MODEL_OUTPUT`.
+  **Done 2026-12-06:** `ecb6967` (merge `4a9aeec`). The adapter resolves a declared
+  `{"$pin": "<request-field>"}` placeholder from the rendered request context in fixture mode only,
+  under the ADR-005 amendment at `6c67004`; the asset suite is inside receipt row 5 (3043 passed).
 - [x] **F-GOLDEN-05 · Select the assessor fixture by attempt** · lane B · deps: I4.02
   The assessment surface always requests `AssessorProposal`, so only the initial-failed fixture is
   reachable and assisted/independent judgements must be seeded.
+  **Done 2026-12-06:** `3a8fdc5` (merge `5f205c7`). The adapter names the family in code and maps the
+  attempt ordinal the assessor context states to the registered case, so the three judgements are
+  reachable through the mounted route; the adapter and API suites are inside receipt row 5 (3043
+  passed).
 - [x] **F-GOLDEN-06 · Normalise the content-hash prefix** · lane B · deps: I3.01
   Frozen snapshots carry `sha256:`-prefixed hashes while `NormalisedText`, `verify_text_hash` and
   `_capture_candidate` compare bare hex, so no committed source can be captured or indexed.
-  **Done:** `ae14628` normalises at one boundary (`normalise_content_hash` in `contracts/sources.py`).
+  **Done:** `ae14628` (merge `33e5af2`) normalises at one boundary (`normalise_content_hash` in
+  `contracts/sources.py`); the pack-lifecycle and passage-index modules are inside receipt row 5
+  (`uv run pytest -q` → 3043 passed).
+
+- [x] **F-GOLDEN-07 · Refuse a foreign snapshot in notebook selection** · lane B · deps: G.02
+  Notebook selection wrote the caller's selected and excluded snapshot ids without proving the caller's
+  scope held them, so a foreign id committed and the following stale-version refusal revealed that the
+  id was real.
+  **Done 2026-12-06:** `478d2ea` (merge `466fbf6`). The adapter resolves every named snapshot inside the
+  write transaction before capture state, so a foreign id and an unknown id raise the identical
+  `NOT_FOUND`; receipt rows 5 and 6 (3043 passed; 22 golden and isolation tests) cover the modules.
+
+- [x] **F-GOLDEN-08 · Read a superseded plan version** · lane A · deps: G.01
+  An approval superseded the reviewed draft, and the version read listed only current plan records, so
+  `GET /plans/{version}` and an approval replay answered `NOT_FOUND`.
+  **Done 2026-12-06:** `3860aab` (merge `b901a2f`). The read resolves each lineage the named version
+  belongs to and refuses an ambiguous version rather than choosing one; the plan module is inside
+  receipt row 5 (3043 passed).
+
+- [x] **F-GOLDEN-09 · Approve a route-created journey** · lane A · deps: G.01
+  The approval's pinned-constraints check read the journey record journey-scoped while the create route
+  stores it owner-scoped, so every such approval answered `STALE_VERSION` with actual version 0.
+  **Done 2026-12-06:** `298ff0b` (merge `0ee5d09`). The pin resolves through the scope the contract is
+  stored in; the plan and isolation suites are inside receipt rows 5 and 6 (3043 passed; 22 passed).
+
+- [x] **F-GOLDEN-10 · Resolve the lesson citation from the rendered passage** · lane B · deps: G.01
+  The committed lesson-materialiser citation named a frozen `backend-01` span while the pack is built
+  from the reviewed `i2-i4` corpus, so every materialisation refused `UNKNOWN_REFERENCE`.
+  **Done 2026-12-06:** `97f7068` (merge `5e90b92`). The ADR-005 repin mechanism can select the single
+  rendered permitted passage by identifier or phrase; the golden module is inside receipt rows 5 and 6
+  (3043 passed; 22 passed) and its acceptance is 9 golden tests.
+
+- [x] **F-PYRIGHT-01 · Restore the strict Pyright baseline** · lane D · deps: wave 2
+  Each card had checked only its own files, so strict-Pyright errors accumulated across composition and
+  test modules while the CI gate (ruff and mypy) stayed green.
+  **Done 2026-12-06:** `b7e93cd` (merge `f9a30a3`). `pyrightconfig.json` is unchanged and no global or
+  file-level ignore was added; `npx --no-install pyright` → 0 errors / 0 warnings / 0 informations
+  (receipt row 21) and the full offline suite stayed green (receipt row 5 → 3043 passed at head).
+
+- [x] **F-WEB-08 · Mint a uuid7 profile id for the first gap review** · lane D · deps: G.03
+  The review page minted `crypto.randomUUID()` (v4) where the contract accepts `profile:<uuid7>`, so a
+  fresh account's first gap decision was refused 422 `INVALID_DOCUMENT`.
+  **Done 2026-12-06:** `a71e83b` (merge `e4fe56b`). The page mints the contract identifier from a
+  millisecond clock and random bits; no card-specific count was recorded, and the review step is inside
+  receipt row 18 (36 Playwright).
+
+- [x] **F-WEB-09c · Correct the notebook retry step count** · lane D · deps: W.04
+  The retry copy still said four steps after the bootstrap grew a plan-activities read between the
+  recommendation and the pack, so both labels and the accessibility fixture now say five.
+  **Done 2026-12-06:** `ef07d2d` (merge `8319b95`). No card-specific count was recorded; the page module
+  is inside receipt row 16 (507 Vitest) and the audit fixture change is inside receipt row 18
+  (36 Playwright).
+
+- [x] **W.04b · Link the lesson's frozen target to the assessment step** · lane B · deps: W.04, W.05
+  The notebook held the only copy of the frozen assessment target, so the assessment page was reachable
+  only by a direct visit and the browser journey could not take it; one action in the ready state now
+  carries the target the page validates, and nothing is stored or put in the address.
+  **Done 2026-12-06:** `ddb9e23` (merge `e7196db`). No card-specific count was recorded; the notebook
+  page is inside receipt row 16 (507 Vitest) and the assessment step is inside receipt row 18
+  (36 Playwright).
