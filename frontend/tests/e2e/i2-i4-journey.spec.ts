@@ -19,7 +19,8 @@ import type { ApiServer } from "./fixtures/api-server";
  *
  * **What the suite drives.** The journey runs as one continuous browser session against the real
  * API, because the assessment target is the router state the lesson writes and cannot survive a
- * reload. Every step is asserted through the interface:
+ * reload. Every step is asserted through the interface; the numbering follows the card's list, which
+ * starts the notebook pass at step 6:
  *
  * 1-2 register, create the journey, load the frozen `backend-01` texts into the intake and run all
  *     three analyses through their polling states;
@@ -757,6 +758,54 @@ async function expectOutcomes(judgement: Locator, outcomes: readonly string[]): 
   }
 }
 
+/**
+ * Reads one definition-list fact's value from a labelled region.
+ * @param region Region whose facts are read.
+ * @param term Exact term the fact is listed under.
+ * @returns The value printed beside the term.
+ */
+async function factOf(region: Locator, term: string): Promise<string> {
+  return (
+    await region
+      .locator("dt", { hasText: new RegExp(`^${term}$`, "u") })
+      .first()
+      .locator("xpath=following-sibling::*[1]")
+      .innerText()
+  ).trim();
+}
+
+/**
+ * Asserts a register cites evidence identifiers, or states the absence it publishes.
+ *
+ * Both outcomes are the runtime's own: a report that links evidence prints its identifiers, and one
+ * that links none says so rather than leaving an empty region.
+ * @param register The labelled evidence-register region.
+ * @param absence Sentence the register publishes when it cites nothing.
+ */
+async function expectEvidenceOrAbsence(register: Locator, absence: string): Promise<void> {
+  const codes = register.locator("code");
+  if ((await codes.count()) > 0) {
+    await expect(codes.first()).toContainText("evidence:");
+    return;
+  }
+  await expect(register.getByText(absence)).toBeVisible();
+}
+
+/**
+ * Asserts one requirement row links its evidence, or records that it has none.
+ * @param row One requirement row the coverage group rendered.
+ */
+async function expectRowEvidenceOrAbsence(row: Locator): Promise<void> {
+  const evidence = row.locator("code", { hasText: /^evidence:/u });
+  if ((await evidence.count()) > 0) {
+    await expect(evidence.first()).toBeVisible();
+    return;
+  }
+  await expect(
+    row.getByText("No evidence identifier is recorded for this requirement."),
+  ).toBeVisible();
+}
+
 test("the journey registers, analyses, plans, studies, is assessed and exports", async ({
   page,
   request,
@@ -909,7 +958,9 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
     timeout: 180_000,
   });
 
-  // Step 9 (before): the evidence reads on this journey cite nothing yet.
+  // Step 9 (before): the reads this journey publishes before any attempt cite no evidence, and the
+  // recommendation it folds names the idempotency objective as not yet demonstrated. These facts are
+  // captured to compare against the pages after the independent pass.
   await page.goto("/journey/progress");
   await expect(page.getByRole("heading", { level: 1, name: "Progress" })).toBeVisible();
   const progressRegister = page.getByRole("region", {
@@ -918,10 +969,16 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   await expect(
     progressRegister.getByText("No evidence identifier is cited on this page."),
   ).toBeVisible({ timeout: 60_000 });
-  const watermark = page.getByRole("region", { name: "What this recommendation is pinned to" });
-  const watermarkText = (await watermark.locator("dt").filter({ hasText: "Journal watermark" })
-    .locator("xpath=following-sibling::*[1]")
-    .innerText()).trim();
+  const nextAction = page.getByRole("region", { name: "Next action" });
+  const nextActionTitleBefore = (await nextAction.getByRole("heading", { level: 3 }).innerText()).trim();
+  const nextActionReasonBefore = (
+    await nextAction.getByText(/not yet demonstrated/u).first().innerText()
+  ).trim();
+  const journalWatermarkBefore = factOf(
+    page.getByRole("region", { name: "What this recommendation is pinned to" }),
+    "Journal watermark",
+  );
+  const progressWatermarkText = await journalWatermarkBefore;
   await page.goto("/journey/readiness");
   await expect(page.getByRole("heading", { level: 1, name: "Readiness" })).toBeVisible();
   const readinessRegister = page.getByRole("region", {
@@ -936,6 +993,10 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
       .getByText("No evidence identifier is recorded")
       .first(),
   ).toBeVisible();
+  const readinessWatermarkBefore = await factOf(
+    page.getByRole("region", { name: "What this report is pinned to" }),
+    "Evidence watermark",
+  );
 
   // Step 6: the notebook read the plan's activities, named the runtime recommendation and left the
   // reading activity without a lesson, then prepared the pack, materialised the lesson and started
@@ -1044,31 +1105,74 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
     await expect(
       judgement.getByRole("heading", { name: "What the assessment says" }),
     ).toBeVisible();
+    // Every criterion carries the runtime's own rationale and the response slice it quotes.
+    await expect(judgement.getByText("Why.")).toHaveCount(attempt.outcomes.length);
+    await expect(judgement.getByText(/Your response, characters [0-9]+ to [0-9]+/u)).toHaveCount(
+      attempt.outcomes.length,
+    );
+    // The aggregate the server computed is deliberately not presented as a grade or verdict.
+    await expect(judgement.getByText(/It is not a grade, a score, a pass or fail headline/u)).toBeVisible();
+    await expect(
+      judgement.getByText(/deliberately does not present that aggregate as a grade or an overall verdict/u),
+    ).toBeVisible();
   }
 
-  // Step 9 (after): the same two pages cite the evidence the attempts created.
+  // Step 9 (after): the independent pass moved the evidence fold. The progress recommendation and
+  // its reason no longer name the demonstrated idempotency objective, and the watermark advanced on
+  // both reads. A page that publishes no evidence-linked row states that absence with the runtime's
+  // reason instead of inventing one.
   await page.goto("/journey/progress");
   await expect(page.getByRole("heading", { level: 1, name: "Progress" })).toBeVisible();
-  await expect(
-    page.getByRole("region", { name: "Evidence identifiers cited on this page" }).locator("code")
-      .first(),
-  ).toContainText("evidence:");
-  const watermarkAfter = (
-    await page
-      .getByRole("region", { name: "What this recommendation is pinned to" })
-      .locator("dt", { hasText: /^Journal watermark$/u })
-      .locator("xpath=following-sibling::*[1]")
-      .innerText()
+  const nextActionAfter = page.getByRole("region", { name: "Next action" });
+  const nextActionTitleAfter = (await nextActionAfter.getByRole("heading", { level: 3 }).innerText()).trim();
+  expect(nextActionTitleAfter, "the recommendation moved on from the reading activity").not.toBe(
+    nextActionTitleBefore,
+  );
+  const nextActionReasonAfter = (
+    await nextActionAfter.getByText(/not yet demonstrated/u).first().innerText()
   ).trim();
-  expect(watermarkAfter, "the journal watermark advanced with the new evidence").not.toBe(
-    watermarkText,
+  expect(nextActionReasonAfter, "the demonstrated objective left the reason").not.toBe(
+    nextActionReasonBefore,
+  );
+  expect(nextActionReasonAfter).not.toContain("objective:api-idempotency");
+  expect(nextActionReasonAfter, "the reason names what is still missing").toContain(
+    "not yet demonstrated",
+  );
+  const journalWatermarkAfter = await factOf(
+    page.getByRole("region", { name: "What this recommendation is pinned to" }),
+    "Journal watermark",
+  );
+  expect(journalWatermarkAfter, "the journal watermark advanced with the new evidence").not.toBe(
+    progressWatermarkText,
+  );
+  await expectEvidenceOrAbsence(
+    page.getByRole("region", { name: "Evidence identifiers cited on this page" }),
+    "No evidence identifier is cited on this page.",
   );
   await page.goto("/journey/readiness");
   await expect(page.getByRole("heading", { level: 1, name: "Readiness" })).toBeVisible();
+  const readinessWatermarkAfter = await factOf(
+    page.getByRole("region", { name: "What this report is pinned to" }),
+    "Evidence watermark",
+  );
+  expect(readinessWatermarkAfter, "the readiness watermark advanced with the new evidence").not.toBe(
+    readinessWatermarkBefore,
+  );
+  const missing = page.getByRole("region", { name: "Missing coverage" });
   await expect(
-    page.getByRole("region", { name: "Evidence identifiers in this report" }).locator("code")
-      .first(),
-  ).toContainText("evidence:");
+    missing.getByText(/Coverage is missing:/u).first(),
+    "the honest not-yet state carries the runtime's reason",
+  ).toBeVisible();
+  // A requirement row is the labelled list item; its objective list holds unlabelled items.
+  const missingRows = missing.locator("li[aria-labelledby]");
+  const missingRowCount = await missingRows.count();
+  for (let row = 0; row < missingRowCount; row += 1) {
+    await expectRowEvidenceOrAbsence(missingRows.nth(row));
+  }
+  await expectEvidenceOrAbsence(
+    page.getByRole("region", { name: "Evidence identifiers in this report" }),
+    "No evidence identifier is cited in this report.",
+  );
 
   // Step 10: the notebook reloads and the session resumes with its last committed exchange.
   await openNotebook(page);
