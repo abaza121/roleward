@@ -625,17 +625,36 @@ def test_rubric_evidence_that_restates_a_mental_state_is_refused() -> None:
 def test_a_criterion_that_forbids_a_mastery_claim_is_not_itself_a_claim() -> None:
     """A rubric criterion may forbid a claim; only the claim itself is refused (phrase rule)."""
     proposal = _scripted_proposal()
-    forbidding = [
-        criterion
-        for activity in proposal.activities
-        if activity.rubric is not None
-        for criterion in activity.rubric.criteria
-        if "mastery" in criterion.statement.casefold()
-    ]
+    # The criterion is stated here rather than read from the fixture, because which rubrics the
+    # committed proposal freezes is a scenario decision (F-WEB-10) and this rule is the gate's
+    # own. It is attached to the one rubric the committed plan freezes, so the phrase rule is
+    # proved over the whole committed proposal and not only over a hand-built one.
+    forbidding = _criterion(
+        identifier="rubric:no-mastery-claim",
+        statement="Makes no claim of professional mastery beyond the behaviour the answer shows.",
+        evidence="The answer states what the learner does and claims nothing about the person.",
+        required=False,
+    )
+    assessed = next(activity for activity in proposal.activities if activity.rubric is not None)
+    rubric = assessed.rubric
+    assert rubric is not None, "the committed proposal freezes the rubric this rule is proved on"
+    extended = rubric.model_copy(update={"criteria": (*rubric.criteria, forbidding)})
+    carrying = _patched(
+        proposal,
+        activities=tuple(
+            activity.model_copy(update={"rubric": extended})
+            if activity.key == assessed.key
+            else activity
+            for activity in proposal.activities
+        ),
+    )
 
-    assert len(forbidding) == 1
-    assert forbidding[0].id == "rubric:coordination-no-mastery-claim"
-    assert validate_plan_proposal(proposal, reviewed_target_ids=_reviewed_catalogue()) is proposal
+    assert validate_plan_proposal(carrying, reviewed_target_ids=_reviewed_catalogue()) is carrying
+    # The forbidding criterion survives validation unchanged, so the gate accepted it rather than
+    # passing the proposal along after quietly dropping the sentence that forbids the claim.
+    validated = next(activity for activity in carrying.activities if activity.key == assessed.key)
+    assert validated.rubric is not None
+    assert forbidding in validated.rubric.criteria
 
 
 @pytest.mark.parametrize(
