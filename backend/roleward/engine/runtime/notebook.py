@@ -29,9 +29,12 @@ prove the field set rather than trust a comment.
 A research source is a candidate, not a fact
 --------------------------------------------
 `PackResearch` is the replaceable acquisition seam: the committed fixture adapter and the live one
-implement the same one-call protocol, so this module never learns which one ran. A candidate
-carries a `SourceSnapshot` and, when the source may be read and stored, its exact text. The runtime
-evaluates it before use:
+implement the same one-call protocol, so this module never learns which one ran.
+`FixturePackResearch` answers a request lexically from the reviewed seed corpus the read-only
+fixture loader froze, and `LivePackResearch` asks the configured provider and the safe extractor.
+Neither the protocol nor the preparation changes for the other. A candidate carries a
+`SourceSnapshot` and, when the source may be read and stored, its exact text. The runtime evaluates
+it before use:
 
 * a `METADATA_ONLY` or `UNAVAILABLE` source is recorded with its metadata and no excerpt, and it is
   never stored or indexed, however much text the adapter supplied (IDD §4.3; LKRES §4 step 7);
@@ -208,7 +211,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Final, Protocol, cast, runtime_checkable
@@ -291,6 +294,7 @@ from roleward.engine.ports.passages import (
     PassageQuery,
     PassageRebuildReceipt,
     PassageRecord,
+    chunk_source,
     is_passage_id,
     query_terms,
 )
@@ -1141,6 +1145,258 @@ def _provider_name(value: str) -> SearchProviderName:
         return SearchProviderName(value)
     except ValueError as error:
         raise ValueError("a discovered hit names a documented source provider") from error
+
+
+#: Provider label a fixture research run records on its `ResearchRun` and `PackResearchResult`.
+#:
+#: It names the committed corpus rather than a search family, so a run record distinguishes a
+#: fixture preparation from a live one without a second flag on the frozen contract.
+FIXTURE_RESEARCH_PROVIDER: Final[str] = "fixture:i2-i4-seed-corpus"
+
+
+@dataclass(frozen=True, slots=True)
+class CorpusSource:
+    """One committed corpus source the fixture research adapter may propose.
+
+    The source is the reviewed repository data of `evaluations/scenarios/i2-i4`, loaded once by the
+    read-only fixture loader and handed to the adapter by the composition root. It is immutable: a
+    snapshot version, its identifier and the exact text are the citations a fixture pack will pin,
+    so none of them may be rewritten while a run reads them.
+
+    Attributes:
+        snapshot: Snapshot metadata the reviewed corpus pinned, including the exact `version` a
+            citation resolves against.
+        text: Exact source text as the loader decoded it, with line endings normalised once.
+    """
+
+    snapshot: SourceSnapshot
+    text: str
+
+    def __post_init__(self) -> None:
+        """Prove the record pairs one snapshot with non-empty, already-normalised text.
+
+        Raises:
+            ValueError: If the snapshot is not a `SourceSnapshot`, the text is not a string, or it
+                carries only whitespace. Each is a corpus-loading defect rather than a run outcome.
+        """
+        if type(self.snapshot) is not SourceSnapshot:
+            raise ValueError("a corpus source carries one SourceSnapshot")
+        if type(self.text) is not str:
+            raise ValueError("a corpus source carries the exact text the loader decoded")
+        normalised = normalise_source_text(self.text)
+        if not normalised.strip():
+            raise ValueError("a corpus source carries non-empty exact text")
+        object.__setattr__(self, "text", normalised)
+
+    @property
+    def content_hash(self) -> str:
+        """Return the engine-form content hash of the exact text this record pins.
+
+        Returns:
+            The lowercase hexadecimal SHA-256 of the stored UTF-8 bytes, which is the form a
+            `SourceSnapshot.content_hash` must equal before the runtime may index the text.
+        """
+        return NormalisedText(self.text).content_hash
+
+
+@dataclass(frozen=True, slots=True)
+class _FacetRule:
+    """One requested facet label compiled into the lexical rule coverage is re-proved with.
+
+    Attributes:
+        label: Public facet label exactly as the request named it.
+        terms: Significant casefolded terms of the label.
+        required: How many of those terms a passage must hold to cover the facet.
+    """
+
+    label: str
+    terms: tuple[str, ...]
+    required: int
+
+
+@dataclass(frozen=True, slots=True)
+class _CandidateOffering:
+    """One corpus source paired with the facets its exact text covers.
+
+    Attributes:
+        source: Corpus record the candidate is built from.
+        labels: Requested facet labels the text covers, in request order.
+        score: Sum of the term counts its best chunk holds, used only for deterministic ranking.
+    """
+
+    source: CorpusSource
+    labels: tuple[str, ...]
+    score: int
+
+
+@dataclass(frozen=True, slots=True)
+class FixturePackResearch:
+    """The committed fixture `PackResearch`: reviewed corpus answers in, pinned sources out.
+
+    It reads no file, opens no socket, calls no model and keeps no state between calls. The corpus
+    it answers from is supplied once by the composition root, which loads it through the read-only
+    fixture loader (`roleward.dev.fixtures.research_corpus`) from the frozen `i2-i4` scenario; a
+    failed or absent corpus therefore fails at composition instead of fabricating a source at
+    request time.
+
+    Matching is the runtime's own lexical rule, not a second ranking: a requested facet is covered
+    by a source when one chunk of its exact text holds at least the same share of the facet's
+    significant terms that `_assess_facet` requires after indexing. The adapter reports only facts
+    it can prove from the bytes it proposes, and coverage itself is re-proved by the runtime from
+    the rebuilt index.
+
+    Rights are applied before a candidate exists. A source that may not be read or may show only
+    metadata is never proposed, so the adapter adds nothing to the library that the runtime would
+    have to refuse, and only a permitted, available source's exact text can be indexed.
+
+    Attributes:
+        sources: Reviewed corpus sources, each once, ordered deterministically by snapshot
+            identifier so two runs over one corpus propose the same candidates.
+        provider: Run-level provenance label recorded on the research run.
+    """
+
+    sources: tuple[CorpusSource, ...]
+    provider: str = FIXTURE_RESEARCH_PROVIDER
+
+    def __post_init__(self) -> None:
+        """Prove the adapter was given one distinct, non-empty corpus of typed sources.
+
+        Raises:
+            ValueError: If the corpus is empty, a member is not a `CorpusSource`, two members share
+                a snapshot identifier, a snapshot is not positive-versioned, or the provider label
+                is blank. Each is a composition defect rather than a research outcome.
+        """
+        if not self.sources:
+            raise ValueError("a fixture research adapter holds at least one corpus source")
+        identities: set[str] = set()
+        for source in self.sources:
+            if type(source) is not CorpusSource:
+                raise ValueError("a fixture research corpus holds CorpusSource values")
+            if source.snapshot.id in identities:
+                raise ValueError("a fixture research corpus names each snapshot once")
+            identities.add(source.snapshot.id)
+            if source.snapshot.version < 1:
+                raise ValueError(
+                    "a corpus source pins the positive version its citation resolves against"
+                )
+        if not self.provider.strip():
+            raise ValueError("a fixture research adapter names the provider it used")
+
+    def research(self, request: PackResearchRequest, /) -> PackResearchResult:
+        """Answer one public request from the reviewed corpus, within its own budget.
+
+        Args:
+            request: Public-safe request whose facet labels are the only research input. It carries
+                eight public fields and no field for a candidate, a CV, an employer, a note or an
+                answer, so no private text has anywhere to cross this port.
+
+        Returns:
+            The candidates the corpus covers, each proposing the snapshot version and exact text
+            the fixture froze, capped at the run's `max_fetched_sources`; the fixture provider
+            label; and unknown usage, because no search or model spent anything. No discovery is
+            reported: no provider was asked, and a fixture candidate has no search response behind
+            it.
+
+        Raises:
+            ValueError: If the request is not exactly a `PackResearchRequest` or the class's field
+                set drifted from `RESEARCH_REQUEST_FIELDS`. Both are boundary defects: a subclass
+                could smuggle a private field past the allowlist, and a drift would let a new
+                private field reach an adapter without review.
+        """
+        if type(request) is not PackResearchRequest:
+            raise ValueError("a fixture research run reads one PackResearchRequest")
+        field_names = frozenset(field.name for field in fields(PackResearchRequest))
+        if field_names != RESEARCH_REQUEST_FIELDS:
+            raise ValueError(
+                "the research request carries exactly the public fields the policy allowlists"
+            )
+        rules = tuple(
+            _FacetRule(
+                label=label,
+                terms=terms,
+                required=_required_terms(len(terms)),
+            )
+            for label, terms in ((label, _facet_terms(label)) for label in request.facet_labels)
+        )
+        offerings = [
+            offering
+            for source in self.sources
+            if _proposable(source)
+            for offering in _offerings(source, rules)
+        ]
+        # The cap is the request's own budget, and it is applied before any candidate is built so a
+        # fixture run spends exactly what its caller declared and never more.
+        selected = sorted(
+            offerings,
+            key=lambda entry: (
+                -len(entry.labels),
+                -entry.score,
+                entry.source.snapshot.id,
+            ),
+        )[: request.budget.max_fetched_sources]
+        return PackResearchResult(
+            provider=self.provider,
+            sources=tuple(
+                ResearchCandidate(
+                    snapshot=entry.source.snapshot.model_copy(
+                        update={"content_hash": entry.source.content_hash}
+                    ),
+                    text=entry.source.text,
+                    authority=SourceAuthority.PRIMARY,
+                    matched_facets=entry.labels,
+                )
+                for entry in sorted(selected, key=lambda item: item.source.snapshot.id)
+            ),
+            usage=unknown_usage(),
+        )
+
+
+def _proposable(source: CorpusSource) -> bool:
+    """Report whether one corpus source may be proposed as indexable text.
+
+    Args:
+        source: Corpus record the adapter read.
+
+    Returns:
+        True only for a source that may be read and redistributed. A metadata-only or unreadable
+        source is skipped here rather than proposed and dropped later, so the adapter cannot hand
+        the runtime text that a rights rule forbids from ever being indexed.
+    """
+    return (
+        source.snapshot.access_state is SourceAccessState.AVAILABLE
+        and source.snapshot.reuse_policy is SourceReusePolicy.PERMITTED
+    )
+
+
+def _offerings(source: CorpusSource, rules: Sequence[_FacetRule]) -> tuple[_CandidateOffering, ...]:
+    """Match one corpus source's exact text against the requested facets.
+
+    Args:
+        source: Corpus record whose text is scored.
+        rules: Requested facet rules, in request order.
+
+    Returns:
+        One offering when at least one requested facet is covered, otherwise none. The score is the
+        sum of the per-facet best term counts, so a source that covers more of the request ranks
+        above one that covers less, and the snapshot identifier breaks the remaining ties.
+    """
+    words_by_chunk = tuple(_passage_words(chunk.text) for chunk in chunk_source(source.text))
+    labels: list[str] = []
+    score = 0
+    for rule in rules:
+        best = max(
+            (
+                sum(1 for term in rule.terms if _term_present(term, words))
+                for words in words_by_chunk
+            ),
+            default=0,
+        )
+        if best >= rule.required:
+            labels.append(rule.label)
+            score += best
+    if not labels:
+        return ()
+    return (_CandidateOffering(source=source, labels=tuple(labels), score=score),)
 
 
 @dataclass(frozen=True, slots=True)

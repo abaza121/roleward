@@ -50,6 +50,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
+from roleward.adapters.llm.scripted import ScriptedGateway
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import ACCOUNTS, JOURNEYS, OWNERS, SESSIONS
 from roleward.adapters.persistence.sqlite.store import write_transaction
@@ -60,6 +61,7 @@ from roleward.api.auth import (
     SignInThrottle,
     hash_session_token,
 )
+from roleward.api.composition import CompositionError, build_fixture_research, compose_i2_i4
 from roleward.api.errors import register_error_handlers
 from roleward.api.intake import PasteFallback
 from roleward.api.middleware import add_http_middleware
@@ -94,6 +96,7 @@ from roleward.engine.contracts.ids import (
     ObjectiveId,
     PackId,
     PlanId,
+    RunId,
     SourceId,
     SpanId,
 )
@@ -121,10 +124,19 @@ from roleward.engine.ports.passages import PassageRebuildReceipt
 from roleward.engine.ports.pdf_preview import PdfPreviewError, PreviewRefusal
 from roleward.engine.ports.source_acquisition import AcquisitionRefusal
 from roleward.engine.runtime.errors import ConflictFailure, NotFoundFailure, ValidationFailure
+from roleward.engine.runtime.facade import OperationOptions
 from roleward.engine.runtime.notebook import (
+    FIXTURE_RESEARCH_PROVIDER,
     NotebookConfirmation,
     NotebookMaterial,
     NotebookPreview,
+    PackResearch,
+    PackResearchRequest,
+    PackResearchResult,
+)
+from roleward.engine.runtime.operation_registry import (
+    PREPARE_SOURCE_PACK,
+    PrepareSourcePackPayload,
 )
 
 #: Environment the fixture application reports. `test` is not `dev`, so no dev route is mounted.
@@ -1501,3 +1513,114 @@ def test_no_private_content_reaches_a_log_record(
     rendered = "\n".join(f"{record.getMessage()} {record.__dict__}" for record in caplog.records)
     for sentinel in (PRIVATE_SOURCE_SENTINEL, REASON_SENTINEL, SUBMITTED_MESSAGE):
         assert sentinel not in rendered
+
+
+class _RecordingResearch:
+    """Fixture research adapter double that records every request it is asked to answer."""
+
+    def __init__(self, inner: PackResearch) -> None:
+        """Wrap the committed adapter and start with an empty request log.
+
+        Args:
+            inner: Adapter every recorded request is answered by.
+        """
+        self._inner = inner
+        self.calls: list[PackResearchRequest] = []
+
+    def research(self, request: PackResearchRequest, /) -> PackResearchResult:
+        """Record the request and answer it with the wrapped adapter.
+
+        Args:
+            request: Public research request the composition built.
+
+        Returns:
+            The wrapped adapter's result.
+        """
+        self.calls.append(request)
+        return self._inner.research(request)
+
+
+def test_the_composition_seam_supplies_the_committed_fixture_adapter(
+    migrated_db_path: Path,
+) -> None:
+    """Prove a caller can supply the corpus adapter and the composition exposes it."""
+    adapter = build_fixture_research()
+    settings = _settings(migrated_db_path)
+    clock = SEEDED_AT
+
+    def _new_run_id() -> RunId:
+        """Return one fixed run identifier so composing reads no clock or UUID source."""
+        return cast("RunId", "run:0190f3a0-9000-7000-8000-0000000002aa")
+
+    engine = create_sqlite_engine(migrated_db_path)
+    try:
+        composed = compose_i2_i4(
+            settings=settings,
+            engine=engine,
+            gateway=ScriptedGateway(),
+            clock=lambda: clock,
+            new_run_id=_new_run_id,
+            fixture_research=adapter,
+        )
+        assert isinstance(adapter, PackResearch)
+        assert adapter.provider == FIXTURE_RESEARCH_PROVIDER
+        assert adapter.sources
+        assert composed.services.fixture_research is adapter
+        # The seam stays explicit: a composition given no adapter still holds none, so the route
+        # wiring can decide exactly where its corpus comes from rather than inheriting a surprise.
+        bare = compose_i2_i4(
+            settings=settings,
+            engine=engine,
+            gateway=ScriptedGateway(),
+            clock=lambda: clock,
+            new_run_id=_new_run_id,
+        )
+        assert bare.services.fixture_research is None
+    finally:
+        engine.dispose()
+
+
+def test_a_foreign_or_unknown_journey_never_reaches_fixture_research(
+    migrated_db_path: Path,
+) -> None:
+    """Prove scope resolution refuses both journeys identically before research is asked."""
+    adapter = _RecordingResearch(build_fixture_research())
+    settings = _settings(migrated_db_path)
+    engine = create_sqlite_engine(migrated_db_path)
+    try:
+        composed = compose_i2_i4(
+            settings=settings,
+            engine=engine,
+            gateway=ScriptedGateway(),
+            clock=lambda: SEEDED_AT,
+            new_run_id=lambda: cast("RunId", "run:0190f3a0-9000-7000-8000-0000000002bb"),
+            fixture_research=adapter,
+        )
+        payload = PrepareSourcePackPayload(
+            replay_key="pack-fixture.0001",
+            plan_id=PLAN,
+            plan_version=1,
+            activity_id=ACTIVITY,
+        )
+        scopes = (
+            Scope(owner_id=STRANGER_OWNER, journey_id=STRANGER_JOURNEY),
+            Scope(owner_id=LEARNER_OWNER, journey_id=UNKNOWN_JOURNEY),
+        )
+        refusals: list[tuple[ErrorCode, str, object]] = []
+        for scope in scopes:
+            with pytest.raises(NotFoundFailure) as refused:
+                composed.composition.facade.execute(
+                    PREPARE_SOURCE_PACK, scope, payload, OperationOptions()
+                )
+            refusals.append((refused.value.code, refused.value.message, refused.value.details))
+        assert refusals[0] == refusals[1]
+        assert refusals[0][0] is ErrorCode.NOT_FOUND
+        assert adapter.calls == []
+    finally:
+        engine.dispose()
+
+
+def test_building_the_fixture_adapter_refuses_a_broken_corpus(tmp_path: Path) -> None:
+    """Prove a broken corpus fails while composing instead of answering from nothing."""
+    with pytest.raises(CompositionError):
+        build_fixture_research(root=tmp_path)

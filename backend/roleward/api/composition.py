@@ -42,6 +42,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from types import MappingProxyType
 from typing import Final, Protocol, cast
 
@@ -82,6 +83,7 @@ from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
 from roleward.adapters.search.composite import build_search_provider
 from roleward.api.settings import LlmMode, SearchMode, SearchProvider, Settings
 from roleward.api.telemetry import TelemetrySink, build_sink
+from roleward.dev.fixtures import SEED_CORPUS_SCENARIO, FixtureError, research_corpus
 from roleward.engine.contracts.assessment import Attempt, Evaluation, ReadinessReport
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.deletion import DeletionReceipt
@@ -152,6 +154,7 @@ from roleward.engine.runtime.facade import OperationFacade
 from roleward.engine.runtime.knowledge_seed import load_committed_seed
 from roleward.engine.runtime.lesson import LessonMaterialisationRequest, materialise_lesson
 from roleward.engine.runtime.notebook import (
+    FixturePackResearch,
     LivePackResearch,
     NotebookSelectionRequest,
     PackPreparationRequest,
@@ -640,11 +643,11 @@ DEFAULT_EVIDENCE_SCOPE: Final[str] = "objective"
 #: Lease holder the composition claims plan runs under; a process identity, never an owner value.
 DEFAULT_OPERATION_HOLDER: Final[str] = "roleward-api"
 
-#: Fixed text a fixture-mode pack preparation is refused with while no fixture adapter is set.
+#: Fixed text a fixture-mode pack preparation is refused with when no adapter was supplied.
 FIXTURE_RESEARCH_MISSING_MESSAGE: Final[str] = (
-    "fixture-mode source research needs the committed fixture research adapter, which SEARCH.03 "
-    "supplies; this composition has none, so the unresolved facets are not researched and no "
-    "source is invented."
+    "fixture-mode source research needs the committed fixture research adapter; this composition "
+    "was given none, so the unresolved facets are not researched and no source is invented. Build "
+    "one with `build_fixture_research()` and supply it explicitly."
 )
 
 #: Fixed text a live-mode pack preparation reports when the configured family has no credential.
@@ -856,6 +859,17 @@ class I2I4Services:
             The SQLite adapters; a later card publishes them on `app.state` for the route surfaces.
         """
         return self._stores
+
+    @property
+    def fixture_research(self) -> PackResearch | None:
+        """Return the fixture research adapter this composition was given.
+
+        Returns:
+            The adapter, or `None` when the caller supplied none. The transport's notebook surface
+            reads this one value in fixture search mode, so the route and the composed operation
+            answer from the same committed corpus rather than two adapters built independently.
+        """
+        return self._fixture_research
 
     @property
     def handlers(self) -> Mapping[str, OperationHandler]:
@@ -2172,6 +2186,39 @@ def _evidence_id_of(event_id: EventId) -> EvidenceId:
     return f"evidence:{event_id.removeprefix('event:')}"
 
 
+def build_fixture_research(
+    *, scenario_id: str = SEED_CORPUS_SCENARIO, root: Path | None = None
+) -> FixturePackResearch:
+    """Build the committed fixture research adapter from the reviewed seed corpus.
+
+    Fixture-mode pack preparation needs an adapter that answers from the frozen `i2-i4` objective
+    corpus, and no other module may read that corpus into a request. This builder performs the one
+    read through the read-only fixture loader and returns the immutable adapter, so the composition
+    root supplies it once and every later research run is socket-free and file-free.
+
+    Args:
+        scenario_id: Scenario directory name; the committed X.07 seed corpus by default.
+        root: Evaluations root to read; `None` for this checkout's `evaluations/`.
+
+    Returns:
+        The adapter over every source the corpus packs pin, carrying their exact versions and text.
+
+    Raises:
+        CompositionError: If the frozen corpus cannot be verified or read. A fixture preparation
+            must answer from the committed corpus, so a broken corpus fails while composing rather
+            than fabricating a source or falling back to live search.
+    """
+    try:
+        sources = research_corpus(scenario_id, root=root)
+    except FixtureError as error:
+        raise CompositionError(
+            "the committed fixture research corpus is not the frozen fixture set its manifest "
+            "describes, so fixture-mode research cannot answer from it; run `python -m "
+            "roleward.dev check-fixtures`"
+        ) from error
+    return FixturePackResearch(sources=sources)
+
+
 @dataclass(frozen=True, slots=True)
 class BoundI2I4Composition:
     """One composed engine and the service wiring behind its handlers.
@@ -2213,7 +2260,10 @@ def compose_i2_i4(
         clock: Injected instant source.
         new_run_id: The facade's run-identifier authority; the service mints its own run identifiers
             through the same UUIDv7 source.
-        fixture_research: The committed fixture research adapter for fixture search mode.
+        fixture_research: The committed fixture research adapter supplied explicitly for fixture
+            search mode, for example `build_fixture_research()`. It is never built implicitly here:
+            a composition without one still refuses a fixture preparation with a typed policy
+            failure, so a caller decides where its corpus comes from.
 
     Returns:
         The composed engine and the services behind its handlers. The runner the generation claims

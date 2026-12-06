@@ -10,6 +10,9 @@ Every test proves one clause of the card:
 * an exclusion keeps the source out of the pack and out of retrieval while the historical citation
   stays addressable with an honest unavailable state;
 * the research request holds exactly the public objective, rubric, facet, domain and budget fields;
+* the committed fixture adapter answers from the frozen X.07 corpus: a pack over covered facets is
+  `ready`, an uncovered facet stays `limited` with its label, only permitted exact-text sources are
+  proposed and indexed, and a fixture run opens no socket;
 * `METADATA_ONLY`, unreadable and hash-mismatched sources keep their metadata and contribute no
   excerpt, and every evaluated source records authority, relevance, applicable technology, access
   state and permitted reuse.
@@ -24,6 +27,8 @@ Timestamps and identifiers are fixed, so a rerun cannot change a stored value.
 
 from __future__ import annotations
 
+import inspect
+import sys
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
@@ -43,7 +48,7 @@ from roleward.adapters.persistence.sqlite.metadata import (
     RECORDS,
 )
 from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
-from roleward.dev.fixtures import CorpusPack, ScenarioInputs, load_scenario
+from roleward.dev.fixtures import CorpusPack, ScenarioInputs, load_scenario, research_corpus
 from roleward.engine.contracts.enums import CoverageState, ErrorCode
 from roleward.engine.contracts.ids import ActivityId
 from roleward.engine.contracts.notebook import (
@@ -57,7 +62,7 @@ from roleward.engine.contracts.notebook import (
     SourceEvaluationDecision,
     unknown_usage,
 )
-from roleward.engine.contracts.planning import Rubric, RubricCriterion
+from roleward.engine.contracts.planning import LearningObjective, Rubric, RubricCriterion
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
     SourceAccessState,
@@ -1201,3 +1206,299 @@ def test_metadata_only_unreadable_and_hash_mismatched_sources_keep_metadata_only
     assert metadata_only.snapshot.id not in stored_ids
     assert unreadable.snapshot.id not in stored_ids
     assert hash_mismatch.snapshot.id not in stored_ids
+
+
+def _fixture_research(scenario: ScenarioInputs) -> pack.FixturePackResearch:
+    """Build the committed fixture adapter over the frozen seed corpus.
+
+    Args:
+        scenario: Loaded scenario inputs, read only to make the corpus dependency explicit.
+
+    Returns:
+        The adapter the composition root supplies in fixture search mode; its sources come from the
+        same verified scenario, so the corpus is the one this test loaded.
+    """
+    del scenario
+    return pack.FixturePackResearch(sources=research_corpus(SCENARIO_ID))
+
+
+def _public_request(
+    entry: CorpusPack, *, facet_labels: Sequence[str] | None = None
+) -> pack.PackResearchRequest:
+    """Build one public research request for a corpus objective.
+
+    Args:
+        entry: Corpus pack whose objective supplies the public fields.
+        facet_labels: Facet labels to research, or `None` for every derived facet.
+
+    Returns:
+        The request a fixture adapter answers, with no private field of any kind.
+    """
+    derived = pack.derive_coverage_facets(entry.objective, None)
+    labels = (
+        tuple(facet.label for facet in derived) if facet_labels is None else tuple(facet_labels)
+    )
+    return pack.PackResearchRequest(
+        objective_id=entry.objective.id,
+        objective_version=entry.objective.version,
+        objective_action=str(entry.objective.observable_action),
+        rubric_criteria=(),
+        facet_labels=labels,
+        domain_hints=("backend",),
+    )
+
+
+def test_fixture_research_publishes_a_ready_pack_from_the_committed_corpus(
+    scenario: ScenarioInputs,
+    engine: Engine,
+    scope: Scope,
+    library: SqliteNotebookLibrary,
+    index: SqlitePassageIndex,
+) -> None:
+    """Prove fixture mode returns a ready pack that pins the reviewed corpus exactly."""
+    entry = _corpus_pack(scenario, API_OBJECTIVE)
+    preparation = _prepare(
+        scope,
+        _request(entry),
+        library=library,
+        index=index,
+        research=_fixture_research(scenario),
+    )
+
+    assert preparation.pack.status is LessonSourcePackStatus.READY
+    assert preparation.pack.unresolved_facets == ()
+    assert preparation.pack.reasons == ()
+    assert preparation.search_mode is pack.PackSearchMode.FIXTURE
+    assert preparation.researched is True
+    assert preparation.reused is False
+    # The reviewed corpus selected these three notes for this objective, and the fixture preparation
+    # must select the same ones rather than a paraphrase or a looser lexical set.
+    assert set(preparation.pack.selected_snapshot_ids) == set(entry.pack.selected_snapshot_ids)
+    assert {record.snapshot.id for record in _records(engine, scope)} == set(
+        preparation.pack.selected_snapshot_ids
+    )
+
+    run = preparation.research_run
+    assert run is not None
+    assert run.provider == pack.FIXTURE_RESEARCH_PROVIDER
+    assert run.queries == tuple(facet.label for facet in preparation.facets)
+    assert run.error_states == ()
+    assert run.coverage_before is not None
+    assert run.coverage_after is not None
+    assert all(facet.status is CoverageState.COVERED for facet in run.coverage_after.facets)
+
+    # Every cited passage pin is the exact captured version of a selected, permitted source.
+    cited = [
+        passage_id for facet in preparation.pack.coverage.facets for passage_id in facet.passage_ids
+    ]
+    assert cited
+    stored = {record.snapshot.id: record.snapshot for record in _records(engine, scope)}
+    for passage_id in cited:
+        passage = index.read(scope, passage_id)
+        snapshot = stored[passage.source_id]
+        assert passage.source_version == snapshot.version
+        assert passage.source_id in preparation.pack.selected_snapshot_ids
+        assert snapshot.reuse_policy is SourceReusePolicy.PERMITTED
+        assert snapshot.access_state is SourceAccessState.AVAILABLE
+
+
+def test_fixture_research_publishes_limited_when_the_corpus_lacks_a_facet(
+    scenario: ScenarioInputs,
+    engine: Engine,
+    scope: Scope,
+    library: SqliteNotebookLibrary,
+    index: SqlitePassageIndex,
+) -> None:
+    """Prove an uncovered facet stays limited with its label instead of being invented."""
+    entry = _corpus_pack(scenario, API_OBJECTIVE)
+    uncovered = "Sizes a Kubernetes node pool for the evening traffic peak."
+    objective: LearningObjective = entry.objective.model_copy(
+        update={
+            "id": "objective:retry-and-kubernetes-capacity",
+            "evidence_criteria": (entry.objective.evidence_criteria[0], uncovered),
+        }
+    )
+    request = pack.PackPreparationRequest(
+        plan_id=PLAN,
+        plan_version=1,
+        activity_id=entry.pack.activity_id,
+        objective=objective,
+        domain_hints=("backend",),
+    )
+    preparation = _prepare(
+        scope,
+        request,
+        library=library,
+        index=index,
+        research=_fixture_research(scenario),
+    )
+
+    assert preparation.pack.status is LessonSourcePackStatus.LIMITED
+    assert len(preparation.pack.unresolved_facets) == 1
+    unresolved_label = preparation.pack.unresolved_facets[0]
+    assert "kubernetes" in unresolved_label.casefold()
+    assert any(
+        unresolved_label in reason and "no permitted source covers" in reason
+        for reason in preparation.pack.reasons
+    )
+    assert preparation.pack.explanation is not None
+    assert unresolved_label in preparation.pack.explanation
+    # The reviewed jitter note covers the first facet and is selected; the uncovered facet is named
+    # by the run's own after-coverage rather than hidden behind a ready status.
+    assert _snapshot_for(scenario, RETRY_NOTE).id in preparation.pack.selected_snapshot_ids
+    run = preparation.research_run
+    assert run is not None
+    assert run.coverage_after is not None
+    assert any(
+        facet.facet == unresolved_label and facet.status is not CoverageState.COVERED
+        for facet in run.coverage_after.facets
+    )
+    assert set(run.queries) == {facet.label for facet in preparation.facets}
+    cited = [
+        passage_id for facet in preparation.pack.coverage.facets for passage_id in facet.passage_ids
+    ]
+    assert cited
+    assert all(
+        index.read(scope, passage_id).source_id in preparation.pack.selected_snapshot_ids
+        for passage_id in cited
+    )
+
+
+def test_fixture_research_accepts_only_the_public_request_shape(
+    scenario: ScenarioInputs,
+) -> None:
+    """Prove the fixture adapter reads the live adapter's fields and refuses an unknown one."""
+    entry = _corpus_pack(scenario, API_OBJECTIVE)
+    adapter = _fixture_research(scenario)
+    request = _public_request(entry, facet_labels=("a retry delay needs jitter",))
+
+    assert set(pack.RESEARCH_REQUEST_FIELDS) == {
+        "objective_id",
+        "objective_version",
+        "objective_action",
+        "rubric_criteria",
+        "facet_labels",
+        "domain_hints",
+        "budget",
+        "policy_version",
+    }
+    assert frozenset(field.name for field in fields(pack.PackResearchRequest)) == (
+        pack.RESEARCH_REQUEST_FIELDS
+    )
+    # The fixture adapter implements the same one-call seam as the live one, so a composition root
+    # can choose between them without changing what the runtime passes across the port.
+    assert isinstance(adapter, pack.PackResearch)
+    assert inspect.signature(pack.FixturePackResearch.research) == inspect.signature(
+        pack.LivePackResearch.research
+    )
+    # A subclass could add a field without changing the parent's declared shape, and the adapter
+    # must refuse it rather than let that field cross the port.
+    with pytest.raises(TypeError):
+        pack.PackResearchRequest(
+            objective_id=entry.objective.id,
+            objective_version=entry.objective.version,
+            objective_action="action",
+            rubric_criteria=(),
+            facet_labels=("facet",),
+            candidate_text="private",  # pyright: ignore[reportCallIssue]
+        )
+    with pytest.raises(ValueError):
+        adapter.research(object())  # pyright: ignore[reportArgumentType]
+
+    class _PrivateRequest(pack.PackResearchRequest):
+        """Request carrying one private field the shape does not allow."""
+
+        candidate_text: str = "synthetic private note"
+
+    private = _PrivateRequest(
+        objective_id=entry.objective.id,
+        objective_version=entry.objective.version,
+        objective_action="action",
+        rubric_criteria=(),
+        facet_labels=("facet",),
+    )
+    with pytest.raises(ValueError):
+        adapter.research(private)
+
+    # The candidate the adapter offers still carries only the public matched labels and the exact
+    # corpus text; nothing private exists in the request, so nothing private can be echoed back.
+    result = adapter.research(request)
+    assert result.sources
+    for candidate in result.sources:
+        assert set(candidate.matched_facets) <= set(request.facet_labels)
+        assert candidate.provenance is None
+        assert candidate.text is not None
+        assert "private" not in candidate.text.casefold()
+
+
+def test_fixture_research_run_opens_no_socket_and_audits_no_network_event(
+    scenario: ScenarioInputs,
+    engine: Engine,
+    scope: Scope,
+    library: SqliteNotebookLibrary,
+    index: SqlitePassageIndex,
+) -> None:
+    """Prove fixture-mode research makes no network call by auditing the whole preparation."""
+    network_events: list[str] = []
+
+    def _audit(event: str, _arguments: tuple[object, ...]) -> None:
+        """Record one audited network event so the test can prove none happened."""
+        if event.startswith(("socket.", "urllib.", "http.", "ftplib.")):
+            network_events.append(event)
+
+    sys.addaudithook(_audit)
+    entry = _corpus_pack(scenario, API_OBJECTIVE)
+    preparation = _prepare(
+        scope,
+        _request(entry),
+        library=library,
+        index=index,
+        research=_fixture_research(scenario),
+    )
+    assert preparation.pack.status is LessonSourcePackStatus.READY
+    assert network_events == []
+
+
+def test_fixture_research_never_offers_a_source_that_may_not_be_indexed(
+    scenario: ScenarioInputs,
+    engine: Engine,
+    scope: Scope,
+    library: SqliteNotebookLibrary,
+    index: SqlitePassageIndex,
+) -> None:
+    """Prove a metadata-only or unreadable corpus source is never proposed or indexed."""
+    entry = _corpus_pack(scenario, API_OBJECTIVE)
+    jitter = pack.derive_coverage_facets(entry.objective, None)[0]
+    snapshot = _snapshot_for(scenario, RETRY_NOTE)
+    text = _corpus_text(scenario, RETRY_NOTE)
+    deadline = _snapshot_for(scenario, DEADLINE_NOTE)
+    deadline_text = _corpus_text(scenario, DEADLINE_NOTE)
+    denied = (
+        pack.CorpusSource(
+            snapshot=snapshot.model_copy(update={"reuse_policy": SourceReusePolicy.METADATA_ONLY}),
+            text=text,
+        ),
+        pack.CorpusSource(
+            snapshot=deadline.model_copy(update={"access_state": SourceAccessState.UNAVAILABLE}),
+            text=deadline_text,
+        ),
+    )
+    request = _public_request(entry, facet_labels=(jitter.label,))
+    candidate_count = 0
+    for source in denied:
+        result = pack.FixturePackResearch(sources=(source,)).research(request)
+        assert result.sources == ()
+        candidate_count += len(result.sources)
+    assert candidate_count == 0
+
+    preparation = _prepare(
+        scope,
+        _request(entry),
+        library=library,
+        index=index,
+        research=pack.FixturePackResearch(sources=denied),
+    )
+    assert preparation.pack.status is LessonSourcePackStatus.BLOCKED
+    assert preparation.pack.selected_snapshot_ids == ()
+    assert _records(engine, scope) == ()
+    assert index.search(scope, PassageQuery(text=jitter.terms[0], limit=8)) == ()

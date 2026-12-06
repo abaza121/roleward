@@ -3,8 +3,9 @@
 D-08 and ADR-003 fix `evaluations/` as the reviewed fixture root; `backend/tests/fixtures/` holds
 only unit-level JSON, so gold labels and reviewed scenario content can never sit on the runtime
 path by accident. This module turns one scenario directory into typed inputs and proves the content
-is the bytes the manifest froze. It is developer and evaluation tooling: no service imports it,
-nothing here runs at request time, and it opens no file for writing.
+is the bytes the manifest froze. It is developer, evaluation and fixture-research tooling: the
+composition root can load the seed corpus through it once when fixture search mode is configured,
+no operation reads a fixture file per request, and it opens no file for writing.
 
 Three contracts hold here.
 
@@ -37,6 +38,13 @@ corpus-level counts and every file hash are pinned in
 read-only pass as a scenario manifest. Nothing about the corpus is written, fetched or rendered: it
 is reviewed repository data, and the reduced size against LKRES §10 is stated in the document and
 its manifest rather than implied away.
+
+Fixture research corpus: the same verified scenario is the material a fixture-mode pack research
+run answers from. `research_corpus` resolves every snapshot the corpus packs pin to the source
+document the loader read, proves that document's digest is the content hash the snapshot recorded,
+and returns the `CorpusSource` records the engine's fixture adapter proposes. The composition root
+builds that adapter once from this result, so a learner request never opens a fixture file, fetches
+a locator or invents a passage.
 """
 
 from __future__ import annotations
@@ -62,12 +70,13 @@ from pydantic import (
     model_validator,
 )
 
-from roleward.engine.contracts.ids import CANONICAL_SLUG_PATTERN, PackId, SpanId
+from roleward.engine.contracts.ids import CANONICAL_SLUG_PATTERN, PackId, SourceId, SpanId
 from roleward.engine.contracts.journey import JourneyConstraints
 from roleward.engine.contracts.notebook import Citation, LessonSourcePack
 from roleward.engine.contracts.planning import LearningObjective
-from roleward.engine.contracts.sources import SourceSnapshot, SourceSpan
+from roleward.engine.contracts.sources import SourceSnapshot, SourceSpan, normalise_source_text
 from roleward.engine.ports.store import canonical_json_bytes, payload_content_hash
+from roleward.engine.runtime.notebook import CorpusSource
 
 #: Repository root, resolved from this module (`backend/roleward/dev/fixtures.py`).
 REPOSITORY_ROOT: Final[Path] = Path(__file__).resolve().parents[3]
@@ -110,6 +119,16 @@ CORPUS_DOCUMENT: Final[Literal["roleward.objective-corpus"]] = "roleward.objecti
 
 #: The only objective-corpus document version this loader understands.
 CORPUS_DOCUMENT_VERSION: Final[int] = 1
+
+#: Scenario directory of the committed seed objective corpus (X.07).
+SEED_CORPUS_SCENARIO: Final[str] = "i2-i4"
+
+#: Prefix the corpus registry writes beside a bare SHA-256 digest, for readability.
+#:
+#: `citations.json` records a snapshot's content hash as `sha256:<hex>` while the engine compares
+#: one bare hexadecimal digest (D-04/E1), so the fixture research loader accepts the registry form
+#: and the adapter derives the engine form from the exact text it proposes.
+CORPUS_HASH_PREFIX: Final[str] = "sha256:"
 
 #: Document type a corpus registry manifest accepts.
 CORPUS_MANIFEST_DOCUMENT: Final[Literal["roleward.objective-corpus-manifest"]] = (
@@ -1184,6 +1203,116 @@ def load_scenario(scenario_id: str, *, root: Path | None = None) -> ScenarioInpu
         for entry in sorted(manifest.files)
     }
     return _typed_inputs(scenario_id, directory, manifest, contents)
+
+
+def research_corpus(
+    scenario_id: str = SEED_CORPUS_SCENARIO, *, root: Path | None = None
+) -> tuple[CorpusSource, ...]:
+    """Load every reviewed source of one frozen seed corpus for fixture-mode research.
+
+    Args:
+        scenario_id: Scenario directory name under `scenarios/`; the committed X.07 corpus by
+            default, never a path.
+        root: Evaluations root to read; `None` means this checkout's `evaluations/`.
+
+    Returns:
+        One `CorpusSource` per snapshot the corpus packs pin, ordered by snapshot identifier. Each
+        carries the snapshot version a citation resolves against and the exact document text the
+        loader verified, so a fixture research run reads no file of its own.
+
+    Raises:
+        FixtureError: If the scenario carries no seed corpus, a pinned snapshot is absent from its
+            citation manifest, a snapshot names no source document the loader typed, or a document's
+            digest disagrees with the content hash the snapshot recorded. A fixture research corpus
+            that cannot prove those facts would let a candidate cite text the reviewed corpus never
+            froze, so it is refused instead.
+    """
+    inputs = load_scenario(scenario_id, root=root)
+    corpus = inputs.corpus
+    if corpus is None:
+        raise FixtureError(f"{scenario_id}: the scenario carries no seed objective corpus")
+    pinned = _corpus_snapshot_ids(scenario_id, inputs)
+    snapshots = {snapshot.id: snapshot for snapshot in inputs.snapshots}
+    sources: list[CorpusSource] = []
+    for snapshot_id in sorted(pinned):
+        snapshot = snapshots.get(snapshot_id)
+        if snapshot is None:
+            raise FixtureError(
+                f"{scenario_id}: the corpus pins {snapshot_id}, which the citation manifest does "
+                "not capture"
+            )
+        stem = _source_stem(snapshot_id, snapshot.locator)
+        text = inputs.sources.get(stem)
+        if text is None:
+            raise FixtureError(
+                f"{scenario_id}: {snapshot_id} names no source document the loader typed under "
+                f"sources/{stem}.md"
+            )
+        normalised = normalise_source_text(text)
+        digest = hashlib.sha256(normalised.encode("utf-8")).hexdigest()
+        if snapshot.content_hash not in (digest, f"{CORPUS_HASH_PREFIX}{digest}"):
+            raise FixtureError(
+                f"{scenario_id}: the text of {snapshot_id} is not the content the snapshot "
+                "recorded, so its exact passage could not be pinned"
+            )
+        sources.append(CorpusSource(snapshot=snapshot, text=normalised))
+    return tuple(sources)
+
+
+def _corpus_snapshot_ids(scenario_id: str, inputs: ScenarioInputs) -> frozenset[SourceId]:
+    """Return every snapshot the corpus packs select or cite as coverage evidence.
+
+    Args:
+        scenario_id: Scenario directory name, used in the failure message.
+        inputs: Verified scenario inputs whose corpus and passages are typed records.
+
+    Returns:
+        The snapshot identifiers the corpus pins, so a source the packs never select or cite stays
+        out of the fixture research corpus.
+
+    Raises:
+        FixtureError: If a coverage facet names a passage the citation manifest does not hold, which
+            means the corpus and the fixtures disagree.
+    """
+    corpus = inputs.corpus
+    if corpus is None:  # pragma: no cover - the caller proves this before asking
+        raise FixtureError(f"{scenario_id}: the scenario carries no seed objective corpus")
+    pinned: set[SourceId] = set()
+    for entry in corpus.packs:
+        pinned.update(entry.pack.selected_snapshot_ids)
+        for facet in entry.pack.coverage.facets:
+            for span_id in facet.passage_ids:
+                passage = inputs.passages.get(span_id)
+                if passage is None:
+                    raise FixtureError(
+                        f"{scenario_id}: the corpus cites passage {span_id}, which the citation "
+                        "manifest does not hold"
+                    )
+                pinned.add(passage.snapshot_id)
+    return frozenset(pinned)
+
+
+def _source_stem(snapshot_id: SourceId, locator: str) -> str:
+    """Return the `sources/<stem>.md` name one snapshot locator names.
+
+    Args:
+        snapshot_id: Snapshot identifier, used in the failure message.
+        locator: Snapshot locator as the citation manifest recorded it.
+
+    Returns:
+        The file name without its `.md` suffix, which is how the loader keys decoded source text.
+
+    Raises:
+        FixtureError: If the locator does not name a scenario-relative `sources/<stem>.md` file,
+            because then no verified source text belongs to the snapshot.
+    """
+    parts = PurePosixPath(locator.replace("\\", "/")).parts
+    name = parts[-1] if parts else ""
+    if len(parts) < 2 or parts[-2] != SOURCES_DIRECTORY or not name.endswith(SOURCE_SUFFIX):
+        raise FixtureError(
+            f"the locator of {snapshot_id} is not a sources/<name>.md document of the scenario"
+        )
+    return name[: -len(SOURCE_SUFFIX)]
 
 
 def _require_scenario_id(scenario_id: str) -> None:
