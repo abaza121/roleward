@@ -829,7 +829,7 @@ and its evidence is recorded in the ledger.
   journey with several active sessions as an explicit ambiguity. The OpenAPI hoist also now compares
   inline definitions with published components after relocating nested refs.
 
-- [ ] **X.11 · Enforce operation budgets and rate limits** · lane D · est 0.7 · deps: X.09, X.10
+- [x] **X.11 · Enforce operation budgets and rate limits** · lane D · est 0.7 · deps: X.09, X.10
   Wire per-owner counters and ceilings for plan generation, research runs, tutor turns and export;
   return typed `BUDGET_EXCEEDED`/429 with `Retry-After`; ensure a cap stops work before a model call and
   preserves inputs. Add telemetry counts without content.
@@ -837,6 +837,13 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/runtime/runner.py`, `backend/roleward/api/middleware.py`,
   `backend/roleward/api/settings.py`, `backend/tests/security/test_i2_i4_budgets.py`,
   `backend/tests/api/test_i2_i4_limits.py`.
+  **Done 2026-12-05:** `66387e7` (merge `fbb5964`). 25 tests. A rolling per-owner and per-journey ledger
+  in `runner.py` with ceilings plan 10, research 20, tutor 200 and export 20 over a documented
+  86,400-second window; a refused family stops before the claim, step or write and leaves the run
+  `needs_input` with no attempt or checkpoint; a retry or replay spends one slot; refusals log
+  operation/decision/limit/count/window and no identifiers; the $30 live ledger is untouched.
+  **Follow-up `X.11-WIRE`:** the mounted surfaces were outside this card's allowlist, so the counters are
+  not yet attached to the live routes; that wiring is dispatched separately.
 
 - [ ] **Wave 2 checkpoint · Internal** — All new routes mounted once; OpenAPI and generated client
   drift clean; auth/CSRF/scope on every route; SSE framing and polling fallback; budget caps proven;
