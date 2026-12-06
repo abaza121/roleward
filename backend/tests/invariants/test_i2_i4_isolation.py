@@ -23,10 +23,10 @@ findings rather than hidden):
 * a journey created through `POST /api/v1/journeys` writes its authoritative `Journey` record with
   `records.journey_id = NULL`, while `PlanGenerator._freeze` reads it through a journey-scoped store
   filter, so `POST /journeys/{id}/plans` answers `NOT_FOUND` for every own journey;
-* `_NotebookSurface._fixture_research` is initialised to `None` and never supplied by
-  `_compose_surfaces`, and no committed I2-I4 `PackResearch` fixture adapter exists, so
-  `POST /journeys/{id}/activities/{activity}/prepare` answers `POLICY_REJECTED` for every own
-  journey.
+* the mount never supplies `_NotebookSurface._fixture_research`: `_compose_surfaces` builds the
+  surface without the committed `FixturePackResearch` adapter that now exists, so
+  `POST /journeys/{id}/activities/{activity}/prepare` still answers `POLICY_REJECTED` for every
+  own journey.
 
 Each material family was reached as follows. Plan and pack material (with the source
 snapshots and passage rows they select) are seeded through the scoped record store and the passage
@@ -44,9 +44,9 @@ worked around silently:
    authoritative `Journey` record with `records.journey_id = NULL`, while `PlanGenerator._freeze`
    reads it through a journey-scoped store filter, so `POST /journeys/{id}/plans` answers
    `NOT_FOUND` for an own journey. The plan material is therefore seeded through the store.
-2. **Fixture pack preparation is unwired.** `_NotebookSurface._fixture_research` is initialised to
-   `None` and never supplied by `_compose_surfaces`, and no committed I2-I4 `PackResearch` fixture
-   adapter exists, so `POST /journeys/{id}/activities/{activity}/prepare` answers
+2. **Fixture pack preparation is still unwired at the mount.** The committed
+   `FixturePackResearch` adapter exists, but `_compose_surfaces` constructs `_NotebookSurface`
+   without it and never assigns `_fixture_research`, so the route still answers
    `POLICY_REJECTED` for an own journey. The pack material is therefore seeded through the store.
 3. **Notebook selection accepts an uncaptured snapshot.** The selection route writes the caller's
    `selected_snapshot_ids` without proving the journey captured them, so B can commit A's snapshot
