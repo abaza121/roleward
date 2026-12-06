@@ -29,6 +29,7 @@ import type {
   PackPreparation,
   SourceSnapshot,
 } from "../../api/notebook";
+import type { PlanActivitiesDocument, PlanActivityEntry } from "../../api/plans";
 import type { NextAction, NextActionReport } from "../../api/progress";
 import type { components } from "../../api/generated";
 import {
@@ -59,6 +60,13 @@ import type { ApiStub, StubbedRequest } from "../../test/apiStubs";
  * passage, a refused passage shows the citation's own state and span instead of another passage, a
  * limited pack is announced and accepted explicitly, a blocked pack stops the bootstrap, a null
  * recommendation is announced, and a missing session reads nothing.
+ *
+ * The activity-choice tests add the three states the plan's activities read makes possible: a
+ * recommendation that is a reading activity falls through to the first scheduled activity carrying
+ * a rubric and is still named as the runtime's recommendation, a plan whose activities all lack a
+ * rubric is announced before any pack, lesson or session is requested, and opening another
+ * assessable activity re-runs the chain for that activity's own pack, objective and rubric. No
+ * test asserts a rubric the read did not publish.
  */
 
 /** Journey the page is opened for. */
@@ -66,6 +74,30 @@ const JOURNEY_ID = "journey:0190f3a0-0000-7000-8000-abcdefabcdef";
 
 /** Activity the recommendation names. */
 const ACTIVITY_ID = "activity:0190f3a0-1000-7000-8000-abcdefabcdef";
+
+/** Reading activity the runtime recommends in the plans that schedule one. */
+const READING_ID = "activity:0190f3a0-1100-7000-8000-abcdefabcdef";
+
+/** Project activity the activity list offers once the exercise is being taught. */
+const PROJECT_ID = "activity:0190f3a0-1200-7000-8000-abcdefabcdef";
+
+/** Objective the project activity serves, distinct from the exercise's. */
+const PROJECT_OBJECTIVE_ID = "objective:0190f3a0-2100-7000-8000-abcdefabcdef";
+
+/** Rubric identifier the plan froze for the project activity. */
+const PROJECT_RUBRIC_ID = "rubric:synthetic-project";
+
+/** Rubric version the plan froze for the project activity. */
+const PROJECT_RUBRIC_VERSION = "rubric:v2";
+
+/** Title the plan gives the reading activity. */
+const READING_TITLE = "Synthetic reading activity";
+
+/** Title the plan gives the exercise the default fixtures schedule. */
+const EXERCISE_TITLE = "Synthetic recording activity";
+
+/** Title the plan gives the project activity. */
+const PROJECT_TITLE = "Synthetic project activity";
 
 /** Objective the lesson and pack serve. */
 const OBJECTIVE_ID = "objective:0190f3a0-2000-7000-8000-abcdefabcdef";
@@ -139,11 +171,20 @@ const JOURNEY_BASE = `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}`;
 /** Path of the progress read. */
 const PROGRESS_PATH = `${JOURNEY_BASE}/progress`;
 
+/** Path of the plan's activities read, pinned to the report's own plan version. */
+const ACTIVITIES_PATH = `${JOURNEY_BASE}/plans/2/activities`;
+
 /** Path of the pack preparation. */
 const PREPARE_PATH = `${JOURNEY_BASE}/activities/${encodeURIComponent(ACTIVITY_ID)}/prepare`;
 
+/** Path of the project activity's pack preparation. */
+const PROJECT_PREPARE_PATH = `${JOURNEY_BASE}/activities/${encodeURIComponent(PROJECT_ID)}/prepare`;
+
 /** Path of the lesson materialisation. */
 const LESSONS_PATH = `${JOURNEY_BASE}/activities/${encodeURIComponent(ACTIVITY_ID)}/lessons`;
+
+/** Path of the project activity's lesson materialisation. */
+const PROJECT_LESSONS_PATH = `${JOURNEY_BASE}/activities/${encodeURIComponent(PROJECT_ID)}/lessons`;
 
 /** Path of the session start or resume route. */
 const SESSIONS_PATH = `${JOURNEY_BASE}/sessions`;
@@ -170,7 +211,15 @@ const EVENTS_PATH = `${OPERATION_PATH}/events`;
 const BOOTSTRAP_LABELS = ["progress", "prepare", "lessons", "sessions"] as const;
 
 /** One request a stub matched, with the label the sequence records. */
-type Label = (typeof BOOTSTRAP_LABELS)[number] | "notebook" | "passage" | "turn" | "events" | "operation" | "exposure";
+type Label =
+  | "activities"
+  | (typeof BOOTSTRAP_LABELS)[number]
+  | "notebook"
+  | "passage"
+  | "turn"
+  | "events"
+  | "operation"
+  | "exposure";
 
 /** Every request the page sent, so a test can prove what it asked for and in which order. */
 type Recorder = {
@@ -178,6 +227,8 @@ type Recorder = {
   readonly sequence: Label[];
   /** Next-action reads. */
   readonly progress: StubbedRequest[];
+  /** Plan activities reads. */
+  readonly activityReads: StubbedRequest[];
   /** Pack preparations. */
   readonly preparations: StubbedRequest[];
   /** Lesson materialisations. */
@@ -202,10 +253,16 @@ type Recorder = {
 type Answers = {
   /** Response for the progress read. */
   readonly progress?: ApiStub["respond"];
+  /** Response for the plan's activities read. */
+  readonly activities?: ApiStub["respond"];
   /** Response for the pack preparation. */
   readonly prepare?: ApiStub["respond"];
+  /** Response for the project activity's pack preparation. */
+  readonly prepareProject?: ApiStub["respond"];
   /** Response for the lesson materialisation. */
   readonly lessons?: ApiStub["respond"];
+  /** Response for the project activity's lesson materialisation. */
+  readonly lessonsProject?: ApiStub["respond"];
   /** Response for the session start. */
   readonly sessions?: ApiStub["respond"];
   /** Response for the shared notebook read. */
@@ -324,14 +381,46 @@ const RUBRIC: TutorRubric = {
 const ACTIVITY: components["schemas"]["Activity"] = {
   schema_version: 1,
   id: ACTIVITY_ID,
-  title: "Synthetic recording activity",
-  activity_type: "reading",
+  title: EXERCISE_TITLE,
+  activity_type: "exercise",
   deliverable: "One paragraph.",
   depends_on: [],
   minutes: 45,
   objective_ids: [OBJECTIVE_ID],
   rationale: "It is the next schedulable activity for this objective.",
   resource_ids: [],
+};
+
+/** The project activity the session start publishes once the picker opened it. */
+const PROJECT_ACTIVITY: components["schemas"]["Activity"] = {
+  schema_version: 1,
+  id: PROJECT_ID,
+  title: PROJECT_TITLE,
+  activity_type: "project",
+  deliverable: "One synthetic project brief.",
+  depends_on: [ACTIVITY_ID],
+  minutes: 90,
+  objective_ids: [PROJECT_OBJECTIVE_ID],
+  rationale: "It applies the recording exercise to a wider scope.",
+  resource_ids: [],
+};
+
+/** The rubric the plan froze for the project activity, with one observable criterion. */
+const PROJECT_RUBRIC: TutorRubric = {
+  schema_version: 1,
+  id: PROJECT_RUBRIC_ID,
+  version: PROJECT_RUBRIC_VERSION,
+  activity_id: PROJECT_ID,
+  criteria: [
+    {
+      schema_version: 1,
+      id: "rubric:criterion-scope",
+      statement: "The project states the scope it covers and the evidence it rests on.",
+      observable_evidence: "The project names its scope and the passage that supports it.",
+      required: true,
+      critical: false,
+    },
+  ],
 };
 
 /** The recommendation the progress route publishes. */
@@ -346,7 +435,7 @@ function nextActionReport(nextAction: NextAction | null = null): NextActionRepor
         ? {
             schema_version: 1,
             activity_id: ACTIVITY_ID,
-            title: "Synthetic recording activity",
+            title: EXERCISE_TITLE,
             minutes: 45,
             reason: "It is the next schedulable activity for this objective.",
             objective_ids: [OBJECTIVE_ID],
@@ -366,17 +455,181 @@ const EMPTY_REPORT: NextActionReport = {
 };
 
 /**
+ * Builds one scheduled activity as the plan's activities read publishes it.
+ * @param overrides Members to replace in the default activity.
+ * @returns The activity entry, assessable by default.
+ */
+function planActivity(overrides: Partial<PlanActivityEntry> = {}): PlanActivityEntry {
+  return {
+    schema_version: 1,
+    activity_id: ACTIVITY_ID,
+    week: 1,
+    title: EXERCISE_TITLE,
+    activity_type: "exercise",
+    objective_ids: [OBJECTIVE_ID],
+    minutes: 45,
+    deliverable: "One paragraph.",
+    depends_on: [],
+    rationale: "It is the next schedulable activity for this objective.",
+    rubric_id: RUBRIC.id,
+    rubric_version: RUBRIC.version,
+    ...overrides,
+  };
+}
+
+/**
+ * Builds the activities document the plan read publishes.
+ * @param activities Entries to publish instead of the default assessable exercise.
+ * @returns The plan identity, its exact version and the entries in plan order.
+ */
+function planActivities(
+  activities: readonly PlanActivityEntry[] = [planActivity()],
+): PlanActivitiesDocument {
+  return {
+    schema_version: 1,
+    plan_id: PLAN_ID,
+    plan_version: 2,
+    activities: [...activities],
+  };
+}
+
+/**
+ * Builds the reading activity the plan froze no rubric for.
+ * @param overrides Members to replace in the reading entry.
+ * @returns The reading entry, with a null rubric reference.
+ */
+function readingActivity(overrides: Partial<PlanActivityEntry> = {}): PlanActivityEntry {
+  return planActivity({
+    activity_id: READING_ID,
+    title: READING_TITLE,
+    activity_type: "reading",
+    minutes: 20,
+    deliverable: "Nothing is handed in for it.",
+    rationale: "It prepares the exercise that follows it.",
+    rubric_id: null,
+    rubric_version: null,
+    ...overrides,
+  });
+}
+
+/**
+ * Builds the project activity, the plan's second assessable one.
+ * @returns The project entry with the rubric the read froze for it.
+ */
+function projectActivity(): PlanActivityEntry {
+  return planActivity({
+    activity_id: PROJECT_ID,
+    title: PROJECT_TITLE,
+    activity_type: "project",
+    objective_ids: [PROJECT_OBJECTIVE_ID],
+    minutes: 90,
+    deliverable: "One synthetic project brief.",
+    rationale: "It applies the recording exercise to a wider scope.",
+    rubric_id: PROJECT_RUBRIC_ID,
+    rubric_version: PROJECT_RUBRIC_VERSION,
+    week: 2,
+  });
+}
+
+/** The plan the two blocked scenarios use: a reading first, then an exercise and a project. */
+const READING_FIRST_PLAN: readonly PlanActivityEntry[] = [
+  readingActivity(),
+  planActivity(),
+  projectActivity(),
+];
+
+/** The recommendation that names the reading activity the lesson route would refuse. */
+const READING_ACTION: NextAction = {
+  schema_version: 1,
+  activity_id: READING_ID,
+  title: READING_TITLE,
+  minutes: 20,
+  reason: "It is the next activity in the plan's own order.",
+  objective_ids: [OBJECTIVE_ID],
+  evidence_ids: [],
+};
+
+/**
+ * The progress report that recommends the reading activity, pinned as the route publishes it.
+ * @returns The report whose `next_action` names the reading entry.
+ */
+function readingReport(): NextActionReport {
+  return nextActionReport(READING_ACTION);
+}
+
+/**
+ * Builds the project activity's own lesson, materialised for its objective.
+ * @returns The lesson document with the project's activity, objective and rubric version.
+ */
+function projectLesson(): ActivityLesson {
+  return lesson({
+    activity_id: PROJECT_ID,
+    objective_id: PROJECT_OBJECTIVE_ID,
+    rubric_version: PROJECT_RUBRIC_VERSION,
+    exercise: "Write the synthetic project brief that states its scope and its evidence.",
+    body: "## Scoping the project\n\nThe synthetic project lesson explains how a scope is recorded.",
+  });
+}
+
+/**
+ * Builds the project activity's pack preparation, published for its own activity and objective.
+ * @returns The preparation document for the project route.
+ */
+function projectPreparation(): PackPreparation {
+  return preparation("ready", { activityId: PROJECT_ID, objectiveId: PROJECT_OBJECTIVE_ID });
+}
+
+/**
+ * Builds the project activity's lesson materialisation.
+ * @returns The materialisation whose lesson and rubric are the project's own.
+ */
+function projectMaterialisation(): LessonMaterialisation {
+  return materialisation({ lesson: projectLesson(), rubricId: PROJECT_RUBRIC_ID });
+}
+
+/**
+ * Builds the project activity's session start, as the shared session route answers it.
+ * @returns The start document judged against the rubric the read froze for the project.
+ */
+function projectSessionStart(): SessionStart {
+  return sessionStart({
+    activity: PROJECT_ACTIVITY,
+    lesson: projectLesson(),
+    rubric: PROJECT_RUBRIC,
+  });
+}
+
+/**
+ * Reads the activity identifier a session start body names.
+ *
+ * The start route is one path for every activity, so the stub answers by the activity the body
+ * states rather than by the path it was sent to.
+ * @param body Parsed request body, still untrusted.
+ * @returns The identifier the body states, or null when it carries none.
+ */
+function requestedActivityId(body: unknown): unknown {
+  if (typeof body !== "object" || body === null || !("activity_id" in body)) {
+    return null;
+  }
+  return body.activity_id;
+}
+
+/**
  * Builds one immutable pack.
  * @param status Status the runtime reported.
+ * @param options Activity and objective the pack was prepared for, when not the default ones.
  * @returns The pack document.
  */
-function sourcePack(status: LessonPackStatus = "ready"): LessonSourcePack {
+function sourcePack(
+  status: LessonPackStatus = "ready",
+  options: { readonly activityId?: string; readonly objectiveId?: string } = {},
+): LessonSourcePack {
   return {
     schema_version: 1,
     id: PACK_ID,
     version: PACK_VERSION,
-    activity_id: ACTIVITY_ID,
-    objective_id: OBJECTIVE_ID,
+    activity_id: options.activityId ?? ACTIVITY_ID,
+    objective_id: options.objectiveId ?? OBJECTIVE_ID,
     objective_version: 2,
     selected_snapshot_ids: [SOURCE_ID],
     coverage: {
@@ -406,14 +659,18 @@ function sourcePack(status: LessonPackStatus = "ready"): LessonSourcePack {
 /**
  * Builds one pack preparation the route publishes.
  * @param status Status of the pack it prepared.
+ * @param options Activity and objective the preparation was for, when not the default ones.
  * @returns The preparation document.
  */
-function preparation(status: LessonPackStatus = "ready"): PackPreparation {
+function preparation(
+  status: LessonPackStatus = "ready",
+  options: { readonly activityId?: string; readonly objectiveId?: string } = {},
+): PackPreparation {
   return {
     schema_version: 1,
-    activity_id: ACTIVITY_ID,
+    activity_id: options.activityId ?? ACTIVITY_ID,
     library_source_count: 1,
-    pack: sourcePack(status),
+    pack: sourcePack(status, options),
     research_run: null,
     researched: false,
     reused: true,
@@ -451,18 +708,20 @@ function materialisation(
     readonly packStatus?: LessonPackStatus;
     readonly limited?: readonly string[];
     readonly acceptedLimited?: boolean;
+    readonly lesson?: ActivityLesson;
+    readonly rubricId?: string;
   } = {},
 ): LessonMaterialisation {
   return {
     schema_version: 1,
     accepted_limited_pack: options.acceptedLimited ?? false,
-    lesson: lesson(),
+    lesson: options.lesson ?? lesson(),
     limited_objective_ids: [...(options.limited ?? [])],
     model_version: null,
     pack_status: options.packStatus ?? "ready",
     prompt_version: null,
     replayed: true,
-    rubric_id: RUBRIC.id,
+    rubric_id: options.rubricId ?? RUBRIC.id,
     usage: { schema_version: 1, unknown: true, cost: null, input_tokens: null, output_tokens: null },
   };
 }
@@ -508,12 +767,13 @@ function studySession(
   options: {
     readonly draft?: SessionDraft | null;
     readonly lastTurnIndex?: number | null;
+    readonly activityId?: string;
   } = {},
 ): StudySession {
   return {
     schema_version: 1,
     id: SESSION_ID,
-    activity_id: ACTIVITY_ID,
+    activity_id: options.activityId ?? ACTIVITY_ID,
     lesson_version: LESSON_VERSION,
     pack: { schema_version: 1, pack_id: PACK_ID, version: PACK_VERSION },
     status: "active",
@@ -540,20 +800,27 @@ function sessionStart(
     readonly draft?: SessionDraft | null;
     readonly resumed?: boolean;
     readonly resumption?: SessionStart["resumption"];
+    readonly activity?: components["schemas"]["Activity"];
+    readonly lesson?: ActivityLesson;
+    readonly rubric?: TutorRubric;
   } = {},
 ): SessionStart {
   const lastTurn = options.lastTurn ?? null;
+  const activity = options.activity ?? ACTIVITY;
+  const sessionLesson = options.lesson ?? lesson();
+  const rubric = options.rubric ?? RUBRIC;
   return {
     schema_version: 1,
-    activity: ACTIVITY,
+    activity,
     last_turn: lastTurn,
-    latest_lesson_version: LESSON_VERSION,
-    lesson: lesson(),
+    latest_lesson_version: sessionLesson.version,
+    lesson: sessionLesson,
     lesson_state: "current",
     resumed: options.resumed ?? false,
     resumption: options.resumption ?? "new",
-    rubric: RUBRIC,
+    rubric,
     session: studySession({
+      activityId: activity.id,
       draft: options.draft ?? null,
       lastTurnIndex: lastTurn === null ? null : lastTurn.index,
     }),
@@ -757,6 +1024,7 @@ function serve(answers: Answers = {}): Recorder {
   const recorder: Recorder = {
     sequence: [],
     progress: [],
+    activityReads: [],
     preparations: [],
     lessons: [],
     sessions: [],
@@ -781,12 +1049,29 @@ function serve(answers: Answers = {}): Recorder {
       },
     },
     {
+      path: ACTIVITIES_PATH,
+      respond: (request) => {
+        recorder.sequence.push("activities");
+        recorder.activityReads.push(request);
+        return (answers.activities ?? (() => ok(planActivities())))(request);
+      },
+    },
+    {
       path: PREPARE_PATH,
       method: "POST",
       respond: (request) => {
         recorder.sequence.push("prepare");
         recorder.preparations.push(request);
         return (answers.prepare ?? (() => ok(preparation())))(request);
+      },
+    },
+    {
+      path: PROJECT_PREPARE_PATH,
+      method: "POST",
+      respond: (request) => {
+        recorder.sequence.push("prepare");
+        recorder.preparations.push(request);
+        return (answers.prepareProject ?? (() => ok(projectPreparation())))(request);
       },
     },
     {
@@ -799,12 +1084,29 @@ function serve(answers: Answers = {}): Recorder {
       },
     },
     {
+      path: PROJECT_LESSONS_PATH,
+      method: "POST",
+      respond: (request) => {
+        recorder.sequence.push("lessons");
+        recorder.lessons.push(request);
+        return (answers.lessonsProject ??
+          (() => jsonResponse(201, successBody(projectMaterialisation()))))(request);
+      },
+    },
+    {
       path: SESSIONS_PATH,
       method: "POST",
       respond: (request) => {
         recorder.sequence.push("sessions");
         recorder.sessions.push(request);
-        return (answers.sessions ?? (() => ok(sessionStart())))(request);
+        if (answers.sessions !== undefined) {
+          return answers.sessions(request);
+        }
+        // The start route serves every activity, so the default answer follows the activity the
+        // body names: the project's own lesson and rubric, or the exercise's.
+        return requestedActivityId(request.body) === PROJECT_ID
+          ? ok(projectSessionStart())
+          : ok(sessionStart());
       },
     },
     {
@@ -1622,5 +1924,140 @@ describe("NotebookPage assessment action", () => {
     const action = screen.getByRole("link", { name: ASSESSMENT_LABEL });
     expect(action.getAttribute("href")).toBe(ASSESSMENT_PATH);
     expect(window.localStorage.length).toBe(0);
+  });
+});
+
+describe("NotebookPage activity choice", () => {
+  it("teaches an assessable activity when the runtime recommends a reading one", async () => {
+    const recorder = serve({
+      progress: () => ok(readingReport()),
+      activities: () => ok(planActivities(READING_FIRST_PLAN)),
+    });
+    renderPage();
+    await waitForReady();
+
+    // The plan was read once, for the report's own plan version.
+    expect(recorder.activityReads).toHaveLength(1);
+    expect(recorder.activityReads[0]?.url).toBe(ACTIVITIES_PATH);
+
+    // The chain ran for the exercise, the first scheduled activity that carries a rubric.
+    expect(recorder.preparations).toHaveLength(1);
+    expect(recorder.preparations[0]?.url).toBe(PREPARE_PATH);
+    expect(recorder.preparations[0]?.body).toMatchObject({
+      plan_id: PLAN_ID,
+      plan_version: 2,
+      objective_id: OBJECTIVE_ID,
+    });
+    expect(recorder.lessons.map((request) => request.url)).toEqual([LESSONS_PATH]);
+    expect(recorder.sessions[0]?.body).toMatchObject({ activity_id: ACTIVITY_ID });
+
+    // The page rendered the exercise rather than an error for the reading recommendation.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(regionText("Lesson")).toContain(RUBRIC.id);
+
+    // The reading activity is named as the runtime's recommendation, described as reading.
+    const panel = regionText("Plan activities");
+    expect(panel).toContain(READING_TITLE);
+    expect(panel).toContain("The runtime recommended this activity next.");
+    expect(panel).toContain("This is a reading activity");
+    expect(panel).toContain(EXERCISE_TITLE);
+
+    // Its row names no rubric at all, so none was borrowed from the exercise beside it.
+    const rows = within(screen.getByRole("region", { name: "Plan activities" })).getAllByRole(
+      "listitem",
+    );
+    const readingRow = rows.find((row) => normalised(row.textContent).includes(READING_TITLE));
+    expect(normalised(readingRow?.textContent)).toContain("Reading");
+    expect(normalised(readingRow?.textContent)).toContain("froze no rubric");
+    expect(normalised(readingRow?.textContent)).not.toContain(RUBRIC.id);
+    expect(normalised(readingRow?.textContent)).not.toContain(PROJECT_RUBRIC_ID);
+
+    // A reading activity offers no lesson control, and no request named it.
+    expect(screen.queryByRole("button", { name: `Open ${READING_TITLE}` })).toBeNull();
+    const requested = [...recorder.preparations, ...recorder.lessons].map((request) => request.url);
+    expect(requested.some((url) => url.includes(encodeURIComponent(READING_ID)))).toBe(false);
+  });
+
+  it("announces a plan that schedules no assessed activity and prepares nothing", async () => {
+    const recorder = serve({
+      progress: () => ok(readingReport()),
+      activities: () => ok(planActivities([readingActivity()])),
+    });
+    renderPage();
+
+    const state = await screen.findByRole("region", { name: "No assessed activity in this plan" });
+    const text = normalised(state.textContent);
+    expect(text).toContain(PLAN_ID);
+    expect(text).toContain("version 2");
+    expect(text).toContain("schedules 1 activity");
+    expect(text).toContain("froze no rubric");
+
+    // The plan and its one reading activity were read; nothing was materialised for it.
+    expect(recorder.activityReads).toHaveLength(1);
+    expect(recorder.preparations).toHaveLength(0);
+    expect(recorder.lessons).toHaveLength(0);
+    expect(recorder.sessions).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "Lesson" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: `Open ${READING_TITLE}` })).toBeNull();
+    expect(regionText("Plan activities")).toContain("no rubric");
+  });
+
+  it("opens another assessable activity with its own pack, objective and rubric", async () => {
+    const recorder = serve({
+      progress: () => ok(readingReport()),
+      activities: () => ok(planActivities(READING_FIRST_PLAN)),
+    });
+    renderPage();
+    await waitForReady();
+    expect(regionText("Lesson")).toContain(RUBRIC.id);
+
+    fireEvent.click(screen.getByRole("button", { name: `Open ${PROJECT_TITLE}` }));
+    // The chain re-ran for the project, so its own preparation was requested before the page was
+    // ready again; the old lesson had stopped rendering by then.
+    await waitFor(() =>
+      expect(
+        recorder.preparations.some((request) => request.url === PROJECT_PREPARE_PATH),
+      ).toBe(true),
+    );
+    await waitForReady();
+
+    expect(recorder.preparations.at(-1)?.url).toBe(PROJECT_PREPARE_PATH);
+    expect(recorder.preparations.at(-1)?.body).toMatchObject({
+      plan_id: PLAN_ID,
+      plan_version: 2,
+      objective_id: PROJECT_OBJECTIVE_ID,
+    });
+    expect(recorder.lessons.at(-1)?.url).toBe(PROJECT_LESSONS_PATH);
+    expect(recorder.sessions.at(-1)?.body).toMatchObject({
+      activity_id: PROJECT_ID,
+      pack: { pack_id: PACK_ID, version: PACK_VERSION },
+    });
+
+    // The rubric shown is the chosen activity's, read for it and published by its own session.
+    const lessonRegion = regionText("Lesson");
+    expect(lessonRegion).toContain(PROJECT_RUBRIC_ID);
+    expect(lessonRegion).toContain(PROJECT_RUBRIC_VERSION);
+    expect(lessonRegion).toContain("The project states the scope it covers");
+    expect(lessonRegion).not.toContain(RUBRIC.id);
+    expect(lessonRegion).not.toContain("rubric:criterion-evidence");
+
+    // The list marks the project as the one taught, names its rubric, and keeps the reading activity
+    // as the runtime's own recommendation.
+    const panel = regionText("Plan activities");
+    expect(panel).toContain(PROJECT_TITLE);
+    expect(panel).toContain(PROJECT_RUBRIC_ID);
+    expect(panel).toContain("This page teaches it");
+    expect(panel).toContain("The runtime recommended this activity next.");
+
+    // Nothing was requested for the reading activity, whose row still names no rubric.
+    const rows = within(screen.getByRole("region", { name: "Plan activities" })).getAllByRole(
+      "listitem",
+    );
+    const readingRow = rows.find((row) => normalised(row.textContent).includes(READING_TITLE));
+    expect(normalised(readingRow?.textContent)).toContain("froze no rubric");
+    expect(normalised(readingRow?.textContent)).not.toContain(PROJECT_RUBRIC_ID);
+    const requested = [...recorder.preparations, ...recorder.lessons].map((request) => request.url);
+    expect(requested.some((url) => url.includes(encodeURIComponent(READING_ID)))).toBe(false);
   });
 });
