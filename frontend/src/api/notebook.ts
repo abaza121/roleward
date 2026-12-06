@@ -1,27 +1,36 @@
 /**
  * Typed same-origin transport for one journey's notebook and the source pack its activity reads.
  *
- * Three operations, all taken from `generated.d.ts`: the notebook read
+ * Six operations, all taken from `generated.d.ts`: the notebook read
  * (`GET /api/v1/journeys/{journey_id}/notebook`), the selection revision
- * (`PUT /api/v1/journeys/{journey_id}/notebook/selection`) and pack preparation
- * (`POST /api/v1/journeys/{journey_id}/activities/{activity_id}/prepare`). Every path, request
- * member and result member is a generated type, so a field the server renames fails
- * `npm run typecheck` here instead of reaching a learner as `undefined`; this module hand-writes
- * no response shape, and the whole committed document is the operation's own `result`.
+ * (`PUT /api/v1/journeys/{journey_id}/notebook/selection`), pack preparation
+ * (`POST /api/v1/journeys/{journey_id}/activities/{activity_id}/prepare`) and the three
+ * private-source operations the upload flow owns — a pasted-note preview, a URL preview and one
+ * confirmation. Every path, request member and result member is a generated type, so a field the
+ * server renames fails `npm run typecheck` here instead of reaching a learner as `undefined`; this
+ * module hand-writes no response shape, and the whole committed document is the operation's own
+ * `result`.
  *
  * **Two resources, two authorities.** The notebook read publishes the selection and one
  * metadata-only view per listed snapshot. The pack and the research run are published *only* by
  * preparation: the read carries neither, so a caller must not present a prepared pack as part of
- * the stored notebook, and this module never mints a pack from a read. `confirmNotebookSource` is
- * deliberately absent — the upload flow owns it, and this transport must not become a second
- * entry point to it.
+ * the stored notebook, and this module never mints a pack from a read.
+ *
+ * **Preview stores nothing; confirmation names only a handle.** The preview routes return the text
+ * the learner edits, its hash and a process-local handle, and write no record. A confirmation
+ * names the handle, echoes the previewed hash and carries one replay key, so the stored content is
+ * always the content the learner reviewed. The PDF preview is deliberately absent from this module:
+ * the exported OpenAPI declares none of the metadata query parameters the route requires
+ * (F-CONTRACT-01), so a typed client cannot call it without hand-writing names the contract does
+ * not publish.
  *
  * **Session authority.** An unsafe call carries the session's `X-CSRF-Token`. It is an argument on
  * every call and is copied from the caller's in-memory session view: this module reads no storage,
- * no cookie and no URL, and keeps no credential. Neither write takes an `Idempotency-Key`: the
- * pack route replays by reusing an adequate pack, and the selection route asserts the version it
- * replaces, so an idempotency header would name a receipt the routes do not document. The journey
- * and activity identifiers come from the caller's authorised read, never from a form field.
+ * no cookie and no URL, and keeps no credential. The previews and the pack and selection writes
+ * take no `Idempotency-Key`: previewing stores nothing, the pack route replays by reusing an
+ * adequate pack, and the selection route asserts the version it replaces. Only the confirmation
+ * takes one, from the caller, because that route documents a replay receipt. The journey and
+ * activity identifiers come from the caller's authorised read, never from a form field.
  *
  * **Conflicts are typed results, not exceptions.** The one conflict the selection route documents
  * is `STALE_VERSION`: it is returned as a member of `SelectionOutcome` carrying both versions, so
@@ -113,6 +122,29 @@ export type NotebookSelectionBody =
 export type PackPrepareBody =
   operations["prepareActivitySourcePack"]["requestBody"]["content"]["application/json"];
 
+/** The editable private-source preview both preview routes publish, with its handle and hash. */
+export type NotebookPreview =
+  operations["previewNotebookTextSource"]["responses"][200]["content"]["application/json"]["result"];
+
+/** Which intake path produced one preview: pasted text, an extracted PDF or a fetched page. */
+export type NotebookMaterial = components["schemas"]["NotebookMaterial"];
+
+/** One committed private source, described by metadata, hash, lineage and its passage rebuild. */
+export type NotebookSourceReceipt =
+  operations["confirmNotebookSource"]["responses"][201]["content"]["application/json"]["result"];
+
+/** Body of the pasted-note preview route, exactly as the contract publishes it. */
+export type NotebookTextPreviewBody =
+  operations["previewNotebookTextSource"]["requestBody"]["content"]["application/json"];
+
+/** Body of the URL preview route, exactly as the contract publishes it. */
+export type NotebookUrlPreviewBody =
+  operations["previewNotebookUrlSource"]["requestBody"]["content"]["application/json"];
+
+/** Body of the confirmation route: the preview handle and the echoed content hash only. */
+export type NotebookSourceConfirmBody =
+  operations["confirmNotebookSource"]["requestBody"]["content"]["application/json"];
+
 /**
  * What one selection revision reported: a committed revision, or the one conflict the route types.
  *
@@ -156,6 +188,24 @@ const PREPARE_PATH: Extract<
   keyof paths,
   `/api/v1/journeys/${string}/activities/${string}/prepare`
 > = "/api/v1/journeys/{journey_id}/activities/{activity_id}/prepare";
+
+/** Path template of the pasted-note preview route. */
+const TEXT_PREVIEW_PATH: Extract<
+  keyof paths,
+  `/api/v1/journeys/${string}/notebook/sources/preview/text`
+> = "/api/v1/journeys/{journey_id}/notebook/sources/preview/text";
+
+/** Path template of the URL preview route. */
+const URL_PREVIEW_PATH: Extract<
+  keyof paths,
+  `/api/v1/journeys/${string}/notebook/sources/preview/url`
+> = "/api/v1/journeys/{journey_id}/notebook/sources/preview/url";
+
+/** Path template of the confirmation route for one journey's private sources. */
+const CONFIRM_PATH: Extract<
+  keyof paths,
+  `/api/v1/journeys/${string}/notebook/sources`
+> = "/api/v1/journeys/{journey_id}/notebook/sources";
 
 /** Allowlisted detail key that carries the version the failed revision asserted. */
 const EXPECTED_VERSION_DETAIL = "expected_version";
@@ -273,6 +323,33 @@ function preparePath(journeyId: string, activityId: string): string {
     ACTIVITY_PARAM,
     encodeURIComponent(activityId),
   );
+}
+
+/**
+ * Builds the versioned path of one journey's pasted-note preview.
+ * @param journeyId Journey the preview is issued inside.
+ * @returns The concrete path the request is sent to.
+ */
+function textPreviewPath(journeyId: string): string {
+  return TEXT_PREVIEW_PATH.replace(JOURNEY_PARAM, encodeURIComponent(journeyId));
+}
+
+/**
+ * Builds the versioned path of one journey's URL preview.
+ * @param journeyId Journey the preview is issued inside.
+ * @returns The concrete path the request is sent to.
+ */
+function urlPreviewPath(journeyId: string): string {
+  return URL_PREVIEW_PATH.replace(JOURNEY_PARAM, encodeURIComponent(journeyId));
+}
+
+/**
+ * Builds the versioned path of one journey's private-source confirmation.
+ * @param journeyId Journey the source is committed inside.
+ * @returns The concrete path the request is sent to.
+ */
+function confirmPath(journeyId: string): string {
+  return CONFIRM_PATH.replace(JOURNEY_PARAM, encodeURIComponent(journeyId));
 }
 
 /**
@@ -400,4 +477,103 @@ export async function commitNotebookSelection(options: {
   }
   // The envelope check proves the discriminant; the payload is the generated result document.
   return { kind: "committed", result: result as NotebookSelectionResult };
+}
+
+/**
+ * Previews one pasted or edited note without storing or indexing it.
+ *
+ * The preview is a write only in the transport sense: it mints a process-local handle and holds the
+ * normalised text for one confirmation. The response carries the text the learner edits, its hash
+ * and the metadata the snapshot will record, so a client confirms what it displays rather than a
+ * second copy of the request.
+ * @param options Journey the preview is issued inside, the note and its metadata, and the session
+ * token the route requires in `X-CSRF-Token`.
+ * @returns The editable preview with its handle, normalised text, hash and metadata.
+ * @throws ApiError With `NOT_FOUND` for a journey this session cannot see, `UNAUTHENTICATED` for an
+ * expired session, `ACCESS_DENIED` for a rejected CSRF token, `INVALID_DOCUMENT` for text or
+ * metadata the contract refuses, `PAYLOAD_TOO_LARGE` for an over-long body, or `INTERNAL` for an
+ * unreadable response.
+ */
+export async function previewNotebookTextSource(options: {
+  readonly journeyId: string;
+  readonly body: NotebookTextPreviewBody;
+  readonly csrfToken: string;
+}): Promise<NotebookPreview> {
+  const result = await request(textPreviewPath(options.journeyId), {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-CSRF-Token": options.csrfToken,
+    },
+    body: JSON.stringify(options.body),
+  });
+  // The envelope check proves the discriminant; the payload is the generated preview document.
+  return result as NotebookPreview;
+}
+
+/**
+ * Previews one public page through the fixture acquisition port, storing nothing.
+ *
+ * A locator the port refuses is returned as the shell's `ApiError` with the port's own typed code
+ * and safe message; nothing has been stored either way, so the caller can offer a paste instead.
+ * @param options Journey the preview is issued inside, the locator and its metadata, and the
+ * session token the route requires in `X-CSRF-Token`.
+ * @returns The editable preview of the resolved page, with its canonical locator and capture date.
+ * @throws ApiError With `SOURCE_UNAVAILABLE` (503) for a locator the acquisition port refused,
+ * `NOT_FOUND` for a journey this session cannot see, `UNAUTHENTICATED` for an expired session,
+ * `ACCESS_DENIED` for a rejected CSRF token, `INVALID_DOCUMENT` for the text rule's refusal,
+ * `PAYLOAD_TOO_LARGE` for an over-long body, or `INTERNAL` for an unreadable response.
+ */
+export async function previewNotebookUrlSource(options: {
+  readonly journeyId: string;
+  readonly body: NotebookUrlPreviewBody;
+  readonly csrfToken: string;
+}): Promise<NotebookPreview> {
+  const result = await request(urlPreviewPath(options.journeyId), {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-CSRF-Token": options.csrfToken,
+    },
+    body: JSON.stringify(options.body),
+  });
+  // The envelope check proves the discriminant; the payload is the generated preview document.
+  return result as NotebookPreview;
+}
+
+/**
+ * Confirms exactly one preview and commits it as a journey-private notebook source.
+ *
+ * The body carries no text, title or locator: the preview supplies content and provenance, so a
+ * confirmation cannot change what the learner reviewed. The replay key is the caller's and is
+ * reused for a retry of the same preview; a changed preview is a different logical request.
+ * @param options Journey the source is committed inside, the preview handle and echoed hash, the
+ * session token the route requires in `X-CSRF-Token`, and the replay key the route requires in
+ * `Idempotency-Key`.
+ * @returns The committed source's metadata, hash, lineage and the passage rebuild that ran.
+ * @throws ApiError With `NOT_FOUND` for an unknown preview, `IDEMPOTENCY_CONFLICT` (409) when the
+ * key already committed a different request, `INVALID_DOCUMENT` when the echoed hash does not
+ * describe the preview, `UNAUTHENTICATED` for an expired session, `ACCESS_DENIED` for a rejected
+ * CSRF token, or `INTERNAL` for an unreadable response.
+ */
+export async function confirmNotebookSource(options: {
+  readonly journeyId: string;
+  readonly body: NotebookSourceConfirmBody;
+  readonly csrfToken: string;
+  readonly idempotencyKey: string;
+}): Promise<NotebookSourceReceipt> {
+  const result = await request(confirmPath(options.journeyId), {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-CSRF-Token": options.csrfToken,
+      "Idempotency-Key": options.idempotencyKey,
+    },
+    body: JSON.stringify(options.body),
+  });
+  // The envelope check proves the discriminant; the payload is the generated receipt document.
+  return result as NotebookSourceReceipt;
 }
