@@ -1302,6 +1302,8 @@ describe("NotebookPage bootstrap", () => {
       plan_version: 2,
       objective_id: OBJECTIVE_ID,
     });
+    // The bootstrap's preparation is a resume, not a research request; the member is omitted.
+    expect(recorder.preparations[0]?.body).not.toHaveProperty("research_again");
     expect(recorder.lessons[0]?.body).toMatchObject({
       pack: { pack_id: PACK_ID, version: PACK_VERSION },
     });
@@ -1331,6 +1333,36 @@ describe("NotebookPage bootstrap", () => {
 
     // No claim about mastery, a score or a hiring outcome appears anywhere on the page.
     expect(normalised(container.textContent)).not.toMatch(/mastery|hiring|probability|score\b|percentage/i);
+  });
+
+  it("repeats the bootstrap as a resume and keeps the prepared pack version", async () => {
+    const recorder = serve();
+    const first = renderPage();
+    await waitForReady();
+    first.unmount();
+
+    // The page is mounted again with the same journey, as a reload would. Both preparations are
+    // resumes: the same plan pin and objective, and neither body carries research_again.
+    renderPage();
+    await waitForReady();
+    expect(recorder.preparations).toHaveLength(2);
+    expect(recorder.preparations[0]?.body).toEqual({
+      schema_version: 1,
+      plan_id: PLAN_ID,
+      plan_version: 2,
+      objective_id: OBJECTIVE_ID,
+    });
+    expect(recorder.preparations[1]?.body).toEqual(recorder.preparations[0]?.body);
+    expect(recorder.preparations[1]?.body).not.toHaveProperty("research_again");
+
+    // The second bootstrap pins the pack version its own preparation returned, not a new pack.
+    expect(recorder.lessons).toHaveLength(2);
+    expect(recorder.lessons[0]?.body).toMatchObject({
+      pack: { pack_id: PACK_ID, version: PACK_VERSION },
+    });
+    expect(recorder.lessons[1]?.body).toMatchObject({
+      pack: { pack_id: PACK_ID, version: PACK_VERSION },
+    });
   });
 
   it("restores the last turn and the interrupted draft from the session's own records", async () => {

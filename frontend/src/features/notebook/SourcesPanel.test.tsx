@@ -1204,6 +1204,46 @@ describe("SourcesPanel selection revision", () => {
 });
 
 describe("SourcesPanel research retry", () => {
+  it("sends research_again only when the learner asks to research again", async () => {
+    const recorder = serve();
+    renderPanel();
+    await waitForSources();
+
+    const panel = screen.getByRole("region", { name: "Sources for this objective" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Prepare the source pack" }));
+    await waitFor(() => {
+      expect(recorder.preparations).toHaveLength(1);
+    });
+
+    // A first preparation is a resume: the body carries the plan pin and objective, no flag.
+    expect(recorder.preparations[0]?.body).toEqual({
+      schema_version: 1,
+      plan_id: PLAN_ID,
+      plan_version: 2,
+      objective_id: OBJECTIVE_ID,
+    });
+
+    await waitFor(() => {
+      expect(
+        within(panel).getByRole("button", { name: "Research the pack again" }),
+      ).toBeTruthy();
+    });
+    fireEvent.click(within(panel).getByRole("button", { name: "Research the pack again" }));
+    await waitFor(() => {
+      expect(recorder.preparations).toHaveLength(2);
+    });
+
+    // The explicit action asks the runtime for a new research run, and says so beside itself.
+    expect(recorder.preparations[1]?.body).toEqual({
+      schema_version: 1,
+      plan_id: PLAN_ID,
+      plan_version: 2,
+      objective_id: OBJECTIVE_ID,
+      research_again: true,
+    });
+    expect(panelText()).toContain("Researching again starts a new research run");
+  });
+
   it("disables the panel and announces the pending preparation", async () => {
     const deferred = createDeferred<Response>();
     const recorder = serve({ prepare: () => deferred.promise });
