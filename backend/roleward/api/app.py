@@ -156,6 +156,7 @@ from roleward.api.notebook import (
     PackPreparationResult,
     PackPrepareBody,
     PackSourceView,
+    PassageExcerpt,
     build_notebook_admission_service,
 )
 from roleward.api.plans import PLAN_SURFACE_ATTRIBUTE, PlanSurface, StoredPlanVersion
@@ -211,6 +212,7 @@ from roleward.engine.contracts.ids import (
     PlanId,
     RunId,
     SessionId,
+    SpanId,
 )
 from roleward.engine.contracts.notebook import (
     LearningNotebook,
@@ -1912,6 +1914,46 @@ class _NotebookSurface:
             revision=revision,
             notebook=stored.notebook,
             version=stored.version,
+        )
+
+    def read_passage(self, scope: Scope, span_id: SpanId) -> PassageExcerpt:
+        """Read the stored passage one citation names, inside the caller's journey.
+
+        Args:
+            scope: Owner and journey to read inside.
+            span_id: `span:<uuid7>` passage the citation names.
+
+        Returns:
+            The stored excerpt with its snapshot, version, locator, hash and instant.
+
+        Raises:
+            NotFoundFailure: If no passage with that identifier is stored for this owner and
+                journey, identical to another owner's or another journey's row.
+            InvalidDocumentFailure: If the stored row no longer decodes as a passage whose hash
+                describes its own text.
+        """
+        _require_journey_scope(scope)
+        stored = self._stores.lessons.stored_passage(scope, span_id)
+        # The row stores an ISO-8601 instant as text and the wire document types it as an aware
+        # instant, so a stamp that no longer parses is a storage defect, never a bad request.
+        try:
+            created_at = datetime.fromisoformat(stored.created_at)
+        except ValueError as error:
+            raise InvalidDocumentFailure(
+                "the stored passage instant is not an ISO-8601 timestamp", field="created_at"
+            ) from error
+        if created_at.utcoffset() is None:
+            raise InvalidDocumentFailure(
+                "the stored passage instant carries no timezone offset", field="created_at"
+            )
+        return PassageExcerpt(
+            span_id=stored.passage_id,
+            snapshot_id=stored.source_id,
+            source_version=stored.source_version,
+            locator=stored.locator,
+            text=stored.text,
+            content_hash=stored.content_hash,
+            created_at=created_at,
         )
 
     def _fixture_adapter(self) -> PackResearch:

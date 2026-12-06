@@ -1575,3 +1575,26 @@ def test_no_private_content_reaches_a_log_record(
         MESSAGE_SENTINEL,
     ):
         assert sentinel not in rendered
+
+
+def test_the_published_frame_union_leaves_the_wire_bytes_unchanged(harness: _Harness) -> None:
+    """Prove publishing the frame union changed no byte of the stream the route already wrote."""
+    accepted = harness.client.post(
+        _turn_path(STUDY_SESSION),
+        json=_turn_body(),
+        headers=LEARNER.write_headers(TURN_KEY),
+    )
+    assert accepted.status_code == 202
+
+    stream = harness.client.get(_events_path(RUN), headers=LEARNER.headers())
+    assert stream.headers["content-type"] == "text/event-stream; charset=utf-8"
+    assert stream.headers["cache-control"] == "no-store"
+    frames = _sse_frames(stream.text)
+    # One `event:` line, one `data:` line and one blank line per frame, and nothing else: the union
+    # is a published type, not a reserialisation of the stream.
+    rebuilt = "".join(
+        f"event: {event}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
+        for event, data in frames
+    )
+    assert rebuilt == stream.text
+    assert [event for event, _ in frames] == ["text_delta", "text_delta", "completed"]

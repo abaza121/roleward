@@ -485,6 +485,29 @@ class LessonStore(Protocol):
         """
         ...
 
+    def stored_passage(self, scope: Scope, passage_id: SpanId) -> PassageRecord:
+        """Read one exact stored passage inside the caller's scope.
+
+        A citation names its passage by `span_id`, and the stored row is the only authority for the
+        excerpt that citation quotes. This read returns that row — text, locator, hash and instant
+        — to the owner and journey it was indexed for, and reaches nothing else: no source document,
+        no acquisition adapter and no rebuild, so showing an excerpt adds no source path.
+
+        Args:
+            scope: Owner and optional journey the caller is authorised for.
+            passage_id: `span:<uuid7>` identifier the citation names.
+
+        Returns:
+            The stored passage, decoded and with its own content hash verified by the record.
+
+        Raises:
+            NotFoundFailure: If no passage with that identifier is visible in the scope. A passage
+                of another owner, another journey and no row at all raise the identical failure.
+            InvalidDocumentFailure: If the stored row no longer describes a passage, or its hash
+                no longer describes its stored text.
+        """
+        ...
+
     def source_records(self, scope: Scope) -> tuple[CapturedSourceRecord, ...]:
         """Return the captured source documents visible in one scope.
 

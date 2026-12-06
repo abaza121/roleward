@@ -85,6 +85,7 @@ from roleward.api.notebook import (
     PackPreparationResult,
     PackPrepareBody,
     PackSourceView,
+    PassageExcerpt,
 )
 from roleward.api.routes import notebook
 from roleward.api.settings import LlmMode, Settings, TelemetryMode
@@ -179,6 +180,8 @@ OBJECTIVE: Final[ObjectiveId] = "objective:synthetic-notebook"
 PACK: Final[PackId] = "pack:0190f3a0-9000-7000-8000-000000000203"
 SOURCE: Final[SourceId] = "source:0190f3a0-9000-7000-8000-000000000204"
 SPAN: Final[SpanId] = "span:0190f3a0-9000-7000-8000-000000000205"
+FOREIGN_SPAN: Final[SpanId] = "span:0190f3a0-9000-7000-8000-000000000215"
+UNKNOWN_SPAN: Final[SpanId] = "span:0190f3a0-9000-7000-8000-0000000002ff"
 RUN: Final[str] = "run:0190f3a0-9000-7000-8000-000000000206"
 RUBRIC: Final[str] = "rubric:synthetic-notebook"
 
@@ -195,6 +198,11 @@ FORBIDDEN_MEMBER: Final[str] = "owner_id"
 PRIVATE_SOURCE_SENTINEL: Final[str] = "synthetic-private-source-never-logged"
 REASON_SENTINEL: Final[str] = "synthetic-reason-never-logged"
 SUBMITTED_MESSAGE: Final[str] = "synthetic-submitted-never-logged"
+
+#: The stored excerpt a citation read answers with, and the locator the stored row records.
+PASSAGE_TEXT: Final[str] = "A synthetic stored excerpt the citation quotes exactly."
+FOREIGN_PASSAGE_TEXT: Final[str] = "An excerpt only another journey's index holds."
+PASSAGE_LOCATOR: Final[str] = "Synthetic source, paragraph 4"
 
 #: Request header a confirmation must carry.
 IDEMPOTENCY_HEADER: Final[str] = "Idempotency-Key"
@@ -503,6 +511,28 @@ def _receipt(*, text: str = "Synthetic private note") -> NotebookSourceReceipt:
     )
 
 
+def _excerpt(*, text: str = PASSAGE_TEXT, span: SpanId = SPAN) -> PassageExcerpt:
+    """Build one stored citation passage exactly as the derived index would hold it.
+
+    Args:
+        text: The excerpt the stored row holds.
+        span: `span:<uuid7>` identifier the row carries.
+
+    Returns:
+        The excerpt document whose hash describes the text it carries, so a test can compare the
+        answered excerpt with the text it asked for rather than with a placeholder.
+    """
+    return PassageExcerpt(
+        span_id=span,
+        snapshot_id=SOURCE,
+        source_version=1,
+        locator=PASSAGE_LOCATOR,
+        text=text,
+        content_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        created_at=SEEDED_AT,
+    )
+
+
 class _Surface:
     """A `NotebookSurface` over synthetic documents that records what the transport asked for.
 
@@ -512,6 +542,10 @@ class _Surface:
     Attributes:
         journey: Journey the fixture documents belong to.
         calls: Port calls the transport made, in order, with the scope it passed.
+        passages: The stored passages the fixture journey's index holds, by `span:` identifier.
+        foreign_passages: Passages the fixture index holds for another journey. They are stored and
+            indexed, and this scope cannot see them, which is how one read models both a foreign and
+            an absent row.
         stale_version: When set, a selection is refused as stale with both versions.
         prepare_error: Error `prepare_pack` raises instead of answering, when set.
         notebook_error: Error `read_notebook` raises instead of answering, when set.
@@ -521,6 +555,10 @@ class _Surface:
         """Seed the surface with the owner's synthetic documents."""
         self.journey: str = LEARNER_JOURNEY
         self.calls: list[tuple[str, Scope]] = []
+        self.passages: dict[str, PassageExcerpt] = {SPAN: _excerpt()}
+        self.foreign_passages: dict[str, PassageExcerpt] = {
+            FOREIGN_SPAN: _excerpt(text=FOREIGN_PASSAGE_TEXT, span=FOREIGN_SPAN)
+        }
         self.stale_version: int | None = None
         self.prepare_error: Exception | None = None
         self.notebook_error: Exception | None = None
@@ -610,6 +648,28 @@ class _Surface:
             )
         return _selection(reason=request.reason)
 
+    def read_passage(self, scope: Scope, span_id: SpanId) -> PassageExcerpt:
+        """Answer one stored passage read inside the caller's journey.
+
+        Args:
+            scope: Owner and journey to read inside.
+            span_id: `span:<uuid7>` passage the citation names.
+
+        Returns:
+            The stored excerpt this fixture journey's index holds for that passage.
+
+        Raises:
+            NotFoundFailure: If the fixture journey holds no such passage. The passages stored for
+                another journey are held in `foreign_passages` and answered with the same failure,
+                exactly as the real store's scope predicate hides them.
+        """
+        self.calls.append(("read_passage", scope))
+        self._require(scope)
+        excerpt = self.passages.get(span_id)
+        if excerpt is None:
+            raise NotFoundFailure()
+        return excerpt
+
 
 class _Admission(NotebookAdmissionService):
     """A stand-in for the I3.10 admission service, with the same preview and commit contract.
@@ -621,6 +681,7 @@ class _Admission(NotebookAdmissionService):
     Attributes:
         calls: Service calls the transport made, in order, with the scope it passed.
         previews: Preview each preview call answers.
+        pdf_requests: The validated PDF preview request each PDF call received, in order.
         receipt: Receipt each confirmation answers.
         url_fallback: When set, a URL preview raises this fallback's typed refusal.
         pdf_fallback: When set, a PDF preview raises this fallback's typed refusal.
@@ -631,6 +692,7 @@ class _Admission(NotebookAdmissionService):
         """Seed the stub without any parser, store or registry."""
         self.calls: list[tuple[str, Scope]] = []
         self.previews: NotebookPreview = _preview(text=PRIVATE_SOURCE_SENTINEL)
+        self.pdf_requests: list[NotebookPdfPreviewRequest] = []
         self.receipt: NotebookSourceReceipt = _receipt(text=PRIVATE_SOURCE_SENTINEL)
         self.url_fallback: PasteFallback | None = None
         self.pdf_fallback: PasteFallback | None = None
@@ -680,7 +742,7 @@ class _Admission(NotebookAdmissionService):
         """
         self.calls.append(("preview_pdf", scope))
         self._require(scope)
-        del request
+        self.pdf_requests.append(request)
         return self.previews if self.pdf_fallback is None else self.pdf_fallback
 
     def preview_url(
@@ -967,6 +1029,19 @@ def _confirm_path(journey: str) -> str:
     return f"{_notebook_path(journey)}/sources"
 
 
+def _passage_path(journey: str, span: str = SPAN) -> str:
+    """Build the citation passage read path of one journey.
+
+    Args:
+        journey: Journey whose passage index is read.
+        span: `span:<uuid7>` passage the path names.
+
+    Returns:
+        The request path.
+    """
+    return f"/api/v1/journeys/{journey}/passages/{span}"
+
+
 def _pack_body(**overrides: object) -> dict[str, object]:
     """Build one pack-preparation body.
 
@@ -1089,6 +1164,7 @@ def test_router_is_complete_and_the_factory_mounts_every_notebook_path(
             _url_preview_path("{journey_id}"),
             _pdf_preview_path("{journey_id}"),
             _confirm_path("{journey_id}"),
+            _passage_path("{journey_id}", "{span_id}"),
         ]
     )
     for route in notebook.router.routes:
@@ -1624,3 +1700,106 @@ def test_building_the_fixture_adapter_refuses_a_broken_corpus(tmp_path: Path) ->
     """Prove a broken corpus fails while composing instead of answering from nothing."""
     with pytest.raises(CompositionError):
         build_fixture_research(root=tmp_path)
+
+
+def test_pdf_preview_reads_the_metadata_the_contract_publishes(harness: _Harness) -> None:
+    """Prove the four published query values reach the port, with the publisher when it is known."""
+    query = (
+        "locator=upload%3Anote.pdf"
+        "&title=Synthetic+PDF"
+        "&applicability=synthetic-web-front-end"
+        "&publisher=Synthetic+Publisher"
+    )
+    response = harness.client.post(
+        f"{_pdf_preview_path(LEARNER_JOURNEY)}?{query}",
+        content=b"%PDF-1.7",
+        headers={"Content-Type": "application/pdf", **LEARNER.headers()},
+    )
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["result"]["preview_id"].startswith("preview:")
+    request = harness.admission.pdf_requests[-1]
+    assert request.locator == "upload:note.pdf"
+    assert request.title == "Synthetic PDF"
+    assert request.applicability == "synthetic-web-front-end"
+    assert request.publisher == "Synthetic Publisher"
+
+
+def test_pdf_preview_accepts_a_source_that_names_no_publisher(harness: _Harness) -> None:
+    """Prove the optional publisher the document publishes is genuinely optional at runtime."""
+    response = harness.client.post(
+        _pdf_preview_path(LEARNER_JOURNEY)
+        + "?locator=upload%3Anote.pdf&title=Synthetic+PDF&applicability=synthetic-web-front-end",
+        content=b"%PDF-1.7",
+        headers={"Content-Type": "application/pdf", **LEARNER.headers()},
+    )
+    assert response.status_code == 200
+    assert harness.admission.pdf_requests[-1].publisher is None
+
+
+def test_pdf_preview_refuses_metadata_outside_the_published_bounds(harness: _Harness) -> None:
+    """Prove a missing required value and an over-long one are the same typed refusal."""
+    missing = harness.client.post(
+        _pdf_preview_path(LEARNER_JOURNEY) + "?locator=upload%3Anote.pdf&applicability=synthetic",
+        content=b"%PDF-1.7",
+        headers={"Content-Type": "application/pdf", **LEARNER.headers()},
+    )
+    overlong = harness.client.post(
+        _pdf_preview_path(LEARNER_JOURNEY)
+        + f"?locator=upload%3Anote.pdf&applicability=synthetic&title={'x' * 201}",
+        content=b"%PDF-1.7",
+        headers={"Content-Type": "application/pdf", **LEARNER.headers()},
+    )
+    for refused in (missing, overlong):
+        assert refused.status_code == 422
+        assert _error_code(refused) is ErrorCode.INVALID_DOCUMENT
+    assert _comparison(missing) == _comparison(overlong)
+    # The metadata gate runs before the body is handed to the port, so the port was asked nothing.
+    assert harness.admission.pdf_requests == []
+
+
+def test_the_passage_read_returns_the_exact_stored_excerpt(harness: _Harness) -> None:
+    """Prove a citation read answers the stored excerpt itself, with no second derivation."""
+    response = harness.client.get(
+        _passage_path(LEARNER_JOURNEY), headers=LEARNER.headers()
+    )
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    result = response.json()["result"]
+    assert result["span_id"] == SPAN
+    assert result["snapshot_id"] == SOURCE
+    assert result["source_version"] == 1
+    assert result["locator"] == PASSAGE_LOCATOR
+    assert result["text"] == PASSAGE_TEXT
+    assert result["content_hash"] == hashlib.sha256(PASSAGE_TEXT.encode("utf-8")).hexdigest()
+    assert result["created_at"] == SEEDED_AT.isoformat().replace("+00:00", "Z")
+    assert harness.surface.calls[-1][0] == "read_passage"
+
+
+def test_another_journeys_passage_and_an_unknown_one_are_one_answer(harness: _Harness) -> None:
+    """Prove a foreign passage, an absent span and a foreign journey are indistinguishable."""
+    foreign_span = harness.client.get(
+        _passage_path(LEARNER_JOURNEY, FOREIGN_SPAN), headers=LEARNER.headers()
+    )
+    unknown_span = harness.client.get(
+        _passage_path(LEARNER_JOURNEY, UNKNOWN_SPAN), headers=LEARNER.headers()
+    )
+    foreign_journey = harness.client.get(
+        _passage_path(STRANGER_JOURNEY, SPAN), headers=LEARNER.headers()
+    )
+    for refused in (foreign_span, unknown_span, foreign_journey):
+        assert refused.status_code == 404
+        assert _error_code(refused) is ErrorCode.NOT_FOUND
+    assert foreign_span.content == unknown_span.content == foreign_journey.content
+    assert _comparison(foreign_span) == _comparison(unknown_span)
+    assert _comparison(foreign_span) == _comparison(foreign_journey)
+    assert FOREIGN_PASSAGE_TEXT not in foreign_span.text
+    assert str(harness.surface.foreign_passages[FOREIGN_SPAN].span_id) not in foreign_span.text
+
+
+def test_the_passage_read_never_answers_without_a_session(harness: _Harness) -> None:
+    """Prove the read is authenticated before it reaches the index."""
+    refused = harness.client.get(_passage_path(LEARNER_JOURNEY))
+    assert refused.status_code == 401
+    assert _error_code(refused) is ErrorCode.UNAUTHENTICATED
+    assert harness.surface.calls == []

@@ -1406,6 +1406,34 @@ class NotebookConfirmationBody(StrictModel):
     content_hash: Annotated[str, StringConstraints(pattern=r"^[0-9a-fA-F]{64}$")]
 
 
+class PassageExcerpt(StrictModel):
+    """One stored citation passage, exactly as the derived index holds it.
+
+    A citation names its passage by `span_id` and its snapshot by `snapshot_id`, and the stored
+    row is the only authority for the quoted excerpt. This document therefore carries the stored
+    text itself, its offsets' locator and the passage's own hash, so a reader can check a quote
+    byte for byte without opening the source. Nothing here is re-derived from a fetch or a rebuild:
+    only a passage the index already stored for this journey can be read.
+
+    Attributes:
+        span_id: `span:<uuid7>` identifier of the passage a citation names.
+        snapshot_id: `source:<uuid7>` snapshot the passage was cut from.
+        source_version: Version of the stored source record the chunk belongs to.
+        locator: Display locator of the chunk, for example the section or page it came from.
+        text: The exact stored excerpt; it equals the source text at the span the row records.
+        content_hash: Lowercase SHA-256 of `text`, computed from the stored text itself.
+        created_at: ISO-8601 UTC instant the row was first written, timezone-aware.
+    """
+
+    span_id: SpanId
+    snapshot_id: SourceId
+    source_version: RecordVersion
+    locator: NonBlankNotebookText
+    text: NonBlankNotebookText
+    content_hash: NonBlankNotebookText
+    created_at: AwareDatetime
+
+
 class PassageIndexDocument(StrictModel):
     """What one passage rebuild wrote, and the digests that prove the result equals the plan.
 
@@ -1470,7 +1498,9 @@ class NotebookSourceReceiptDocument(StrictModel):
 
 @runtime_checkable
 class NotebookSurface(Protocol):
-    """The pack, notebook and selection operations the transport calls (X.10 implements this).
+    """The pack, notebook, selection and passage operations the transport calls.
+
+    X.10 implements this over the stored library and index.
 
     Every method takes the caller's `Scope` first and applies it inside the read or commit it runs,
     so a pack, a notebook or a source belonging to another owner or journey is the identical
@@ -1538,5 +1568,29 @@ class NotebookSurface(Protocol):
             ValidationFailure: `INVALID_DOCUMENT` when a source cannot be selected or excluded, for
                 example because it belongs to another journey.
             InvalidDocumentFailure: If a stored notebook or source row no longer decodes.
+        """
+        ...
+
+    def read_passage(self, scope: Scope, span_id: SpanId) -> PassageExcerpt:
+        """Read the stored passage one citation names, inside the caller's journey.
+
+        This is the one read a client needs to show the excerpt a citation points at. It reaches
+        the derived passage index and nothing else: no source document is re-read, no fetch or
+        research adapter is consulted and no rebuild runs, so serving an excerpt cannot introduce a
+        source path the notebook did not already index.
+
+        Args:
+            scope: Owner and journey to read inside.
+            span_id: `span:<uuid7>` passage the citation names.
+
+        Returns:
+            The stored excerpt with its snapshot, version, locator, hash and instant.
+
+        Raises:
+            NotFoundFailure: If no passage with that identifier is stored for this owner and
+                journey. A passage of another owner, another journey and an unknown identifier
+                raise the identical failure, so the read never discloses whose row exists.
+            InvalidDocumentFailure: If the stored row no longer decodes as a passage whose hash
+                describes its text.
         """
         ...

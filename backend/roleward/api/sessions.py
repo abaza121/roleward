@@ -56,7 +56,7 @@ from collections.abc import Iterator
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Protocol, runtime_checkable
 
-from pydantic import AwareDatetime, Field, StringConstraints
+from pydantic import AwareDatetime, Field, RootModel, StringConstraints
 
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode
@@ -582,6 +582,29 @@ class TutorFailureFrame(StrictModel):
     event: Literal["error"] = "error"
     code: ErrorCode
     message: Annotated[str, StringConstraints(min_length=1)]
+
+
+#: The three frame documents one tutor turn stream can carry, in the order it may carry them.
+#:
+#: A provisional stream is zero or more `text_delta` frames followed by exactly one terminal frame:
+#: either `completed` or `error`. The union is one published document rather than three unrelated
+#: ones, because a client that reads the stream switches on `event` and would otherwise have to
+#: guard every frame with an untyped cast.
+TutorStreamFrame = TutorTextDeltaFrame | TutorCompletedFrame | TutorFailureFrame
+
+
+class TutorTurnStreamFrame(RootModel[TutorStreamFrame]):
+    """The published body of the `text/event-stream` response of the tutor turn stream.
+
+    The wire bytes are unchanged: what the route writes is already one of these three frame
+    documents in one SSE frame. This root model exists so the exported contract names the union a
+    client switches on, and so generated clients can type a provisional delta and each terminal
+    frame without a hand-written type. It is never constructed from the route's bytes, so it adds
+    no validation to the streaming path.
+
+    Attributes:
+        root: The frame; exactly one of `text_delta`, `completed` or `error`.
+    """
 
 
 @runtime_checkable

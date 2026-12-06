@@ -644,6 +644,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/journeys/{journey_id}/passages/{span_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the stored passage one citation names
+         * @description Read the exact excerpt a citation quotes from the journey's derived passage index: the snapshot and version the passage was cut from, the display locator, the stored text, its own hash and the instant the row was written. Only a passage the index already stored for this journey can be read, so showing an excerpt opens no source, fetch or redistribution path. A passage of another owner or journey and an unknown span are answered identically. The response is uncacheable.
+         */
+        get: operations["readJourneyPassage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/journeys/{journey_id}/plans": {
         parameters: {
             query?: never;
@@ -4852,6 +4872,72 @@ export interface components {
             stored: boolean;
         };
         /**
+         * PassageExcerpt
+         * @description One stored citation passage, exactly as the derived index holds it.
+         *
+         *     A citation names its passage by `span_id` and its snapshot by `snapshot_id`, and the stored
+         *     row is the only authority for the quoted excerpt. This document therefore carries the stored
+         *     text itself, its offsets' locator and the passage's own hash, so a reader can check a quote
+         *     byte for byte without opening the source. Nothing here is re-derived from a fetch or a rebuild:
+         *     only a passage the index already stored for this journey can be read.
+         *
+         *     Attributes:
+         *         span_id: `span:<uuid7>` identifier of the passage a citation names.
+         *         snapshot_id: `source:<uuid7>` snapshot the passage was cut from.
+         *         source_version: Version of the stored source record the chunk belongs to.
+         *         locator: Display locator of the chunk, for example the section or page it came from.
+         *         text: The exact stored excerpt; it equals the source text at the span the row records.
+         *         content_hash: Lowercase SHA-256 of `text`, computed from the stored text itself.
+         *         created_at: ISO-8601 UTC instant the row was first written, timezone-aware.
+         */
+        PassageExcerpt: {
+            /** Content Hash */
+            content_hash: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Locator */
+            locator: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Snapshot Id */
+            snapshot_id: string;
+            source_version: components["schemas"]["RecordVersion"];
+            /** Span Id */
+            span_id: string;
+            /** Text */
+            text: string;
+        };
+        /**
+         * PassageExcerptEnvelope
+         * @description Success envelope of the one citation passage read.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The stored excerpt the citation names, exactly as the index holds it.
+         */
+        PassageExcerptEnvelope: {
+            result: components["schemas"]["PassageExcerpt"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
          * PassageIndexDocument
          * @description What one passage rebuild wrote, and the digests that prove the result equals the plan.
          *
@@ -7059,6 +7145,37 @@ export interface components {
          */
         TurnRole: "learner" | "tutor";
         /**
+         * TutorCompletedFrame
+         * @description The one terminal validated SSE frame of a successful tutor stream.
+         *
+         *     Attributes:
+         *         event: Closed SSE event name, `completed`.
+         *         turn: The committed validated tutor turn with its citations and exact manifest.
+         *         replayed: True when the turn key already committed the original turn.
+         *         context: The bounded-context report of a live turn, or `None` on a replay.
+         *         repairs: Citation repairs the live turn used, or `None` on a replay.
+         */
+        TutorCompletedFrame: {
+            context?: components["schemas"]["TutorContextDocument"] | null;
+            /**
+             * Event
+             * @default completed
+             * @constant
+             */
+            event: "completed";
+            /** Repairs */
+            repairs?: number | null;
+            /** Replayed */
+            replayed: boolean;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            turn: components["schemas"]["TutorTurn"];
+        };
+        /**
          * TutorContextDocument
          * @description How one turn spent its bounded context, in the same fields the runtime reports.
          *
@@ -7121,6 +7238,32 @@ export interface components {
             schema_version: 1;
         };
         /**
+         * TutorFailureFrame
+         * @description One terminal typed SSE frame of a refused tutor stream.
+         *
+         *     Attributes:
+         *         event: Closed SSE event name, `error`.
+         *         code: The typed refusal the central mapper assigns a status to.
+         *         message: The raising site's safe text; it names no provider value and no stack trace.
+         */
+        TutorFailureFrame: {
+            code: components["schemas"]["ErrorCode"];
+            /**
+             * Event
+             * @default error
+             * @constant
+             */
+            event: "error";
+            /** Message */
+            message: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
          * TutorOperationDocument
          * @description The polling fallback's answer for one tutor-turn operation.
          *
@@ -7164,6 +7307,33 @@ export interface components {
             session_id: string;
             state: components["schemas"]["TurnOperationState"];
             turn?: components["schemas"]["TutorTurn"] | null;
+        };
+        /**
+         * TutorTextDeltaFrame
+         * @description One provisional SSE frame: a chunk of tutor answer text, never authoritative.
+         *
+         *     Attributes:
+         *         event: Closed SSE event name, `text_delta`.
+         *         ordinal: One-based position of the delta in its stream.
+         *         text: The provisional text itself.
+         */
+        TutorTextDeltaFrame: {
+            /**
+             * Event
+             * @default text_delta
+             * @constant
+             */
+            event: "text_delta";
+            /** Ordinal */
+            ordinal: number;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Text */
+            text: string;
         };
         /**
          * TutorTurn
@@ -7243,6 +7413,20 @@ export interface components {
             /** Status Path */
             status_path: string;
         };
+        /**
+         * TutorTurnStreamFrame
+         * @description The published body of the `text/event-stream` response of the tutor turn stream.
+         *
+         *     The wire bytes are unchanged: what the route writes is already one of these three frame
+         *     documents in one SSE frame. This root model exists so the exported contract names the union a
+         *     client switches on, and so generated clients can type a provisional delta and each terminal
+         *     frame without a hand-written type. It is never constructed from the route's bytes, so it adds
+         *     no validation to the streaming path.
+         *
+         *     Attributes:
+         *         root: The frame; exactly one of `text_delta`, `completed` or `error`.
+         */
+        TutorTurnStreamFrame: components["schemas"]["TutorTextDeltaFrame"] | components["schemas"]["TutorCompletedFrame"] | components["schemas"]["TutorFailureFrame"];
         /**
          * UncoveredObjective
          * @description One objective the plan does not cover, with the reason the learner is shown.
@@ -9795,7 +9979,16 @@ export interface operations {
     };
     previewNotebookPdfSource: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description Private upload locator the text came from, for example an upload handle. */
+                locator: string;
+                /** @description Display title the previewed snapshot will record. */
+                title: string;
+                /** @description What the material applies to. */
+                applicability: string;
+                /** @description Publisher or site name when it is known. */
+                publisher?: string;
+            };
             header?: never;
             path: {
                 journey_id: string;
@@ -10077,6 +10270,56 @@ export interface operations {
             };
             /** @description The URL acquisition port could not turn the locator into permitted text, or the PDF preview port refused the document. The typed code and its safe text are rendered in the shared failure envelope and nothing was stored. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readJourneyPassage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                span_id: string;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PassageExcerptEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey with that identifier is visible to the caller, or no passage with that span is stored for this owner and journey. Another owner's passage, another journey's passage and an unknown span are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The span does not satisfy the identifier grammar, or the stored passage no longer describes a row whose hash matches its text; no excerpt is returned. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10769,14 +11012,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Provisional `text_delta` frames followed by exactly one terminal `completed` frame, or one terminal typed `error` frame. Each frame's data is one JSON document. */
+            /** @description Provisional `text_delta` frames followed by exactly one terminal `completed` frame, or one terminal typed `error` frame. Each frame's data is one JSON document of the published `TutorTurnStreamFrame` union. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
-                    "text/event-stream": string;
+                    "text/event-stream": components["schemas"]["TutorTurnStreamFrame"];
                 };
             };
             /** @description No valid session was presented, in the standard failure envelope. */
