@@ -886,12 +886,17 @@ and its evidence is recorded in the ledger.
   not claimed; the planner's per-query rationale is unpublished and only the recorded query text is
   shown (F-WEB-03).
 
-- [ ] **W.03 · Build the private source upload flow** · lane B · est 0.8 · deps: I3.10, W.02
+- [x] **W.03 · Build the private source upload flow** · lane B · est 0.8 · deps: I3.10, W.02
   Add text, PDF and fixture-URL notebook sources with paste fallback, scanned/malformed refusals,
   editable preview, explicit confirmation, a private-source label, and exclude/delete controls. A
   failed upload preserves the draft and never resets the conversation.
   Acceptance: `npm run test -- --run src/features/notebook/SourceUpload.test.tsx && npm run typecheck`.
   Allowlist: `frontend/src/features/notebook/**`, `frontend/src/api/notebook.ts`.
+  **Done:** `d2f2cf6` (merge `3a7f25c`). Verified in the integration tree: 15 tests passed, typecheck and
+  lint clean. Text and public-page sources preview, edit, re-preview and confirm; a refused upload keeps
+  the draft. The PDF entry point is disabled with its recorded reason (F-CONTRACT-01, fixed by X.12) so
+  the control never hand-writes unpublished query names; exclusion is the only post-commit control
+  because the contract has no source-delete route.
 
 - [ ] **W.04 · Build the notebook and tutor page** · lane B · est 1.5 · deps: W.02, W.03, X.10
   Lesson body, exercise and visible rubric; persistent chat with hint/direct-solution controls;
