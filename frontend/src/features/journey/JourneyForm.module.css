@@ -121,7 +121,11 @@
 }
 
 .input {
+  box-sizing: border-box;
   width: 100%;
+  /* Every field is a 44px target: the padding and the minimum block size are the target, not an
+   * overlay, so a thumb-sized press lands on the control the label names. */
+  min-block-size: var(--roleward-target-min);
   padding: 0.5rem 0.625rem;
   border: 1px solid var(--roleward-border);
   border-radius: 0.25rem;
@@ -138,18 +142,35 @@
 .radioGroup {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.25rem;
   margin-block: 0.5rem;
 }
 
+/*
+ * A radio's own drawn marker is small by design, so its target is the visible label the marker names:
+ * the label is the same 44px row, and activating it selects the same control. Nothing is enlarged
+ * with an overlay that could reach over the next row.
+ */
 .radio {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 0.5rem;
 }
 
 .radio input {
+  flex: none;
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
   margin: 0;
+}
+
+.radio label {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
+  padding-inline-end: 0.5rem;
 }
 
 .hint {
@@ -183,6 +204,8 @@
 }
 
 .button {
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
   padding: 0.5rem 0.875rem;
   border: 1px solid var(--roleward-text);
   border-radius: 0.25rem;
@@ -205,6 +228,8 @@
 }
 
 .secondaryButton {
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
   padding: 0.5rem 0.875rem;
   border: 1px solid var(--roleward-border);
   border-radius: 0.25rem;

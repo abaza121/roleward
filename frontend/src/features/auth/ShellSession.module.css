@@ -12,10 +12,14 @@
   font-size: 0.875rem;
 }
 
-/* A sign-out control sits in the navigation but is not a link; it borrows the link's layout. */
+/* A sign-out control sits in the navigation but is not a link; it borrows the link's layout.
+ * Like a destination it is at least 2.75rem (44 CSS pixels) tall, so its target is its own box. */
 .navButton {
-  display: block;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
   width: 100%;
+  min-block-size: 2.75rem;
   padding: 0.375rem 0.5rem;
   border: 0;
   border-inline-start: 3px solid transparent;
@@ -48,7 +52,10 @@
   font-size: 0.875rem;
 }
 
+/* The retry is padded to the same 2.75rem block size every other shell control meets. */
 .retryButton {
+  box-sizing: border-box;
+  min-block-size: 2.75rem;
   padding: 0.375rem 0.75rem;
   border: 1px solid var(--roleward-text);
   border-radius: 0.25rem;

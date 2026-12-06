@@ -3,8 +3,18 @@
  * when the citation resolves to no permitted source. The unavailable state is a dashed outline with
  * the words "source unavailable", so the two states differ in wording and shape, not only in colour.
  */
+/*
+ * The marker is a 44px target in both axes. A citation sits inline in prose, so the box grows around
+ * the number instead of an overlay reaching over the sentence: the visible pill is the target and it
+ * never covers the word beside it.
+ */
 .anchor {
-  min-width: 1.75rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-inline-size: 2.75rem;
+  min-block-size: 2.75rem;
   padding: 0.125rem 0.375rem;
   border: 1px solid var(--roleward-focus);
   border-radius: 999px;
@@ -34,7 +44,9 @@
 }
 
 .unavailableMarker {
-  min-width: 1.75rem;
+  box-sizing: border-box;
+  min-width: 2.75rem;
+  min-block-size: 2.75rem;
   padding: 0.125rem 0.375rem;
   border: 1px dashed var(--roleward-border);
   border-radius: 999px;

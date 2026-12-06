@@ -111,6 +111,8 @@
 /* Cancel and the destructive action share this weight on purpose: neither is presented as the
    expected choice, and the destructive one is only enabled by the two explicit conditions. */
 .secondaryButton {
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
   padding: 0.5rem 0.875rem;
   border: 1px solid var(--roleward-border);
   border-radius: 0.25rem;
@@ -135,6 +137,8 @@
 }
 
 .dangerButton {
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
   padding: 0.5rem 0.875rem;
   border: 1px solid var(--roleward-danger);
   border-radius: 0.25rem;

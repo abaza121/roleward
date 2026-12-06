@@ -1139,12 +1139,16 @@ describe("ExportPage", () => {
     expect(screen.getByRole("button", { name: "Download the obsidian.md note" }).tagName).toBe(
       "BUTTON",
     );
-    // The preview is the page's own tab stop; the only other ones are fenced blocks, which the
-    // Markdown renderer makes focusable so a long line scrolls without a pointer.
+    // The preview is the page's own tab stop; the only other ones are blocks the Markdown renderer
+    // makes focusable because they scroll on their own: a fenced block (`PRE`) and the gutter around
+    // a published table, which scrolls sideways instead of widening the document. The gutter is
+    // identified by the table it wraps rather than by a class name, because a CSS-module class is
+    // hashed in the test build and a control that merely happened to be a `DIV` cannot satisfy this.
     const tabStops = Array.from(page.querySelectorAll('[tabindex="0"]'));
     expect(tabStops).toContain(preview);
     for (const stop of tabStops) {
-      expect(stop === preview || stop.tagName === "PRE").toBe(true);
+      const isTableGutter = stop.tagName === "DIV" && stop.querySelector("table") !== null;
+      expect(stop === preview || stop.tagName === "PRE" || isTableGutter).toBe(true);
     }
   });
 

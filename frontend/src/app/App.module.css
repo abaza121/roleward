@@ -17,6 +17,12 @@
   --roleward-focus: #0969da;
   --roleward-space-block: 1.5rem;
   --roleward-radius: 0.5rem;
+  /*
+   * The smallest target a control may offer: 2.75rem is 44 CSS pixels at the root size, which is
+   * the size a phone-width layout is held to. Padding, not an invisible overlay, carries it, so no
+   * enlarged area ever reaches over a neighbouring control.
+   */
+  --roleward-target-min: 2.75rem;
 }
 
 .page {
@@ -29,6 +35,9 @@
 }
 
 .textLink {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--roleward-target-min);
   color: var(--roleward-focus);
   text-underline-offset: 0.15em;
 }

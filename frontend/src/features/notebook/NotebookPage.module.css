@@ -139,7 +139,10 @@
 }
 
 .button {
+  box-sizing: border-box;
   align-self: flex-start;
+  /* The button is its own 44px target, so a thumb reaches it without an overlay. */
+  min-block-size: var(--roleward-target-min);
   padding-inline: 0.9rem;
   padding-block: 0.45rem;
   border: 1px solid var(--roleward-border);

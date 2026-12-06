@@ -1,0 +1,107 @@
+/*
+ * The shell's navigation: the wide rail and the narrow drawer.
+ *
+ * Both shapes are the same landmark with the same list, so one set of layout rules serves them. The
+ * drawer's own controls (`.opener`, `.close`) are only rendered below the breakpoint, which is why
+ * they can be laid out without a media query of their own.
+ *
+ * No transition is added here. The panel is shown and hidden by the `hidden` attribute, so the state
+ * change is complete on the frame it happens: there is no motion for a `prefers-reduced-motion`
+ * preference to remove and no animation that could delay a control.
+ */
+.nav {
+  align-self: start;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/*
+ * Below the breakpoint the list is not laid out until the drawer is opened. The attribute selector
+ * is needed because a `display` declaration here would otherwise beat the browser's own rule for
+ * `[hidden]`; the drawer therefore has to say it stays hidden.
+ */
+.panel[hidden] {
+  display: none;
+}
+
+.panel {
+  margin-block-start: 0.5rem;
+  padding: 0.75rem 1rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+.panel:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+/*
+ * The one visible opener on a narrow viewport. It is a full-width button rather than a link because
+ * it changes the document's state, and its target is the whole block: no invisible overlay reaches
+ * over a neighbouring control.
+ */
+.opener {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  box-sizing: border-box;
+  width: 100%;
+  min-block-size: 2.75rem;
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--roleward-text);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  font-weight: 600;
+  text-align: start;
+  cursor: pointer;
+}
+
+/* The open/closed state is a word in the opener's own label and its `aria-expanded`, not colour. */
+.opener[aria-expanded="true"] {
+  background-color: var(--roleward-surface-muted);
+}
+
+.opener:hover {
+  background-color: var(--roleward-surface-muted);
+}
+
+.opener:focus-visible,
+.close:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+/*
+ * The drawer's close control sits above the list, where a reader who has just opened the drawer
+ * meets it first: it is the control that opening moves focus to.
+ */
+.close {
+  box-sizing: border-box;
+  width: 100%;
+  min-block-size: 2.75rem;
+  margin-block-end: 0.5rem;
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.close:hover {
+  border-color: var(--roleward-text);
+}

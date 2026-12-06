@@ -138,7 +138,14 @@
   overflow-wrap: anywhere;
 }
 
+/*
+ * An identifier link is a 44px row so a thumb can reach it; the padding and minimum block size are
+ * the link's own visible box, never an invisible overlay over the entry beside it.
+ */
 .identifierLink {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--roleward-target-min);
   color: var(--roleward-focus);
   text-underline-offset: 0.15em;
   transition: text-decoration-thickness 120ms ease;
