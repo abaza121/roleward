@@ -871,7 +871,7 @@ and its evidence is recorded in the ledger.
   an uncovered objective's priority (F-WEB-04), so the page states the former generically and renders
   the latter's reason only.
 
-- [ ] **W.02 · Build the sources panel** · lane B · est 1.2 · deps: X.10
+- [x] **W.02 · Build the sources panel** · lane B · est 1.2 · deps: X.10
   Objective, selected/available sources, coverage facets, `ready`/`limited`/`blocked` states with
   reasons, include/exclude controls with expected version, selected-only mode, research retry and an
   honest unavailable state. Show whether a source came from the frozen corpus, a private upload or
@@ -880,6 +880,11 @@ and its evidence is recorded in the ledger.
   and conversation across a selection change.
   Acceptance: `npm run test -- --run src/features/notebook/SourcesPanel.test.tsx && npm run typecheck`.
   Allowlist: `frontend/src/features/notebook/**`, `frontend/src/api/notebook.ts`.
+  **Done:** `1e0dd68` (merge `24c0924`). Verified in the integration tree: 20 tests passed, typecheck and
+  lint clean. The notebook read publishes no evaluation, so an unassessed source states its absent
+  authority; the selection route takes no `Idempotency-Key` and publishes no `replayed`, so replay is
+  not claimed; the planner's per-query rationale is unpublished and only the recorded query text is
+  shown (F-WEB-03).
 
 - [ ] **W.03 · Build the private source upload flow** · lane B · est 0.8 · deps: I3.10, W.02
   Add text, PDF and fixture-URL notebook sources with paste fallback, scanned/malformed refusals,
@@ -896,7 +901,7 @@ and its evidence is recorded in the ledger.
   Acceptance: `npm run test -- --run src/features/notebook/NotebookPage.test.tsx && npm run typecheck`.
   Allowlist: `frontend/src/features/notebook/**`, `frontend/src/api/sessions.ts`.
 
-- [ ] **W.05 · Build the assessment page** · lane C · est 1.2 · deps: X.10
+- [x] **W.05 · Build the assessment page** · lane C · est 1.2 · deps: X.10
   Rubric before submission, bounded response form with attempt number and assistance, feedback with
   per-criterion results and rationale, retry, dispute/correction with expected version, and explicit
   `insufficient_evidence`/`not_met` states. Show the frozen lesson, pack and rubric versions on the
@@ -904,6 +909,10 @@ and its evidence is recorded in the ledger.
   a model-only overall grade.
   Acceptance: `npm run test -- --run src/features/assessment/AssessmentPage.test.tsx && npm run typecheck`.
   Allowlist: `frontend/src/features/assessment/**`, `frontend/src/api/assessment.ts`.
+  **Done:** `762b373` (merge `775c0ca`). Verified in the integration tree: 22 tests passed, typecheck and
+  lint clean. The frozen target arrives as validated router-entry state because no route lists
+  activities or rubrics; a direct visit shows the honest open-from-the-lesson state, and the review-note
+  version is the contract's own 0/1.
 
 - [ ] **W.06 · Build the progress dashboard** · lane C · est 1.0 · deps: W.05
   Separate activity completion from skill evidence, show study time, attempts and skill states, link
