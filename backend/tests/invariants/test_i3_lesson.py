@@ -748,14 +748,26 @@ def _pinned(
     document["objective_version"] = objective_version
     document["rubric_version"] = rubric_version
     recorded = citations if citations is not None else _recorded_citations(payload)
-    document["citations"] = [
-        {
-            **dict(citation),
-            "pack_id": pack.pack_id,
-            "pack_version": pack.version,
-        }
-        for citation in recorded
-    ]
+    rewritten: list[dict[str, object]] = []
+    for citation in recorded:
+        fields = dict(citation)
+        # A recorded citation declares a repin placeholder where the passage index mints the
+        # snapshot and span, because the committed asset is written before the run exists. This
+        # replay fills those from the seed's own identifiers, exactly as the mounted adapter fills
+        # them from the request context. An authored citation declares no placeholder and is left
+        # as written, so a citation that names a span the pack does not hold still fails its own
+        # rule instead of being quietly repaired here.
+        for passage_field, passage_value in (
+            ("snapshot_id", SNAPSHOT_ID),
+            ("span_id", SPAN_REPLAY),
+        ):
+            declared = fields.get(passage_field)
+            if isinstance(declared, dict) and "$pin" in cast("Mapping[str, object]", declared):
+                fields[passage_field] = passage_value
+        fields["pack_id"] = pack.pack_id
+        fields["pack_version"] = pack.version
+        rewritten.append(fields)
+    document["citations"] = rewritten
     return document
 
 

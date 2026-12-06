@@ -18,7 +18,12 @@ Three rules shape this module:
   into an error and never allowed to change validation or repair behaviour; only closed
   `FailureKind` values leave the validation path. The one exception is a declared repin
   placeholder: the adapter reads the named field from the request context it was given, in fixture
-  mode only, and the engine still compares the resolved value exactly (ADR-005 amendment).
+  mode only, and the engine still compares the resolved value exactly (ADR-005 amendment). A
+  placeholder that reads a rendered permitted passage states which passage it means by one of that
+  passage's own rendered fields: an identifier or the display locator compared exactly, or the
+  phrase the cited claim restates, compared as text because the identifier is minted per run. A
+  phrase that no rendered passage states, or that several state, is refused rather than resolved to
+  a similar passage, and the engine still validates the citation against the stored source text.
 * **Honest usage.** A fixture that recorded no usage yields `Usage(unknown=True)` with a null cost;
   zeros are never substituted (T30).
 
@@ -123,6 +128,36 @@ type BusinessRule = Callable[[StrictModel], None]
 #: the resolved value exactly. Only the fixture adapter resolves one: the live path and the
 #: engine's contract models never read the placeholder.
 PIN_KEY: Final[str] = "$pin"
+
+#: Key that selects the one rendered permitted passage a passage-scoped repin placeholder reads.
+#:
+#: The passage index also mints a `span:<uuid7>` identifier per run, and a lesson cites one passage
+#: of the pack it answers from rather than a top-level field. A scripted response therefore writes
+#: `{"$pin": "<passage-field>", "$of": {"<passage-field>": "<authored value>"}}` where a
+#: passage's identifier belongs: `$of` names one rendered field of a permitted passage and the
+#: authored value it must hold, and `$pin` names the field of that same passage to echo. Exactly one
+#: passage may answer the selector and the engine still checks every citation it receives, so the
+#: resolution names a passage rather than choosing one.
+#:
+#: A selector names an identifier or the display locator, compared exactly, or the passage's own
+#: text, compared as the phrase the cited claim rests on. The text selector is the one that reads a
+#: passage's words, and it exists because an identifier is minted: the same reviewed note is one
+#: span in the fixture a test seeds and another span in a pack the runtime indexes, while the rule
+#: the claim restates is the same text either way. A phrase no passage states, or one several
+#: passages state, is refused rather than resolved to a similar passage.
+PASSAGE_PIN_KEY: Final[str] = "$of"
+
+#: Fields one rendered permitted passage states.
+PASSAGE_FIELDS: Final[tuple[str, ...]] = ("span_id", "snapshot_id", "locator", "excerpt")
+
+#: Passage fields a placeholder may echo: the identifiers and address a proposal can name.
+PASSAGE_PIN_FIELDS: Final[tuple[str, ...]] = ("span_id", "snapshot_id", "locator")
+
+#: Passage field that states the passage's words, so it identifies a passage but is never echoed.
+PASSAGE_TEXT_FIELD: Final[str] = "excerpt"
+
+#: Section heading the engine opens its permitted-passage block with in the request context.
+PASSAGE_SECTION: Final[str] = "permitted_passages:"
 
 #: Grammar of a request field name, because such a name is a rendered context label.
 #:
@@ -543,23 +578,116 @@ def _stated_field(context: str, name: str) -> str | None:
     return None
 
 
-def _placeholder_name(placeholder: Mapping[str, object]) -> str:
-    """Validate one placeholder object's shape and return the request field it names.
+def _passage_items(context: str) -> tuple[Mapping[str, str], ...]:
+    """Read every permitted passage one rendered lesson context states.
+
+    The engine renders one passage per block under `permitted_passages:`: a leading `- name: value`
+    line and two-space-indented continuation lines, with each excerpt JSON-quoted so a newline in
+    passage text cannot open a field. The block is read only to answer a declared passage
+    placeholder, which needs the rendered identifiers, the display locator and, when the fixture
+    states the rule its claim rests on, the passage's own words.
+
+    Args:
+        context: Prompt-ready request context the engine rendered. Untrusted text: a rendered value
+            stays out of every error.
+
+    Returns:
+        One mapping of rendered field name to exact rendered value per passage, in render order. A
+        context that states no permitted-passage block yields no items, which the caller refuses
+        rather than defaulting.
+
+    Raises:
+        PinResolutionError: If a passage states one field twice, or states a line that is not a
+            `name: value` field. An item a placeholder cannot address unambiguously is a fixture
+            defect, not a value to guess at.
+    """
+    items: list[dict[str, str]] = []
+    item: dict[str, str] | None = None
+    in_block = False
+    for line in context.splitlines():
+        if not in_block:
+            in_block = line == PASSAGE_SECTION
+            continue
+        # A blank line, a heading and another unindented field all end the block: the engine writes
+        # the closing data sentence after it, and no passage is rendered past that point.
+        if not line or line[0] not in {" ", "-"}:
+            break
+        if line.startswith("- "):
+            if item is not None:
+                items.append(item)
+            item = {}
+            _store_passage_field(item, line[2:])
+        elif item is not None:
+            if not line.startswith("  "):
+                break
+            _store_passage_field(item, line[2:])
+    if item is not None:
+        items.append(item)
+    return tuple(items)
+
+
+def _store_passage_field(item: dict[str, str], text: str) -> None:
+    """Add one rendered `name: value` passage line to the passage being read.
+
+    Args:
+        item: Fields read for this passage so far, which the line joins.
+        text: One passage line without its leading `- ` or its indentation.
+
+    Raises:
+        PinResolutionError: If the line is not a `name: value` field or repeats a field name. Two
+            values for one name would make a placeholder's target ambiguous, and the engine states
+            each rendered field once.
+    """
+    name, separator, value = text.partition(REQUEST_FIELD_SEPARATOR)
+    if not separator or re.fullmatch(REQUEST_FIELD_PATTERN, name) is None:
+        raise PinResolutionError(
+            "a permitted passage renders one `name: value` field per line, and the request states "
+            "a line that is not one"
+        )
+    if name in item:
+        raise PinResolutionError(
+            f"a permitted passage renders field {name!r} twice, so a repin placeholder cannot "
+            "name one value"
+        )
+    item[name] = value
+
+
+@dataclass(frozen=True, slots=True)
+class _PassagePin:
+    """A placeholder that reads one rendered field of one rendered permitted passage.
+
+    Attributes:
+        field: Passage field the placeholder echoes, one of `PASSAGE_PIN_FIELDS`.
+        selector_field: Rendered passage field the authored selector compares against.
+        selector_value: Authored selector value the one selected passage must hold or state.
+    """
+
+    field: str
+    selector_field: str
+    selector_value: str
+
+
+def _placeholder_target(placeholder: Mapping[str, object]) -> str | _PassagePin:
+    """Validate one placeholder object's shape and return what it reads.
 
     Args:
         placeholder: JSON object the response wrote where an engine-owned value belongs.
 
     Returns:
-        The field name, which matches `REQUEST_FIELD_PATTERN`.
+        The top-level request field name the placeholder echoes, which matches
+        `REQUEST_FIELD_PATTERN`, or the `_PassagePin` naming a passage field and its selector.
 
     Raises:
-        PinResolutionError: If the object is not exactly `{"$pin": "<field>"}`. The rule has
-            one shape, so a fallback value, a second `$` key or a non-string name is refused instead
-            of guessed at; the refusal never echoes the untrusted value it saw.
+        PinResolutionError: If the object declares an unknown key, is not `{"$pin": "<field>"}` or
+            `{"$pin": "<passage-field>", "$of": {"<passage-field>": "<value>"}}`, or names a
+            field a request cannot render or a passage cannot state. The rule has two shapes and no
+            fallback value, a second selector or a non-string name, and no refusal echoes the
+            untrusted rendered value it saw.
     """
-    if set(placeholder) != {PIN_KEY}:
+    if set(placeholder) not in ({PIN_KEY}, {PIN_KEY, PASSAGE_PIN_KEY}):
         raise PinResolutionError(
-            f"a repin placeholder declares exactly the {PIN_KEY!r} key and nothing beside it"
+            f"a repin placeholder declares exactly the {PIN_KEY!r} key, and the "
+            f"{PASSAGE_PIN_KEY!r} selector when it reads a permitted passage"
         )
     name = placeholder.get(PIN_KEY)
     if not isinstance(name, str) or re.fullmatch(REQUEST_FIELD_PATTERN, name) is None:
@@ -567,28 +695,132 @@ def _placeholder_name(placeholder: Mapping[str, object]) -> str:
             f"a repin placeholder's {PIN_KEY!r} value must name a request field matching "
             f"{REQUEST_FIELD_PATTERN}"
         )
-    return name
+    if PASSAGE_PIN_KEY not in placeholder:
+        return name
+    selector = placeholder.get(PASSAGE_PIN_KEY)
+    if not isinstance(selector, dict) or len(cast("Mapping[str, object]", selector)) != 1:
+        raise PinResolutionError(
+            f"a passage repin placeholder's {PASSAGE_PIN_KEY!r} value states exactly one rendered "
+            "passage field and the authored value it holds"
+        )
+    document = cast("Mapping[str, object]", selector)
+    selector_field = next(iter(document))
+    selector_value = document[selector_field]
+    if (
+        selector_field not in PASSAGE_FIELDS
+        or not isinstance(selector_value, str)
+        or not selector_value
+    ):
+        raise PinResolutionError(
+            f"a passage repin placeholder selects one of {', '.join(PASSAGE_FIELDS)} by a "
+            "non-empty authored value"
+        )
+    if name not in PASSAGE_PIN_FIELDS:
+        raise PinResolutionError(
+            f"a passage repin placeholder echoes one of {', '.join(PASSAGE_PIN_FIELDS)}, and "
+            f"{name!r} is not an identifier or address a proposal names"
+        )
+    return _PassagePin(field=name, selector_field=selector_field, selector_value=selector_value)
 
 
-def _pinned_text(placeholder: Mapping[str, object], fields: Mapping[str, str]) -> str:
+def _passage_states_target(item: Mapping[str, str], target: _PassagePin) -> bool:
+    """Report whether one rendered passage answers a placeholder's authored selector.
+
+    An identifier or address is compared exactly. A text selector is answered by the passage whose
+    own words state the authored phrase, decoded from the JSON-quoted form the engine renders, so a
+    phrase that spans a line break in the source is written and compared as the reader sees it.
+
+    Args:
+        item: One rendered passage's fields.
+        target: Passage field to read and the selector that names the passage.
+
+    Returns:
+        True when this passage is the one the selector names.
+
+    Raises:
+        PinResolutionError: If the rendered excerpt is not a JSON string. A passage whose text
+            cannot be read is a fixture defect, not a passage that fails to match.
+    """
+    rendered = item.get(target.selector_field)
+    if rendered is None:
+        return False
+    if target.selector_field != PASSAGE_TEXT_FIELD:
+        return rendered == target.selector_value
+    decoded: object = json.loads(rendered)
+    if not isinstance(decoded, str):
+        raise PinResolutionError(
+            f"a permitted passage renders {PASSAGE_TEXT_FIELD} as a JSON string, and the request "
+            "states something else"
+        )
+    return target.selector_value in decoded
+
+
+def _rendered_passage(target: _PassagePin, context: str) -> str:
+    """Return the exact passage field one placeholder's authored selector names.
+
+    Args:
+        target: Passage field to echo and the selector that names the passage.
+        context: Prompt-ready request context the engine rendered.
+
+    Returns:
+        The selected passage's field value, unchanged.
+
+    Raises:
+        PinResolutionError: If the request renders no permitted-passage block, no passage answers
+            the authored selector, more than one does, or the selected passage does not render the
+            field the placeholder echoes. There is no fallback to the first, the nearest or the
+            fixture's own literal value.
+    """
+    items = _passage_items(context)
+    if not items:
+        raise PinResolutionError(
+            "the response pins a permitted passage, but the request renders no permitted-passage "
+            f"block under {PASSAGE_SECTION!r}"
+        )
+    matches = [item for item in items if _passage_states_target(item, target)]
+    if not matches:
+        raise PinResolutionError(
+            "the response pins a permitted passage by "
+            f"{target.selector_field}={target.selector_value!r}, but no permitted passage of the "
+            "request answers it"
+        )
+    if len(matches) > 1:
+        raise PinResolutionError(
+            f"the request renders {len(matches)} permitted passages that answer "
+            f"{target.selector_field}={target.selector_value!r}, so a repin placeholder cannot "
+            "name one passage"
+        )
+    value = matches[0].get(target.field)
+    if value is None:
+        raise PinResolutionError(
+            f"the selected permitted passage does not render field {target.field!r}, so the "
+            "placeholder cannot read it"
+        )
+    return value
+
+
+def _pinned_text(placeholder: Mapping[str, object], fields: Mapping[str, str], context: str) -> str:
     """Return the exact request text one placeholder names, or refuse when the request lacks it.
 
     Args:
         placeholder: Validated-shape placeholder object from the response.
         fields: Top-level fields the request rendered.
+        context: Prompt-ready request context, read only for a passage placeholder.
 
     Returns:
         The field's value, unchanged.
 
     Raises:
-        PinResolutionError: If the request does not carry the named field. There is no fallback to
-            another field, to the fixture's own literal or to an empty value.
+        PinResolutionError: If the request does not carry the named field or passage. There is no
+            fallback to another field, to the fixture's own literal or to an empty value.
     """
-    name = _placeholder_name(placeholder)
-    value = fields.get(name)
+    target = _placeholder_target(placeholder)
+    if isinstance(target, _PassagePin):
+        return _rendered_passage(target, context)
+    value = fields.get(target)
     if value is None:
         raise PinResolutionError(
-            f"the response pins request field {name!r}, but the request does not carry it"
+            f"the response pins request field {target!r}, but the request does not carry it"
         )
     return value
 
@@ -616,7 +848,7 @@ def _resolve_pins(payload: object, context: str) -> object:
         if isinstance(value, dict):
             document = cast("dict[str, object]", value)
             if _declares_pin(document):
-                return _pinned_text(document, fields)
+                return _pinned_text(document, fields, context)
             return {key: repin(item) for key, item in document.items()}
         if isinstance(value, list):
             return [repin(item) for item in cast("list[object]", value)]
