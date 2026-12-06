@@ -35,7 +35,8 @@ import type { ApiServer } from "./fixtures/api-server";
  * 8   submit the initial, assisted and independent attempts and read each per-criterion judgement;
  * 9   see the evidence change on the progress and readiness pages;
  * 10  reload the notebook and confirm the session resumes with its last exchange;
- * 11  download the export and prove the capture is the obsidian.md note carrying the eight sections.
+ * 11  download the export and prove the capture is the note served as journey-export-plan-v<N>.md,
+ *     carrying the eight sections, and that the page's copy named that same file.
  *
  * The account deletion and its no-retrieval proof run as the file's last test, after the journey.
  *
@@ -1317,19 +1318,28 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   const sections = page.getByRole("region", { name: "The eight sections of the note" });
   await expect(sections.getByText("Present in this artefact")).toHaveCount(SECTION_COUNT);
   const downloadPanel = page.getByRole("region", { name: "Download the note" });
-  // The control and the page name the artefact the reader receives.
+  // The panel names the file the server actually sends, and keeps obsidian.md only as the name a
+  // reader may save it as, so the copy and the download cannot describe two different files.
+  const servedNameCopy = downloadPanel.getByText(/^journey-export-plan-v[0-9]+\.md$/u);
+  await expect(servedNameCopy, "the copy names the served file once").toHaveCount(1);
+  const promisedName = (await servedNameCopy.innerText()).trim();
   await expect(
-    downloadPanel.getByText(/it is the obsidian\.md artefact for this plan version/u),
+    downloadPanel.getByText(/obsidian\.md is the name you may save it as in a vault/u),
   ).toBeVisible();
+  // The control's accessible name repeats the version the filed note is served under.
+  const downloadButton = downloadPanel.getByRole("button", { name: /^Download the export note/u });
   const downloadEvent = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Download the obsidian.md note" }).click();
+  await downloadButton.click();
   const download = await downloadEvent;
   const downloadName = download.suggestedFilename();
   expect(
     downloadName,
     "the download carries the server's own attachment name for the approved version",
   ).toMatch(/^journey-export-plan-v[0-9]+\.md$/u);
-  await expect(downloadPanel.getByText(downloadName)).toBeVisible();
+  // The name the copy promised and the name the server just sent are the same file, and after the
+  // download the panel states it twice: in the copy and in the announced outcome.
+  expect(promisedName, "the page's copy named the file the server just sent").toBe(downloadName);
+  await expect(servedNameCopy, "the copy and the announced outcome name one file").toHaveCount(2);
   const downloadPath = await download.path();
   if (downloadPath === null) {
     throw new Error(`The download ${downloadName} was not saved`);
@@ -1354,6 +1364,10 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
     throw new Error(`The download name ${downloadName} carries no plan version`);
   }
   const approvedVersion = Number(versionMatch[1]);
+  // The control's accessible name repeats the version the copy's filename carries.
+  await expect(downloadButton).toHaveAccessibleName(
+    `Download the export note for plan version ${String(approvedVersion)}`,
+  );
   const storedNote = await page.request.get(
     `/api/v1/journeys/${journeyId}/export?plan_version=${String(approvedVersion)}`,
   );

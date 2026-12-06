@@ -1,5 +1,5 @@
 /**
- * Export page: preview one committed `obsidian.md` artefact, name what it carries, download it.
+ * Export page: preview one committed export note, name what it carries, download it.
  *
  * The page renders the one note a render filed for an approved plan version and nothing it computed
  * itself. The preview is the artefact's own Markdown through the sanitised pipeline; the eight
@@ -347,7 +347,9 @@ function pageBody({
  * render of the journey and plan version it was given. It previews the committed Markdown, names
  * the eight sections and what the render carried of each, lists the warnings verbatim, shows the
  * metadata-only sources, states what the export leaves out for privacy, and downloads the filed
- * file under the server's own filename. It computes no progress, score, total or estimate, and it
+ * file under the server's own filename — `journey-export-plan-v<version>.md`, never the
+ * `obsidian.md` destination name a vault may choose for it — so the copy promises the name the
+ * response declares. It computes no progress, score, total or estimate, and it
  * does not decide whether the export is complete.
  * @param props Journey identifier and the optional plan version pin.
  * @returns The export page, or the state its render is in.
@@ -374,11 +376,14 @@ export function ExportPage({ journeyId, planVersion = null }: ExportPageProps): 
         Export
       </h1>
       <p className={styles.lede}>
-        The server renders one approved plan version as a single <code>obsidian.md</code> note and
-        files it under that version. This page previews the note the render committed — not a
-        second rendering — names its eight sections, lists the warnings it raised and shows the
-        metadata-only sources behind it; the download is that same file. Every value here is the
-        artefact&rsquo;s own, and the page adds no number or judgement to it.
+        The server renders one approved plan version as a single Obsidian-importable Markdown note —
+        the eight curriculum sections, appendices A, B and C, the metadata-only source manifest and
+        the anonymised master prompt — and files it under that version as{" "}
+        <code>journey-export-plan-v&lt;version&gt;.md</code>. This page previews the note the render
+        committed — not a second rendering — names its eight sections, lists the warnings it raised
+        and shows the metadata-only sources behind it; the download is that same file, and{" "}
+        <code>obsidian.md</code> is only the name a reader may save it as in a vault. Every value
+        here is the artefact&rsquo;s own, and the page adds no number or judgement to it.
       </p>
       {pageBody({ state, journeyId, titleId, alertRef, retry })}
     </section>
