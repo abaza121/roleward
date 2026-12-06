@@ -609,7 +609,7 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/runtime/notebook.py`, `backend/roleward/dev/search.py`,
   `backend/tests/invariants/test_i3_live_search.py`, `docs/evidence/i2/cp13/search-demo.json`.
 
-- [ ] **SEARCH.04 · Add the AI research-query planner** · lane B · est 1.0 · deps: SEARCH.01, X.06, I3.01
+- [x] **SEARCH.04 · Add the AI research-query planner** · lane B · est 1.0 · deps: SEARCH.01, X.06, I3.01
   Add the `research-query/v1` prompt and typed `ResearchQueryProposal` contract. The planner sees the
   objective, rubric criteria, missing facet labels, target technology/version, eligible domains and
   remaining budget, and proposes query text, facet, rationale, domain hint, source type and priority.
@@ -620,6 +620,14 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/contracts/research.py`,
   `backend/roleward/prompts/tasks/research-query/**`, `backend/roleward/engine/runtime/notebook.py`,
   `backend/tests/invariants/test_i3_query_planner.py`.
+  **Done 2026-12-05:** `5ceeb9d` (merge `6edab24`). `ResearchQueryProposal` (objective id, facets,
+  queries, rationale) and nested `ProposedResearchQuery` (facet, query_text, rationale, domain,
+  source_type, priority) — no URL, scope, owner, budget or fetch field. The planner input carries ten
+  public fields; an unknown field is a `TypeError`, and URLs, emails, private markers and multi-line
+  values are refused in every public field. The rendered context contains no `backend-01` candidate or
+  advert text. Caps, dedupe, one repair and one follow-up round are proved; 49 focused tests (100 with
+  the contract suite). Owner-granted `SEARCH.04-SCHEMA` published both models; the boundary rule
+  updated the two inventory assertions. 50 v3 schema files, all pre-existing bytes identical.
 
 - [ ] **I4.06 · Render the Obsidian export** · lane C · est 1.2 · deps: I2.05, I4.03
   Implement `export_journey` and `JourneyExport`: YAML front matter, eight sections, weekly tables,
