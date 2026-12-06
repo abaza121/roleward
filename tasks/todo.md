@@ -176,7 +176,12 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/roleward/engine/runtime/knowledge_graph.py`, `evaluations/manifests/**`,
   `backend/tests/invariants/test_i5_knowledge_graph.py`.
 
-- [ ] **L5.02 · Author the role, project and new-stack goal templates** · lane B · est 1.5 · deps: X5.02
+- [x] **L5.02 · Author the role, project and new-stack goal templates** · lane B · est 1.5 · deps: X5.02
+  <sub>Done at `1f4be0a` (lane `c808728`): 9 templates (3 role, 3 project, 3 new-stack; all three
+  domains in every type), 57 targets (33 essential, 22 desirable, 2 uncertain), a read-only loader,
+  the pinned manifest and 16 invariant tests. The orchestrator reviewed the conditional acceptance
+  (every target canonical, no URL or employer identity) and repaired two pyright findings in the new
+  test in `8185db7`. 3147 backend tests pass at the merge.</sub>
   Write `goal_templates.v1.json`: at least two role, two project and two new-stack templates across
   backend, CUDA/GPU and game engineering. Every target is a canonical catalogue id with priority,
   depth, rationale and provenance. No target outside the catalogue; no employer identity or URL.
