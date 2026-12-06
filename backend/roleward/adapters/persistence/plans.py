@@ -38,6 +38,14 @@ Clock and scope
 Every write timestamp comes from the commit request or from this adapter's injected clock; nothing
 here reads a wall clock inside a transaction. Every statement is filtered on the caller's `Scope`,
 and a journey this owner does not hold is the same `NotFoundFailure` an unknown identifier raises.
+
+The one read that names another scope is the approval's `CONSTRAINTS` pin. The journey route
+commits the `Journey` contract record owner-scoped, so the pin is resolved through
+`contract_scope` — the same scope plan generation freezes it through (F-GOLDEN-01, F-GOLDEN-09).
+That widens neither the caller's authorisation nor the other pins: `commit_approval` proves the
+journey belongs to this owner before the pin is checked, the constraint read still filters on the
+owner and on the caller's own journey identifier, and the pointer move stays a journey-scoped
+update. A pin that moved on is still the typed stale refusal and nothing is written.
 """
 
 from __future__ import annotations
@@ -107,6 +115,7 @@ from roleward.engine.runtime.planning import (
     CommittedPlanDraft,
     PlanApprovalCommit,
     PlanDraftCommit,
+    contract_scope,
 )
 
 #: D-04 prefixes the draft receipt groups its record versions by, stated once.
@@ -756,11 +765,16 @@ def _current_input_version(connection: Connection, scope: Scope, kind: PlanInput
     Notes:
         `CONSTRAINTS` is the journey record's current version, `ONTOLOGY` the reviewed catalogue
         version, `EVIDENCE` the highest version of the reviewed gap analyses the plan was proposed
-        from and `PROFILE` the reviewed profile baseline. A kind this adapter cannot resolve is
-        `None`, which the caller reports as a stale mismatch rather than skipping the check.
+        from and `PROFILE` the reviewed profile baseline. The journey record is read through
+        `contract_scope` because the journey route commits it owner-scoped, so a journey-scoped
+        statement would resolve no version and report the pin as missing (F-GOLDEN-01,
+        F-GOLDEN-09); the read stays filtered on the owner and on the caller's own journey
+        identifier, and this adapter re-checks that journey before the pin is resolved. A kind this
+        adapter cannot resolve is `None`, which the caller reports as a stale mismatch rather than
+        skipping the check.
     """
     if kind is PlanInputKind.CONSTRAINTS:
-        return _current_record_version(connection, scope, scope.journey_id)
+        return _current_record_version(connection, contract_scope(scope), scope.journey_id)
     if kind is PlanInputKind.EVIDENCE:
         return _highest_version(connection, scope, RecordType.GAP)
     if kind is PlanInputKind.PROFILE:

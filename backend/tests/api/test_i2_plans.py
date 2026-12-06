@@ -30,11 +30,14 @@ Every fixture is synthetic: the database is a copy of the migrated template from
 `tests/conftest.py`, the identifiers, journeys and plan records are invented, and no test opens a
 socket, calls a provider or touches a real CV. The suite's autouse network guard stays in force.
 
-The last two tests serve the real factory over a migrated file and drive the journey create route
-before the plan route, because F-GOLDEN-01 is a disagreement between the scope the create route
-writes a journey's record in and the scope a generation reads it through. Every journey and plan
-there is minted by the mounted routes; only the reviewed analysis a generation cannot proceed
-without is filed by the test, and it is filed in the journey scope an analysis run writes it in.
+The tests after the unmounted section serve the real factory over a migrated file. The
+F-GOLDEN-01 ones drive the journey create route before the plan route, because the create route
+writes a journey's contract record in a scope the plan routes must read it through. The
+F-GOLDEN-09 ones add the approval half of that disagreement: the approval's pinned-constraints
+check reads the same contract record, so a route-created journey must be approvable without
+correcting its stored scope first. Every journey and plan there is minted by the mounted routes;
+only the reviewed analysis a generation cannot proceed without is filed by the test, and it is
+filed in the journey scope an analysis run writes it in.
 """
 
 from __future__ import annotations
@@ -179,6 +182,13 @@ ROUTE_STRANGER_JOURNEY_KEY: Final[str] = "route-plan.journey.stranger"
 ROUTE_PLAN_KEY: Final[str] = "route-plan.generate.learner"
 ROUTE_FOREIGN_PLAN_KEY: Final[str] = "route-plan.generate.foreign"
 ROUTE_UNKNOWN_PLAN_KEY: Final[str] = "route-plan.generate.unknown"
+
+#: F-GOLDEN-09's further replay keys: a second decision about the same draft, a decision the
+#: revised contract refuses, and the two refusals a foreign and an unknown journey answer.
+ROUTE_STALE_PLAN_KEY: Final[str] = "route-plan.approve.stale-plan"
+ROUTE_STALE_INPUT_KEY: Final[str] = "route-plan.approve.stale-input"
+ROUTE_FOREIGN_APPROVAL_KEY: Final[str] = "route-plan.approve.foreign"
+ROUTE_UNKNOWN_APPROVAL_KEY: Final[str] = "route-plan.approve.unknown"
 
 #: F-GOLDEN-08's replay key, the version no plan of the fixture journeys ever held, and the two
 #: plan identifiers it files directly: the other journey's lineage, and a second lineage of the
@@ -2054,9 +2064,10 @@ def _seed_plan_journey(engine: Engine, principal: _Principal, journey: str) -> S
 
     The journey is written twice, as the create route writes it: one `Journey` contract record and
     the `journeys` projection row the route reads the stated version from. The contract record is
-    scoped to the journey here, because the approval's pinned-constraint check reads it in the
-    journey scope; seeding it owner-scoped instead would make this proof depend on how a route-
-    created journey's contract is visible, which is another finding.
+    owner-scoped, which is the scope the create route commits it in, because both generation's
+    frozen pin and the approval's pinned-constraints check resolve it through `contract_scope`
+    (F-GOLDEN-01, F-GOLDEN-09). A journey-scoped seed would hide a regression in that read instead
+    of exercising it.
 
     Args:
         engine: This test's engine.
@@ -2089,7 +2100,7 @@ def _seed_plan_journey(engine: Engine, principal: _Principal, journey: str) -> S
             )
         )
     SqliteRecordStore(engine).put(
-        Scope(owner_id=principal.owner_id, journey_id=journey),
+        Scope(owner_id=principal.owner_id, journey_id=None),
         journey,
         Journey(id=journey, constraints=constraints, created_at=SEEDED_AT),
         created_at=SEEDED_AT,
@@ -2405,3 +2416,267 @@ def test_a_version_two_lineages_share_is_refused_as_ambiguous(
         assert unique.json()["result"]["plan"]["approval_state"] == (
             PlanApprovalState.APPROVED.value
         )
+
+
+# --- F-GOLDEN-09: a journey the route created can be approved --------------------------------
+
+
+def _route_created_draft(
+    mounted: _Mounted, principal: _Principal, *, journey_key: str, plan_key: str
+) -> tuple[str, PlanId, int]:
+    """Mint one journey through the create route and generate its first draft.
+
+    The create route writes the journey's contract record owner-scoped, which is the write the
+    approval's pinned-constraints check must resolve without a test correcting the stored scope.
+
+    Args:
+        mounted: The served application.
+        principal: Signed-in owner the journey and its draft are minted for.
+        journey_key: `Idempotency-Key` the create is committed under.
+        plan_key: `Idempotency-Key` the generation is committed under.
+
+    Returns:
+        The minted journey identifier, the plan identifier and the draft version.
+
+    Raises:
+        AssertionError: If either route refused the request.
+    """
+    journey_id, journey_version = _create_journey(mounted, principal, key=journey_key)
+    _seed_reviewed_analysis(
+        mounted.engine, Scope(owner_id=principal.owner_id, journey_id=journey_id)
+    )
+    plan_id, draft_version = _generate_draft(
+        mounted,
+        principal,
+        journey_id,
+        journey_version=journey_version,
+        key=plan_key,
+    )
+    return journey_id, plan_id, draft_version
+
+
+def _journey_record_scope(engine: Engine, journey: str) -> object:
+    """Read the scope column of the journey's current contract record.
+
+    Args:
+        engine: This test's engine.
+        journey: Journey whose contract row is read.
+
+    Returns:
+        The stored `records.journey_id`: `None` when the record is owner-scoped, which is the
+        write the create and update routes perform.
+    """
+    statement = (
+        select(RECORDS.c.journey_id)
+        .where(RECORDS.c.record_id == journey)
+        .order_by(RECORDS.c.version.desc())
+        .limit(1)
+    )
+    with read_transaction(engine) as connection:
+        return connection.execute(statement).scalar_one()
+
+
+def test_a_journey_created_through_the_route_is_approved_at_its_next_version(
+    migrated_db_path: Path,
+) -> None:
+    """F-GOLDEN-09: the contract record's owner scope does not refuse the activation."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        journey_id, plan_id, draft_version = _route_created_draft(
+            mounted,
+            ROUTE_LEARNER,
+            journey_key=ROUTE_LEARNER_JOURNEY_KEY,
+            plan_key=ROUTE_PLAN_KEY,
+        )
+        # The premise: the create route committed the contract record owner-scoped, so a
+        # journey-scoped statement cannot see the constraints pin the draft records.
+        assert _journey_record_scope(mounted.engine, journey_id) is None
+        before = _counts(mounted.engine)
+        pointer_before = _stored_pointer(mounted.engine, ROUTE_LEARNER, journey_id)
+        assert pointer_before == (None, None)
+
+        approved = _approve_version(
+            mounted, ROUTE_LEARNER, journey_id, draft_version, key=ROUTE_APPROVAL_KEY
+        )
+
+        assert approved.status_code == 200, approved.text
+        result = approved.json()["result"]
+        assert result["plan_id"] == plan_id
+        assert result["plan_version"] == draft_version + 1
+        assert result["previous_version"] == draft_version
+        assert result["acknowledge_uncovered"] is True
+        assert result["replayed"] is False
+        assert cast("str", result["run_id"]).startswith("run:")
+        # The pointer moved to the approved version and the activation wrote one plan version, one
+        # receipt and the run row that carries it: nothing else about the journey changed.
+        assert _stored_pointer(mounted.engine, ROUTE_LEARNER, journey_id) == (
+            plan_id,
+            draft_version + 1,
+        )
+        after = _counts(mounted.engine)
+        assert after.records == before.records + 1
+        assert after.keys == before.keys + 1
+        assert after.runs == before.runs + 1
+        # The journey's contract record was read, never rewritten by the activation.
+        assert _journey_record_scope(mounted.engine, journey_id) is None
+        approved_read = _read_version(mounted, ROUTE_LEARNER, journey_id, draft_version + 1)
+        assert approved_read.status_code == 200, approved_read.text
+        assert approved_read.json()["result"]["plan"]["approval_state"] == (
+            PlanApprovalState.APPROVED.value
+        )
+
+
+def test_a_second_decision_about_the_same_draft_of_a_route_created_journey_is_stale(
+    migrated_db_path: Path,
+) -> None:
+    """A genuinely stale expected plan version still names both versions and writes nothing."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        journey_id, _, draft_version = _route_created_draft(
+            mounted,
+            ROUTE_LEARNER,
+            journey_key=ROUTE_LEARNER_JOURNEY_KEY,
+            plan_key=ROUTE_PLAN_KEY,
+        )
+        approved = _approve_version(
+            mounted, ROUTE_LEARNER, journey_id, draft_version, key=ROUTE_APPROVAL_KEY
+        )
+        assert approved.status_code == 200, approved.text
+        before = _counts(mounted.engine)
+        pointer_before = _stored_pointer(mounted.engine, ROUTE_LEARNER, journey_id)
+
+        refused = _approve_version(
+            mounted, ROUTE_LEARNER, journey_id, draft_version, key=ROUTE_STALE_PLAN_KEY
+        )
+
+        assert refused.status_code == 409, refused.text
+        assert _failure_code(refused) == ErrorCode.STALE_VERSION.value
+        # The draft is readable at its own version but no longer current: the commit's check is
+        # what refuses it, and the pinned constraints no longer mask the planned version.
+        assert _details(refused) == {
+            "expected_version": draft_version,
+            "actual_version": draft_version + 1,
+        }
+        assert _counts(mounted.engine) == before
+        assert _stored_pointer(mounted.engine, ROUTE_LEARNER, journey_id) == pointer_before
+
+
+def test_a_revised_contract_refuses_an_approval_with_both_input_versions_and_no_write(
+    migrated_db_path: Path,
+) -> None:
+    """A moved constraints pin is refused inside the commit, not skipped because it was found."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        journey_id, _, draft_version = _route_created_draft(
+            mounted,
+            ROUTE_LEARNER,
+            journey_key=ROUTE_LEARNER_JOURNEY_KEY,
+            plan_key=ROUTE_PLAN_KEY,
+        )
+        owner_scope = Scope(owner_id=ROUTE_LEARNER.owner_id, journey_id=None)
+        stored = SqliteRecordStore(mounted.engine).read(owner_scope, journey_id, version=1)
+        assert isinstance(stored.payload, Journey)
+        # The update route revises the contract in the same owner scope the create route wrote it
+        # in, so the revision shifts the version the draft pinned as `CONSTRAINTS`.
+        revised = stored.payload.model_copy(
+            update={
+                "constraints": JourneyConstraints(
+                    mode=JourneyMode.CAREER_TRANSITION,
+                    starts_on=date(2026, 1, 12),
+                    duration_weeks=8,
+                    week_capacity_minutes=(600,) * 8,
+                )
+            }
+        )
+        SqliteRecordStore(mounted.engine).put(
+            owner_scope, journey_id, revised, created_at=SEEDED_AT, expected_version=1
+        )
+        assert _journey_record_scope(mounted.engine, journey_id) is None
+        before = _counts(mounted.engine)
+        pointer_before = _stored_pointer(mounted.engine, ROUTE_LEARNER, journey_id)
+
+        refused = _approve_version(
+            mounted, ROUTE_LEARNER, journey_id, draft_version, key=ROUTE_STALE_INPUT_KEY
+        )
+
+        assert refused.status_code == 409, refused.text
+        assert _failure_code(refused) == ErrorCode.STALE_VERSION.value
+        # The draft pinned constraints version 1 and the contract now stands at version 2.
+        assert _details(refused) == {"expected_version": 1, "actual_version": 2}
+        assert _counts(mounted.engine) == before
+        assert _stored_pointer(mounted.engine, ROUTE_LEARNER, journey_id) == pointer_before
+
+
+def test_a_foreign_and_an_unknown_journey_refuse_an_approval_identically(
+    migrated_db_path: Path,
+) -> None:
+    """Resolving the contract in the owner scope never widens the caller's journey."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        _seed_field_principal(mounted.engine, ROUTE_STRANGER)
+        _route_created_draft(
+            mounted,
+            ROUTE_LEARNER,
+            journey_key=ROUTE_LEARNER_JOURNEY_KEY,
+            plan_key=ROUTE_PLAN_KEY,
+        )
+        stranger_journey, _ = _create_journey(
+            mounted, ROUTE_STRANGER, key=ROUTE_STRANGER_JOURNEY_KEY
+        )
+        before = _counts(mounted.engine)
+
+        foreign = mounted.client.post(
+            _approve_path(stranger_journey, 1),
+            content=json.dumps(_approval_body(1, acknowledge=True)),
+            headers=ROUTE_LEARNER.write_headers(ROUTE_FOREIGN_APPROVAL_KEY),
+        )
+        unknown = mounted.client.post(
+            _approve_path(UNKNOWN_JOURNEY, 1),
+            content=json.dumps(_approval_body(1, acknowledge=True)),
+            headers=ROUTE_LEARNER.write_headers(ROUTE_UNKNOWN_APPROVAL_KEY),
+        )
+
+        for response in (foreign, unknown):
+            assert response.status_code == 404, response.text
+            assert _failure_code(response) == ErrorCode.NOT_FOUND.value
+            assert SENTINEL not in response.text
+        assert foreign.content == unknown.content
+        assert _headers_without_request_id(foreign) == _headers_without_request_id(unknown)
+        assert _counts(mounted.engine) == before
+
+
+def test_a_replayed_approval_of_a_route_created_journey_returns_the_first_receipt(
+    migrated_db_path: Path,
+) -> None:
+    """The same key returns the original receipt, with no second version or pointer move."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        journey_id, plan_id, draft_version = _route_created_draft(
+            mounted,
+            ROUTE_LEARNER,
+            journey_key=ROUTE_LEARNER_JOURNEY_KEY,
+            plan_key=ROUTE_PLAN_KEY,
+        )
+        first = _approve_version(
+            mounted, ROUTE_LEARNER, journey_id, draft_version, key=ROUTE_APPROVAL_KEY
+        )
+        assert first.status_code == 200, first.text
+        before = _counts(mounted.engine)
+        pointer_before = _stored_pointer(mounted.engine, ROUTE_LEARNER, journey_id)
+
+        replay = _approve_version(
+            mounted, ROUTE_LEARNER, journey_id, draft_version, key=ROUTE_APPROVAL_KEY
+        )
+
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["result"]["replayed"] is True
+        # The replay is the first attempt's receipt, run and acknowledgement included.
+        assert {**replay.json()["result"], "replayed": False} == first.json()["result"]
+        assert _counts(mounted.engine) == before
+        assert _stored_pointer(mounted.engine, ROUTE_LEARNER, journey_id) == pointer_before
+        # No second activation version was written: the next version after the approved one is
+        # still absent.
+        assert _read_version(mounted, ROUTE_LEARNER, journey_id, draft_version + 2).status_code == (
+            404
+        )
+        assert plan_id == first.json()["result"]["plan_id"]
