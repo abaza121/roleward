@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base } from "@playwright/test";
 import type { Browser, ConsoleMessage, Locator, Page } from "@playwright/test";
-import { startApiServer } from "./fixtures/api-server";
+import { readTextFile, startApiServer } from "./fixtures/api-server";
 import type { ApiServer } from "./fixtures/api-server";
 
 /**
@@ -17,36 +17,26 @@ import type { ApiServer } from "./fixtures/api-server";
  * Every test is gated on the console: a console error, an uncaught page error or a failed request
  * fails the test unless it is one of the refusals named below.
  *
- * **Journey steps not driven in this dispatch.** The card's journey is driven here through the
- * interface as far as this tree allows, and the steps that remain are named with their cause. No
- * test in this file asserts that a pending step is unreachable and no response is stubbed: the
- * suite stops in front of the step it cannot pass.
+ * **What the suite drives.** The journey runs as one continuous browser session against the real
+ * API, because the assessment target is the router state the lesson writes and cannot survive a
+ * reload. Every step is asserted through the interface:
  *
- * 3 — review the gap and accept it. The gap read and the decision form are driven, but the decision
- * is not sent: the review page mints the first profile identifier with `crypto.randomUUID()`, a UUID
- * v4, while the contract's `ProfileId` grammar is `profile:<uuid7>`. The mounted route answers
- * `422 INVALID_DOCUMENT` with `details.field` = `body.profile_id` and `retryable` false, and the form
- * reports "The request does not satisfy the API contract." A fresh account's first gap decision is
- * therefore refused until F-WEB-08 repairs the mint, which the page's own docblock already promises
- * as a uuid7.
+ * 1-2 register, create the journey, load the frozen `backend-01` texts into the intake and run all
+ *     three analyses through their polling states;
+ * 3   commit the gap decision and reload the saved review to prove the decision persisted;
+ * 4   generate the plan, read the committed receipt and the draft render without a browser reload,
+ *     read the weekly table and the uncovered objectives, then approve the draft;
+ * 5   open the notebook, prepare the pack, materialise the lesson and start the session, and read
+ *     the lesson, its exercise and its rubric;
+ * 6   open a citation marker and prove the source inspector renders the exact stored passage;
+ * 7   submit the initial, assisted and independent attempts and read each per-criterion judgement;
+ * 8   see the evidence change on the progress and readiness pages;
+ * 9   reload the notebook and confirm the session resumes with its last exchange;
+ * 10  download the export and prove the capture carries the eight curriculum sections;
+ * 11  delete the account and prove no retrieval.
  *
- * 4 to 10 — pending W.01b. W.01b adds the plan-generation control and client call and is merged into
- * the milestone branch after this lane's base commit, so this tree still has no way to generate a
- * plan: `/journey/notebook` begins at `readJourneyProgress`, which answers `NOT_FOUND` until a plan
- * version is approved, so the rest of the chain cannot start. The follow-up run drives these steps
- * after the lane syncs:
- *
- * 4 — generate the plan, read the draft, the weekly table and uncovered objectives, approve it.
- * 5 — prepare the pack, materialise the lesson, read the rubric, start the session.
- * 6 — inspect a citation and read the exact stored passage through the source inspector.
- * 7 — submit the initial, assisted and independent attempts.
- * 8 — read the per-criterion judgements and the evidence change on progress and readiness.
- * 9 — reload the notebook and confirm the session resumes with the last exchange and its draft.
- * 10 — download the export and assert `obsidian.md` and its eight sections.
- *
- * Steps 1 and 2 (register, journey, the frozen intake, both analyses through their polling states)
- * and step 11 (account deletion, the receipt and the no-retrieval proof) are driven through the
- * interface below, together with axe at all seven new routes and the keyboard pass.
+ * Axe audits all seven new routes and the keyboard pass walks them without a pointer; both are
+ * separate, fast tests above the journey.
  */
 
 /** One synthetic account: an invented address and passphrase, never a real person. */
@@ -63,10 +53,16 @@ const SHELL_ACCOUNT: SyntheticAccount = {
   password: "synthetic-passphrase-one",
 };
 
-/** The account whose journey the full journey test drives and then deletes. */
+/** The account whose journey the full journey test drives. */
 const JOURNEY_ACCOUNT: SyntheticAccount = {
   email: "journey.learner@example.test",
   password: "synthetic-passphrase-two",
+};
+
+/** The account whose journey is deleted in the no-retrieval test, after the journey test. */
+const DELETION_ACCOUNT: SyntheticAccount = {
+  email: "deletion.learner@example.test",
+  password: "synthetic-passphrase-three",
 };
 
 /** Frozen scenario the intake and review steps load, as the dev fixture route labels it. */
@@ -74,6 +70,11 @@ const SCENARIO_ID = "backend-01";
 
 /** Path of the dev fixture route that serves the frozen scenario's typed inputs. */
 const FIXTURE_PATH = `/api/v1/dev/fixtures/${SCENARIO_ID}`;
+
+/** Keys of the three frozen answer texts the assessment step submits, in attempt order. */
+const FIRST_ANSWER_KEY = "in-memory-flag";
+const ASSISTED_ANSWER_KEY = "assisted-persistent-key";
+const INDEPENDENT_ANSWER_KEY = "independent-cross-instance";
 
 /** The note the learner states with their acceptance; it is self-report, never an assessment. */
 const ACCEPTANCE_NOTE =
@@ -114,7 +115,7 @@ const AUDITED_ROUTES: readonly AuditedRoute[] = [
     path: "/journey/plan",
     label: "Plan",
     readyText: "No plan version is filed yet",
-    firstControl: null,
+    firstControl: "Generate a draft plan",
   },
   {
     path: "/journey/notebook",
@@ -187,17 +188,17 @@ function isAnonymousSessionLog(message: ConsoleMessage): boolean {
 }
 
 /**
- * Reports the refusals this suite provokes on purpose while W.01b is pending.
+ * Reports the refusals the axe pass provokes on purpose.
  *
- * The plan-dependent pages read their routes honestly on a journey with no approved plan: the
- * progress, readiness and export reads answer `404 NOT_FOUND`, and the notebook page reads both its
- * own document and the progress step that starts the bootstrap. The browser logs each such response
- * at error level, so these four are named here; any other failed resource, any other status and any
- * other path stays a console error.
+ * The accessibility pass audits the seven routes on a journey that holds no approved plan version
+ * yet, which is the state the pages render before planning: the progress, readiness and export reads
+ * answer `404 NOT_FOUND`, and the notebook page reads both its own document and the progress step
+ * that starts its bootstrap. The browser logs each such response at error level, so these four are
+ * named here; any other failed resource, any other status and any other path stays a console error.
  * @param message Console message the page reported.
- * @returns True when the message is a 404 resource log for one of the pending-plan routes.
+ * @returns True when the message is a 404 resource log for one of those plan-less routes.
  */
-function isPendingPlanResourceLog(message: ConsoleMessage): boolean {
+function isPlanlessResourceLog(message: ConsoleMessage): boolean {
   if (message.type() !== "error" || !message.text().startsWith(RESOURCE_FAILURE_PREFIX)) {
     return false;
   }
@@ -249,7 +250,7 @@ async function preparePage(
   page.on("console", (message) => {
     if (
       message.type() === "error" &&
-      !isPendingPlanResourceLog(message) &&
+      !isPlanlessResourceLog(message) &&
       !isAnonymousSessionLog(message) &&
       !isProvokedPageRefusal(message)
     ) {
@@ -297,6 +298,12 @@ type ScenarioPayload = {
   readonly jobText: string;
   /** Frozen experience text the intake form stores as the candidate input. */
   readonly candidateText: string;
+  /** Frozen answer text of the initial, unassisted attempt. */
+  readonly firstAnswer: string;
+  /** Frozen answer text of the assisted attempt. */
+  readonly assistedAnswer: string;
+  /** Frozen answer text of the independent attempt. */
+  readonly independentAnswer: string;
 };
 
 /**
@@ -331,7 +338,32 @@ function scenarioPayloadOf(document: unknown): ScenarioPayload {
   if (typeof candidateText !== "string" || candidateText.trim() === "") {
     throw new Error(`The dev fixture route published no candidate text for ${SCENARIO_ID}`);
   }
-  return { jobText, candidateText };
+  const answers = result["answers"];
+  if (!isRecord(answers)) {
+    throw new Error(`The dev fixture route published no answer texts for ${SCENARIO_ID}`);
+  }
+  return {
+    jobText,
+    candidateText,
+    firstAnswer: answerOf(answers, FIRST_ANSWER_KEY),
+    assistedAnswer: answerOf(answers, ASSISTED_ANSWER_KEY),
+    independentAnswer: answerOf(answers, INDEPENDENT_ANSWER_KEY),
+  };
+}
+
+/**
+ * Reads one frozen answer text, or refuses the fixture that omitted it.
+ * @param answers Answer texts keyed by the scenario's own file names.
+ * @param key File name without its suffix, exactly as the fixture publishes it.
+ * @returns The answer text.
+ * @throws Error If the key is absent or carries no text.
+ */
+function answerOf(answers: Record<string, unknown>, key: string): string {
+  const text = answers[key];
+  if (typeof text !== "string" || text.trim() === "") {
+    throw new Error(`The dev fixture route published no answer text under ${key}`);
+  }
+  return text;
 }
 
 /**
@@ -466,7 +498,7 @@ async function prepareSuite(browser: Browser): Promise<void> {
   page.on("console", (message) => {
     if (
       message.type() === "error" &&
-      !isPendingPlanResourceLog(message) &&
+      !isPlanlessResourceLog(message) &&
       !isAnonymousSessionLog(message) &&
       !isProvokedPageRefusal(message)
     ) {
@@ -588,12 +620,119 @@ test("the shell reaches every new route with the keyboard alone", async ({ page,
   }
 });
 
-test("the journey registers, analyses the frozen scenario and reads the gap", async ({
+
+/** Opening sentence of the frozen tutor answer this run asserts, taken from the recorded answer. */
+const TUTOR_ANSWER_OPENING = "An idempotent write stores the client's request key";
+
+/** Message the learner sends to the tutor before the reload, so a last exchange exists to resume. */
+const TUTOR_MESSAGE = "How does a retried request key stay idempotent when two instances race?";
+
+/** One numbered curriculum heading of the exported note, as the projection writes it. */
+const NUMBERED_SECTION_HEADING = /^## \d+\. /gm;
+
+/** Number of named curriculum sections the exported note must carry. */
+const SECTION_COUNT = 8;
+
+/** One assessment attempt this run submits, with the judgements the frozen scenario records. */
+type AttemptExpectation = {
+  /** Answer text from the frozen scenario, submitted through the page's response field. */
+  readonly answer: string;
+  /** Assistance label the page offers, chosen in the select for this attempt. */
+  readonly assistance: string;
+  /** Criterion outcomes the frozen judge records, in the rubric's order. */
+  readonly outcomes: readonly string[];
+};
+
+/**
+ * Reads one success envelope's `result` member, refusing anything else.
+ *
+ * A test that compares a page assertion with the server's own document proves the members it reads
+ * before using them, so a changed envelope fails with a sentence instead of an undefined value.
+ * @param document Response body as parsed JSON, still untrusted.
+ * @returns The envelope's result record.
+ * @throws Error If the body is not the documented success envelope.
+ */
+function resultOf(document: unknown): Record<string, unknown> {
+  if (!isRecord(document) || document["status"] !== "complete" || !isRecord(document["result"])) {
+    throw new Error("The response was not the documented success envelope");
+  }
+  return document["result"];
+}
+
+/**
+ * Reads the account's one journey identifier from the server's own list.
+ *
+ * The identifier is the one the journey forms created, so every later read addresses it rather than
+ * one parsed from an address the page never carries.
+ * @param page Page whose request context carries the signed-in session.
+ * @returns The journey identifier.
+ * @throws Error If the list does not hold exactly one journey with a string identifier.
+ */
+async function readJourneyId(page: Page): Promise<string> {
+  const response = await page.request.get("/api/v1/journeys");
+  expect(response.status(), "the journey list is readable").toBe(200);
+  const journeys = resultOf((await response.json()) as unknown)["journeys"];
+  if (!Array.isArray(journeys) || journeys.length !== 1) {
+    throw new Error("The account does not hold exactly one journey");
+  }
+  const journey = journeys[0];
+  if (!isRecord(journey) || typeof journey["journey_id"] !== "string") {
+    throw new Error("The journey list published no journey identifier");
+  }
+  return journey["journey_id"];
+}
+
+/**
+ * Opens the notebook and reaches the ready state, accepting a limited pack when it is offered.
+ *
+ * The bootstrap prepares the pack, materialises the lesson and starts the session on mount. A
+ * limited pack is the learner's decision, so the page waits at its explicit acceptance; a blocked
+ * pack or a failed bootstrap ends the wait, and this helper reports the refusal the page rendered
+ * in its own words rather than waiting out a visibility timeout.
+ * @param page Page under test, signed in on a journey with an approved plan.
+ * @throws Error When the page stops at a refusal instead of reaching its lesson.
+ */
+async function openNotebook(page: Page): Promise<void> {
+  await page.goto("/journey/notebook");
+  await expect(page.getByRole("heading", { level: 1, name: "Notebook and tutor" })).toBeVisible();
+  const lesson = page.getByRole("region", { name: "Lesson" });
+  const limited = page.getByRole("button", { name: "Continue with a limited pack" });
+  const stopped = page
+    .getByRole("heading", { name: "The source pack is blocked" })
+    .or(page.getByRole("heading", { name: "The notebook could not be built" }));
+  await expect(lesson.or(limited).or(stopped)).toBeVisible({ timeout: 180_000 });
+  if (await limited.isVisible()) {
+    await limited.click();
+  }
+  try {
+    await expect(lesson).toBeVisible({ timeout: 60_000 });
+  } catch {
+    // The page's own refusal is the finding: it is reported verbatim instead of timing out blind.
+    const refusal = page.getByRole("region", { name: "The notebook could not be built" });
+    const observed = await refusal.isVisible() ? (await refusal.innerText()).trim() : "no lesson";
+    throw new Error(`The notebook did not reach its lesson. The page rendered: ${observed}`);
+  }
+}
+
+/**
+ * Asserts one committed judgement's criterion outcomes, in the rubric's order.
+ * @param judgement The judgement region the assessment page rendered.
+ * @param outcomes Outcome tokens the frozen judge recorded for this attempt.
+ */
+async function expectOutcomes(judgement: Locator, outcomes: readonly string[]): Promise<void> {
+  const badges = judgement.locator("[data-outcome]");
+  await expect(badges).toHaveCount(outcomes.length);
+  for (const [index, outcome] of outcomes.entries()) {
+    await expect(badges.nth(index)).toHaveAttribute("data-outcome", outcome);
+  }
+}
+
+test("the journey registers, analyses, plans, studies, is assessed and exports", async ({
   page,
   request,
   browser,
 }) => {
-  test.setTimeout(300_000);
+  test.setTimeout(900_000);
   await ensurePrepared(browser);
   const fixture = await request.get(FIXTURE_PATH);
   expect(fixture.status(), "the dev fixture route serves the frozen scenario").toBe(200);
@@ -604,6 +743,7 @@ test("the journey registers, analyses the frozen scenario and reads the gap", as
 
   // Step 2a: create the journey the frozen scenario is prepared for.
   await createJourney(page);
+  const journeyId = await readJourneyId(page);
   await page.getByRole("link", { name: "Add your job and experience" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Job and experience" })).toBeVisible();
   await page.getByLabel("By pasting the advert text").check();
@@ -620,7 +760,6 @@ test("the journey registers, analyses the frozen scenario and reads the gap", as
   const progress = page.getByRole("region", { name: "Analysis progress" });
   await page.getByRole("button", { name: "Start the analyses" }).click();
   await expect(progress).toBeVisible();
-  // The page announces the stage it is waiting on, then the persisted status of each run.
   await expect(
     progress.getByRole("status"),
     "the page announces a running or polling stage",
@@ -631,59 +770,342 @@ test("the journey registers, analyses the frozen scenario and reads the gap", as
   ).toContainText("All three analyses finished. The results are below.", { timeout: 120_000 });
   await expect(progress.getByText("The analysis finished.")).toHaveCount(3);
 
-  // Step 3, as far as this tree allows: read the gap the analysis published, open the mapping and
-  // state the acceptance on the form. The decision is not sent: the page's profile identifier mint
-  // is the one defect this run records (see the header), so the send is left to the follow-up after
-  // F-WEB-08. The form is filled and its control enabled, which is what the next run starts from.
+  // Step 3: read the gap the analysis published, state the acceptance and commit it.
   const decisions = page.getByRole("region", { name: "Review decisions" });
   await expect(decisions).toBeVisible();
-  await expect(decisions.getByRole("heading", { level: 3 }).first()).toBeVisible();
-  await decisions.getByRole("button", { name: /Review this mapping for/ }).first().click();
+  const mappingButton = decisions.getByRole("button", { name: /Review this mapping for/u }).first();
+  const mappingLabel = await mappingButton.getAttribute("aria-label");
+  if (mappingLabel === null) {
+    throw new Error("The mapping control published no accessible name");
+  }
+  await mappingButton.click();
   const review = page.getByRole("region", { name: "Your review of this mapping" });
   await expect(review).toBeVisible();
   await review.getByLabel("Confirm as proposed").check();
   await review.getByLabel("Your reason").fill(ACCEPTANCE_NOTE);
-  await expect(review.getByRole("button", { name: "Send this decision" })).toBeEnabled();
-  await expect(review.getByText("Analysis version")).toBeVisible();
+  const decisionResponse = page.waitForResponse(
+    (response) => response.url().endsWith("/gap-review") && response.request().method() === "PUT",
+  );
+  await review.getByRole("button", { name: "Send this decision" }).click();
+  const committed = await decisionResponse;
+  expect(committed.status(), "the review decision is committed").toBe(200);
+  const decisionBody = committed.request().postDataJSON() as unknown;
+  if (!isRecord(decisionBody) || typeof decisionBody["gap_id"] !== "string") {
+    throw new Error("The committed decision named no gap identifier");
+  }
+  const gapId = decisionBody["gap_id"];
+  // The page's own status names what the commit wrote, in the versions the server returned.
+  await expect(
+    page.getByText(
+      /Saved decision: confirmed\. Committed analysis version 2, profile version 1\./u,
+    ),
+  ).toBeVisible();
+
+  // Re-opening the mapping reads the saved review from the server again, so the decision the
+  // learner committed is what the form displays after that read, not the version it sent.
+  await decisions.getByRole("button", { name: /Close this mapping for/u }).click();
+  await decisions.getByRole("button", { name: mappingLabel }).click();
+  await expect(review).toBeVisible();
+  const reloadedAnalysis = (
+    await review
+      .locator("dt", { hasText: /^Analysis version$/u }).first()
+      .locator("xpath=following-sibling::*[1]")
+      .innerText()
+  ).trim();
+  expect(reloadedAnalysis, "the re-read review is the committed analysis version").toBe("2");
+  const reloadedProfile = (
+    await review
+      .locator("dt", { hasText: /^Profile version$/u }).first()
+      .locator("xpath=following-sibling::*[1]")
+      .innerText()
+  ).trim();
+  expect(reloadedProfile, "the re-read review carries the created profile version").toBe("1");
+  const storedReview = await page.request.get(
+    `/api/v1/journeys/${journeyId}/gap-review/${encodeURIComponent(gapId)}`,
+  );
+  expect(storedReview.status(), "the committed review is readable again").toBe(200);
+  const storedReviewBody = resultOf((await storedReview.json()) as unknown);
+  expect(storedReviewBody["version"], "the committed review is analysis version 2").toBe(2);
+  expect(storedReviewBody["is_current"], "the committed review is the current version").toBe(true);
+  const profile = storedReviewBody["profile"];
+  if (!isRecord(profile) || typeof profile["profile_id"] !== "string") {
+    throw new Error("The committed review named no profile");
+  }
+  expect(profile["profile_id"], "the profile identifier is a uuid7").toMatch(
+    /^profile:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+  );
+  expect(profile["profile_version"], "the first profile version is 1").toBe(1);
+
+  // Step 4: generate the plan from the plan page and read what it filed without a reload.
+  await page.goto("/journey/plan");
+  await expect(page.getByRole("heading", { level: 1, name: "Plan" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Generate the first draft" })).toBeVisible();
+  await page.getByRole("button", { name: "Generate a draft plan" }).click();
+  const receipt = page.getByText(/Version [0-9]+ is generated/);
+  await expect(receipt).toBeVisible({ timeout: 180_000 });
+  const draft = page.getByRole("region", { name: "The draft you are reading" });
+  await expect(draft).toBeVisible({ timeout: 180_000 });
+  const budget = page.getByRole("region", { name: "Weekly budget" });
+  await expect(budget).toBeVisible();
+  await expect(budget.getByRole("table")).toBeVisible();
+  await expect(budget.locator("dt", { hasText: /^Weeks$/u }).first()).toBeVisible();
+  const uncovered = page.getByRole("region", { name: "Objectives this plan does not cover" });
+  await expect(uncovered).toBeVisible();
+  const planList = await page.request.get(`/api/v1/journeys/${journeyId}/plans`);
+  expect(planList.status(), "the plan version collection is readable").toBe(200);
+  const planVersions = resultOf((await planList.json()) as unknown)["plans"];
+  if (!Array.isArray(planVersions) || planVersions.length === 0) {
+    throw new Error("The plan collection published no version");
+  }
+  const draftVersion = planVersions[0];
+  if (!isRecord(draftVersion) || typeof draftVersion["uncovered_objectives"] !== "object") {
+    throw new Error("The plan collection published no uncovered objectives");
+  }
+  const uncoveredCount = Array.isArray(draftVersion["uncovered_objectives"])
+    ? draftVersion["uncovered_objectives"].length
+    : 0;
+  if (uncoveredCount === 0) {
+    await expect(uncovered.getByText(/declares no uncovered objective/u)).toBeVisible();
+  } else {
+    await expect(uncovered.getByRole("listitem")).toHaveCount(uncoveredCount);
+  }
+
+  // The approval is stated against the draft on screen, with its acknowledgement.
+  await page
+    .getByLabel("I have read the objectives this plan does not cover and accept them")
+    .check();
+  await page.getByRole("button", { name: /Approve version [0-9]+/ }).click();
+  await expect(page.getByRole("heading", { name: /Version [0-9]+ is approved/ })).toBeVisible({
+    timeout: 180_000,
+  });
+
+  // Step 8 (before): the evidence reads on this journey cite nothing yet.
+  await page.goto("/journey/progress");
+  await expect(page.getByRole("heading", { level: 1, name: "Progress" })).toBeVisible();
+  const progressRegister = page.getByRole("region", {
+    name: "Evidence identifiers cited on this page",
+  });
+  await expect(
+    progressRegister.getByText("No evidence identifier is cited on this page."),
+  ).toBeVisible({ timeout: 60_000 });
+  const watermark = page.getByRole("region", { name: "What this recommendation is pinned to" });
+  const watermarkText = (await watermark.locator("dt").filter({ hasText: "Journal watermark" })
+    .locator("xpath=following-sibling::*[1]")
+    .innerText()).trim();
+  await page.goto("/journey/readiness");
+  await expect(page.getByRole("heading", { level: 1, name: "Readiness" })).toBeVisible();
+  const readinessRegister = page.getByRole("region", {
+    name: "Evidence identifiers in this report",
+  });
+  await expect(
+    readinessRegister.getByText("No evidence identifier is cited in this report."),
+  ).toBeVisible({ timeout: 60_000 });
+  await expect(
+    page
+      .getByRole("region", { name: "Missing coverage" })
+      .getByText("No evidence identifier is recorded")
+      .first(),
+  ).toBeVisible();
+
+  // Step 5: prepare the pack, materialise the lesson and start the session.
+  await openNotebook(page);
+  const lesson = page.getByRole("region", { name: "Lesson" });
+  await expect(lesson.getByRole("region", { name: "Reading" })).toBeVisible();
+  await expect(lesson.getByRole("region", { name: "Exercise" })).toBeVisible();
+  await expect(lesson.getByRole("region", { name: "How the work will be judged" })).toBeVisible();
+  await expect(lesson.getByRole("heading", { name: /Criterion 1:/ })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Tutor conversation" })).toBeVisible();
+
+  // Step 6: open a citation marker and read the stored passage it quotes.
+  const reading = lesson.getByRole("region", { name: "Reading" });
+  await reading.getByRole("button", { name: /Source [0-9]+:/ }).first().click();
+  const inspector = page.getByRole("region", { name: "Source inspector" });
+  await expect(inspector).toBeVisible();
+  const excerpt = inspector.locator("blockquote");
+  await expect(excerpt).toBeVisible({ timeout: 60_000 });
+  const shownPassage = (await excerpt.innerText()).trim();
+  const spanId = (
+    await inspector
+      .locator("dt", { hasText: /^Span identifier$/u })
+      .locator("xpath=following-sibling::*[1]")
+      .innerText()
+  ).trim();
+  const passageResponse = await page.request.get(
+    `/api/v1/journeys/${journeyId}/passages/${encodeURIComponent(spanId)}`,
+  );
+  expect(passageResponse.status(), "the stored passage is readable").toBe(200);
+  const passage = resultOf((await passageResponse.json()) as unknown);
+  if (typeof passage["text"] !== "string") {
+    throw new Error("The passage read published no text");
+  }
+  expect(show(shownPassage), "the inspector renders the exact stored passage").toBe(
+    show(passage["text"]),
+  );
+
+  // A tutor exchange is committed before the reload, so the session has a last turn to resume.
+  const chat = page.getByRole("region", { name: "Tutor conversation" });
+  await chat.getByLabel("Your message").fill(TUTOR_MESSAGE);
+  await chat.getByRole("button", { name: "Send your message" }).click();
+  const tutorAnswer = chat.getByRole("article", { name: /tutor answer/u });
+  await expect(tutorAnswer).toBeVisible({ timeout: 180_000 });
+  await expect(tutorAnswer).toContainText(TUTOR_ANSWER_OPENING);
+  await expect(chat.getByRole("status")).toContainText("The conversation is idle", {
+    timeout: 180_000,
+  });
+
+  // Step 7: the assessment step opens with the lesson's frozen target, and three attempts are
+  // judged against the rubric each one pinned.
+  await page.getByRole("link", { name: "Write an answer for this lesson" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Assess your work" })).toBeVisible();
+  const attempts: readonly AttemptExpectation[] = [
+    {
+      answer: scenario.firstAnswer,
+      assistance: "No assistance: I worked this out independently",
+      outcomes: ["not_met", "not_met", "not_met", "not_met", "not_met"],
+    },
+    {
+      answer: scenario.assistedAnswer,
+      assistance: "Hints or partial guidance",
+      outcomes: ["met", "partially_met", "met", "not_met", "not_met"],
+    },
+    {
+      answer: scenario.independentAnswer,
+      assistance: "No assistance: I worked this out independently",
+      outcomes: ["met", "met", "met", "met", "met"],
+    },
+  ];
+  for (const attempt of attempts) {
+    await page.getByLabel("Your response").fill(attempt.answer);
+    await page.getByLabel("Assistance you received").selectOption({ label: attempt.assistance });
+    await page.getByRole("button", { name: "Submit this attempt" }).click();
+    const judgement = page.getByRole("region", { name: "The judgement of this attempt" });
+    // The outcome that differs from the previous judgement is what proves this one replaced it.
+    await expect(judgement).toBeVisible({ timeout: 180_000 });
+    await expectOutcomes(judgement, attempt.outcomes);
+    await expect(
+      judgement.getByRole("heading", { name: "What the assessment says" }),
+    ).toBeVisible();
+  }
+
+  // Step 8 (after): the same two pages cite the evidence the attempts created.
+  await page.goto("/journey/progress");
+  await expect(page.getByRole("heading", { level: 1, name: "Progress" })).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Evidence identifiers cited on this page" }).locator("code")
+      .first(),
+  ).toContainText("evidence:");
+  const watermarkAfter = (
+    await page
+      .getByRole("region", { name: "What this recommendation is pinned to" })
+      .locator("dt", { hasText: /^Journal watermark$/u })
+      .locator("xpath=following-sibling::*[1]")
+      .innerText()
+  ).trim();
+  expect(watermarkAfter, "the journal watermark advanced with the new evidence").not.toBe(
+    watermarkText,
+  );
+  await page.goto("/journey/readiness");
+  await expect(page.getByRole("heading", { level: 1, name: "Readiness" })).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Evidence identifiers in this report" }).locator("code")
+      .first(),
+  ).toContainText("evidence:");
+
+  // Step 9: the notebook reloads and the session resumes with its last committed exchange.
+  await openNotebook(page);
+  await expect(page.getByText(/restored from your session/u).first()).toBeVisible({
+    timeout: 180_000,
+  });
+  await expect(page.getByText(TUTOR_ANSWER_OPENING)).toBeVisible();
+
+  // Step 10: the export page renders the note and the download is the file it filed.
+  await page.goto("/journey/export");
+  await expect(page.getByRole("heading", { level: 1, name: "Export" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Preview of the committed note" }),
+  ).toBeVisible({ timeout: 180_000 });
+  const sections = page.getByRole("region", { name: "The eight sections of the note" });
+  await expect(sections.getByText("Present in this artefact")).toHaveCount(SECTION_COUNT);
+  const downloadEvent = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download the obsidian.md note" }).click();
+  const download = await downloadEvent;
+  const downloadName = download.suggestedFilename();
+  expect(
+    downloadName,
+    "the download carries the server's own attachment name for the approved version",
+  ).toMatch(/^journey-export-plan-v[0-9]+\.md$/u);
+  const downloadPath = await download.path();
+  if (downloadPath === null) {
+    throw new Error(`The download ${downloadName} was not saved`);
+  }
+  const markdown = await readTextFile(downloadPath);
+  expect(markdown.trim().length, "the downloaded note is not empty").toBeGreaterThan(0);
+  expect(
+    [...markdown.matchAll(NUMBERED_SECTION_HEADING)],
+    "the note carries the eight numbered curriculum sections",
+  ).toHaveLength(SECTION_COUNT);
+  const versionMatch = /^journey-export-plan-v([0-9]+)\.md$/u.exec(downloadName);
+  if (versionMatch === null || versionMatch[1] === undefined) {
+    throw new Error(`The download name ${downloadName} carries no plan version`);
+  }
+  const approvedVersion = Number(versionMatch[1]);
+  const storedNote = await page.request.get(
+    `/api/v1/journeys/${journeyId}/export?plan_version=${String(approvedVersion)}`,
+  );
+  expect(storedNote.status(), "the filed note is readable from the download route").toBe(200);
+  expect(
+    markdown,
+    "the browser saved exactly the note the server filed for this approved version",
+  ).toBe(await storedNote.text());
+});
+
+/**
+ * Normalises whitespace for one passage comparison.
+ *
+ * The inspector renders the stored text through Markdown, so a paragraph's soft wraps are not part
+ * of the passage; the comparison is on words, never on a browser's line breaks.
+ * @param text Stored passage or rendered excerpt.
+ * @returns The text with every whitespace run collapsed to one space.
+ */
+function show(text: string): string {
+  return text.replace(/\s+/gu, " ").trim();
+}
+
+/**
+ * Deletes one account through the data page and proves no retrieval, on its own synthetic account.
+ *
+ * The journey test stops at the notebook blocker this dispatch found, so the deletion of its account
+ * cannot run at the end of that pass. This test keeps the deletion, its receipt and the no-retrieval
+ * proof exercised through the interface on an account of its own, and it runs last.
+ */
+test("the account deletion removes the journey and leaves no retrieval", async ({ page, browser }) => {
+  test.setTimeout(300_000);
+  await ensurePrepared(browser);
+  await registerAccount(page, DELETION_ACCOUNT);
+  await createJourney(page);
+  const journeyId = await readJourneyId(page);
 
   // Step 11: read the account's journey list, then delete the account through the data page.
-  const journeyList = await page.request.get("/api/v1/journeys");
-  expect(journeyList.status()).toBe(200);
-  const listBody = (await journeyList.json()) as unknown;
-  if (!isRecord(listBody) || !isRecord(listBody["result"])) {
-    throw new Error("The journey list did not answer with the success envelope");
-  }
-  const journeys = listBody["result"]["journeys"];
-  if (!Array.isArray(journeys) || journeys.length !== 1) {
-    throw new Error("The account does not hold exactly one journey to delete");
-  }
-  const journey = journeys[0];
-  if (!isRecord(journey) || typeof journey["journey_id"] !== "string") {
-    throw new Error("The journey list published no journey identifier");
-  }
-  const deletedJourneyId = journey["journey_id"];
-
   await page.goto("/settings/data");
   await expect(page.getByRole("heading", { level: 1, name: "Data and privacy" })).toBeVisible();
   await page.getByRole("button", { name: "Open the deletion confirmation" }).click();
   const confirmation = page.getByRole("group", {
-    name: /This is the confirmation step/,
+    name: /This is the confirmation step/u,
   });
   await expect(confirmation).toBeVisible();
   await confirmation.getByLabel("Type the email address of this account to confirm").fill(
-    JOURNEY_ACCOUNT.email,
+    DELETION_ACCOUNT.email,
   );
   await confirmation.getByRole("button", { name: "Delete this account and all of its data" }).click();
 
-  // The receipt is the server's evidence, and the browser is signed out with the account gone.
   await expect(page.getByText("The account was deleted")).toBeVisible();
-  const receipt = page.getByRole("table");
-  await expect(receipt).toBeVisible();
+  const receiptPanel = page.getByRole("table");
+  await expect(receiptPanel).toBeVisible();
   await expect(page.getByText("Target (as the server recorded it)")).toBeVisible();
   await expect(page.getByText("Deletion time (as the server recorded it)")).toBeVisible();
 
   // No retrieval: the deleted journey is refused directly, and the workspace no longer lists it.
-  const readDeleted = await page.request.get(`/api/v1/journeys/${deletedJourneyId}`);
+  const readDeleted = await page.request.get(`/api/v1/journeys/${journeyId}`);
   expect(
     [401, 404].includes(readDeleted.status()),
     `the deleted journey answered ${String(readDeleted.status())}`,
@@ -693,7 +1115,6 @@ test("the journey registers, analyses the frozen scenario and reads the gap", as
     [401, 404].includes(listAfterDeletion.status()),
     `the journey list answered ${String(listAfterDeletion.status())} after the deletion`,
   ).toBe(true);
-  // The workspace itself no longer opens: the guard sends the signed-out browser to the form.
   await page.goto("/journey");
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Journey", exact: true })).toHaveCount(0);

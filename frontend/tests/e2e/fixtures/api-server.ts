@@ -107,6 +107,7 @@ interface FileSystemPromises {
   access(path: string): Promise<void>;
   mkdtemp(prefix: string): Promise<string>;
   mkdir(path: string, options: { readonly recursive: boolean }): Promise<void>;
+  readFile(path: string, encoding: "utf8"): Promise<string>;
   rm(path: string, options: RemoveOptions): Promise<void>;
 }
 
@@ -208,7 +209,11 @@ function joinPath(...parts: readonly string[]): string {
  */
 async function findBackendDirectory(modules: NodeModules, fromFile: string): Promise<string> {
   const separator = process.platform === "win32" ? "\\" : "/";
-  let current = fromFile.replace(/[\\/]+$/u, "");
+  // A caller may hand a path written with either separator, so the walk normalises first.
+  let current =
+    process.platform === "win32"
+      ? fromFile.replaceAll("/", "\\").replace(/[\\]+$/u, "")
+      : fromFile.replace(/[\\/]+$/u, "");
   for (let depth = 0; depth < 10; depth += 1) {
     const cut = current.lastIndexOf(separator);
     if (cut === -1) {
@@ -527,4 +532,17 @@ export async function startApiServer(fromFile: string): Promise<ApiServer> {
     await removeDirectory();
     throw error;
   }
+}
+
+/**
+ * Reads the text of one file a test captured, such as a browser download.
+ *
+ * A download is written to a temporary file Playwright owns, and a test that asserts its content
+ * reads it the same way the browser wrote it: as UTF-8 text, with no reinterpretation here.
+ * @param path Absolute path of the file to read.
+ * @returns The file's text exactly as stored.
+ */
+export async function readTextFile(path: string): Promise<string> {
+  const modules = await loadNodeModules();
+  return modules.fs.readFile(path, "utf8");
 }
