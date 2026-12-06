@@ -898,13 +898,20 @@ and its evidence is recorded in the ledger.
   the control never hand-writes unpublished query names; exclusion is the only post-commit control
   because the contract has no source-delete route.
 
-- [ ] **W.04 · Build the notebook and tutor page** · lane B · est 1.5 · deps: W.02, W.03, X.10
+- [x] **W.04 · Build the notebook and tutor page** · lane B · est 1.5 · deps: W.02, W.03, X.10
   Lesson body, exercise and visible rubric; persistent chat with hint/direct-solution controls;
   provisional streaming with a polling fallback; citation anchors that open the exact passage;
   limited-mode banner; publisher/version and retrieval date on the source inspector; draft and last
   exchange restored after reload; final validated answer only.
   Acceptance: `npm run test -- --run src/features/notebook/NotebookPage.test.tsx && npm run typecheck`.
-  Allowlist: `frontend/src/features/notebook/**`, `frontend/src/api/sessions.ts`.
+  Allowlist: `frontend/src/features/notebook/**`, `frontend/src/api/sessions.ts`,
+  `frontend/src/api/notebook.ts` (additive; the PDF path X.12 unblocked).
+  **Done:** `a0faced` + `70c1a4e` (merge `bcd6fc4`). Verified in the integration tree: 35 notebook and
+  upload tests passed, typecheck and lint clean. **F-WEB-06:** the first commit accepted a limited pack
+  automatically and was rejected before merge; `70c1a4e` stops at a limited state and materialises only
+  after one explicit acceptance, with tests proving no lesson request before it. Citations resolve their
+  exact excerpt through `readJourneyPassage`; the final answer comes only from the completed frame or the
+  polled operation; the PDF source path is enabled with the typed query contract.
 
 - [x] **W.05 · Build the assessment page** · lane C · est 1.2 · deps: X.10
   Rubric before submission, bounded response form with attempt number and assistance, feedback with
