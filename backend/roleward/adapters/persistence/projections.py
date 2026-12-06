@@ -1,9 +1,12 @@
-"""SQLite persistence for the rebuildable skill-state projection (I4.03; migration 0005).
+"""SQLite persistence for the rebuildable skill-state and readiness projections (I4.03, I4.05).
 
-The engine needs three things from this adapter: the accepted evidence and observations of one skill
-at one scope together with the journal watermark they were read at, one stored projection row, and
-one idempotent write of a folded projection. This adapter supplies exactly those behind the
-runtime's `SkillProjectionStore` port, so the engine holds no SQL and no driver (ADR-001).
+The engine needs two families of derived rows from this adapter. `SqliteProjectionStore` implements
+`SkillProjectionStore`: the accepted evidence and observations of one skill at one scope together
+with the journal watermark they were read at, one stored projection row, and one idempotent write
+of a folded projection. `SqliteReadinessStore` implements `ReadinessStore`: one approved plan
+version with the requirement, objective and stored skill-projection inputs of a readiness fold at
+one watermark, plus the idempotent readiness and next-action cache rows plan §7.2 reserves. Both
+sit behind engine ports, so the engine holds no SQL and no driver (ADR-001).
 
 What it reuses
 --------------
@@ -21,7 +24,9 @@ One read, one watermark
 rows inside one deferred transaction, and reads the watermark first. The transaction's snapshot is
 therefore fixed by the head, so every record folded is at or below the watermark the projection
 stamps. Replacing that with separate reads would let a commit land between the head and the rows and
-produce a projection whose watermark does not cover its evidence.
+produce a projection whose watermark does not cover its evidence. `readiness_records` follows the
+same shape: the head is read first, then the journey's active plan pointer, the exact plan version,
+the requirement and objective rows and every stored skill projection, all in that one transaction.
 
 The aggregate a record was minted under
 ---------------------------------------
@@ -40,50 +45,62 @@ content hash move together. Two writes with the same content hash are one write 
 the stored row with `written=False` — which is how a replay produces no second projection version. A
 fold older than the stored watermark is refused with `STALE_VERSION` instead of rewinding the row,
 and a row whose stored hash no longer describes its payload is a document failure rather than a
-served projection.
+served projection. The readiness and next-action caches follow the same rule under their own
+`kind`, keyed by the plan version, so `get_readiness` and `get_next_action` each write one derived
+row rather than a version history.
 
 What this adapter does not do
 -----------------------------
-It does not read a clock, fold a projection, choose the required objectives, mint an identifier or
-write an evidence record: the caller supplies the projection and the commit instant. It also does
-not journal an `evaluation_accepted` milestone, so the watermark it reads is the scope's journal
-head rather than a per-record sequence; that sequence arrives when the event is journaled outside
-this card's scope.
+It does not read a clock, fold a projection, choose the required objectives, split a requirement
+set, mint an identifier or write an evidence record: the caller supplies the projection or report
+and the commit instant. It also does not journal an `evaluation_accepted` milestone, so the
+watermark it reads is the scope's journal head rather than a per-record sequence; that sequence
+arrives when the event is journaled outside this card's scope.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, Engine, Row, Select, func, insert, select, update
+from sqlalchemy import ColumnElement, Connection, Engine, Row, Select, func, insert, select, update
 from sqlalchemy.engine import RowMapping
 
-from roleward.adapters.persistence.sqlite.metadata import EVENTS, PROJECTIONS, RECORDS
+from roleward.adapters.persistence.sqlite.metadata import EVENTS, JOURNEYS, PROJECTIONS, RECORDS
 from roleward.adapters.persistence.sqlite.store import (
     _RECORD_SELECT,  # pyright: ignore[reportPrivateUsage]
     _decode_record,  # pyright: ignore[reportPrivateUsage]
     _journey_in_scope,  # pyright: ignore[reportPrivateUsage]
     _parse_timestamp,  # pyright: ignore[reportPrivateUsage]
+    _require_positive_int,  # pyright: ignore[reportPrivateUsage]
     _scope_filter,  # pyright: ignore[reportPrivateUsage]
     _timestamp_text,  # pyright: ignore[reportPrivateUsage]
     read_transaction,
     write_transaction,
 )
-from roleward.engine.contracts.assessment import Evaluation, EventWatermark, Observation
+from roleward.engine.contracts.assessment import (
+    Evaluation,
+    EventWatermark,
+    Observation,
+    ReadinessReport,
+)
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, RubricOutcome
+from roleward.engine.contracts.envelope import RecordVersion
 from roleward.engine.contracts.evidence import Evidence, EvidenceScope
-from roleward.engine.contracts.ids import AttemptId, SkillId
+from roleward.engine.contracts.ids import AttemptId, PlanId, SkillId
+from roleward.engine.contracts.planning import LearningObjective, PlanVersion
+from roleward.engine.contracts.requirements import Requirement
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import (
     InvalidDocumentFailure,
     NotFoundFailure,
     RecordType,
     StoredRecord,
+    payload_content_hash,
 )
 from roleward.engine.runtime.errors import ConflictFailure
 from roleward.engine.runtime.evidence import (
@@ -93,6 +110,17 @@ from roleward.engine.runtime.evidence import (
     ProjectionWrite,
     SkillStateProjection,
     StoredProjection,
+)
+from roleward.engine.runtime.operation_registry import NextActionReport
+from roleward.engine.runtime.readiness import (
+    NEXT_ACTION_PROJECTION_KIND,
+    READINESS_PROJECTION_KIND,
+    NextActionReportWrite,
+    ReadinessRecords,
+    ReadinessReportWrite,
+    StoredNextActionReport,
+    StoredReadinessReport,
+    report_key,
 )
 
 #: Columns one stored projection read selects, written out so a metadata change cannot widen them.
@@ -299,6 +327,590 @@ class SqliteProjectionStore:
                 stored=_written_projection(projection, content_hash, updated_at_text),
                 written=True,
             )
+
+
+#: Safe text a stored readiness payload that is not the report its key names carries.
+INVALID_READINESS_MESSAGE: Final[str] = (
+    "the stored readiness payload is not the report its plan version names, so it cannot be read "
+    "as derived state"
+)
+
+#: Safe text a stored next-action payload that is not the recommendation its key names carries.
+INVALID_NEXT_ACTION_MESSAGE: Final[str] = (
+    "the stored next-action payload is not the recommendation its plan version names, so it cannot "
+    "be read as derived state"
+)
+
+#: Safe text a stored derived report whose hash no longer describes its payload carries.
+REPORT_HASH_MESSAGE: Final[str] = (
+    "the stored derived report content hash does not describe its stored payload, so the row was "
+    "changed outside the readiness port"
+)
+
+#: Safe text a stored derived report whose watermark column and payload disagree carries.
+REPORT_WATERMARK_MESSAGE: Final[str] = (
+    "the stored derived report watermark column and its payload disagree, so neither can be "
+    "trusted as the journal head this report was built through"
+)
+
+
+class SqliteReadinessStore:
+    """`ReadinessStore` over the 0005 `projections`, `records`, `events` and `journeys` tables.
+
+    One instance wraps one engine and caches no row, so it is safe to build per request while the
+    engine and its pool are shared. It owns no clock, no identifier factory and no transaction
+    outside the short read and write ones its methods open.
+
+    Args:
+        engine: Engine returned by ``create_sqlite_engine``, already migrated to revision 0005.
+    """
+
+    def __init__(self, engine: Engine) -> None:
+        """Store the engine every statement runs on.
+
+        Args:
+            engine: Engine returned by ``create_sqlite_engine``.
+        """
+        self._engine = engine
+
+    def readiness_records(
+        self, scope: Scope, plan_version: RecordVersion | None
+    ) -> ReadinessRecords:
+        """Read one approved plan version and every input a readiness fold consumes.
+
+        Args:
+            scope: Journey-scoped authorisation; its owner and journey filter every statement.
+            plan_version: Exact plan version to read, or `None` for the journey's active one.
+
+        Returns:
+            The journal head, the plan version and the requirement, objective and stored skill
+            projection rows read at that head, in identifier order.
+
+        Raises:
+            ValueError: If the scope names no journey.
+            NotFoundFailure: If the journey is not visible, holds no active plan or holds no
+                record at the requested version. A foreign journey and an unknown one answer
+                identically.
+            InvalidDocumentFailure: If a pointer or stored row does not decode as its contract.
+        """
+        _require_journey_scope(scope)
+        with read_transaction(self._engine) as connection:
+            # The head is read first so the transaction's snapshot is fixed by it: every record
+            # read below was committed at or below the watermark this fold stamps.
+            head = connection.execute(_watermark_statement(scope)).one()
+            pointer = connection.execute(_active_plan_statement(scope)).mappings().one_or_none()
+            if pointer is None:
+                raise NotFoundFailure()
+            plan_id_value = pointer.active_plan_id
+            plan_version_value = pointer.active_plan_version
+            if plan_id_value is None or plan_version_value is None:
+                raise NotFoundFailure()
+            snapshot_value = pointer.job_snapshot_id
+            job_snapshot_id = (
+                None
+                if snapshot_value is None
+                else _require_text(snapshot_value, field="job_snapshot_id")
+            )
+            plan_id = _require_text(plan_id_value, field="active_plan_id")
+            active_version = _require_positive_int(
+                plan_version_value, field="active_plan_version", record_id=None
+            )
+            selected_version = active_version if plan_version is None else plan_version
+            plan_row = connection.execute(
+                _plan_statement(scope, plan_id, selected_version)
+            ).one_or_none()
+            if plan_row is None:
+                raise NotFoundFailure()
+            plan = _require_payload(_decode_record(plan_row), PlanVersion)
+            if plan.version != selected_version:
+                raise InvalidDocumentFailure(
+                    "the stored plan payload does not declare the version its row does",
+                    record_id=plan_id,
+                    field="version",
+                )
+            requirement_rows = connection.execute(
+                _record_statement(scope, RecordType.REQUIREMENT)
+            ).all()
+            objective_rows = connection.execute(
+                _record_statement(scope, RecordType.OBJECTIVE)
+            ).all()
+            projection_rows = (
+                connection.execute(_skill_projection_statement(scope)).mappings().all()
+            )
+        watermark = _require_watermark(head[0])
+        requirements = tuple(
+            sorted(
+                (_require_payload(_decode_record(row), Requirement) for row in requirement_rows),
+                key=lambda requirement: requirement.id,
+            )
+        )
+        objectives = tuple(
+            sorted(
+                (
+                    _require_payload(_decode_record(row), LearningObjective)
+                    for row in objective_rows
+                ),
+                key=lambda objective: objective.id,
+            )
+        )
+        projections = tuple(
+            sorted(
+                (_readiness_skill_projection(row) for row in projection_rows),
+                key=lambda projection: (projection.skill_id, projection.scope),
+            )
+        )
+        return ReadinessRecords(
+            watermark=watermark,
+            plan=plan,
+            requirements=requirements,
+            objectives=objectives,
+            projections=projections,
+            job_snapshot_id=job_snapshot_id,
+        )
+
+    def stored_readiness(
+        self, scope: Scope, plan_id: PlanId, plan_version: RecordVersion
+    ) -> StoredReadinessReport | None:
+        """Read the readiness cache row filed for one plan version, if any.
+
+        Args:
+            scope: Journey-scoped authorisation; a foreign journey reads no row.
+            plan_id: `plan:<uuid7>` plan the report covers.
+            plan_version: Exact plan version the report covers.
+
+        Returns:
+            The stored report with its verified hash and update instant, or `None`.
+
+        Raises:
+            ValueError: If the scope names no journey.
+            InvalidDocumentFailure: If the stored row cannot be decoded or disagrees with its
+                key, hash or watermark column.
+        """
+        _require_journey_scope(scope)
+        statement = _cache_statement(
+            scope, READINESS_PROJECTION_KIND, report_key(plan_id, plan_version)
+        )
+        with read_transaction(self._engine) as connection:
+            row = connection.execute(statement).mappings().one_or_none()
+        if row is None:
+            return None
+        return _stored_readiness(row, plan_id, plan_version)
+
+    def store_readiness(
+        self, scope: Scope, report: ReadinessReport, *, stored_at: datetime
+    ) -> ReadinessReportWrite:
+        """File one readiness report under its plan version, idempotently.
+
+        Args:
+            scope: Journey-scoped authorisation the row's columns are written from.
+            report: The folded report; its own fields supply the watermark and payload.
+            stored_at: Commit instant supplied by the caller's clock; it must carry a timezone.
+
+        Returns:
+            The row now stored and whether this call wrote it. An identical report is returned
+            unchanged, so a replay writes no second version and does not touch `updated_at`.
+
+        Raises:
+            ValueError: If the scope names no journey or `stored_at` is naive.
+            NotFoundFailure: If the scope names a journey this owner does not have.
+            ConflictFailure: `STALE_VERSION` if storage holds a newer watermark.
+            InvalidDocumentFailure: If the stored row cannot be decoded while comparing.
+        """
+        _require_journey_scope(scope)
+        state = report.model_dump(mode="json")
+        content_hash = payload_content_hash(state)
+        updated_at_text = _timestamp_text(stored_at)
+        key = report_key(report.plan_id, report.plan_version)
+        with write_transaction(self._engine) as connection:
+            write = _store_cache(
+                connection,
+                scope,
+                kind=READINESS_PROJECTION_KIND,
+                key=key,
+                watermark=report.watermark,
+                state=state,
+                content_hash=content_hash,
+                updated_at_text=updated_at_text,
+                verified_hash=lambda row: (
+                    _stored_readiness(row, report.plan_id, report.plan_version).content_hash
+                ),
+            )
+        return ReadinessReportWrite(
+            stored=StoredReadinessReport(
+                report=report,
+                content_hash=content_hash,
+                updated_at=_parse_timestamp(
+                    write.updated_at_text, field="updated_at", record_id=None
+                ),
+            ),
+            written=write.written,
+        )
+
+    def stored_next_action(
+        self, scope: Scope, plan_id: PlanId, plan_version: RecordVersion
+    ) -> StoredNextActionReport | None:
+        """Read the next-action cache row filed for one plan version, if any.
+
+        Args:
+            scope: Journey-scoped authorisation; a foreign journey reads no row.
+            plan_id: `plan:<uuid7>` plan the recommendation comes from.
+            plan_version: Exact plan version the recommendation was selected in.
+
+        Returns:
+            The stored recommendation with its verified hash and update instant, or `None`.
+
+        Raises:
+            ValueError: If the scope names no journey.
+            InvalidDocumentFailure: If the stored row cannot be decoded or disagrees with its
+                key, hash or watermark column.
+        """
+        _require_journey_scope(scope)
+        statement = _cache_statement(
+            scope, NEXT_ACTION_PROJECTION_KIND, report_key(plan_id, plan_version)
+        )
+        with read_transaction(self._engine) as connection:
+            row = connection.execute(statement).mappings().one_or_none()
+        if row is None:
+            return None
+        return _stored_next_action(row, plan_id, plan_version)
+
+    def store_next_action(
+        self, scope: Scope, report: NextActionReport, *, stored_at: datetime
+    ) -> NextActionReportWrite:
+        """File one next-action recommendation under its plan version, idempotently.
+
+        Args:
+            scope: Journey-scoped authorisation the row's columns are written from.
+            report: The folded recommendation; its own fields supply the watermark and payload.
+            stored_at: Commit instant supplied by the caller's clock; it must carry a timezone.
+
+        Returns:
+            The row now stored and whether this call wrote it. An identical recommendation is
+            returned unchanged, so a replay writes no second version.
+
+        Raises:
+            ValueError: If the scope names no journey or `stored_at` is naive.
+            NotFoundFailure: If the scope names a journey this owner does not have.
+            ConflictFailure: `STALE_VERSION` if storage holds a newer watermark.
+            InvalidDocumentFailure: If the stored row cannot be decoded while comparing.
+        """
+        _require_journey_scope(scope)
+        state = report.model_dump(mode="json")
+        content_hash = payload_content_hash(state)
+        updated_at_text = _timestamp_text(stored_at)
+        key = report_key(report.plan_id, report.plan_version)
+        with write_transaction(self._engine) as connection:
+            write = _store_cache(
+                connection,
+                scope,
+                kind=NEXT_ACTION_PROJECTION_KIND,
+                key=key,
+                watermark=report.watermark,
+                state=state,
+                content_hash=content_hash,
+                updated_at_text=updated_at_text,
+                verified_hash=lambda row: (
+                    _stored_next_action(row, report.plan_id, report.plan_version).content_hash
+                ),
+            )
+        return NextActionReportWrite(
+            stored=StoredNextActionReport(
+                report=report,
+                content_hash=content_hash,
+                updated_at=_parse_timestamp(
+                    write.updated_at_text, field="updated_at", record_id=None
+                ),
+            ),
+            written=write.written,
+        )
+
+
+def _active_plan_statement(scope: Scope) -> Select[*tuple[Any, ...]]:
+    """Build the statement that reads one journey's active plan pointer.
+
+    Args:
+        scope: Journey-scoped authorisation; a foreign journey reads no row at all.
+
+    Returns:
+        A one-row select of `active_plan_id` and `active_plan_version`, both nullable until an
+        approved plan exists, and the journey's `job_snapshot_id`, nullable until a posting is
+        pinned.
+    """
+    return select(
+        JOURNEYS.c.active_plan_id,
+        JOURNEYS.c.active_plan_version,
+        JOURNEYS.c.job_snapshot_id,
+    ).where(
+        JOURNEYS.c.owner_id == scope.owner_id,
+        JOURNEYS.c.journey_id == scope.journey_id,
+    )
+
+
+def _plan_statement(scope: Scope, plan_id: str, version: RecordVersion) -> Select[*tuple[Any, ...]]:
+    """Build the statement that reads one exact plan record inside the caller's scope.
+
+    Args:
+        scope: Journey-scoped authorisation.
+        plan_id: `plan:<uuid7>` identifier the journey's active pointer names.
+        version: Exact record version to read; readiness never falls back to "the latest".
+
+    Returns:
+        The store's record select restricted to that one version, so a foreign plan version and
+        an absent one are the same empty result.
+    """
+    return _RECORD_SELECT.where(
+        *_scope_filter(scope),
+        RECORDS.c.record_id == plan_id,
+        RECORDS.c.version == version,
+    )
+
+
+def _skill_projection_statement(scope: Scope) -> Select[*tuple[Any, ...]]:
+    """Build the statement that lists every stored skill projection of one scope.
+
+    Args:
+        scope: Journey-scoped authorisation.
+
+    Returns:
+        The projection rows of the `skill_state` family, ordered by key so two reads of one state
+        return the same rows in the same order.
+    """
+    return (
+        select(
+            PROJECTIONS.c.key,
+            PROJECTIONS.c.watermark,
+            PROJECTIONS.c.payload,
+            PROJECTIONS.c.content_hash,
+        )
+        .where(
+            PROJECTIONS.c.owner_id == scope.owner_id,
+            PROJECTIONS.c.journey_id == scope.journey_id,
+            PROJECTIONS.c.kind == SKILL_STATE_PROJECTION_KIND,
+        )
+        .order_by(PROJECTIONS.c.key)
+    )
+
+
+def _readiness_skill_projection(row: RowMapping) -> SkillStateProjection:
+    """Decode one stored skill projection and prove it is the projection its key names.
+
+    Args:
+        row: Mapping row of the skill-projection list select.
+
+    Returns:
+        The decoded projection, after its key, hash and watermark column were verified.
+
+    Raises:
+        InvalidDocumentFailure: If the payload does not decode, its hash no longer describes it,
+            its watermark column disagrees with the payload, or its key names another skill or
+            scope. Each case means the derived row was changed outside the projection port.
+    """
+    key = _require_text(row.key, field="key")
+    try:
+        projection = SkillStateProjection.model_validate(row.payload)
+    except ValidationError as error:
+        raise InvalidDocumentFailure(INVALID_PROJECTION_MESSAGE, field="payload") from error
+    if projection.content_hash != _require_text(row.content_hash, field="content_hash"):
+        raise InvalidDocumentFailure(PROJECTION_HASH_MESSAGE, field="content_hash")
+    if projection.watermark != _require_watermark(row.watermark):
+        raise InvalidDocumentFailure(PROJECTION_WATERMARK_MESSAGE, field="watermark")
+    if key != _projection_key(projection.skill_id, projection.scope):
+        raise InvalidDocumentFailure(INVALID_PROJECTION_MESSAGE, field="key")
+    return projection
+
+
+def _cache_key_filter(scope: Scope, kind: str, key: str) -> tuple[ColumnElement[bool], ...]:
+    """Build the predicates addressing one derived cache row of one scope.
+
+    Args:
+        scope: Journey-scoped authorisation; both columns are part of the primary key.
+        kind: Cache family, `readiness` or `next_action`.
+        key: Page key `report_key` built for the plan version.
+
+    Returns:
+        The owner, journey, kind and key predicates, in key order.
+    """
+    return (
+        PROJECTIONS.c.owner_id == scope.owner_id,
+        PROJECTIONS.c.journey_id == scope.journey_id,
+        PROJECTIONS.c.kind == kind,
+        PROJECTIONS.c.key == key,
+    )
+
+
+def _cache_statement(scope: Scope, kind: str, key: str) -> Select[*tuple[Any, ...]]:
+    """Build the statement that reads one derived cache row.
+
+    Args:
+        scope: Journey-scoped authorisation.
+        kind: Cache family, `readiness` or `next_action`.
+        key: Page key `report_key` built for the plan version.
+
+    Returns:
+        The projected columns restricted to that one row, so a foreign journey reads none.
+    """
+    return _PROJECTION_SELECT.where(*_cache_key_filter(scope, kind, key))
+
+
+def _stored_readiness(
+    row: RowMapping, plan_id: PlanId, plan_version: RecordVersion
+) -> StoredReadinessReport:
+    """Decode one stored readiness row and prove it is the report its key names.
+
+    Args:
+        row: Mapping row of the cache select.
+        plan_id: Plan the key names.
+        plan_version: Plan version the key names.
+
+    Returns:
+        The decoded report, its verified hash and its update instant.
+
+    Raises:
+        InvalidDocumentFailure: If the payload does not decode as a readiness report, names another
+            plan version, disagrees with its stored hash or watermark column.
+    """
+    try:
+        report = ReadinessReport.model_validate(row.payload)
+    except ValidationError as error:
+        raise InvalidDocumentFailure(INVALID_READINESS_MESSAGE, field="payload") from error
+    if report.plan_id != plan_id or report.plan_version != plan_version:
+        raise InvalidDocumentFailure(INVALID_READINESS_MESSAGE, field="payload")
+    stored_hash = _require_text(row.content_hash, field="content_hash")
+    if payload_content_hash(report.model_dump(mode="json")) != stored_hash:
+        raise InvalidDocumentFailure(REPORT_HASH_MESSAGE, field="content_hash")
+    watermark = _require_watermark(row.watermark)
+    if report.watermark != watermark:
+        raise InvalidDocumentFailure(REPORT_WATERMARK_MESSAGE, field="watermark")
+    return StoredReadinessReport(
+        report=report,
+        content_hash=stored_hash,
+        updated_at=_parse_timestamp(row.updated_at, field="updated_at", record_id=None),
+    )
+
+
+def _stored_next_action(
+    row: RowMapping, plan_id: PlanId, plan_version: RecordVersion
+) -> StoredNextActionReport:
+    """Decode one stored next-action row and prove it is the recommendation its key names.
+
+    Args:
+        row: Mapping row of the cache select.
+        plan_id: Plan the key names.
+        plan_version: Plan version the key names.
+
+    Returns:
+        The decoded recommendation, its verified hash and its update instant.
+
+    Raises:
+        InvalidDocumentFailure: If the payload does not decode, names another plan version, or
+            disagrees with its stored hash or watermark column.
+    """
+    try:
+        report = NextActionReport.model_validate(row.payload)
+    except ValidationError as error:
+        raise InvalidDocumentFailure(INVALID_NEXT_ACTION_MESSAGE, field="payload") from error
+    if report.plan_id != plan_id or report.plan_version != plan_version:
+        raise InvalidDocumentFailure(INVALID_NEXT_ACTION_MESSAGE, field="payload")
+    stored_hash = _require_text(row.content_hash, field="content_hash")
+    if payload_content_hash(report.model_dump(mode="json")) != stored_hash:
+        raise InvalidDocumentFailure(REPORT_HASH_MESSAGE, field="content_hash")
+    watermark = _require_watermark(row.watermark)
+    if report.watermark != watermark:
+        raise InvalidDocumentFailure(REPORT_WATERMARK_MESSAGE, field="watermark")
+    return StoredNextActionReport(
+        report=report,
+        content_hash=stored_hash,
+        updated_at=_parse_timestamp(row.updated_at, field="updated_at", record_id=None),
+    )
+
+
+class _CacheWrite(NamedTuple):
+    """Outcome of one derived cache write.
+
+    Attributes:
+        written: True when the call inserted or replaced the row; False when it already matched.
+        updated_at_text: ISO-8601 UTC text of the row now stored. On an unchanged replay this is
+            the existing row's instant rather than the caller's unused new instant.
+    """
+
+    written: bool
+    updated_at_text: str
+
+
+def _store_cache(
+    connection: Connection,
+    scope: Scope,
+    *,
+    kind: str,
+    key: str,
+    watermark: EventWatermark,
+    state: dict[str, object],
+    content_hash: str,
+    updated_at_text: str,
+    verified_hash: Callable[[RowMapping], str],
+) -> _CacheWrite:
+    """File one derived cache report idempotently and report the row now stored.
+
+    Args:
+        connection: Open write transaction of the caller.
+        scope: Journey-scoped authorisation the row's columns are written from.
+        kind: Cache family, `readiness` or `next_action`.
+        key: Page key `report_key` built for the plan version.
+        watermark: Journal head the report was built through.
+        state: Canonical JSON-shaped report payload.
+        content_hash: SHA-256 of `state`'s canonical bytes.
+        updated_at_text: ISO-8601 UTC text of the commit instant.
+        verified_hash: Callback that decodes the stored row and returns its verified hash.
+
+    Returns:
+        Whether a row was inserted or replaced, and the update instant of the row now stored. A
+        replay of an identical report returns the existing instant, writes nothing and does not
+        touch `updated_at`.
+
+    Raises:
+        NotFoundFailure: If the scope names a journey this owner does not have.
+        ConflictFailure: `STALE_VERSION` if the stored row covers a newer journal head.
+        InvalidDocumentFailure: If the stored row cannot be decoded while comparing.
+    """
+    if not _journey_in_scope(connection, scope):
+        # The journey exists for another owner, or not at all; both are the same not-found
+        # a scoped read raises (D-06).
+        raise NotFoundFailure()
+    row = connection.execute(_cache_statement(scope, kind, key)).mappings().one_or_none()
+    if row is not None:
+        stored_hash = verified_hash(row)
+        if stored_hash == content_hash:
+            # Identical derived state: no second version and no `updated_at` change. The existing
+            # row's own instant is returned so a replay reports the row it actually matched.
+            return _CacheWrite(
+                written=False,
+                updated_at_text=_require_text(row.updated_at, field="updated_at"),
+            )
+        _require_watermark_not_older(watermark, _require_watermark(row.watermark))
+        connection.execute(
+            update(PROJECTIONS)
+            .where(*_cache_key_filter(scope, kind, key))
+            .values(
+                watermark=watermark,
+                payload=state,
+                content_hash=content_hash,
+                updated_at=updated_at_text,
+            )
+        )
+        return _CacheWrite(written=True, updated_at_text=updated_at_text)
+    connection.execute(
+        insert(PROJECTIONS).values(
+            owner_id=scope.owner_id,
+            journey_id=scope.journey_id,
+            kind=kind,
+            key=key,
+            watermark=watermark,
+            payload=state,
+            content_hash=content_hash,
+            updated_at=updated_at_text,
+        )
+    )
+    return _CacheWrite(written=True, updated_at_text=updated_at_text)
 
 
 def _projection_key(skill_id: SkillId, projection_scope: EvidenceScope) -> str:
