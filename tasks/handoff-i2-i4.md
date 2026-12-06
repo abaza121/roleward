@@ -1,111 +1,148 @@
-# I2–I4 handoff — state, gates and first actions
+# Orchestrator handoff — Roleward I2–I4
 
-Written 2026-12-05 for milestone `milestone-i2-i4`. This is the active handoff; the I1 handoff is
-historical. Read it with [plan](plan.md), [task list](todo.md), [orchestration brief](orchestrator-prompt.md),
-[backlog status](../docs/backlog-status.md), [decision index](../docs/decisions/index.md) and
-[.orca/state.json](../.orca/state.json).
+You are taking over as orchestrator for milestone `milestone-i2-i4` in `C:/Python Projects/roleward`.
+Read this whole file before acting. It supersedes memory of any earlier session; the repository and
+`orca` are the sources of truth.
 
-## Where things stand
+## 1. Mission and standing authority
 
-- Branch `milestone-i2-i4`, integration worktree `C:/Python Projects/roleward`. The tree must be clean
-  between merges. I1 is closed at CP10; **CP11 is passed** (owner, 2026-12-05) with the evidence in
-  [docs/evidence/i2/cp11/](../docs/evidence/i2/cp11/README.md).
-- Orca run: `run_b885cf08e710` — "Implement the approved Roleward I2–I4 plan". **Run binding is per
-  shell invocation**: every `orca orchestration` command must be preceded by
-  `orca orchestration run-use --id run_b885cf08e710` in the same shell line.
-- Four lanes, one worker each, agent `pi`, effort `max`. **Owner changed the worker model on 2026-12-05
-  to `modelark-savings/deepseek-v4-1-flash-economy-261017`** (ModelArk economy route; 1.0M context,
-  thinking supported). Workers dispatched before that change ran on `opencode-go/deepseek-v4.1-flash`.
-  Lanes: A `oystercatcher` (planning), B `terrapin` (sources/search), C `skate` (teaching), D `comber`
-  (evidence/live). Never a fifth worktree.
-- `check` consumes mail. If a body is lost, `orca orchestration inbox --terminal run:run_b885cf08e710
-  --limit 10 --full` re-reads handled mail.
+The owner approved the combined I2–I4 plan (O-1…O-7, D-11…D-25) and instructed: **continue the plan at
+best judgement, always try to complete it, do not stop for a morning boundary.** P1 (wave 6) starts
+automatically after CP13; breadth (wave 7) follows. Only the owner grants scope, allowlist, dependency
+or hard-gate exceptions — except the two standing rules below.
 
-## Landed so far
+Standing rules you may apply yourself:
 
-| Area | Cards | Evidence |
+- **Boundary-change test rule** (`docs/decisions/index.md`): a card that legitimately moves a boundary
+  may update **only the direct assertions of the old boundary** in affected tests. Production files
+  still need the owner.
+- **Fixture repin** (ADR-005 amendment `03e021c`): a scripted response may declare
+  `{"$pin": "<request-field>"}`; the adapter resolves it from the request in fixture mode only and the
+  engine still compares exactly.
+
+Never: real personal data, a fifth worktree, `git add -A`, hand-editing a generated artifact, weakening
+or deleting a test to reach green, or rewriting published history. `reference/` is untouched.
+
+## 2. Where things stand (read the repo, then trust it)
+
+- Branch `milestone-i2-i4` in the integration checkout; tree must be clean between merges.
+- CP11 passed (owner, 2026-12-05): `docs/evidence/i2/cp11/README.md`.
+- Internal 0 recorded: `docs/evidence/i2/internal-0/README.md`.
+- Run: `run_b885cf08e710` ("Implement the approved Roleward I2–I4 plan"). **The run binding is per shell
+  invocation** — every orchestration command needs
+  `orca orchestration run-use --id run_b885cf08e710 --json >/dev/null && …` in the same shell line.
+- Lane model changed by the owner on 2026-12-05: `--agent pi --model
+  "modelark-savings/deepseek-v4-1-flash-economy-261017" --effort max`. Earlier workers ran on
+  `opencode-go/deepseek-v4.1-flash`.
+- Budget: **433 micro-USD spent of a 30,000,000 micro-USD cap** (the opening balance charges the
+  pre-ledger probe as estimated and the unmetered LIVE.01 suite as `unknown`, not zero). Live work is
+  authorized; search is request-budgeted and free.
+
+Lanes and worktrees (never a fifth): A `oystercatcher` (planning), B `terrapin` (sources/search),
+C `skate` (teaching), D `comber` (evidence/live). All four are worktrees of the integration repo.
+
+## 3. What is built
+
+Waves 0, 1 and 2 are complete: contracts (50 additive `schema/v3` documents), revision `0005` with
+FTS5, the 16-operation catalogue, six scripted asset families, the `i2-i4` corpus (4 packs, 15
+passages, 8 questions), the durable runner, the Deploy live adapter with an integer micro-USD ledger,
+free search plus a bounded extractor, the derived passage index, pack lifecycle, notebook selection,
+context manifest, scheduler, generation, approval, the eight-section document, lessons with a frozen
+rubric, sessions, exposure, streaming tutor, attempts, assessment, evidence fold, disputes, readiness,
+export, journey and account deletion, **and the mounted surface** (48 operations; client in sync;
+per-owner ceilings with 429 + `Retry-After`).
+
+Gates at the time of writing: **2940 backend tests pass**, ruff check/format clean, mypy clean,
+**Pyright 0/0/0**, migrations/schemas/OpenAPI/fixtures clean.
+
+## 4. The repair pass you may be inheriting
+
+The golden journey found nine real product defects that no unit suite caught, all at seams between two
+correct components:
+
+| ID | Defect | State |
 |---|---|---|
-| Entry gate | CP11, X.01, X.02, X.08 | CP11 passed; I1 ledger reconciled; ADR-009…013 for D-11…D-25; change-log header restored |
-| Contracts | X.03 | 48 additive `schema/v3` files, contract suite |
-| Persistence | X.04 | revision `0005`, FTS5 + 3 triggers, 7 record types, 5 revisions clean |
-| Catalogue | X.05 | 16 operations, closed telemetry, validated settings |
-| Assets | X.06 | 22 prompt/response files, 16 additive manifest entries, `TutorStream` |
-| Corpus | X.07 | 4 packs, 15 passages, 8 questions; `check-fixtures` 3 scenarios |
-| Runner | X.09 | claim/lease/attempt/recovery over `operation_runs` |
-| Live model | LIVE.01, LIVE.02 | Deploy adapter + probe; integer micro-USD ledger, cap enforced |
-| Search | SEARCH.01, SEARCH.02 | free composite + Brave (key-gated); bounded HTML extractor |
-| Retrieval | I3.01–I3.04 | packs, passage index, notebook selection, context manifest |
-| Planning | I2.01–I2.05 | scheduler, proposal validation, generation, approval, 8-section document |
-| Teaching | I3.05, I3.06 | frozen lesson + rubric; session start/resume |
-| Evidence | I4.01 | immutable attempts with replay guard |
-| Routes | I2.06 | unmounted plan surface (5 paths), no OpenAPI drift |
+| F-GOLDEN-01 | plan generation read the journey record journey-scoped while the route writes it owner-scoped | fixed `5ba6f4d` |
+| F-GOLDEN-02 / -02-WIRE | no fixture research adapter, then not wired into the surface | fixed `dfbd3df`, `6c206e6` |
+| F-GOLDEN-03 | an earlier `not_met` froze the skill at `needs_review`, so demonstration was unreachable | fixed `ed4f194`, ADR-009 amended |
+| F-GOLDEN-04 / -04b | lesson fixture could not carry engine-minted ids | fixed `ecb6967`, ADR-005 amended |
+| F-GOLDEN-05 | assessment surface always requested `AssessorProposal`; only the failed fixture reachable | **check state** |
+| F-GOLDEN-06 | `sha256:`-prefixed hash vs bare-hex comparison blocked every committed source | fixed `ae14628` |
+| F-GOLDEN-07 | notebook selection accepted a foreign uncaptured snapshot (200 vs 409) | fixed `478d2ea` |
+| F-GOLDEN-08 | approval replay 404'd on the superseded draft | fixed `3860aab` |
+| F-GOLDEN-09 | approving a route-created journey 409'd (`expected 1, actual 0`) | fixed `298ff0b` |
+| F-PYRIGHT-01 | 52 strict-Pyright errors accumulated because each card checked only its own files | fixed `b7e93cd` |
 
-## Open work at handoff
+The golden test `backend/tests/invariants/test_i2_i4_golden.py` was **deliberately removed from
+integration** while it still asserted the refusals being fixed. It returns once, as a final rerun,
+asserting the finished chain with **no seeded steps**. If it is absent from HEAD, that is why — not a
+regression.
 
-- Lane A **complete to X.10**: `W.01` needs the mounted API. Nothing else on A is ready.
-- The remaining backend verticals: I3.07/I3.08/I3.11 (C), I4.02–I4.05 (D), I3.09/I3.10/SEARCH.03 (B).
-- Wave 2 continues: unmounted routes for notebook, sessions, assessment, readiness, export, deletion
-  (I3.09, I4.08, I4.09), then **X.10** mounts everything, then X.11 budgets, then wave 3 web.
+## 5. Immediate next actions
 
-## Decisions and exceptions on record (all in `.orca/state.json` `i2i4`)
+1. Read `orca orchestration task-list --environment local --json` and `worker-list --json`; settle any
+   running worker and merge its commit if the diff is inside its allowlist.
+2. Confirm `F-GOLDEN-05` (assessor fixture selection) landed. If it did not, re-dispatch it on lane B
+   with the spec at `.orca/specs/F-GOLDEN-05.md`.
+3. Run the **final golden rerun** on lane A: rewrite `test_i2_i4_golden.py` so every step goes through
+   the mounted routes with **no seeded material** (drop `_rescope_journey_record`, the seeded approval
+   and the seeded assessments). Expect: plan 201, pack 200, lesson 201, three assessments 200,
+   `demonstrated` only after the independent pass, restart reproducing the same projection at the same
+   watermark.
+4. If any step still refuses through its route, that is a **finding**, not an assertion to soften:
+   record it, dispatch a fix, and leave the step seeded and clearly marked until it passes.
+5. Then re-run G.02's isolation suite green (it carries F-GOLDEN-07's probe), merge it, and close
+   wave 4's backend half.
+6. Wave 3 (12 web cards, `W.01`–`W.11`) is unblocked and is the largest remaining block. Freeze its
+   specs from `tasks/todo.md` and run one card per lane.
+7. Wave 5 (live smoke, prompt optimization, CP13) spends money; the ledger is nearly untouched.
+   Wave 6 is P1, wave 7 is breadth — both continue without new instruction.
 
-| ID | What | Authority |
-|---|---|---|
-| `X.06-MANIFEST` | additive entries in `prompts/manifest.json` | owner |
-| `X.04-ARTIFACTS` | `migrations/env.py`, `migrations/manifest.json`, regenerated `openapi.json` | orchestrator, mechanical |
-| `SEARCH.04-SCHEMA` | one `SCHEMA_I2_I4_EXPORTS` entry + generated `schema/v3/ResearchQueryProposal.json` | owner |
-| `SEARCH.04-SCHEMA-TESTS` | two inventory assertions (discovery list, 48→49) | boundary-change rule |
+## 6. How to work
 
-The **boundary-change test rule** (owner-approved, `docs/decisions/index.md`) is the standing authority
-for updating *only* the direct assertions of a boundary a card legitimately moved. Production files
-still need the owner.
+Per card: write `.orca/specs/<card>.md` from `tasks/todo.md` (target, base SHA, lane path, deliverable,
+acceptance, **exact allowlist**, constraints, and the requirement to **commit its own work and report
+the SHA**), create the task with the real Orca task IDs as deps, start one worker per lane, then **end
+the turn**. Never poll a healthy wave.
 
-## Findings to carry to CP13
+On `worker_done`: verify the diff is inside the allowlist, run the acceptance **in the integration
+tree**, merge with `--no-ff` and a truthful imperative subject, then record the card in
+`tasks/todo.md` and `.orca/state.json` and commit the docs change.
 
-- **F-LIVE-01** live probe ran before the ledger; opening balance recorded as 433 micro-USD
-  (155 estimated probe + 278 unknown suite), remaining 29,999,567 of 30,000,000.
-- **F-LIVE-02** Deploy accepted developer role / reasoning effort / `max_tokens` contrary to D-19;
-  recorded as measured acceptance.
-- **Brave alias** plan §7.6 names `BRAVE_API_KEY`; only `ROLEWARD_SEARCH_API_KEY` is wired (settings
-  owned by X.05). Brave is optional and absent.
-- **Notebook versions** are one row plus an optimistic counter (plan §7.2), so a prior revision is
-  named, not stored; citations resolve through the pack version.
-- **Lesson provenance** (acceptance/limited mode) rides in the `citation_manifest` envelope because the
-  frozen table has no column.
-- **`generate_plan`/`approve_plan`/`start_session`** are implemented against ports; the SQLite
-  committers and handler bindings are X.10's.
-- **`start_session` contract mismatch**: the catalogue declares `StudySession` as the result while the
-  runtime returns the wider `StartedSession`; `StartSessionPayload.replay_key` is not consumed because
-  resumption is the idempotency rule. Resolve at X.10 (publish the wider document or amend the
-  catalogue).
-- **X.10 is oversized**: it inherits `PlanDraftCommitter`, `PlanApprovalStore`, `PlanDocumentStore`,
-  `SqliteLessonStore`, `PlanSurface`, the pre-dispatch run row and handler bindings for every
-  operation, and needs `api/composition.py` added to its allowlist. Review its size before dispatch and
-  propose a split if it does not fit one session.
+`orca orchestration check` **consumes** mail — save its JSON and re-read from `.orca/lastcheck.json` if
+you lose a body. `orca orchestration inbox --terminal run:run_b885cf08e710 --limit 10 --full` shows
+handled mail.
 
-## How to run the next dispatch
+## 7. Traps already hit (do not repeat)
 
-1. `git status --porcelain` empty in the integration tree; all four lanes clean.
-2. Sync an idle lane: `git -C <lane> merge --ff-only milestone-i2-i4`. **Never sync a lane whose
-   worker is running.**
-3. Write `.orca/specs/<card>.md`: target, base SHA, lane path, deliverable, acceptance, exact
-   allowlist, constraints, and the requirement to **commit its own work and report the SHA**.
-4. `orca orchestration run-use --id run_b885cf08e710 --json >/dev/null && orca orchestration
-   task-create --environment local --spec-file .orca/specs/<card>.md --task-title "<card> <title>"
-   --deps '<json ids>' --json`
-5. `worker-start` with `--worktree "path:<lane>" --agent pi --model
-   "modelark-savings/deepseek-v4-1-flash-economy-261017" --effort max`, then **end the turn**. Never poll.
-6. On `worker_done`: verify the diff is inside the allowlist, the acceptance runs in the integration
-   tree, then `git merge --no-ff <sha>`. Record the card in `tasks/todo.md` and `.orca/state.json` and
-   commit the docs change.
+- **Two workers in one worktree.** Dispatching a card into the wrong lane caused two conflicts in
+  `notebook.py`. Check the worktree path against the lane table before every start.
+- **`app.py` contention.** `api/app.py` is passed between mount, budget and golden fixes. Authorise it
+  for one card at a time and tell the other lane to keep out.
+- **Uncommitted handoffs.** Some workers return a dirty tree. The spec now demands their own commit; if
+  one arrives dirty, review, commit it yourself, and tell the lane.
+- **Lane behind integration.** A lane's own base is the right comparison for "did this card change what
+  I think it changed" — use `git show --stat <sha>`, not `git diff integration..lane`.
+- **Per-file pyright.** Always run `npx --no-install pyright` from the repository root; the baseline is
+  now 0 and any error is the current card's.
+- **Test churn against moving behaviour.** If a test asserts a refusal that a fix is closing, remove it
+  from integration and rewrite it once against the finished behaviour — do not patch assertions twice.
+- **Windows console encoding.** Prefix Python with `PYTHONIOENCODING=utf-8`.
+- **`.playwright-mcp/`** is gitignored; do not commit tool output.
 
-## Traps already hit
+## 8. Known residuals for CP13 (do not silently close)
 
-- Workers sometimes hand back a **dirty worktree**. The spec now demands their own commit; if one
-  arrives dirty, review the diff and commit it yourself, then tell the lane.
-- A lane based behind integration makes `git diff lane..integration` show integration-only files as
-  "deleted". Use `git show --stat <sha>` or diff against the lane's own base.
-- Console encoding: prefix Python with `PYTHONIOENCODING=utf-8` or printing fails on dashes.
-- `check` consumes the message before you read it; save the JSON and re-read from `.orca/lastcheck.json`.
-- Do not regenerate `frontend/src/api/generated.d.ts` outside X.10; `openapi.json` now includes the new
-  `RecordType` members and the client is stale until then.
+Observation minting from assessments is not wired (the assessor returns only the `Evaluation`); the
+export book appendix has no book store; `SessionSurface.record_exposure`/`start_turn` ignore the session
+id in their path and resolve the active session (refusing several as ambiguous); the Brave key is read
+from `ROLEWARD_SEARCH_API_KEY` only, not the `BRAVE_API_KEY` alias named in plan §7.6; notebook versions
+are one row plus a counter, so a prior revision is named rather than stored; lesson acceptance and
+limited-mode provenance ride in the `citation_manifest` envelope; export privacy depends on the caller
+passing only public, objective-linked snapshots.
+
+## 9. Definition of done for the milestone
+
+CP13 in `docs/evidence/i2/cp13/` with the §4 criteria evidenced per row, the live smoke report, the
+search source manifest with an exact citation, the prompt-optimization report, the ledger statement, the
+changed-file list, actual versus estimated hours, the residuals above, and the P1 continuation status.
+Then wave 6 starts immediately.
