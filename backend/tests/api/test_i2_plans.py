@@ -29,6 +29,12 @@ card's SQLite adapters, the real factory or a sign-in. Each test proves one item
 Every fixture is synthetic: the database is a copy of the migrated template from
 `tests/conftest.py`, the identifiers, journeys and plan records are invented, and no test opens a
 socket, calls a provider or touches a real CV. The suite's autouse network guard stays in force.
+
+The last two tests serve the real factory over a migrated file and drive the journey create route
+before the plan route, because F-GOLDEN-01 is a disagreement between the scope the create route
+writes a journey's record in and the scope a generation reads it through. Every journey and plan
+there is minted by the mounted routes; only the reviewed analysis a generation cannot proceed
+without is filed by the test, and it is filed in the journey scope an analysis run writes it in.
 """
 
 from __future__ import annotations
@@ -59,7 +65,11 @@ from roleward.adapters.persistence.sqlite.metadata import (
     RECORDS,
     SESSIONS,
 )
-from roleward.adapters.persistence.sqlite.store import read_transaction, write_transaction
+from roleward.adapters.persistence.sqlite.store import (
+    SqliteRecordStore,
+    read_transaction,
+    write_transaction,
+)
 from roleward.api.app import create_app
 from roleward.api.auth import (
     CSRF_HEADER_NAME,
@@ -82,8 +92,15 @@ from roleward.api.settings import Settings, TelemetryMode
 from roleward.api.telemetry import build_sink
 from roleward.dev import cli
 from roleward.engine.contracts.base import content_hash_of
-from roleward.engine.contracts.enums import ErrorCode, OperationStatus
+from roleward.engine.contracts.enums import ErrorCode, OperationStatus, RelationType
+from roleward.engine.contracts.gap_analysis import (
+    GapAnalysis,
+    GapBasis,
+    GapMappingRef,
+    RequirementVersionRef,
+)
 from roleward.engine.contracts.ids import ActivityId, ObjectiveId, PlanId, RunId
+from roleward.engine.contracts.knowledge import KnowledgeStatus
 from roleward.engine.contracts.planning import (
     Activity,
     LearningObjective,
@@ -95,6 +112,7 @@ from roleward.engine.contracts.planning import (
     UncoveredObjective,
     validate_schedule,
 )
+from roleward.engine.contracts.requirements import GapClassification
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.runtime.errors import ConflictFailure, NotFoundFailure, RolewardError
 from roleward.engine.runtime.plan_projection import build_plan_document
@@ -136,6 +154,26 @@ STRANGER_EMAIL: Final[str] = "outsider@example.test"
 LEARNER_JOURNEY: Final[str] = "journey:0190f3a0-9000-7000-8000-000000000001"
 STRANGER_JOURNEY: Final[str] = "journey:0190f3a0-9000-7000-8000-000000000002"
 UNKNOWN_JOURNEY: Final[str] = "journey:0190f3a0-9000-7000-8000-0000000000ff"
+
+#: F-GOLDEN-01's reviewed input: the one analysis a route-created journey is planned from.
+ROUTE_GAP: Final[str] = "gap:0190f3a0-9000-7000-8000-000000000701"
+ROUTE_REQUIREMENT: Final[str] = "requirement:0190f3a0-9000-7000-8000-000000000702"
+ROUTE_SKILL: Final[str] = "skill:api-idempotency"
+
+#: The US-04 form the create route accepts: eight weeks at ten hours a week.
+ROUTE_JOURNEY_FORM: Final[Mapping[str, object]] = {
+    "mode": "career_transition",
+    "starts_on": "2026-01-05",
+    "duration_weeks": 8,
+    "hours_per_week": 10,
+}
+
+#: Replay keys the route-created journeys and their generations are committed under.
+ROUTE_LEARNER_JOURNEY_KEY: Final[str] = "route-plan.journey.learner"
+ROUTE_STRANGER_JOURNEY_KEY: Final[str] = "route-plan.journey.stranger"
+ROUTE_PLAN_KEY: Final[str] = "route-plan.generate.learner"
+ROUTE_FOREIGN_PLAN_KEY: Final[str] = "route-plan.generate.foreign"
+ROUTE_UNKNOWN_PLAN_KEY: Final[str] = "route-plan.generate.unknown"
 
 #: Owner and session identifiers of the two seeded principals.
 LEARNER_OWNER: Final[str] = "owner:0190f3a0-9000-7000-8000-000000000011"
@@ -296,6 +334,66 @@ STRANGER = _Account(
     token=STRANGER_TOKEN,
     csrf=STRANGER_CSRF,
     journey=STRANGER_JOURNEY,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Principal:
+    """One synthetic signed-in principal whose journey only the create route may mint.
+
+    Attributes:
+        email: Address the account is seeded with; never used to sign in.
+        owner_id: Principal identifier every scoped row hangs off.
+        session_id: Session row identifier.
+        token: Cookie token presented as `__Host-roleward_session`.
+        csrf: Token an unsafe request must echo in `X-CSRF-Token`.
+    """
+
+    email: str
+    owner_id: str
+    session_id: str
+    token: str
+    csrf: str
+
+    def headers(self) -> dict[str, str]:
+        """Build the headers of one read request this principal presents.
+
+        Returns:
+            The `Cookie` header and the session's `X-CSRF-Token`.
+        """
+        return {"Cookie": f"{SESSION_COOKIE_NAME}={self.token}", CSRF_HEADER_NAME: self.csrf}
+
+    def write_headers(self, key: str) -> dict[str, str]:
+        """Build the headers of one JSON write request this principal presents.
+
+        Args:
+            key: `Idempotency-Key` value the request is committed under.
+
+        Returns:
+            The request headers, including the declared JSON media type.
+        """
+        return {
+            "Content-Type": "application/json",
+            "Idempotency-Key": key,
+            **self.headers(),
+        }
+
+
+#: F-GOLDEN-01's principals: each owns only the journey the create route mints in these tests.
+ROUTE_LEARNER = _Principal(
+    email="route-learner@example.test",
+    owner_id="owner:0190f3a0-9000-7000-8000-000000000013",
+    session_id="session:0190f3a0-9000-7000-8000-000000000023",
+    token="synthetic-route-learner-session-token",
+    csrf="synthetic-route-learner-csrf-token",
+)
+
+ROUTE_STRANGER = _Principal(
+    email="route-outsider@example.test",
+    owner_id="owner:0190f3a0-9000-7000-8000-000000000014",
+    session_id="session:0190f3a0-9000-7000-8000-000000000024",
+    token="synthetic-route-outsider-session-token",
+    csrf="synthetic-route-outsider-csrf-token",
 )
 
 
@@ -847,22 +945,26 @@ def _build_app(engine: Engine, settings: Settings, surface: PlanSurface) -> Fast
     return application
 
 
-def _seed_account(engine: Engine, account: _Account) -> None:
-    """Seed one owner, its credential, its live session and its journey.
+def _seed_principal(
+    engine: Engine, *, owner_id: str, email: str, session_id: str, token: str, csrf: str
+) -> None:
+    """Seed one owner, its credential and its live session, and no journey.
 
     Args:
         engine: This test's engine.
-        account: Principal to insert, with the journey it owns.
+        owner_id: Principal identifier to insert.
+        email: Address the account is seeded with; never used to sign in.
+        session_id: Session row identifier.
+        token: Cookie token whose hash the session row stores.
+        csrf: Token the session's unsafe requests must echo.
     """
     issued_at = SEEDED_AT.isoformat()
     with write_transaction(engine) as connection:
-        connection.execute(
-            sa.insert(OWNERS).values(owner_id=account.owner_id, created_at=issued_at)
-        )
+        connection.execute(sa.insert(OWNERS).values(owner_id=owner_id, created_at=issued_at))
         connection.execute(
             sa.insert(ACCOUNTS).values(
-                owner_id=account.owner_id,
-                email=account.email,
+                owner_id=owner_id,
+                email=email,
                 # No test signs in, so no password hash is needed and no Argon2 work is paid.
                 password_hash="synthetic-not-a-password-hash",
                 created_at=issued_at,
@@ -870,14 +972,33 @@ def _seed_account(engine: Engine, account: _Account) -> None:
         )
         connection.execute(
             sa.insert(SESSIONS).values(
-                session_id=account.session_id,
-                owner_id=account.owner_id,
-                token_hash=hash_session_token(account.token),
-                csrf_token=account.csrf,
+                session_id=session_id,
+                owner_id=owner_id,
+                token_hash=hash_session_token(token),
+                csrf_token=csrf,
                 issued_at=issued_at,
                 expires_at=SEEDED_EXPIRY.isoformat(),
             )
         )
+
+
+def _seed_account(engine: Engine, account: _Account) -> None:
+    """Seed one owner, its credential, its live session and its journey.
+
+    Args:
+        engine: This test's engine.
+        account: Principal to insert, with the journey it owns.
+    """
+    _seed_principal(
+        engine,
+        owner_id=account.owner_id,
+        email=account.email,
+        session_id=account.session_id,
+        token=account.token,
+        csrf=account.csrf,
+    )
+    issued_at = SEEDED_AT.isoformat()
+    with write_transaction(engine) as connection:
         connection.execute(
             sa.insert(JOURNEYS).values(
                 journey_id=account.journey,
@@ -925,6 +1046,97 @@ def _serve(database_path: Path) -> Generator[_Harness]:
             )
     finally:
         engine.dispose()
+
+
+@dataclass(frozen=True, slots=True)
+class _Mounted:
+    """One real application served over this test's migrated file, and the engine it writes.
+
+    Attributes:
+        client: Client whose requests the real factory answers.
+        engine: The application's own engine, used only to read what the routes wrote.
+    """
+
+    client: httpx.Client
+    engine: Engine
+
+
+@contextmanager
+def _serve_the_factory(database_path: Path) -> Generator[_Mounted]:
+    """Serve the real factory, with its real plan surface, over `database_path`.
+
+    Args:
+        database_path: Migrated SQLite file the application should use.
+
+    Yields:
+        The mounted application. The context manager runs the lifespan, which records the reviewed
+        catalogue and disposes the engine, so Windows releases the file when the block exits.
+    """
+    application = create_app(_settings(database_path))
+    engine = cast("Engine", application.state.engine)
+    with TestClient(application, base_url=BASE_URL) as client:
+        yield _Mounted(client=cast("httpx.Client", client), engine=engine)
+
+
+def _create_journey(mounted: _Mounted, principal: _Principal, *, key: str) -> tuple[str, int]:
+    """Create one journey through the mounted route and return what it committed.
+
+    Args:
+        mounted: The served application.
+        principal: Signed-in owner the journey is created for.
+        key: `Idempotency-Key` value for the create.
+
+    Returns:
+        The minted `journey:<uuid7>` identifier and the version the create committed.
+
+    Raises:
+        AssertionError: If the route refused the create.
+    """
+    response = mounted.client.post(
+        "/api/v1/journeys",
+        content=json.dumps(dict(ROUTE_JOURNEY_FORM)),
+        headers=principal.write_headers(key),
+    )
+    assert response.status_code == 201, response.text
+    document = response.json()["result"]
+    return cast("str", document["journey_id"]), cast("int", document["version"])
+
+
+def _seed_reviewed_analysis(engine: Engine, scope: Scope) -> None:
+    """File the one accepted gap analysis a generation refuses to proceed without.
+
+    Args:
+        engine: This test's engine.
+        scope: Owner and journey the analysis is stored in.
+
+    Notes:
+        The analysis is the synthetic reviewed input only; every journey this test plans is minted
+        by the mounted create route, and the file names no claim, so its basis and classification
+        agree as an `unknown` finding (IDD §5.2).
+    """
+    SqliteRecordStore(engine).put(
+        scope,
+        ROUTE_GAP,
+        GapAnalysis(
+            id=ROUTE_GAP,
+            requirement=RequirementVersionRef(id=ROUTE_REQUIREMENT, version=1),
+            skill_id=ROUTE_SKILL,
+            classification=GapClassification.UNKNOWN,
+            basis=GapBasis.UNKNOWN,
+            rationale=(
+                "No validated claim, transfer hypothesis or accepted evidence mentions "
+                f"{ROUTE_SKILL}."
+            ),
+            mapping=GapMappingRef(
+                relation_type=RelationType.MAPS_TO_SKILL,
+                from_id=ROUTE_REQUIREMENT,
+                to_id=ROUTE_SKILL,
+            ),
+            review_status=KnowledgeStatus.ACCEPTED,
+        ),
+        created_at=SEEDED_AT,
+        expected_version=None,
+    )
 
 
 @pytest.fixture()
@@ -1719,3 +1931,94 @@ def test_a_document_is_absent_rather_than_invented_when_no_document_is_filed(
     assert read.status_code == 200, read.text
     assert read.json()["result"]["document"] is None
     assert read.json()["result"]["plan"]["version"] == 1
+
+
+# --- F-GOLDEN-01: a journey the route created can be planned -------------------------------
+
+
+def _seed_field_principal(engine: Engine, principal: _Principal) -> None:
+    """Seed the owner, credential and session of one route-driven principal.
+
+    Args:
+        engine: This test's engine.
+        principal: Principal whose five seeded fields are inserted.
+    """
+    _seed_principal(
+        engine,
+        owner_id=principal.owner_id,
+        email=principal.email,
+        session_id=principal.session_id,
+        token=principal.token,
+        csrf=principal.csrf,
+    )
+
+
+def test_a_journey_created_through_the_route_generates_a_draft_plan(
+    migrated_db_path: Path,
+) -> None:
+    """F-GOLDEN-01: the create route's journey is planned from and commits a readable draft."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        journey_id, journey_version = _create_journey(
+            mounted, ROUTE_LEARNER, key=ROUTE_LEARNER_JOURNEY_KEY
+        )
+        scope = Scope(owner_id=ROUTE_LEARNER.owner_id, journey_id=journey_id)
+        _seed_reviewed_analysis(mounted.engine, scope)
+
+        generated = mounted.client.post(
+            _collection_path(journey_id),
+            content=json.dumps(_generation_body(journey_version)),
+            headers=ROUTE_LEARNER.write_headers(ROUTE_PLAN_KEY),
+        )
+
+        assert generated.status_code == 201, generated.text
+        receipt = generated.json()["result"]
+        plan_id = cast("PlanId", receipt["plan_id"])
+        plan_version = cast("int", receipt["plan_version"])
+        # A draft is committed, not an activation, and the run that made it is named.
+        stored = SqliteRecordStore(mounted.engine).read(scope, plan_id, version=plan_version)
+        assert isinstance(stored.payload, PlanVersion)
+        assert stored.payload.approval_state is PlanApprovalState.PROPOSED
+        assert receipt["replayed"] is False
+        assert cast("str", receipt["run_id"]).startswith("run:")
+        # The eight-section document is filed for the version the receipt names.
+        version_read = mounted.client.get(
+            _version_path(journey_id, plan_version), headers=ROUTE_LEARNER.headers()
+        )
+        assert version_read.status_code == 200, version_read.text
+        document = cast("Mapping[str, object]", version_read.json()["result"]["document"])
+        assert len(cast("str", document["content_hash"])) == 64
+
+
+def test_a_foreign_or_unknown_journey_is_the_same_not_found_for_a_generation(
+    migrated_db_path: Path,
+) -> None:
+    """Another owner's route-created journey and an unknown identifier are one 404, exactly."""
+    with _serve_the_factory(migrated_db_path) as mounted:
+        _seed_field_principal(mounted.engine, ROUTE_LEARNER)
+        _seed_field_principal(mounted.engine, ROUTE_STRANGER)
+        _, learner_version = _create_journey(mounted, ROUTE_LEARNER, key=ROUTE_LEARNER_JOURNEY_KEY)
+        stranger_journey, stranger_version = _create_journey(
+            mounted, ROUTE_STRANGER, key=ROUTE_STRANGER_JOURNEY_KEY
+        )
+        assert stranger_version == learner_version == 1
+        before = _counts(mounted.engine)
+
+        foreign = mounted.client.post(
+            _collection_path(stranger_journey),
+            content=json.dumps(_generation_body(learner_version)),
+            headers=ROUTE_LEARNER.write_headers(ROUTE_FOREIGN_PLAN_KEY),
+        )
+        unknown = mounted.client.post(
+            _collection_path(UNKNOWN_JOURNEY),
+            content=json.dumps(_generation_body(learner_version)),
+            headers=ROUTE_LEARNER.write_headers(ROUTE_UNKNOWN_PLAN_KEY),
+        )
+
+        for response in (foreign, unknown):
+            assert response.status_code == 404, response.text
+            assert _failure_code(response) == ErrorCode.NOT_FOUND.value
+        assert foreign.content == unknown.content
+        assert _headers_without_request_id(foreign) == _headers_without_request_id(unknown)
+        # Both were refused before a run was pinned, a key recorded or a record written.
+        assert _counts(mounted.engine) == before

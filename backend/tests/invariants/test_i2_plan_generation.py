@@ -31,6 +31,13 @@ attempt, calls the model or writes a record.
 the runner and commits without a second model call, which is the "no re-billing" half of the
 recovery requirement.
 
+**The journey contract is read where it is stored.** The journey create route commits the
+`Journey` record under an owner-only scope, because the record exists before the `journeys` row it
+is projected into, so a generation reads the frozen contract through the owner scope and the
+reviewed analyses through the journey scope. A resume whose pin names another journey is refused
+rather than read, so the owner scope can never schedule a plan against capacity the authorisation
+did not cover (F-GOLDEN-01).
+
 **Rubrics are records.** Every assessed activity's rubric is a `RecordType.RUBRIC` record keyed by
 its own identifier, judging one activity, with unique criterion identifiers, so I2.04 and I3.05 can
 pin a rubric version.
@@ -64,6 +71,7 @@ from roleward.adapters.persistence.sqlite.commit import (
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import (
     JOURNEYS,
+    OPERATION_RUN_CHECKPOINTS,
     OPERATION_RUNS,
     OWNERS,
     RECORDS,
@@ -80,7 +88,7 @@ from roleward.engine.contracts.gap_analysis import (
     RequirementVersionRef,
     SourceVersionRef,
 )
-from roleward.engine.contracts.ids import RunId
+from roleward.engine.contracts.ids import JourneyId, RunId
 from roleward.engine.contracts.journey import Journey, JourneyConstraints, JourneyMode
 from roleward.engine.contracts.knowledge import KnowledgeStatus
 from roleward.engine.contracts.planning import (
@@ -102,7 +110,7 @@ from roleward.engine.ports.model_gateway import (
     ModelResult,
     TutorStream,
 )
-from roleward.engine.ports.store import InvalidDocumentFailure, RecordType
+from roleward.engine.ports.store import InvalidDocumentFailure, NotFoundFailure, RecordType
 from roleward.engine.runtime import operation_registry
 from roleward.engine.runtime.errors import ValidationFailure
 from roleward.engine.runtime.knowledge_seed import load_committed_seed
@@ -135,6 +143,10 @@ OWNER: Final[str] = "owner:plan"
 
 #: The synthetic journey every generation in this module is scoped to.
 JOURNEY: Final[str] = "journey:0190f3a0-0000-7000-8000-000000000101"
+
+#: A journey another owner holds, used to prove the contract read is no existence oracle.
+FOREIGN_JOURNEY: Final[str] = "journey:0190f3a0-0000-7000-8000-00000000010b"
+FOREIGN_OWNER: Final[str] = "owner:0190f3a0-0000-7000-8000-00000000010c"
 
 #: Two reviewed gap analysis identifiers, both in the D-04 `gap:` instance space.
 GAP_DOCUMENTED: Final[str] = "gap:0190f3a0-0000-7000-8000-000000000102"
@@ -583,28 +595,31 @@ def _scope() -> Scope:
     return Scope(owner_id=OWNER, journey_id=JOURNEY)
 
 
-def _seed_owner(engine: Engine) -> None:
+def _seed_owner(engine: Engine, owner_id: str = OWNER) -> None:
     """Insert one synthetic owner row, the foreign-key anchor every record needs.
 
     Args:
         engine: This test's engine.
+        owner_id: Principal to insert; the module's owner unless a test needs another.
     """
     with engine.connect() as connection:
-        connection.execute(insert(OWNERS).values(owner_id=OWNER, created_at=START.isoformat()))
+        connection.execute(insert(OWNERS).values(owner_id=owner_id, created_at=START.isoformat()))
         connection.commit()
 
 
-def _seed_journey_row(engine: Engine) -> None:
+def _seed_journey_row(engine: Engine, *, journey_id: str = JOURNEY, owner_id: str = OWNER) -> None:
     """Insert the `journeys` projection row the scope's foreign keys point at.
 
     Args:
         engine: This test's engine.
+        journey_id: Journey the row describes.
+        owner_id: Owner holding the row.
     """
     with engine.connect() as connection:
         connection.execute(
             insert(JOURNEYS).values(
-                journey_id=JOURNEY,
-                owner_id=OWNER,
+                journey_id=journey_id,
+                owner_id=owner_id,
                 mode=JourneyMode.CAREER_TRANSITION.value,
                 status="active",
                 title="Synthetic planning journey",
@@ -618,12 +633,58 @@ def _seed_journey_row(engine: Engine) -> None:
         connection.commit()
 
 
-def _seed_run(engine: Engine, run_id: RunId) -> None:
+def _seed_foreign_contract(engine: Engine) -> None:
+    """Seed another owner's journey contract in the owner scope its route writes it in.
+
+    Args:
+        engine: This test's engine.
+
+    Notes:
+        `FOREIGN_OWNER` holds both the `journeys` row and the authoritative `Journey` record for
+        `FOREIGN_JOURNEY`, written under an owner-only scope exactly as the journey create route
+        writes it. An authorisation naming that journey with another owner must not resolve it.
+    """
+    _seed_owner(engine, FOREIGN_OWNER)
+    _seed_journey_row(engine, journey_id=FOREIGN_JOURNEY, owner_id=FOREIGN_OWNER)
+    SqliteRecordStore(engine).put(
+        Scope(owner_id=FOREIGN_OWNER, journey_id=None),
+        FOREIGN_JOURNEY,
+        Journey(id=FOREIGN_JOURNEY, constraints=_constraints(), created_at=START),
+        created_at=START,
+        expected_version=None,
+    )
+
+
+def _seed_checkpoint(engine: Engine, run_id: RunId, pin: PlanInputPin) -> None:
+    """Append one inputs-pinned checkpoint to a run, as a killed attempt leaves it.
+
+    Args:
+        engine: This test's engine.
+        run_id: Run the checkpoint belongs to.
+        pin: Input pin the checkpoint records.
+    """
+    with engine.connect() as connection:
+        connection.execute(
+            insert(OPERATION_RUN_CHECKPOINTS).values(
+                run_id=run_id,
+                checkpoint_seq=1,
+                owner_id=OWNER,
+                journey_id=JOURNEY,
+                stage=INPUTS_PINNED_STAGE,
+                payload=pin.document(),
+                created_at=START.isoformat(),
+            )
+        )
+        connection.commit()
+
+
+def _seed_run(engine: Engine, run_id: RunId, *, journey_id: JourneyId = JOURNEY) -> None:
     """Insert one pinned durable run in the state a caller leaves before dispatch.
 
     Args:
         engine: This test's engine.
         run_id: Run identifier to create.
+        journey_id: Journey the run is scoped to.
     """
     with engine.connect() as connection:
         connection.execute(
@@ -631,7 +692,7 @@ def _seed_run(engine: Engine, run_id: RunId) -> None:
                 run_id=run_id,
                 operation=PLAN_GENERATION_OPERATION,
                 owner_id=OWNER,
-                journey_id=JOURNEY,
+                journey_id=journey_id,
                 idempotency_key=REPLAY_KEY,
                 input_versions={},
                 status=OperationStatus.NEEDS_INPUT.value,
@@ -722,15 +783,24 @@ def _unknown_analysis() -> GapAnalysis:
     )
 
 
-def _seed_inputs(engine: Engine) -> None:
+def _seed_inputs(engine: Engine, *, journey_record_scope: Scope | None = None) -> None:
     """Write the journey record and the reviewed analyses a generation plans from.
 
     Args:
         engine: This test's engine.
+        journey_record_scope: Scope the authoritative `Journey` record is written in. `None` writes
+            it in the journey scope; passing the owner scope reproduces the layout the journey
+            create route commits (F-GOLDEN-01).
     """
     store = SqliteRecordStore(engine)
     scope = _scope()
-    store.put(scope, JOURNEY, _journey_record(), created_at=START, expected_version=None)
+    store.put(
+        scope if journey_record_scope is None else journey_record_scope,
+        JOURNEY,
+        _journey_record(),
+        created_at=START,
+        expected_version=None,
+    )
     store.put(
         scope,
         GAP_DOCUMENTED,
@@ -897,6 +967,7 @@ def _request(
     run_id: RunId = RUN_ONE,
     replay_key: str = REPLAY_KEY,
     catalogue: ReviewedCatalogue | None = None,
+    scope: Scope | None = None,
 ) -> GeneratePlanRequest:
     """Build one generation request over the seeded journey.
 
@@ -904,12 +975,13 @@ def _request(
         run_id: Durable attempt the runner leases.
         replay_key: Caller-chosen replay key.
         catalogue: Reviewed catalogue; the committed one when omitted.
+        scope: Authorisation to generate under; the seeded journey's scope when omitted.
 
     Returns:
         The request.
     """
     return GeneratePlanRequest(
-        scope=_scope(),
+        scope=_scope() if scope is None else scope,
         replay_key=replay_key,
         run_id=run_id,
         holder="holder:plan-test",
@@ -1627,3 +1699,77 @@ def test_the_minted_identifiers_keep_the_canonical_instance_grammar() -> None:
         == plan_id
     )
     assert activity_id.count("-") == 4
+
+
+def test_a_journey_contract_stored_in_the_owner_scope_is_planned_from(engine: Engine) -> None:
+    """A journey created through the API is planned from the scope its record is stored in."""
+    _seed_owner(engine)
+    _seed_journey_row(engine)
+    _seed_run(engine, RUN_ONE)
+    _seed_inputs(engine, journey_record_scope=Scope(owner_id=OWNER, journey_id=None))
+
+    draft = _generator(engine, gateway=_scripted()).generate_plan(_request())
+
+    assert draft.replayed is False
+    assert draft.plan.version == 1
+    # The constraints are the record's own: they were read, not defaulted, through the owner scope.
+    assert draft.plan.week_capacity_minutes == WEEK_CAPACITY_MINUTES
+    pin = _pin(engine, RUN_ONE)
+    assert (pin.journey_id, pin.constraints_version) == (JOURNEY, 1)
+    with engine.connect() as connection:
+        stored = connection.execute(
+            select(RECORDS.c.owner_id, RECORDS.c.journey_id).where(
+                RECORDS.c.record_id == JOURNEY,
+                RECORDS.c.record_type == RecordType.JOURNEY.value,
+            )
+        ).one()
+    # The layout F-GOLDEN-01 was found in: the create route writes the record owner-scoped.
+    assert tuple(stored) == (OWNER, None)
+
+
+def test_a_journey_contract_of_another_owner_is_not_visible_to_the_owner_scope(
+    engine: Engine,
+) -> None:
+    """The owner-scoped contract read resolves only this owner's records, so no existence oracle."""
+    _seed_owner(engine)
+    _seed_journey_row(engine)
+    _seed_foreign_contract(engine)
+    _seed_run(engine, RUN_TWO, journey_id=FOREIGN_JOURNEY)
+    gateway = _scripted()
+
+    with pytest.raises(NotFoundFailure):
+        _generator(engine, gateway=gateway).generate_plan(
+            _request(run_id=RUN_TWO, scope=Scope(owner_id=OWNER, journey_id=FOREIGN_JOURNEY))
+        )
+
+    assert gateway.script.calls == 0
+    assert _record_counts(engine)[RecordType.PLAN.value] == 0
+
+
+def test_a_resumed_pin_naming_another_journey_is_refused_before_any_read(
+    engine: Engine,
+) -> None:
+    """A checkpoint may not repin a generation to another journey's frozen capacity."""
+    _seed_owner(engine)
+    _seed_journey_row(engine)
+    _seed_foreign_contract(engine)
+    _seed_run(engine, RUN_TWO)
+    _seed_checkpoint(
+        engine,
+        RUN_TWO,
+        PlanInputPin(
+            journey_id=FOREIGN_JOURNEY,
+            constraints_version=1,
+            catalogue_version=_catalogue().version,
+            analysis=(AnalysisInputPin(id=GAP_DOCUMENTED, version=1),),
+        ),
+    )
+    gateway = _scripted()
+
+    with pytest.raises(InvalidDocumentFailure) as refused:
+        _generator(engine, gateway=gateway).generate_plan(_request(run_id=RUN_TWO))
+
+    assert refused.value.code is ErrorCode.INVALID_DOCUMENT
+    assert dict(refused.value.details) == {"field": "journey_id"}
+    assert gateway.script.calls == 0
+    assert _record_counts(engine)[RecordType.PLAN.value] == 0
