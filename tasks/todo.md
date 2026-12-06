@@ -990,12 +990,17 @@ and its evidence is recorded in the ledger.
   One scoped `react-refresh` disable is stated in a JSDoc rationale because the route table can never be
   a Fast Refresh boundary and the card's allowlist forbids a new module.
 
-- [ ] **W.10 · Wire the assessment, progress, readiness, export and account routes** · lane B · est 0.5 · deps: W.05, W.06, W.07, W.08, W.11, W.09
+- [x] **W.10 · Wire the assessment, progress, readiness, export and account routes** · lane B · est 0.5 · deps: W.05, W.06, W.07, W.08, W.11, W.09
   Add the remaining workspace routes, navigation entries and focus handling; keep the shell's existing
   landmarks and error boundary. This is the only other card that edits `routes.tsx`.
   Acceptance: `npm run test -- --run src/app/App.test.tsx && npm run typecheck && npm run lint`.
   Allowlist: `frontend/src/app/routes.tsx`, `frontend/src/components/Layout.tsx`,
   `frontend/src/app/App.test.tsx`, `frontend/src/components/Layout.test.tsx`.
+  **Done:** `8e84eb0` (merge `094c860`). Verified in the integration tree: 55 route tests and the full
+  **482 Vitest** suite passed, typecheck and lint clean. One shared `JourneyRoute` resolver supplies
+  every `journeyId` with loading, failed-with-retry and no-journey states and hands focus to the page's
+  own heading; the assessment route renders the page bare so it keeps its validated target state. No
+  page folder was touched.
 
 - [x] **X.12 · Publish the three contract seams the web cards need** · lane A · deps: X.10b, I3.02
   The PDF preview already reads four query parameters, the tutor stream already emits three frame
