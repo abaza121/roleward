@@ -68,3 +68,24 @@ the live JSON-format trial still returns no visible content.
 - **Playwright stubs one suite.** `i2-i4-mobile.spec.ts` stubs the API at the HTTP boundary because the
   I2–I4 journey spec owns the fixture server; the journey, shell and mobile specs all passed in this run,
   but the mobile proof is a stubbed-data proof.
+
+## Second run — after the corpus, the export copy and the browser proof
+
+Two more lane commits landed after the table above (`58c7c44`/`0782f92` corpus, `dd8d24b` export copy,
+`cb9e8f3` corpus metrics), so the affected checks were re-run at the final head:
+
+| # | Command | Result at the final head |
+|---|---|---|
+| 19 | `uv run pytest -q` (backend) | **3085 passed, 1 skipped, 1 deselected** in 117.30 s |
+| 20 | `npm run test -- --run` | **536 passed in 32 files** |
+| 21 | `npm run test:e2e` | **57 passed in 32.2 s** — the run that was blocked while another checkout held port 8000 |
+| 22 | `uv run pytest tests/invariants/test_i5_corpus_metrics.py -q` | **6 passed**; recall@5 19/19, support precision 26/78, both pinned to the committed report |
+| 23 | `uv run pytest tests/invariants/test_i2_i4_corpus.py` etc. | **65 passed** across corpus, golden, isolation, label-isolation and splits |
+
+The browser count rose from 47 to 57 because the mobile spec, the journey spec's export step and the
+corpus-driven page assertions grew with the merged cards. Support precision is reported as **not met** and
+is a corpus/retrieval finding, not a card defect: the top-five window the retrieval returns includes
+pack-selected passages a question does not label.
+
+**Criterion 10 remains partial** — no live plan→lesson→tutor→assessment journey is recorded yet; the LIVE.07
+harness is still building. Everything else in the pack is now evidenced at a committed head.

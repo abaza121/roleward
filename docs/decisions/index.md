@@ -179,3 +179,9 @@ Two points from plan §18 are not conflicts but are worth recording next to the 
   contracts, error envelope, milestones.
 - [Intelligence Design](../job-readiness-platform-intelligence-design.md) — evidence policy,
   retention and deletion boundaries.
+
+## Wave 5–7 close-out decisions (2026-12-06)
+
+- **P.02 parked (owner: 2026-12-06).** `gameplay-01` cannot run through the loop because a scripted response resolves on `(task, prompt_version, output_schema, call_index)` with no scenario dimension, the model gateway is built without a scenario, and fixture research is pinned to the `i2-i4` corpus (F-GOLDEN-11). The owner keeps it for I5's L5.05 rather than changing the fixture framework now.
+- **Corpus measured, not claimed.** P.01b computes recall@5 **19/19** over the nineteen questions that carry a supporting label and support precision **26/78** over every passage kept in a top five. The report states both, says the precision target is not met, and its figures are pinned by the test so drift fails the gate. The corpus equals the LKRES §10 size but is not the human-reviewed gold benchmark that spec describes.
+- **Clock-bound fixtures are a defect class.** Nine API modules seeded a session at a fixed instant plus twelve hours, so the authenticated surface turned into 401s at 21:30Z (F-FIXTURE-01). Fixtures now use a non-rotting bound; a finite pin in a fixture is a defect, not a detail.
