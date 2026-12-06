@@ -75,6 +75,20 @@ answer. No criterion result, aggregate, evidence record or observation is writte
 a proposal that carries one fails the strict `TutorProposal` schema before this module sees it
 (Engine Spec §4.2; D-12).
 
+A stated stance per assistance level
+------------------------------------
+The learner turn's assistance value is not only metadata: the rendered context also states the
+teaching stance that value means, so the model is told what the *engine* expects of an answer rather
+than inferring it from a value name. `hints` states that the completed answer must not appear and
+that the smallest useful next step, with the citation supporting it, is what is wanted;
+`direct_solution` states that the learner explicitly asked for the full solution and that the turn
+records that request. `unassisted` and `unknown` add no stance, because the context already states
+the value and a stance there would be an instruction nobody asked for. The stance is one
+deterministic sentence block quoted as untrusted context data, exactly like the learner's message,
+and it cannot relax anything: every claim still resolves against this turn's manifest, the one
+repair and the qualify-or-omit rule are unchanged, the frozen rubric is unchanged, and no stance
+claims mastery or reinterprets the assistance the learner requested.
+
 Replay and disconnects
 ----------------------
 `tutor_turn_request_hash` binds one replay key to the authorised scope, the session, the learner's
@@ -252,6 +266,47 @@ TUTOR_LIMITED_ANSWER_NOTE: Final[str] = (
 
 #: The paragraph a turn with qualified or omitted citations gains, stated once.
 TUTOR_QUALIFICATION_INTRO: Final[str] = "Some claims are qualified rather than supported."
+
+#: The stated teaching stance one `hints` turn is rendered with, quoted as untrusted context data.
+#:
+#: The stance is engine vocabulary, not model output: it is the same block on every hints turn, and
+#: it names what the answer may and may not contain. It never relaxes the citation rules — every
+#: claim still needs a span of this turn's manifest, and the one-repair-then-qualify-or-omit path is
+#: unchanged — because the frozen rubric and ADR-005's single repair bound the answer, not the
+#: learner's requested help.
+TUTOR_HINTS_STANCE: Final[str] = (
+    "The learner requested a hint. Do not state the completed answer and do not write the finished "
+    "solution, the final wording of the exercise or a step-by-step walkthrough that would let the "
+    "learner copy it. Give the smallest useful next step: name what to look at and why it matters, "
+    "in at most a few sentences, and you may name the citation that supports that next step. A "
+    "claim you make still needs a span_id from this turn's retrieval manifest, exactly as any "
+    "other claim does."
+)
+
+#: The stated teaching stance one `direct_solution` turn is rendered with, quoted as untrusted data.
+#:
+#: A full solution is an explicit request, so this stance permits the completed answer while keeping
+#: the turn's provenance honest: the answer may state the solution, its claim citations resolve
+#: against the same manifest, and the turn records the assistance the learner asked for rather than
+#: any claim about what the learner can now do unaided.
+TUTOR_DIRECT_SOLUTION_STANCE: Final[str] = (
+    "The learner explicitly requested the direct solution. You may state the completed answer for "
+    "this exercise, including the full result and the steps that produce it. Every claim still "
+    "needs a span_id from this turn's retrieval manifest, and a claim you cannot cite is kept with "
+    "its limitation stated rather than presented as supported. This turn records that the direct "
+    "solution was requested; it states nothing about what the learner can do unaided, and it is "
+    "not a judgement of the learner's work."
+)
+
+#: The stance stated for each assistance level; absence is the documented absence of a stance.
+#:
+#: `unassisted` and `unknown` add nothing: the context already states the assistance value, and a
+#: stance would be a teaching instruction the learner did not ask for. Only the two levels whose
+#: behaviour a reader could otherwise get wrong are stated.
+_TUTOR_STANCES: Final[Mapping[AssistanceLevel, str]] = {
+    AssistanceLevel.HINTS: TUTOR_HINTS_STANCE,
+    AssistanceLevel.DIRECT_SOLUTION: TUTOR_DIRECT_SOLUTION_STANCE,
+}
 
 #: Safe text a learner turn past the message bound carries.
 MESSAGE_TOO_LONG_MESSAGE: Final[str] = (
@@ -1855,7 +1910,10 @@ def _context_text(
     Every untrusted value — the learner's message, the lesson body, a passage excerpt, an evidence
     scope, an observation statement, a turn text and every reason — is JSON-quoted, so a newline, a
     Markdown fence or an instruction inside it stays one quoted value and cannot open a section of
-    this block. Ordering is fixed, so two renders of the same state are identical.
+    this block. Ordering is fixed, so two renders of the same state are identical. The stance for a
+    `hints` or `direct_solution` turn is one more quoted line of the learner-turn section:
+    `requested_stance` appears only for those two levels, so an unassisted turn renders exactly the
+    block it rendered before the stance existed.
 
     Args:
         selected: The material chosen for the turn.
@@ -1877,12 +1935,22 @@ def _context_text(
         "## Learner turn",
         f"learner_message: {_quoted(selected.message)}",
         f"requested_assistance: {selected.assistance.value}",
-        "",
-        "## Current objective",
-        f"objective_id: {objective.id}",
-        f"objective_version: {objective.version}",
-        f"observable_action: {_quoted(objective.observable_action)}",
     ]
+    # The stance sits inside the learner-turn section it belongs to, quoted like every other
+    # untrusted value, so a stance can never open a section or read as a system instruction. Only
+    # the two levels whose behaviour a reader could get wrong state one.
+    stance = _TUTOR_STANCES.get(selected.assistance)
+    if stance is not None:
+        lines.append(f"requested_stance: {_quoted(stance)}")
+    lines.append("")
+    lines.extend(
+        [
+            "## Current objective",
+            f"objective_id: {objective.id}",
+            f"objective_version: {objective.version}",
+            f"observable_action: {_quoted(objective.observable_action)}",
+        ]
+    )
     if objective.depth is not None:
         lines.append(f"objective_depth: {objective.depth}")
     lines.append("evidence_criteria:")

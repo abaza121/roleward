@@ -2,7 +2,10 @@ import { useId } from "react";
 import type { JSX } from "react";
 import type { LessonCitation, SessionDraft, TutorTurn } from "../../api/sessions";
 import type { CitedSource } from "./citationSource";
+import { MockInterviewPanel } from "./MockInterviewPanel";
 import { TutorTurnItem } from "./TutorTurnItem";
+import { WorkedExamplePanel } from "./WorkedExamplePanel";
+import { composedRequest } from "./tutorModes";
 import { useTutorConversation } from "./useTutorConversation";
 import type { PendingPhase, RequestedAssistance } from "./useTutorConversation";
 import styles from "./NotebookPage.module.css";
@@ -75,10 +78,15 @@ export function TutorChat(props: TutorChatProps): JSX.Element {
   const prefix = useId();
   const titleId = `${prefix}-title`;
   const helpTitleId = `${prefix}-help-title`;
+  const modesTitleId = `${prefix}-modes-title`;
   const composerId = `${prefix}-composer`;
   const composerHelpId = `${prefix}-composer-help`;
   const pending = conversation.pending;
   const canSend = !conversation.busy && conversation.composer.trim() !== "";
+  // The composer is the only copy of the message, so what the modes report is read back from it. A
+  // composed request the learner has edited stops being reported as the control's own text.
+  const composed = composedRequest(conversation.composer);
+  const composerHasText = conversation.composer.trim() !== "";
 
   return (
     <section className={styles.region} aria-labelledby={titleId} aria-busy={conversation.busy}>
@@ -182,6 +190,28 @@ export function TutorChat(props: TutorChatProps): JSX.Element {
         </p>
       </section>
 
+      <section className={styles.subregion} aria-labelledby={modesTitleId}>
+        <h3 className={styles.subtitle} id={modesTitleId}>
+          Other ways to work
+        </h3>
+        <p className={styles.notice}>
+          Neither control here sends anything. Each one places one fixed message in your message
+          box, where you can read and edit it before you send it yourself.
+        </p>
+        <WorkedExamplePanel
+          busy={conversation.busy}
+          composed={composed?.kind === "worked_example"}
+          composerHasText={composerHasText}
+          onCompose={conversation.composeWorkedExample}
+        />
+        <MockInterviewPanel
+          busy={conversation.busy}
+          composerHasText={composerHasText}
+          onAnnounce={conversation.announce}
+          onComposeRequest={conversation.composeMockInterview}
+        />
+      </section>
+
       <form
         className={styles.composer}
         onSubmit={(event) => {
@@ -202,6 +232,9 @@ export function TutorChat(props: TutorChatProps): JSX.Element {
         <p className={styles.hint} id={composerHelpId}>
           The message is sent at the turn index the session expects. If the turn is refused nothing
           is committed and your text stays on the page, ready to put back in this box.
+          {composed === null
+            ? ""
+            : ` This is exactly the ${composed.kind === "worked_example" ? "worked-example" : "mock-interview"} request, character for character; edit it and the page stops calling it that.`}
         </p>
         <div className={styles.actions}>
           <button className={styles.button} disabled={!canSend} type="submit">
