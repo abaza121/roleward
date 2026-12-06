@@ -522,8 +522,10 @@ def _error_code(response: httpx.Response) -> ErrorCode:
     return ErrorCode(response.json()["result"]["code"])
 
 
-def test_router_is_complete_and_the_factory_exposes_no_readiness_path(tmp_path: Path) -> None:
-    """Prove the router serves every path and that the real factory mounts none of them."""
+def test_router_is_complete_and_the_factory_mounts_every_readiness_path(
+    tmp_path: Path,
+) -> None:
+    """Prove the router serves every path and that the real factory mounts all of them."""
     route_paths = sorted(
         route.path for route in readiness_routes.router.routes if isinstance(route, APIRoute)
     )
@@ -534,17 +536,15 @@ def test_router_is_complete_and_the_factory_exposes_no_readiness_path(tmp_path: 
             assert route.response_model is not None
             assert route.methods == {"GET"}
 
-    settings = _settings(tmp_path / "readiness-unmounted.sqlite3")
+    settings = _settings(tmp_path / "readiness-mounted.sqlite3")
     application = create_app(settings)
     try:
-        mounted = {route.path for route in application.routes if hasattr(route, "path")}
-        assert not any(marker in path for path in mounted for marker in ("/progress", "/readiness"))
         document = application.openapi()
-        assert not any(
-            marker in path
-            for path in cast("dict[str, object]", document["paths"])
-            for marker in ("/progress", "/readiness")
-        )
+        published = set(cast("dict[str, object]", document["paths"]))
+        expected = {
+            route.path for route in readiness_routes.router.routes if isinstance(route, APIRoute)
+        }
+        assert published & expected == expected
     finally:
         application.state.engine.dispose()
 
