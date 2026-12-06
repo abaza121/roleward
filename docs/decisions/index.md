@@ -10,7 +10,8 @@ proposed resolution and current status; the specifications remain unchanged.
 All six I0 ADRs were accepted at CP1 on 2026-12-04, where a human reviewed the layout, the pinned
 versions and the green CI run. ADR-007 records H4's inventory and retention position: D-1 is accepted,
 D-2 is answered in the sign-off checklist and D-3…D-7 remain open, so the no-real-data rule stays in
-force and the deployed retention/deletion work is still unbuilt.
+force. Local journey and account deletion and the journey export now exist from I2–I4 (`187c24e`,
+`20479c5`, `04e5dfd`); deployed purge, backup expiry and a human-reviewed export remain unbuilt.
 
 ## ADRs
 
@@ -23,7 +24,7 @@ force and the deployed retention/deletion work is still unbuilt.
 | [ADR-005](ADR-005-model-gateway-and-prompts.md) | Model gateway and prompts | `accepted` | Scripted OpenAI-compatible gateway, versioned prompt assets, one bounded repair, honest usage, no live spend. |
 | [ADR-006](ADR-006-rendering-safety.md) | Rendering safety | `accepted` | `rehype-sanitize` allowlist, no raw HTML, URL scheme allowlist, inert Mermaid fence, no streaming announcement until S4-02. |
 | [ADR-008](ADR-008-model-proposed-mapping-and-gap-classification.md) | Model-proposed mapping and gap classification | `accepted` | The LLM proposes canonical skill slugs and typed gap findings; the application validates spans, refs, catalog membership, basis truthfulness and coverage, persists proposals and keeps review authoritative. |
-| ADR-007 | [Data inventory and retention defaults](ADR-007-data-inventory-and-retention.md) | `accepted` | Adopts the data inventory and confirms 90/30/14-day retention as approved policy; D-2 is answered in the checklist and D-3…D-7 remain open, with no purge, export or deletion control built yet. |
+| ADR-007 | [Data inventory and retention defaults](ADR-007-data-inventory-and-retention.md) | `accepted` | Adopts the data inventory and confirms 90/30/14-day retention as approved policy; D-2 is answered and D-3…D-7 remain open. Local journey and account deletion (I4.07/I4.09) and the export (I4.06) now exist; deployed purge, backup expiry and a human-reviewed export remain outstanding. |
 | [ADR-009](ADR-009-deterministic-planning-rubrics-evidence.md) | Deterministic planning, rubrics and evidence | `accepted` | The runtime schedules activities, freezes the rubric before the attempt and projects evidence deterministically from accepted evaluations and exposure; the model proposes only. |
 | [ADR-010](ADR-010-provisional-streaming-validated-final.md) | Provisional streaming, validated final turn | `accepted` | SSE deltas are provisional and only the validated turn is persisted; a disconnect leaves an interrupted draft, and assistive technology hears only the final answer. |
 | [ADR-011](ADR-011-derived-retrieval-deletion-search.md) | Derived retrieval, scoped deletion and search rights | `accepted` | FTS5 over authorised passages only, hard journey/account deletion with a hashed receipt, and a free allowlisted search path that is request-budgeted and citation-only. |
@@ -32,6 +33,11 @@ force and the deployed retention/deletion work is still unbuilt.
 
 ADR-005 and ADR-006 record confirmed positions from plan §7 and §9 that carry no `D-xx` identifier;
 the ten numbered decisions map to the other four ADRs below.
+
+ADR-007's own text still states that no export or deletion control exists. The I2–I4 journey export
+and local journey/account deletion have since shipped (`04e5dfd`, `187c24e`, `20479c5`), which meets
+its revisit trigger. ADR-007 is outside this reconciliation's allowlist, so the summary row above
+records the current build state and its amendment is a follow-up rather than a silent rewrite.
 
 ## Confirmed decisions
 
@@ -122,6 +128,10 @@ each decision to its record. No specification was edited to accommodate them.
 |---|---|---|
 | 2026-12-06 | The prompt-optimization cycle is capped at **$5 USD** instead of the $30 stated in O-3. The milestone's shared live ledger cap stays $30 and remains the stop for every live call; only the optimization pass is narrowed. | [ADR-013](ADR-013-live-provider-budget-prompt-optimization.md) amendment; LIVE.04 runs `optimize-prompts --budget-usd 5` and the CP13 report states the cap and the actual spend. |
 | 2026-12-06 | The **live completion ceiling is 32,768 tokens** (owner), because the pinned provider's reasoning channel consumes the whole budget at 16,384 and returns empty visible content. `MAX_EXTRACTION_OUTPUT_TOKENS` is raised from Engine Spec §4.4's 2,000 to that ceiling as a recorded deviation; the specification is not edited. Reasoning mode is unchanged (no `reasoning_effort` sent). | [ADR-013](ADR-013-live-provider-budget-prompt-optimization.md) amendment; LIVE.06 raises the constants, proves the endpoint accepts the request and re-runs the labelled set under a 100,000 µUSD allowance. |
+| 2026-12-06 | The **three web contract seams are published additively** with owner approval: the PDF preview's four query parameters, `TutorTurnStreamFrame` (`text_delta` / `completed` / `error`) and a scoped `GET /journeys/{journey_id}/passages/{span_id}` through `LessonStore.stored_passage`. The existing routes keep their behaviour and wire bytes; the committed `backend/openapi.json` and `frontend/src/api/generated.d.ts` are regenerated by the project commands. Closes F-CONTRACT-01…03. | `f0ebc17` (merge `d16160a`); the seam is read from the regenerated OpenAPI document and client |
+| 2026-12-06 | The **scripted corpus freezes exactly one rubric**: criteria remain on the `idempotent-write-design` activity alone. The scripted assessor holds one case per output schema, keyed by `(task, prompt_version, output_schema, call_index)` with no rubric dimension, so a page that opens any other assessed activity reaches the mounted assessment as `INVALID_MODEL_OUTPUT`. Activities, order, weeks, minutes, capacity, uncovered objectives and the eight-section document are unchanged. | `7d63273` (merge `d316b72`); closes F-WEB-11, and the notebook page's assessable-activity choice (`f4d9162`) follows from it |
+| 2026-12-06 | **Pack preparation is idempotent with an explicit research-again** (owner option 1): reuse compares the request's own inputs — policy version, activity, objective id and version, exclusions, derived facet labels and passage resolvability — and `research_again: true` is the learner's explicit request to research instead of resume. Pack status, coverage and selected snapshots are reported beside the stored pack, not compared. Forcing research on an already-adequate pack bumps the pack version without a research run (F-WEB-15). | `c3531f6` (merge `84060a6`); `d8cb17f` sends the flag from the panel's explicit retry; closes F-WEB-13 |
+| 2026-12-06 | **A limited pack is the learner's explicit acceptance** (the F-WEB-06 correction): the notebook stops at a limited state and materialises a lesson only after one explicit action, so `accept_limited_pack=True` follows the learner's decision and no lesson request is sent before it. | `70c1a4e` (merge `bcd6fc4`); found in review before the W.04 merge |
 | 2026-12-06 | The live completion ceiling is **65,536 (2^16)**, a power of two larger than the 64,000-token datum that answered (owner). At 64,000 and 65,536 the large prompt returns `stop` with visible content, so the earlier empty answers were budget-bound. `MAX_EXTRACTION_OUTPUT_TOKENS` carries the same value as a recorded deviation from §4.4's 2,000; the specification is not edited. | [ADR-013](ADR-013-live-provider-budget-prompt-optimization.md) second amendment; the constants and their assertions carry 65,536 and both live datums are in the investigation record. |
 
 **Gate record.** CP11 passed 2026-12-05 on the owner's signature after the baseline and lane
