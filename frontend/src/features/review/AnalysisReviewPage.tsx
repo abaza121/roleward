@@ -86,6 +86,7 @@ import { GapMappings } from "./GapMappings";
 import type { CandidateMappingEntry } from "./GapMappings";
 import { RequirementsPanel } from "./RequirementsPanel";
 import type { ReviewableRequirement } from "./RequirementsPanel";
+import { uuid7 } from "./uuid7";
 
 /** The success document of one analysis start, as the route publishes it. */
 type StartDocument =
@@ -922,10 +923,11 @@ export function AnalysisReviewPage(): JSX.Element {
   const [chosenJobId, setChosenJobId] = useState<string | null>(null);
   const [chosenCandidateId, setChosenCandidateId] = useState<string | null>(null);
   // The review side: which mapping is open, the saved review that read returned, and the profile a
-  // first correction creates. The profile identifier is minted once per page session and never
-  // stored; a read that reports a reviewed profile replaces it with the server's own identity.
+  // first correction creates. The identifier is minted once per page session, never stored, and in
+  // the version 7 layout the `profile:` grammar binds to time; a read that reports a reviewed
+  // profile replaces it with the server's own identity.
   const [profile, setProfile] = useState<{ readonly id: string; readonly version: number | null }>(
-    () => ({ id: `profile:${crypto.randomUUID()}`, version: null }),
+    () => ({ id: `profile:${uuid7()}`, version: null }),
   );
   const [selectedGapId, setSelectedGapId] = useState<string | null>(null);
   const [savedReview, setSavedReview] = useState<SavedReviewState>({ kind: "idle" });
