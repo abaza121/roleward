@@ -139,8 +139,9 @@ BASE_URL: Final[str] = "https://testserver"
 PROBE_REQUEST_ID: Final[str] = "i2-i4-isolation-scope-probe"
 
 #: Number of byte-identical refusals proved before the deletion test adds its own probe. The log
-#: test pins it so a dropped probe cannot silently reduce the evidence.
-EXPECTED_PROBES_BEFORE_DELETION: Final[int] = 43
+#: test pins it so a dropped probe cannot silently reduce the evidence. It counts the plan section's
+#: two activities-read denials as well as the older plan probes.
+EXPECTED_PROBES_BEFORE_DELETION: Final[int] = 45
 
 #: Two synthetic addresses; `example.test` is reserved, unroutable and never a real person.
 ACTOR_A_EMAIL: Final[str] = "i2-i4-isolation-a@example.test"
@@ -2033,6 +2034,19 @@ def _plan_approve_path(journey: str, version: int) -> str:
     return f"{_plan_version_path(journey, version)}/approve"
 
 
+def _plan_activities_path(journey: str, version: int) -> str:
+    """Return one plan version's activities read path.
+
+    Args:
+        journey: Journey identifier.
+        version: Exact plan version whose activities are read.
+
+    Returns:
+        The request path.
+    """
+    return f"{_plan_version_path(journey, version)}/activities"
+
+
 def _prepare_path(journey: str, activity_id: str) -> str:
     """Return one activity's source-pack preparation path.
 
@@ -3102,6 +3116,11 @@ def test_both_actors_hold_real_material(workspace: Workspace) -> None:
         a.design.plan_id
     ]
     assert _require_ok(workspace.client, a, _plan_version_path(a.journey, 2))["plan"] is not None
+    activities = _require_ok(
+        workspace.client, a, _plan_activities_path(a.journey, material_a.plan_version)
+    )
+    assert activities["plan_version"] == material_a.plan_version
+    assert _items(activities["activities"]), "the approved plan schedules activities"
     status = _require_ok(workspace.client, a, _plan_status_path(a.journey, material_a.plan_run))
     assert status["run_id"] == material_a.plan_run
     notebook = _require_ok(workspace.client, a, _notebook_path(a.journey))
@@ -3142,6 +3161,10 @@ def test_plan_boundaries_refuse_foreign_identifiers_like_unknown_ones(
         """Read A's approval run status."""
         return _get(client, a, _plan_status_path(a.journey, ma.plan_run))
 
+    def own_activities() -> httpx.Response:
+        """Read A's approved plan activities."""
+        return _get(client, a, _plan_activities_path(a.journey, ma.plan_version))
+
     denials = (
         _get_denial(
             client,
@@ -3161,6 +3184,31 @@ def test_plan_boundaries_refuse_foreign_identifiers_like_unknown_ones(
             foreign_path=_plan_version_path(a.journey, ma.plan_version),
             unknown_path=_plan_version_path(UNKNOWN_JOURNEY, ma.plan_version),
             own_read=own_plan,
+            supplied=frozenset({a.journey}),
+        ),
+        _get_denial(
+            client,
+            b,
+            name="plan-activities-foreign-journey",
+            boundary=(
+                "A's plan activities, named by A's approved version, answer like an unknown "
+                "journey."
+            ),
+            foreign_path=_plan_activities_path(a.journey, ma.plan_version),
+            unknown_path=_plan_activities_path(UNKNOWN_JOURNEY, ma.plan_version),
+            own_read=own_activities,
+            supplied=frozenset({a.journey}),
+        ),
+        _get_denial(
+            client,
+            b,
+            name="plan-activities-unknown-version",
+            boundary=(
+                "A plan version no plan of A's journey held answers like an unknown journey."
+            ),
+            foreign_path=_plan_activities_path(a.journey, UNKNOWN_VERSION),
+            unknown_path=_plan_activities_path(UNKNOWN_JOURNEY, UNKNOWN_VERSION),
+            own_read=own_activities,
             supplied=frozenset({a.journey}),
         ),
         _get_denial(

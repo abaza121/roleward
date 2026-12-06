@@ -159,7 +159,13 @@ from roleward.api.notebook import (
     PassageExcerpt,
     build_notebook_admission_service,
 )
-from roleward.api.plans import PLAN_SURFACE_ATTRIBUTE, PlanSurface, StoredPlanVersion
+from roleward.api.plans import (
+    PLAN_SURFACE_ATTRIBUTE,
+    PlanSurface,
+    ScheduledPlanActivity,
+    StoredPlanActivities,
+    StoredPlanVersion,
+)
 from roleward.api.readiness import READINESS_SURFACE_ATTRIBUTE, ReadinessSurface
 from roleward.api.routes import (
     analysis,
@@ -1271,6 +1277,58 @@ class _PlanSurface:
         plan = _plan_at_version(self._stores.records, scope, version)
         document = self._stores.documents.stored_document(scope, plan.id, plan.version)
         return StoredPlanVersion(plan=plan, document=document)
+
+    def read_activities(self, scope: Scope, version: int) -> StoredPlanActivities:
+        """Read one exact plan version's scheduled activities with their rubric references.
+
+        Args:
+            scope: Owner and journey the plan and its rubrics belong to; a foreign plan is not
+                found.
+            version: Exact plan version to read.
+
+        Returns:
+            The stored plan version with one entry per scheduled activity in plan order, each
+            carrying the current rubric frozen for it or `None` when none exists.
+
+        Raises:
+            NotFoundFailure: If the version is not visible in the scope, identical to an absent
+                one.
+            InvalidDocumentFailure: If a stored plan or rubric payload does not decode, or one
+                activity is judged by two current rubrics.
+            ValidationFailure: `AMBIGUOUS_ENTITY` if more than one plan holds that version.
+        """
+        plan = _plan_at_version(self._stores.records, scope, version)
+        # Plan §7.1 keys one rubric per activity, so the current rubric rows are indexed once by the
+        # activity they judge. A second rubric for one activity is ambiguous, not a choice to make.
+        rubrics: dict[ActivityId, Rubric] = {}
+        for record in self._stores.records.list(scope, RecordType.RUBRIC):
+            rubric = record.payload
+            if not isinstance(rubric, Rubric):
+                raise InvalidDocumentFailure(
+                    "the stored rubric payload is not a Rubric",
+                    record_id=record.record_id,
+                    field="payload",
+                )
+            if rubric.activity_id in rubrics:
+                raise InvalidDocumentFailure(
+                    f"activity {rubric.activity_id} is judged by two current rubrics; plan §7.1 "
+                    "keys one rubric per activity, so the version a client would name is "
+                    "ambiguous.",
+                    record_id=rubric.activity_id,
+                    field="rubric",
+                )
+            rubrics[rubric.activity_id] = rubric
+        # The plan's own order is the answer: weeks as the plan orders them, activities as each
+        # week schedules them. A reading activity keeps the `None` the join found, never an
+        # invented rubric, because the lesson route refuses an unassessable activity by design.
+        activities = tuple(
+            ScheduledPlanActivity(
+                week=week.week, activity=activity, rubric=rubrics.get(activity.id)
+            )
+            for week in plan.weeks
+            for activity in week.activities
+        )
+        return StoredPlanActivities(plan=plan, activities=activities)
 
     def approve(
         self,
