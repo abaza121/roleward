@@ -28,7 +28,13 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
 
 ## Entry and foundation
 
-- [ ] **X5.01 · Verify the I2–I4 tail and record the I5 dispatch** · orchestrator · est 0.5 · deps: owner instruction
+- [x] **X5.01 · Verify the I2–I4 tail and record the I5 dispatch** · orchestrator · est 0.5 · deps: owner instruction
+  <sub>Done at `d9c32de`: the I5 plan, card ledger and handoff are committed docs-only; the merged
+  tail cards are `P.04b 2fa3a44`, `P.04-SCHEMA f610980`, `P.05 419b79a`, `P.06b 1798263`,
+  `P.01a-b 58c7c44/0782f92/49fc0dc`, `P.03 417c83f`, all ancestors of `milestone-i5`; CP13 is
+  recorded in `docs/evidence/i2/cp13/` with criterion 10 partial; `P.04-ROUTE` and `LIVE.07` were
+  still in flight (see X5.02), `P.07` queues behind `P.04-ROUTE`, and P.01/P.02/P.03 are absorbed
+  by L5.04/L5.05/W5.11. Baseline receipt: `docs/evidence/i5/cp14/baseline.md`.</sub>
   Confirm which I2–I4 cards are merged (G.06, CP13, P.04–P.07, P.01–P.03). Record the owner's I5
   authorisation, the CP13 disposition, the P1-ahead-of-I5 waiver and D-40 (one diff, one diagnostic).
   Commit the
@@ -42,6 +48,13 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `docs/**`, `tasks/plan.md`, `tasks/todo.md`, `.orca/state.json` (orchestrator only).
 
 - [ ] **X5.02 · Create `milestone-i5` and prepare the five worktrees** · orchestrator · est 0.4 · deps: X5.01
+  <sub>In progress: `milestone-i5` exists at `d9c32de`; lanes B (`terrapin`, `i5-b`), C (`skate`,
+  `i5-c`) and E (`sandworm`, `i5-e`) are reset with empty diffs and backed up as
+  `backup/i5-pre-<lane>-<sha>`; their dependencies are installed and the baseline gate is green
+  (3091 backend, 536 Vitest, 57 Playwright). Lane E resolved to the clean, idle `sandworm` worktree
+  (no `sandstorm` exists; `eelgrass` untouched). Lanes A and D are deferred only because their
+  carried-over workers (`P.04-ROUTE` `ctx_f21721a621ea`, `LIVE.07` `ctx_1c7f3f12c08f`) are live and
+  hold uncommitted work; each lane is reset to `i5-a`/`i5-d` the moment its commit merges.</sub>
   Create the branch from the I2–I4 tip once the active I2–I4 worker has committed and merged; if that
   worker is not moving, branch from the last commit and record the uncommitted paths as a residual.
   Use the main checkout as the integration checkout only when the owner's P1 work is merged and the
