@@ -41,6 +41,22 @@ State                         Rule
                               misconception observation about a demonstrated skill.
 ============================  ==============================================================
 
+A later independent result supersedes an earlier failure
+----------------------------------------------------------
+An earlier judged `not_met` and a later independent, unassisted `met` are observations of one
+objective at different times, not two claims about the same moment: the learner sat an attempt,
+failed it, practised and then passed a new one. The fold therefore compares each judged failure
+with the demonstrations of its objective. A demonstration observed strictly later, from another
+attempt, replaces the failure for this projection, so the fold can reach `demonstrated` without
+averaging and without deleting anything: the failed attempt, its judgement and its evidence stay
+stored and readable, and the failure keeps contributing assessed practice when nothing demonstrates
+(IDD §5.2 rows 3 and 4; US-01's core loop). A second judgement of the *same* attempt is still two
+claims about one answer at one time, and a failure that comes after the latest demonstration is
+still something this scope cannot answer, so both stay material and send the projection to
+`needs_review`. Only a judged `not_met` record is replaced this way: the self-reported contradiction
+a material review raises needs the explicit resolution (`resolve_evaluation_review`) to withdraw
+it, so a learner's dispute is never outvoted by a later assessment behind their back.
+
 **A review argues, an explicit resolution decides.** `review_evaluation` records a learner's
 dispute or correction beside the judgement it concerns and folds the affected projections again: the
 words and the review's key become one observation record, a *material* review raises one
@@ -74,10 +90,11 @@ required criterion still sends the projection to review.
 Conflict is review, never a winner
 ----------------------------------
 `needs_review` is the one state produced by disagreement rather than by strength. A contradicting
-accepted evaluation (`not_met`) that lands on an objective the scope already demonstrates, or a live
-`suspected`/`confirmed` `possible_misconception` observation about a demonstrated skill, names its
-parties in `conflict_evidence_ids` and `conflict_observation_ids` while `evidence_ids` keeps the
-supporting records. Only a demonstration can be contradicted: a failed attempt beside practice is a
+accepted evaluation (`not_met`) that lands on an objective the scope already demonstrates — and that
+no later independent demonstration superseded — or a live `suspected`/`confirmed`
+`possible_misconception` observation about a demonstrated skill, names its parties in
+`conflict_evidence_ids` and `conflict_observation_ids` while `evidence_ids` keeps the supporting
+records. Only a demonstration can be contradicted: a failed attempt beside practice is a
 weak response rather than a conflict (IDD §5.2 row 4), and it stays practice at that objective.
 Neither side of a review is deleted, replaced or outvoted, which is why the projection can be
 reviewed instead of trusted. A `resolved` or `superseded` observation no longer conflicts, and a
@@ -1009,6 +1026,29 @@ def rebuild_skill_state(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Claim:
+    """When one folded record was observed, and whether a later result may replace it.
+
+    The fold needs two facts the record itself does not answer once it has been applied: whether a
+    contradiction is a judged failure that a later independent demonstration can supersede, and the
+    moment each demonstration was observed, so "later" is decided from the records rather than from
+    the order they happened to arrive in. Nothing here is inferred: both facts are read off the
+    record and the aggregate of the evaluation that minted it.
+
+    Attributes:
+        observed_at: The record's own observation instant (`Evidence.observed_at`), timezone-aware.
+        attempt_id: Attempt the record came from, or `None` for a record with no attempt.
+        judged_failure: True only for a judged `not_met` record from a named attempt: an earlier
+            independent result a later independent demonstration can supersede. A self-reported
+            contradiction is never marked this way; only an explicit resolution retires it.
+    """
+
+    observed_at: datetime
+    attempt_id: AttemptId | None
+    judged_failure: bool
+
+
 class _Fold:
     """Accumulator behind one `build_skill_state` call; mutable and private to this module.
 
@@ -1020,6 +1060,8 @@ class _Fold:
         _supporting: Supporting evidence identifier per required objective.
         _demonstrated: Evidence identifier that established each objective's demonstration.
         _contradictions: Contradicting evidence identifier per required objective.
+        _claims: The moment and provenance of every folded record, so an earlier judged failure can
+            be compared with the demonstrations that came after it.
         _skill_support: Supporting evidence identifier about the skill rather than one objective.
         _skill_state: Strongest supporting state of skill-level evidence.
         _skill_contradictions: Contradicting evidence identifier about the skill itself.
@@ -1061,6 +1103,7 @@ class _Fold:
         self._contradictions: dict[ObjectiveId, set[EvidenceId]] = {
             objective_id: set() for objective_id in required
         }
+        self._claims: dict[EvidenceId, _Claim] = {}
         self._skill_support: set[EvidenceId] = set()
         self._skill_state = SkillState.NOT_ASSESSED
         self._skill_contradictions: set[EvidenceId] = set()
@@ -1106,6 +1149,13 @@ class _Fold:
             # and is now history the projection no longer rests on.
             return
         contradicted = evidence.claim_direction is EvidenceClaimDirection.CONTRADICTS
+        # Keep the moment and provenance of every folded claim: whether a failure was superseded
+        # is decided over the whole input, never by the order the caller happened to pass it in.
+        self._claims[evidence.id] = _Claim(
+            observed_at=evidence.observed_at,
+            attempt_id=evidence.attempt_id,
+            judged_failure=_is_judged_failure(accepted),
+        )
         if evidence.objective_id is None:
             self._skill_support.add(evidence.id)
             if contradicted:
@@ -1190,7 +1240,7 @@ class _Fold:
             set(self._skill_contradictions) if demonstrates_something else set()
         )
         for objective_id in demonstrated:
-            conflict_evidence |= self._contradictions[objective_id]
+            conflict_evidence |= self._unreplaced_contradictions(objective_id)
         conflict_observations: set[ObservationId] = (
             set(self._misconceptions) if demonstrates_something else set()
         )
@@ -1219,6 +1269,59 @@ class _Fold:
             conflict_evidence_ids=tuple(sorted(conflict_evidence)),
             conflict_observation_ids=tuple(sorted(conflict_observations)),
         )
+
+    def _unreplaced_contradictions(self, objective_id: ObjectiveId) -> set[EvidenceId]:
+        """Return one objective's contradicting records that no later result replaced.
+
+        A judged `not_met` followed by a later independent, unassisted `met` is the learner's own
+        progress, not two claims about one moment: the failure describes an earlier attempt and the
+        later demonstration describes a retry. Such a failure is left out of this projection's
+        conflict parties, which is what lets fail → practise → independent pass reach
+        `demonstrated`; the record itself stays stored and unchanged (IDD §5.2 rows 3 and 4, US-01).
+        Everything else stays material: a second judgement of the same attempt, a self-reported
+        contradiction a review raised, a failure the fold cannot order by time, and a failure that
+        came after the latest demonstration.
+
+        Args:
+            objective_id: Required objective whose failures and demonstrations are compared.
+
+        Returns:
+            The contradiction identifiers that still argue against this objective's demonstration.
+        """
+        demonstrations = tuple(
+            self._claims[evidence_id] for evidence_id in self._demonstrated[objective_id]
+        )
+        material: set[EvidenceId] = set()
+        for contradiction_id in self._contradictions[objective_id]:
+            contradiction = self._claims[contradiction_id]
+            if contradiction.judged_failure and any(
+                self._later_result(demonstration, contradiction) for demonstration in demonstrations
+            ):
+                continue
+            material.add(contradiction_id)
+        return material
+
+    @staticmethod
+    def _later_result(demonstration: _Claim, contradiction: _Claim) -> bool:
+        """Report whether one demonstration replaced an earlier judged failure.
+
+        Two conditions, both read from the records. The demonstration must have been observed
+        strictly later than the failure, so two results filed for the same moment stay a
+        disagreement rather than a sequence. It must also come from a different attempt: two
+        judgements of one answer disagree about the same text however far apart they were filed,
+        so a clock ordering alone would let one submission be both failed and passed. A retry is a
+        new attempt, and that is what supersedes the older result.
+
+        Args:
+            demonstration: Claim of a record that established the objective's demonstration.
+            contradiction: Claim of the judged failure it is compared with.
+
+        Returns:
+            True when the demonstration is the later of the two independent results.
+        """
+        if demonstration.attempt_id == contradiction.attempt_id:
+            return False
+        return demonstration.observed_at > contradiction.observed_at
 
     def _state(self, *, demonstrated: tuple[ObjectiveId, ...]) -> SkillState:
         """Return the state the supporting evidence establishes, ignoring disagreement.
@@ -1316,6 +1419,31 @@ def _contradicted_state(accepted: AcceptedEvidence) -> SkillState:
         SkillState.PRACTISING
         if METHOD_CEILINGS[accepted.evidence.method] is SkillState.PRACTISING
         else SkillState.NOT_ASSESSED
+    )
+
+
+def _is_judged_failure(accepted: AcceptedEvidence) -> bool:
+    """Report whether one folded record is a judged failure a later result may replace.
+
+    The fold supersedes a failure only when the record is an independent result the learner's own
+    sequence of attempts produced: its evaluation published `not_met`, the method is a judged one
+    and the record names the attempt whose text failed, so the next attempt is demonstrably a
+    different answer observed later. A self-reported contradiction is never eligible — only the
+    explicit resolution withdraws a review's `candidate_correction` — and a record with no attempt
+    cannot be placed in that sequence at all.
+
+    Args:
+        accepted: The record with the aggregate of the evaluation that minted it.
+
+    Returns:
+        True only for a contradicting judged `not_met` record from a named attempt.
+    """
+    evidence = accepted.evidence
+    return (
+        evidence.claim_direction is EvidenceClaimDirection.CONTRADICTS
+        and accepted.aggregate is RubricOutcome.NOT_MET
+        and evidence.attempt_id is not None
+        and METHOD_CEILINGS[evidence.method] is SkillState.PRACTISING
     )
 
 

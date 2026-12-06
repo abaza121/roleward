@@ -490,6 +490,7 @@ def _evaluation(
     aggregate: RubricOutcome,
     *,
     evaluation_id: str = EVALUATION_ONE,
+    evaluated_at: datetime = FIXED_TIME,
 ) -> Evaluation:
     """Build one committed evaluation whose aggregate is the published rule's own verdict.
 
@@ -498,6 +499,8 @@ def _evaluation(
         rubric: The frozen rubric the attempt named.
         aggregate: Verdict the evaluation should carry.
         evaluation_id: `evaluation:<uuid7>` identifier of the judgement.
+        evaluated_at: Instant the judgement was made; it becomes the evidence record's
+            `observed_at`, so successive judgements of a retried activity differ here.
 
     Returns:
         The evaluation, with one result per criterion pointing at the whole stored answer.
@@ -532,7 +535,7 @@ def _evaluation(
             model="scripted-assessor",
             run_id=RUN_ID,
         ),
-        evaluated_at=FIXED_TIME,
+        evaluated_at=evaluated_at,
     )
 
 
@@ -560,6 +563,8 @@ def _evidence(
     method: EvidenceMethod = EvidenceMethod.WRITTEN_EXPLANATION,
     assistance: AssistanceLevel = AssistanceLevel.UNASSISTED,
     direction: EvidenceClaimDirection = EvidenceClaimDirection.SUPPORTS,
+    attempt_id: AttemptId | None = None,
+    observed_at: datetime = FIXED_TIME,
 ) -> Evidence:
     """Build one stored evidence record without going through the minting path.
 
@@ -571,9 +576,13 @@ def _evidence(
         method: How the evidence was obtained.
         assistance: Assistance the learner had while producing it.
         direction: Whether it argues for or against the claim.
+        attempt_id: Attempt the record came from, or `None` for a record resting on a synthetic
+            source. A record that names an attempt also names the rubric version it was judged
+            against, because the contract requires both.
+        observed_at: Instant the record claims it observed the answer at.
 
     Returns:
-        Evidence resting on a synthetic source, so it needs no attempt and no rubric version; the
+        Evidence resting on a synthetic source or, when it names an attempt, on that attempt; the
         goldens that describe an evaluation are minted through `mint_evaluation_evidence` instead.
     """
     return Evidence(
@@ -585,9 +594,9 @@ def _evidence(
         claim_direction=direction,
         assistance_level=assistance,
         source_ids=(SOURCE_ID,),
-        attempt_id=None,
-        rubric_version=None,
-        observed_at=FIXED_TIME,
+        attempt_id=attempt_id,
+        rubric_version=None if attempt_id is None else RUBRIC_VERSION,
+        observed_at=observed_at,
     )
 
 
@@ -2072,6 +2081,330 @@ def test_a_stored_projection_is_verified_against_its_hash_and_watermark(
 
     assert changed_hash.value.details.get("field") == "content_hash"
     assert changed_watermark.value.details.get("field") == "watermark"
+
+
+# ---------------------------------------------------------------------------------------------
+# A later independent result supersedes an earlier failure (F-GOLDEN-03).
+# ---------------------------------------------------------------------------------------------
+
+#: Instants of the practice and retry judgements that follow the failed first attempt.
+PRACTICE_TIME: Final[datetime] = datetime(2026, 12, 8, 10, 30, tzinfo=UTC)
+PASS_TIME: Final[datetime] = datetime(2026, 12, 8, 11, 30, tzinfo=UTC)
+
+
+def _judged_attempt(
+    records: SqliteRecordStore,
+    scope: Scope,
+    *,
+    attempt: Attempt,
+    evaluation: Evaluation,
+    objective: LearningObjective,
+    new_evidence_id: Callable[[], EvidenceId],
+    recorded_at: datetime = FIXED_TIME,
+) -> tuple[Evidence, ...]:
+    """Commit one attempt and its judgement, then mint the evidence I4.03 mints for it.
+
+    Args:
+        records: The scoped record store both rows are written through.
+        scope: Journey-scoped authorisation the records belong to.
+        attempt: The immutable attempt the learner submitted.
+        evaluation: Its committed judgement.
+        objective: Objective the verdict is about.
+        new_evidence_id: Identifier factory the minting path uses.
+        recorded_at: Commit instant supplied by the caller's clock.
+
+    Returns:
+        The evidence records the judgement minted, one per objective.
+    """
+    _commit(records, scope, attempt, evaluation)
+    return record_evaluation_evidence(
+        records=records,
+        scope=scope,
+        evaluation=evaluation,
+        attempt=attempt,
+        objectives=(objective,),
+        projection_scope=SCOPE_APPLY,
+        new_evidence_id=new_evidence_id,
+        recorded_at=recorded_at,
+    )
+
+
+def _folded(
+    projections: SkillProjectionStore, scope: Scope, *, stored_at: datetime = LATER_TIME
+) -> SkillStateProjection:
+    """Fold and file the projection of this file's skill at the apply scope.
+
+    Args:
+        projections: Projection port the row is written through.
+        scope: Journey-scoped authorisation.
+        stored_at: Commit instant supplied by the caller's clock; after the fixed write instant,
+            so the stored row moves forward as evidence arrives.
+
+    Returns:
+        The projection now filed for the skill.
+    """
+    return project_skill_state(
+        projections,
+        scope,
+        skill_id=SKILL_IDEMPOTENCY,
+        projection_scope=SCOPE_APPLY,
+        required_objective_ids=(OBJECTIVE_KEY,),
+        stored_at=stored_at,
+    ).stored.projection
+
+
+def test_a_later_independent_pass_supersedes_an_earlier_failed_attempt(
+    scenario: Scenario,
+    engine: Engine,
+    records: SqliteRecordStore,
+    projections: SkillProjectionStore,
+    scope: Scope,
+) -> None:
+    """Fail, practise, pass independently: the retry demonstrates; the failure stays readable.
+
+    The three judgements are observed at successive instants, as they are when a learner submits,
+    fails, practises and retries. The failed attempt, its judgement and its evidence record keep
+    their version-1 payloads, so only the projection's current claim changes.
+    """
+    minted, factory = _counting_factory("evidence")
+    objective = _find(scenario, OBJECTIVE_KEY)
+
+    failure_attempt = _attempt(attempt_id=ATTEMPT_ONE, number=1)
+    failure = _evaluation(failure_attempt, scenario.rubric, RubricOutcome.NOT_MET)
+    (failure_record,) = _judged_attempt(
+        records,
+        scope,
+        attempt=failure_attempt,
+        evaluation=failure,
+        objective=objective,
+        new_evidence_id=factory,
+    )
+    after_failure = _folded(projections, scope)
+    assert after_failure.state is SkillState.PRACTISING
+    assert after_failure.demonstrated_objective_ids == ()
+    assert after_failure.evidence_ids == (failure_record.id,)
+    assert after_failure.conflict_evidence_ids == ()
+
+    practice_attempt = _attempt(attempt_id=ATTEMPT_TWO, number=2, assistance=AssistanceLevel.HINTS)
+    practice = _evaluation(
+        practice_attempt,
+        scenario.rubric,
+        RubricOutcome.PARTIALLY_MET,
+        evaluation_id=EVALUATION_TWO,
+        evaluated_at=PRACTICE_TIME,
+    )
+    (practice_record,) = _judged_attempt(
+        records,
+        scope,
+        attempt=practice_attempt,
+        evaluation=practice,
+        objective=objective,
+        new_evidence_id=factory,
+        recorded_at=PRACTICE_TIME,
+    )
+    after_practice = _folded(projections, scope)
+    assert after_practice.state is SkillState.PRACTISING
+    assert after_practice.demonstrated_objective_ids == ()
+    assert after_practice.evidence_ids == (failure_record.id, practice_record.id)
+    assert after_practice.conflict_evidence_ids == ()
+
+    retry_attempt = _attempt(attempt_id=ATTEMPT_THREE, number=3)
+    retry = _evaluation(
+        retry_attempt,
+        scenario.rubric,
+        RubricOutcome.MET,
+        evaluation_id=EVALUATION_THREE,
+        evaluated_at=PASS_TIME,
+    )
+    (retry_record,) = _judged_attempt(
+        records,
+        scope,
+        attempt=retry_attempt,
+        evaluation=retry,
+        objective=objective,
+        new_evidence_id=factory,
+        recorded_at=PASS_TIME,
+    )
+    after_retry = _folded(projections, scope)
+    assert after_retry.state is SkillState.DEMONSTRATED
+    assert after_retry.reported_state is ProjectionState.DEMONSTRATED
+    assert after_retry.demonstrated_objective_ids == (OBJECTIVE_KEY,)
+    assert after_retry.missing_objective_ids == ()
+    assert after_retry.evidence_ids == (retry_record.id,)
+    assert after_retry.conflict_evidence_ids == ()
+    assert after_retry.conflict_observation_ids == ()
+
+    # The failure is history: stored at version 1, byte-identical to what was minted for it.
+    assert _records_of(engine, RecordType.EVIDENCE) == 3
+    assert len(minted) == 3
+    stored_failure = records.read(scope, failure_record.id)
+    assert isinstance(stored_failure.payload, Evidence)
+    assert stored_failure.payload == failure_record
+    assert stored_failure.version == 1
+    stored_attempt = records.read(scope, ATTEMPT_ONE)
+    assert isinstance(stored_attempt.payload, Attempt)
+    assert stored_attempt.payload == failure_attempt
+    stored_evaluation = records.read(scope, EVALUATION_ONE)
+    assert isinstance(stored_evaluation.payload, Evaluation)
+    assert stored_evaluation.payload == failure
+
+    # A replay of the retry mints nothing, and a rebuild still equals the filed projection.
+    replayed = record_evaluation_evidence(
+        records=records,
+        scope=scope,
+        evaluation=retry,
+        attempt=retry_attempt,
+        objectives=(objective,),
+        projection_scope=SCOPE_APPLY,
+        new_evidence_id=factory,
+        recorded_at=PASS_TIME,
+    )
+    assert replayed == (retry_record,)
+    assert len(minted) == 3
+    rebuilt = rebuild_skill_state(
+        projections,
+        scope,
+        skill_id=SKILL_IDEMPOTENCY,
+        projection_scope=SCOPE_APPLY,
+        required_objective_ids=(OBJECTIVE_KEY,),
+    )
+    assert rebuilt == after_retry
+    assert rebuilt.content_hash == after_retry.content_hash
+    assert rebuilt.watermark == after_retry.watermark
+
+
+def test_an_assisted_later_success_does_not_demonstrate(
+    scenario: Scenario,
+    records: SqliteRecordStore,
+    projections: SkillProjectionStore,
+    scope: Scope,
+) -> None:
+    """The same later shape stays practice when the retry was assisted: recency is not mastery."""
+    minted, factory = _counting_factory("evidence")
+    objective = _find(scenario, OBJECTIVE_KEY)
+
+    failure_attempt = _attempt(attempt_id=ATTEMPT_ONE, number=1)
+    failure = _evaluation(failure_attempt, scenario.rubric, RubricOutcome.NOT_MET)
+    _judged_attempt(
+        records,
+        scope,
+        attempt=failure_attempt,
+        evaluation=failure,
+        objective=objective,
+        new_evidence_id=factory,
+    )
+    assisted_attempt = _attempt(attempt_id=ATTEMPT_TWO, number=2, assistance=AssistanceLevel.HINTS)
+    assisted = _evaluation(
+        assisted_attempt,
+        scenario.rubric,
+        RubricOutcome.MET,
+        evaluation_id=EVALUATION_TWO,
+        evaluated_at=PASS_TIME,
+    )
+    _judged_attempt(
+        records,
+        scope,
+        attempt=assisted_attempt,
+        evaluation=assisted,
+        objective=objective,
+        new_evidence_id=factory,
+        recorded_at=PASS_TIME,
+    )
+    projection = _folded(projections, scope)
+
+    assert len(minted) == 2
+    assert projection.state is SkillState.PRACTISING
+    assert projection.reported_state is ProjectionState.PRACTISING
+    assert projection.demonstrated_objective_ids == ()
+    assert projection.missing_objective_ids == (OBJECTIVE_KEY,)
+    assert projection.conflict_evidence_ids == ()
+    assert projection.evidence_ids == tuple(sorted(minted))
+
+
+def test_two_judgements_of_one_attempt_stay_a_material_conflict() -> None:
+    """Results claiming the same answer at the same time are a conflict, not a sequence."""
+    failure = _accepted(
+        _evidence(
+            evidence_id=EVIDENCE_ONE,
+            direction=EvidenceClaimDirection.CONTRADICTS,
+            attempt_id=ATTEMPT_ONE,
+        ),
+        RubricOutcome.NOT_MET,
+    )
+    same_attempt = _accepted(
+        _evidence(evidence_id=EVIDENCE_TWO, attempt_id=ATTEMPT_ONE, observed_at=PASS_TIME),
+        RubricOutcome.MET,
+    )
+    projection = _projection(_records(evidence=(failure, same_attempt)))
+
+    assert projection.state is SkillState.NEEDS_REVIEW
+    assert projection.conflict_evidence_ids == (EVIDENCE_ONE,)
+    assert projection.demonstrated_objective_ids == (OBJECTIVE_KEY,)
+
+
+def test_a_failure_after_the_latest_demonstration_stays_a_material_conflict() -> None:
+    """No later independent result supersedes a failed retry: the two claims still disagree."""
+    demonstration = _accepted(
+        _evidence(evidence_id=EVIDENCE_ONE, attempt_id=ATTEMPT_ONE), RubricOutcome.MET
+    )
+    later_failure = _accepted(
+        _evidence(
+            evidence_id=EVIDENCE_TWO,
+            direction=EvidenceClaimDirection.CONTRADICTS,
+            attempt_id=ATTEMPT_TWO,
+            observed_at=PASS_TIME,
+        ),
+        RubricOutcome.NOT_MET,
+    )
+    simultaneous = _accepted(
+        _evidence(
+            evidence_id=EVIDENCE_THREE,
+            direction=EvidenceClaimDirection.CONTRADICTS,
+            attempt_id=ATTEMPT_THREE,
+        ),
+        RubricOutcome.NOT_MET,
+    )
+    projection = _projection(_records(evidence=(demonstration, later_failure, simultaneous)))
+
+    assert projection.state is SkillState.NEEDS_REVIEW
+    assert projection.conflict_evidence_ids == (EVIDENCE_TWO, EVIDENCE_THREE)
+    assert projection.demonstrated_objective_ids == (OBJECTIVE_KEY,)
+    assert projection.missing_objective_ids == ()
+
+
+def test_a_superseding_pass_is_not_watered_down_by_a_weaker_later_attempt() -> None:
+    """Neither the state nor its supporting set moves when weaker practice arrives afterwards."""
+    failure = _accepted(
+        _evidence(
+            evidence_id=EVIDENCE_ONE,
+            direction=EvidenceClaimDirection.CONTRADICTS,
+            attempt_id=ATTEMPT_ONE,
+        ),
+        RubricOutcome.NOT_MET,
+    )
+    retry = _accepted(
+        _evidence(evidence_id=EVIDENCE_TWO, attempt_id=ATTEMPT_TWO, observed_at=PASS_TIME),
+        RubricOutcome.MET,
+    )
+    weaker = _accepted(
+        _evidence(
+            evidence_id=EVIDENCE_THREE,
+            attempt_id=ATTEMPT_THREE,
+            assistance=AssistanceLevel.DIRECT_SOLUTION,
+            observed_at=PASS_TIME,
+        ),
+        RubricOutcome.PARTIALLY_MET,
+    )
+
+    superseded = _projection(_records(evidence=(failure, retry)))
+    with_weaker = _projection(_records(evidence=(failure, retry, weaker)))
+
+    assert superseded.state is SkillState.DEMONSTRATED
+    assert with_weaker.state is SkillState.DEMONSTRATED
+    assert superseded.demonstrated_objective_ids == with_weaker.demonstrated_objective_ids
+    assert superseded.evidence_ids == with_weaker.evidence_ids == (EVIDENCE_TWO,)
+    assert superseded.conflict_evidence_ids == with_weaker.conflict_evidence_ids == ()
+    assert with_weaker.content_hash == superseded.content_hash
 
 
 # ---------------------------------------------------------------------------------------------
