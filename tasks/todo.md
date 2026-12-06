@@ -858,13 +858,18 @@ and its evidence is recorded in the ledger.
 
 ## Wave 3 — Web workspace
 
-- [ ] **W.01 · Build the plan page** · lane A · est 1.0 · deps: X.10
+- [x] **W.01 · Build the plan page** · lane A · est 1.0 · deps: X.10
   Plan draft/preview, weekly budget table with capacity and scheduled minutes, uncovered objectives
   with reasons, prerequisite order, approve action with expected version, stale-version reload without
   discarding edits, and a clear loading/error/empty state. Keyboard and focus handling; no mastery or
   readiness claims on the page.
   Acceptance: `npm run test -- --run src/features/plan/PlanPage.test.tsx && npm run typecheck`.
   Allowlist: `frontend/src/features/plan/**`, `frontend/src/api/plans.ts`.
+  **Done:** `01f01e3` (merge `5f5a9e9`). Verified in the integration tree: 16 tests passed, typecheck and
+  lint clean. The weekly table is the document's committed rendering and the summary's capacity and
+  scheduled totals sit beside it (F-WEB-02); the contract names neither the stale record that moved nor
+  an uncovered objective's priority (F-WEB-04), so the page states the former generically and renders
+  the latter's reason only.
 
 - [ ] **W.02 · Build the sources panel** · lane B · est 1.2 · deps: X.10
   Objective, selected/available sources, coverage facets, `ready`/`limited`/`blocked` states with
