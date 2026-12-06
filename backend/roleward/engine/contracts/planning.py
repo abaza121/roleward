@@ -341,6 +341,267 @@ class PlanVersion(StrictModel):
         return self
 
 
+class ActivityChangeKind(StrEnum):
+    """The one way one activity differs between a plan version and its revision (IDD §7.2).
+
+    IDD §7.2 requires "stable objective IDs across plan revisions" and PRD US-09 makes a revision a
+    new version rather than an edit, so a learner reviewing a revision needs to see what moved. Each
+    member is one kind of change and nothing here judges whether the change is good: an `ADDED`
+    activity is described, not recommended.
+
+    Attributes:
+        ADDED: The revised version schedules an activity the base did not.
+        REMOVED: The base scheduled an activity the revised version does not; its title is the one
+            the base carried, because the activity no longer appears anywhere in the revision.
+        MOVED: The same activity is scheduled in a different week, at the same minutes.
+        RESIZED: The same activity keeps its week and changes its estimated minutes.
+    """
+
+    ADDED = "added"  # IDD §7.2; Engine Spec §5.2 step 9.
+    REMOVED = "removed"  # IDD §7.2.
+    MOVED = "moved"  # IDD §7.2.
+    RESIZED = "resized"  # Engine Spec §5.2 "positive estimated minutes".
+
+
+class PlanActivityChange(StrictModel):
+    """One difference in one activity between a base plan version and its revision.
+
+    A change is deliberately one record per change rather than one record per activity: an activity
+    that both moves and is resized produces two records, so a reader never has to interpret a
+    pair of optional fields to learn what happened. Every field that does not apply to the
+    record's `kind` is `None` rather than a sentinel value, which is why the validator states the
+    exact shape each kind allows.
+
+    Attributes:
+        kind: Which kind of change this record describes.
+        activity_id: `activity:<uuid7>` identifier of the activity that changed; it is the same
+            identifier on both sides, because IDD §7.2 keeps identifiers stable across revisions.
+        title: Title of the activity — the revised one for `ADDED`, `MOVED` and `RESIZED`, and the
+            base one for `REMOVED`, where no revised title exists.
+        from_week: Week the activity was scheduled in the base version, or `None` when it was absent
+            from it.
+        to_week: Week the activity is scheduled in the revised version, or `None` when the revision
+            drops it.
+        from_minutes: Exact minutes the activity carried in the base version, or `None` when it was
+            absent from it.
+        to_minutes: Exact minutes the activity carries in the revised version, or `None` when the
+            revision drops it.
+        reason: Why the learner moved, resized, added or dropped this activity. It is the learner's
+            stated reason, recorded with the change so the revision stays reviewable later.
+    """
+
+    kind: ActivityChangeKind
+    activity_id: ActivityId
+    title: ActivityTitle
+    from_week: WeekNumber | None = None
+    to_week: WeekNumber | None = None
+    from_minutes: ActivityMinutes | None = None
+    to_minutes: ActivityMinutes | None = None
+    reason: Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
+
+    @model_validator(mode="after")
+    def _fields_match_the_change_kind(self) -> Self:
+        """Require exactly the fields the record's kind describes, and no others.
+
+        Returns:
+            The validated change unchanged.
+
+        Raises:
+            ValueError: If a field the kind does not describe is set, if a field it does describe is
+                missing, or if a `MOVED` change names one week twice or a `RESIZED` change one
+                minute value twice. Each case would leave the record claiming a difference that
+                is not there, and a revision diff the learner cannot check is not a review.
+        """
+        if self.kind is ActivityChangeKind.ADDED:
+            if self.from_week is not None or self.from_minutes is not None:
+                raise ValueError(
+                    f"activity {self.activity_id} is an added activity, so it has no base week or "
+                    "base minutes; an added activity is absent from the plan it was added to "
+                    "(IDD §7.2)."
+                )
+            _require_both_set(self.activity_id, self.kind, self.to_week, self.to_minutes)
+        elif self.kind is ActivityChangeKind.REMOVED:
+            if self.to_week is not None or self.to_minutes is not None:
+                raise ValueError(
+                    f"activity {self.activity_id} is a removed activity, so it has no revised week "
+                    "or revised minutes; a removed activity no longer appears in the revised plan "
+                    "(IDD §7.2)."
+                )
+            _require_both_set(self.activity_id, self.kind, self.from_week, self.from_minutes)
+        elif self.kind is ActivityChangeKind.MOVED:
+            _require_both_set(self.activity_id, self.kind, self.from_week, self.to_week)
+            _require_both_set(self.activity_id, self.kind, self.from_minutes, self.to_minutes)
+            if self.from_week == self.to_week:
+                raise ValueError(
+                    f"activity {self.activity_id} is recorded as moved between week "
+                    f"{self.from_week} and week {self.to_week}; a move names two different weeks, "
+                    "and an activity that stayed in its week has not moved (IDD §7.2)."
+                )
+            if self.from_minutes != self.to_minutes:
+                raise ValueError(
+                    f"activity {self.activity_id} is recorded as moved and also carries "
+                    f"{self.from_minutes} then {self.to_minutes} minutes; a move keeps the "
+                    "estimate, and a changed estimate is a separate resized record (IDD §7.2)."
+                )
+        else:
+            _require_both_set(self.activity_id, self.kind, self.from_week, self.to_week)
+            _require_both_set(self.activity_id, self.kind, self.from_minutes, self.to_minutes)
+            if self.from_minutes == self.to_minutes:
+                raise ValueError(
+                    f"activity {self.activity_id} is recorded as resized from {self.from_minutes} "
+                    "minutes to the same estimate; a resize changes the minutes, and an "
+                    "unchanged estimate has not been resized (Engine Spec §5.2)."
+                )
+        return self
+
+
+def _require_both_set(
+    activity_id: str,
+    kind: ActivityChangeKind,
+    first: int | None,
+    second: int | None,
+) -> None:
+    """Require both values of one kind's field pair, so a change is never half stated.
+
+    Args:
+        activity_id: Activity the change describes, for the error message.
+        kind: Kind of change being checked, for the error message.
+        first: First value of the pair, for example the base week.
+        second: Second value of the pair, for example the revised week.
+
+    Raises:
+        ValueError: If either value is `None`. A `MOVED` record with one week and no other would
+            describe a change the reader cannot check, and the same holds for every other pair.
+    """
+    if first is None or second is None:
+        raise ValueError(
+            f"activity {activity_id} is a {kind.value} change but states only one side of it; a "
+            "change records both the base and the revised value, so a revision diff is checkable "
+            "(IDD §7.2)."
+        )
+
+
+class PostponedObjective(StrictModel):
+    """One objective whose first scheduled week moved later, or which the revision drops.
+
+    IDD §7.2 keeps objective identifiers stable across revisions, so an objective is comparable by
+    identifier alone. Comparing the *first* week that carries an activity for the objective is what
+    makes a postponement visible: moving an activity later inside the same objective's work is not a
+    postponement, while a later first week means the learner reaches the objective later.
+
+    Attributes:
+        objective_id: `objective:<slug>` identifier both versions target.
+        from_week: First week that carried the objective in the base version, or `None` when
+            the base scheduled nothing for it.
+        to_week: First week that carries the objective in the revision, or `None` when the revision
+            covers it nowhere.
+        reason: Why the objective moved later or was dropped. Required when `to_week` is `None`,
+            because a dropped objective is an omission the learner is shown (Engine Spec §5.2), and
+            absent when it merely moved, because the revision does not omit it.
+    """
+
+    objective_id: ObjectiveId
+    from_week: WeekNumber | None = None
+    to_week: WeekNumber | None = None
+    reason: Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)] | None = None
+
+    @model_validator(mode="after")
+    def _a_dropped_objective_states_why(self) -> Self:
+        """Require a dropped objective to carry its reason, and a moved one to carry none.
+
+        Returns:
+            The validated postponement unchanged.
+
+        Raises:
+            ValueError: If the objective is covered nowhere and states no reason, or if it is still
+                covered and states one. A dropped objective without a reason is a silent omission,
+                which Engine Spec §5.2 step 9 forbids.
+        """
+        if self.to_week is None and self.reason is None:
+            raise ValueError(
+                f"objective {self.objective_id} is covered nowhere in the revision and carries no "
+                "reason; Engine Spec §5.2 requires a reason for every objective a plan leaves "
+                "uncovered."
+            )
+        if self.to_week is not None and self.reason is not None:
+            raise ValueError(
+                f"objective {self.objective_id} is still covered in week {self.to_week} and states "
+                "a reason for being dropped; a postponement states a reason only when the revision "
+                "covers the objective nowhere."
+            )
+        return self
+
+
+class PlanRevisionDiff(StrictModel):
+    """The recorded difference between one approved plan version and its revision.
+
+    A revision is the learner's, not the engine's (IDD §7.2; PRD US-09), so the diff is stored
+    beside the version the commit writes: it names every activity that changed, every objective
+    that moved later or disappeared, and the exact per-week minute totals before and after. The
+    two totals are
+    what makes the diff self-checking — the net change in scheduled minutes must equal the sum
+    of the per-activity changes — so a diff that does not add up is refused rather than shown.
+
+    Attributes:
+        base_version: Version the revision was made from, which must be the approved one the learner
+            reviewed.
+        revised_version: Version the revision writes: always `base_version + 1`, because a revision
+            never overwrites the version it revises.
+        changes: Every activity change, one record per kind and activity.
+        before_minutes: Exact scheduled minutes of each week of the base version, in week order from
+            1, so the numbers are comparable position by position with `after_minutes`.
+        after_minutes: Exact scheduled minutes of each week of the revised version, in week order
+            from 1, one entry per week of `before_minutes`.
+        postponed_objectives: Every objective whose first scheduled week moved later, or which the
+            revision covers nowhere.
+    """
+
+    base_version: RecordVersion
+    revised_version: RecordVersion
+    changes: tuple[PlanActivityChange, ...] = ()
+    before_minutes: tuple[int, ...] = Field(min_length=1)
+    after_minutes: tuple[int, ...] = Field(min_length=1)
+    postponed_objectives: tuple[PostponedObjective, ...] = ()
+
+    @model_validator(mode="after")
+    def _the_diff_adds_up(self) -> Self:
+        """Require the arithmetic and the version chain the diff claims to hold.
+
+        Returns:
+            The validated diff unchanged.
+
+        Raises:
+            ValueError: If the revised version is not the base's successor, if the two minute lists
+                describe a different number of weeks, or if the net change in scheduled minutes does
+                not equal the sum of the per-activity changes. A revision diff is the record a
+                learner reviews, so a diff whose numbers disagree with its own change list would
+                show a revision nobody could check.
+        """
+        if self.revised_version != self.base_version + 1:
+            raise ValueError(
+                f"a revision diff names version {self.revised_version} as the successor of version "
+                f"{self.base_version}; a revision writes exactly the next version of the plan it "
+                "revises, never a later one (PRD US-09)."
+            )
+        if len(self.after_minutes) != len(self.before_minutes):
+            raise ValueError(
+                f"a revision diff carries {len(self.before_minutes)} base weeks and "
+                f"{len(self.after_minutes)} revised weeks; the two lists are compared week by "
+                "week, so they carry one entry per week on each side."
+            )
+        net = sum(self.after_minutes) - sum(self.before_minutes)
+        stated = sum(
+            (change.to_minutes or 0) - (change.from_minutes or 0) for change in self.changes
+        )
+        if net != stated:
+            raise ValueError(
+                f"a revision diff changes the scheduled total by {net} minutes while its "
+                f"activities state {stated} minutes of change; the per-week totals and the change "
+                "list describe the same revision, so they must agree."
+            )
+        return self
+
+
 class ScheduleProblemKind(StrEnum):
     """Closed set of ways a plan exceeds a declared budget (Engine Spec §5.2; IDD §7.2).
 
