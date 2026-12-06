@@ -6,6 +6,7 @@ import { privateQueryKey } from "../../api/queryKeys";
 import { readNotebook } from "../../api/notebook";
 import { LoadingState } from "../../components/LoadingState";
 import { EmptyState } from "../../components/EmptyState";
+import { AssessmentLink } from "./AssessmentLink";
 import { LessonPanel } from "./LessonPanel";
 import { PanelFailure } from "./PanelFailure";
 import { SourceInspector } from "./SourceInspector";
@@ -248,6 +249,8 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
             rubric={outcome.start.rubric}
             sourceOf={sourceOf}
           />
+          {/* The one action into the assessment step, offered only in this ready state. */}
+          <AssessmentLink journeyId={journeyId} start={outcome.start} />
           <TutorChat
             draft={outcome.start.session.draft ?? null}
             csrfToken={session.csrf_token}

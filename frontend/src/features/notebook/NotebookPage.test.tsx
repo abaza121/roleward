@@ -1,9 +1,12 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { RenderResult } from "@testing-library/react";
+import type { JSX } from "react";
+import { RouterProvider, createMemoryRouter, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppProviders } from "../../app/providers";
 import { SessionProvider } from "../../features/auth/SessionProvider";
 import { NotebookPage } from "./NotebookPage";
+import { readAssessmentTarget } from "../assessment/assessmentTarget";
 import type {
   ActivityLesson,
   AssistanceLevel,
@@ -863,15 +866,70 @@ function serve(answers: Answers = {}): Recorder {
   return recorder;
 }
 
+/** Base path the notebook page is mounted at in the test's router. */
+const NOTEBOOK_ROUTE = "/journey/notebook";
+
+/** Path the assessment action must navigate to; the shell wires that route later. */
+const ASSESSMENT_PATH = "/journey/assessment";
+
+/** What the assessment action says it opens. */
+const ASSESSMENT_LABEL = "Write an answer for this lesson";
+
 /**
- * Mounts the page inside the shell's providers, as the route table does.
+ * Renders the router entry the notebook's assessment action created.
+ *
+ * It reads the entry exactly as the assessment page does — `useLocation().state`, validated by the
+ * shared validator — so the test proves the state the other page receives rather than a shape the
+ * test itself invented.
+ * @returns The address it was mounted at and the validated target's members, or one refusal.
+ */
+function AssessmentArrival(): JSX.Element {
+  const location = useLocation();
+  const target = readAssessmentTarget(location.state);
+  return (
+    <section aria-labelledby="arrival-title">
+      <h1 id="arrival-title">Assessment opened</h1>
+      <p>{`Address: ${location.pathname}${location.search}`}</p>
+      {target === null ? (
+        <p>The router entry carried no valid assessment target.</p>
+      ) : (
+        <>
+          <p>{`Journey: ${target.journeyId}`}</p>
+          <p>{`Activity: ${target.activityId}`}</p>
+          <p>{`Session: ${target.sessionId ?? "outside a session"}`}</p>
+          <p>{`Lesson version: ${String(target.lessonVersion)}`}</p>
+          <p>{`Pack: ${target.pack.packId} at version ${String(target.pack.version)}`}</p>
+          <p>{`Rubric: ${target.rubric.id} at version ${target.rubric.version}`}</p>
+          <ul>
+            {target.rubric.criteria.map((criterion) => (
+              <li key={criterion.id}>{`${criterion.id}: ${criterion.statement}`}</li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Mounts the page in a memory router, as the shell's route table does.
+ *
+ * A router is required because the page's assessment action is a link: its destination and the
+ * state it carries are one router entry, so a test without a router could assert neither.
  * @returns The render result, so a test can inspect the tree or unmount the page.
  */
 function renderPage(): RenderResult {
+  const router = createMemoryRouter(
+    [
+      { path: NOTEBOOK_ROUTE, element: <NotebookPage journeyId={JOURNEY_ID} /> },
+      { path: ASSESSMENT_PATH, element: <AssessmentArrival /> },
+    ],
+    { initialEntries: [NOTEBOOK_ROUTE] },
+  );
   return render(
     <AppProviders>
       <SessionProvider>
-        <NotebookPage journeyId={JOURNEY_ID} />
+        <RouterProvider router={router} />
       </SessionProvider>
     </AppProviders>,
   );
@@ -1413,5 +1471,156 @@ describe("NotebookPage citations", () => {
     expect(text).toContain("no other passage is shown in its place");
     expect(text).not.toContain(PASSAGE_TEXT);
     expect(recorder.passages).toHaveLength(1);
+  });
+});
+
+describe("NotebookPage assessment action", () => {
+  it("opens the assessment step with the exact frozen target the session started on", async () => {
+    // The session names a newer lesson than the one it pinned: the target is the pinned version the
+    // learner worked through, never the newest record.
+    const newer = LESSON_VERSION + 2;
+    const recorder = serve({
+      sessions: () => ok({ ...sessionStart(), latest_lesson_version: newer }),
+    });
+    renderPage();
+    await waitForReady();
+    // The shared notebook read settles before the action is taken, so its request cannot be
+    // mistaken for something the action triggered.
+    await waitFor(() => expect(recorder.notebookReads.length).toBeGreaterThanOrEqual(1));
+
+    const action = screen.getByRole("link", { name: ASSESSMENT_LABEL });
+    expect(action.getAttribute("href")).toBe(ASSESSMENT_PATH);
+    // The address names no identifier: the frozen target travels in the router entry, not the URL.
+    expect(action.getAttribute("href")).not.toContain("?");
+
+    // Nothing was written into browser storage while the page was showing the action.
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+
+    const bootstrapReads = {
+      progress: recorder.progress.length,
+      preparations: recorder.preparations.length,
+      lessons: recorder.lessons.length,
+      sessions: recorder.sessions.length,
+    };
+    fireEvent.click(action);
+
+    const arrival = await screen.findByRole("region", { name: "Assessment opened" });
+    const text = normalised(arrival.textContent);
+    // The destination is the assessment address and nothing else.
+    expect(text).toContain(`Address: ${ASSESSMENT_PATH}`);
+    expect(text).not.toContain("carried no valid assessment target");
+    // Every member is the value the bootstrap held, and the shared validator accepted it.
+    expect(text).toContain(`Journey: ${JOURNEY_ID}`);
+    expect(text).toContain(`Activity: ${ACTIVITY_ID}`);
+    expect(text).toContain(`Session: ${SESSION_ID}`);
+    expect(text).toContain(`Lesson version: ${LESSON_VERSION}`);
+    expect(text).toContain(`Pack: ${PACK_ID} at version ${PACK_VERSION}`);
+    expect(text).toContain(`Rubric: ${RUBRIC.id} at version ${RUBRIC.version}`);
+    expect(text).toContain(
+      "rubric:criterion-evidence: The paragraph records the outcome and the evidence it rests on.",
+    );
+    expect(text).toContain(
+      "rubric:criterion-limit: The paragraph states one limit of the recorded approach.",
+    );
+
+    // The action re-read nothing: the four bootstrap documents were the only source of the target.
+    expect(recorder.progress).toHaveLength(bootstrapReads.progress);
+    expect(recorder.preparations).toHaveLength(bootstrapReads.preparations);
+    expect(recorder.lessons).toHaveLength(bootstrapReads.lessons);
+    expect(recorder.sessions).toHaveLength(bootstrapReads.sessions);
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it("offers the action only after the lesson and session are ready", async () => {
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const recorder = serve({
+      sessions: async () => {
+        await held;
+        return ok(sessionStart());
+      },
+    });
+    renderPage();
+
+    // The session request is in flight: no lesson, no rubric and therefore no action.
+    await waitFor(() => expect(recorder.sessions).toHaveLength(1));
+    expect(screen.queryByRole("region", { name: "Lesson" })).toBeNull();
+    expect(screen.queryByRole("link", { name: ASSESSMENT_LABEL })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Assessment" })).toBeNull();
+
+    release();
+    await waitForReady();
+    expect(screen.getByRole("link", { name: ASSESSMENT_LABEL })).not.toBeNull();
+  });
+
+  it("offers no action while the pack is blocked", async () => {
+    serve({ prepare: () => ok(preparation("blocked")) });
+    renderPage();
+
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("region", { name: "Assessment" })).toBeNull();
+    expect(screen.queryByRole("link", { name: ASSESSMENT_LABEL })).toBeNull();
+  });
+
+  it("offers no action while a limited pack waits for the learner's decision", async () => {
+    serve({ prepare: () => ok(preparation("limited")) });
+    renderPage();
+
+    await screen.findByRole("status", { name: "A limited pack is ready" });
+    expect(screen.queryByRole("region", { name: "Assessment" })).toBeNull();
+    expect(screen.queryByRole("link", { name: ASSESSMENT_LABEL })).toBeNull();
+  });
+
+  it("offers no action when a bootstrap step was refused", async () => {
+    serve({
+      progress: () =>
+        jsonResponse(404, failureBody("NOT_FOUND", "No approved plan version is reportable.")),
+    });
+    renderPage();
+
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("link", { name: ASSESSMENT_LABEL })).toBeNull();
+  });
+
+  it("offers no action when the rubric the session started on has no criterion", async () => {
+    serve({ sessions: () => ok({ ...sessionStart(), rubric: { ...RUBRIC, criteria: [] } }) });
+    renderPage();
+    await waitForReady();
+
+    // The lesson renders, but the target the action would carry is incomplete, so nothing is
+    // offered rather than a state the assessment page would reject.
+    expect(screen.queryByRole("region", { name: "Assessment" })).toBeNull();
+    expect(screen.queryByRole("link", { name: ASSESSMENT_LABEL })).toBeNull();
+  });
+
+  it("offers the action once a limited pack is explicitly confirmed", async () => {
+    serve({
+      prepare: () => ok(preparation("limited")),
+      lessons: () =>
+        jsonResponse(
+          201,
+          successBody(
+            materialisation({
+              packStatus: "limited",
+              limited: [OBJECTIVE_ID],
+              acceptedLimited: true,
+            }),
+          ),
+        ),
+    });
+    renderPage();
+
+    const state = await screen.findByRole("status", { name: "A limited pack is ready" });
+    fireEvent.click(within(state).getByRole("button", { name: "Continue with a limited pack" }));
+    await waitForReady();
+
+    // The confirmed lesson and session make the target complete, so the action is offered then.
+    const action = screen.getByRole("link", { name: ASSESSMENT_LABEL });
+    expect(action.getAttribute("href")).toBe(ASSESSMENT_PATH);
+    expect(window.localStorage.length).toBe(0);
   });
 });

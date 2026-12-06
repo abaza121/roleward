@@ -170,6 +170,23 @@
   gap: 0.5rem;
 }
 
+/* The assessment action is a plain link, so it reads as a link rather than as a second button. */
+.assessmentLink {
+  color: var(--roleward-focus);
+  font-weight: 600;
+  text-underline-offset: 0.15em;
+}
+
+.assessmentLink:hover {
+  text-decoration-thickness: 2px;
+}
+
+.assessmentLink:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+  border-radius: var(--roleward-radius);
+}
+
 .criteria {
   display: flex;
   flex-direction: column;
