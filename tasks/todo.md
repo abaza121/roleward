@@ -742,7 +742,7 @@ and its evidence is recorded in the ledger.
   is denied identically before and after deletion. **Notes for I4.09/X.10:** export persistence lives in
   `projections` kind `export` (there is no exports table), and idempotency keys are linked only by run id.
 
-- [ ] **I4.09 · Delete an account and its retained data** · lane D · est 0.9 · deps: I4.07
+- [x] **I4.09 · Delete an account and its retained data** · lane D · est 0.9 · deps: I4.07
   Implement `delete_account`: owner scope, expected account version, one transaction deleting every
   journey and derived row (records, events, runs, idempotency keys, plan documents, notebooks,
   lessons, passages/FTS, projections, exports, receipts) plus credentials and sessions; write a hashed
@@ -755,6 +755,14 @@ and its evidence is recorded in the ledger.
   `backend/roleward/api/routes/deletion.py`, `backend/tests/invariants/test_i4_account_deletion.py`,
   `backend/tests/api/test_i4_account.py`.
   Backlog: S6-03 local core · US-17.
+  **Done 2026-12-05:** `20479c5` (merge `4a1b3f7`). 18 tests (11 invariant, 7 API). One transaction
+  removes every owner journey and its full inventory, then the credential, all sessions and every prior
+  receipt, and writes a hashed account receipt; the `owners` anchor is kept deliberately because its
+  foreign key would otherwise cascade the receipt away, so the receipt stays readable and owner-scoped.
+  Journey-less public sources stay by design; account generation is `max(1, highest journeys.version)`.
+  The unmounted `DELETE /api/v1/account` enforces CSRF, explicit confirmation, the account version and a
+  4 KiB bound. **Follow-up fixed forward:** I4.08's route-list assertion was updated in `e7d265f` to
+  include the account path (direct boundary assertion; nothing else touched). `tests/api` is 446 green.
 
 - [x] **I4.08 · Expose assessment, readiness, export and deletion routes (unmounted)** · lane D · est 0.9 · deps: I4.02, I4.05, I4.06, I4.07
   Define unmounted routes for attempt submission, assessment/feedback read, dispute, progress,
