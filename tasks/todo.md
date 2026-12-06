@@ -1080,6 +1080,18 @@ backend proof. G.03–G.06 follow the web cards.
   `INVALID_DOCUMENT`; fixed in `a71e83b`). Steps 3–11 are named in the file's pending block, not
   asserted as unreachable; the follow-up drives them in one pass.
 
+- [x] **F-WEB-09b · Let the notebook page choose an assessable activity** · lane D · deps: F-WEB-09a, W.04
+  The page bootstrapped from the single progress recommendation, which on a real plan is a reading
+  activity the lesson route correctly refuses. It now reads the plan's activities and opens the
+  recommended one when it carries a rubric, else the first assessable one in plan order, else announces
+  that the plan schedules no assessed activity and prepares nothing; reading activities are listed as
+  reading and offer no lesson control.
+  Acceptance: `npm run test -- --run src/features/notebook/NotebookPage.test.tsx && npm run typecheck`.
+  Allowlist: `frontend/src/features/notebook/**`, `frontend/src/api/plans.ts`.
+  **Done:** `f4d9162` (merge `946db64`). Verified in the integration tree: 36 notebook tests (28 page +
+  8 model), typecheck and lint clean, 505 Vitest in total. Two blocked cases proved by name and the picker
+  re-runs the chain on the chosen activity's own route, objective and rubric.
+
 - [x] **F-WEB-09a · Publish the approved plan's activities** · lane A · deps: none (owner option 1)
   A learner's first recommended activity is a reading activity, whose lesson the route correctly refuses
   because it has no frozen rubric, and no read published the plan's activities. Adds
