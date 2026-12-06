@@ -44,6 +44,23 @@ fresh run stops before any work when the owner has spent the window. The refusal
 run row as `BUDGET_EXCEEDED` in the same short transaction that would have claimed it, so no lease
 is taken, no checkpoint is written and no partial result can exist.
 
+Per-operation family budget
+--------------------------
+X.11 adds a second, narrower counter in `OwnerOperationLedger`: plan generations, research runs,
+tutor turns and exports each have their own ceiling and share a rolling window. The counter is
+keyed by owner, journey and family, so one owner's journey cannot exhaust another's and a foreign
+scope cannot spend it. The admission is decided *before* the claim, so a refused operation leaves
+the run `needs_input` with its pinned inputs, no attempt and no lease: the caller may
+retry once the window frees a slot. A run already admitted keeps its slot when retried, resumed or
+replayed, so one operation costs one slot. The ledger counts operations, never USD; the live-model
+`spend_ledger` remains the authority for money. Its state is process memory, like the sign-in
+throttle, and S4-04 owns the shared limiter that replaces it.
+
+Each decision writes one content-free record on `roleward.engine.runtime.budget`: operation,
+family, decision, ceiling, count and window. No owner, journey, run or request identifier and no
+input text is written, so telemetry can count admissions and refusals without learning who or what
+was involved.
+
 Transaction boundary
 --------------------
 The runner never opens a transaction of its own and imports no storage library: `RunRepository`
@@ -61,11 +78,15 @@ same inputs produce the same bytes.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
+from enum import StrEnum
+from threading import Lock
+from types import MappingProxyType
 from typing import Final, Protocol
 
 from roleward.engine.contracts.base import StrictModel
@@ -78,6 +99,12 @@ from roleward.engine.runtime.errors import (
     ConflictFailure,
     PermissionFailure,
     RolewardError,
+)
+from roleward.engine.runtime.operation_registry import (
+    EXPORT_JOURNEY,
+    GENERATE_PLAN,
+    PREPARE_SOURCE_PACK,
+    TUTOR_TURN,
 )
 
 #: Checkpoint stage that holds a run's validated result document.
@@ -102,6 +129,64 @@ DEFAULT_RECOVERY_BATCH: Final[int] = 100
 #: The counters are still meaningful without a ceiling; this window keeps "per-owner usage" a
 #: bounded read rather than an unbounded scan of every run an owner ever made.
 DEFAULT_USAGE_WINDOW_SECONDS: Final[int] = 86_400
+
+#: Window the per-operation owner counters cover by default.
+#:
+#: One documented window is shared by the four operation families so a learner can reason about
+#: "how much work per day" rather than about four different periods. It matches the run-usage
+#: window above; the ledger is a count of admitted operations, never a money figure.
+DEFAULT_OWNER_OPERATION_WINDOW_SECONDS: Final[int] = DEFAULT_USAGE_WINDOW_SECONDS
+
+#: Logger carrying one structured decision record per operation budget admission.
+#:
+#: The record names the operation, the decision, the ceiling and the count in the window. It
+#: carries no owner or journey identifier, no run identifier, no query and no operation input, so
+#: a log sink cannot learn who asked or what they asked about.
+BUDGET_DECISION_LOGGER_NAME: Final[str] = "roleward.engine.runtime.budget"
+
+_BUDGET_LOGGER: Final[logging.Logger] = logging.getLogger(BUDGET_DECISION_LOGGER_NAME)
+
+
+class OperationFamily(StrEnum):
+    """The four operation families a per-owner ceiling counts.
+
+    The value is server vocabulary used in a log record and in tests, never caller text. Export is a
+    family of its own rather than "plan generation" because it is a separate render with a separate
+    ceiling in `Settings`.
+    """
+
+    PLAN_GENERATION = "plan_generation"  # One draft plan generation.
+    RESEARCH_RUN = "research_run"  # One bounded public research run for a source pack.
+    TUTOR_TURN = "tutor_turn"  # One learner tutor turn.
+    EXPORT = "export"  # One journey export render.
+
+
+#: Catalogue operation names mapped to the family their admission counts against.
+#:
+#: The names come from the closed operation catalogue rather than being restated here. An operation
+#: with no row spends no family budget: the catalogue has read-only and non-model operations whose
+#: count is not useful to bound, and this table is the only place a family is assigned.
+OPERATION_FAMILIES: Final[Mapping[str, OperationFamily]] = MappingProxyType(
+    {
+        GENERATE_PLAN: OperationFamily.PLAN_GENERATION,
+        PREPARE_SOURCE_PACK: OperationFamily.RESEARCH_RUN,
+        TUTOR_TURN: OperationFamily.TUTOR_TURN,
+        EXPORT_JOURNEY: OperationFamily.EXPORT,
+    }
+)
+
+
+def operation_family(operation: str) -> OperationFamily | None:
+    """Return the family one registered operation is counted in, if any.
+
+    Args:
+        operation: Registered operation name from the closed catalogue.
+
+    Returns:
+        The family whose ceiling applies, or `None` for an operation this card does not count.
+    """
+    return OPERATION_FAMILIES.get(operation)
+
 
 #: Safe text a claim on a live lease carries. It names no identifier and no owner.
 LEASE_HELD_MESSAGE: Final[str] = (
@@ -138,6 +223,13 @@ OWNER_BUDGET_MESSAGE: Final[str] = (
 
 #: Safe text a malformed checkpoint stage carries.
 INVALID_STAGE_MESSAGE: Final[str] = "a checkpoint stage must be one lowercase identifier"
+
+#: Safe text an exhausted per-operation owner ceiling carries.
+OWNER_OPERATION_BUDGET_MESSAGE: Final[str] = (
+    "The owner has used every {family} operation this window allows, so the operation stops "
+    "before any model call, research run, render or write; the saved input can be retried when "
+    "the window frees a slot."
+)
 
 
 class LeaseHeldFailure(ConflictFailure):
@@ -334,6 +426,54 @@ class OwnerBudgetFailure(BudgetFailure):
         )
 
 
+class OwnerOperationBudgetFailure(BudgetFailure):
+    """An owner's family ceiling is spent, so the operation stops before any work.
+
+    The refusal is raised before the runner claims the run, so no lease, checkpoint, run-state
+    write or model call happens. The run therefore stays exactly as it was pinned: retryable
+    input intact, no attempt spent, no partial result to clean up.
+
+    Attributes:
+        code: Always `BUDGET_EXCEEDED`.
+        message: Safe text naming the family and the fact that nothing ran, never the owner or the
+            operation's input.
+        details: `operation`, `limit` (the family ceiling) and `retry_after_seconds` (until the
+            oldest admitted operation leaves the window).
+        retryable: Always True: the rolling window frees a slot and the same input may be retried.
+    """
+
+    def __init__(
+        self, *, operation: str, family: OperationFamily, limit: int, retry_after_seconds: int
+    ) -> None:
+        """Build the refusal from the operation, its family and the exhausted ceiling.
+
+        Args:
+            operation: Registered operation name the refused call belongs to.
+            family: Operation family whose ceiling was exhausted; used only in safe message text.
+            limit: Operations the family allowed in the window, at least one.
+            retry_after_seconds: Whole seconds until the oldest counted operation leaves the window,
+                at least one.
+
+        Raises:
+            ValueError: If the ceiling or the wait is not positive. Either would produce advice a
+                caller cannot act on.
+        """
+        if limit < 1:
+            raise ValueError("an operation family ceiling is at least one")
+        if retry_after_seconds < 1:
+            raise ValueError("an operation budget refusal reports at least one second of wait")
+        super().__init__(
+            ErrorCode.BUDGET_EXCEEDED,
+            OWNER_OPERATION_BUDGET_MESSAGE.format(family=family.value),
+            details={
+                "operation": operation,
+                "limit": limit,
+                "retry_after_seconds": retry_after_seconds,
+            },
+            retryable=True,
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class OwnerUsage:
     """One owner's operation-run counters inside a rolling window.
@@ -426,6 +566,344 @@ class OwnerBudget:
 
 
 @dataclass(frozen=True, slots=True)
+class OwnerOperationCeilings:
+    """The four per-owner operation ceilings and the rolling window they share.
+
+    The values are counts, not money: this card bounds how many plan generations, research runs,
+    tutor turns and exports one owner may start in a window. The live-model ledger remains the only
+    authority for USD spend and is not read, copied or compared here.
+
+    Attributes:
+        plan_generation_limit: Plan generations one owner may start in the window, at least one.
+        research_run_limit: Bounded research runs one owner may start in the window, at least one.
+        tutor_turn_limit: Tutor turns one owner may start in the window, at least one.
+        export_limit: Journey exports one owner may start in the window, at least one.
+        window_seconds: Length of the rolling window, at least one second.
+    """
+
+    plan_generation_limit: int
+    research_run_limit: int
+    tutor_turn_limit: int
+    export_limit: int
+    window_seconds: int = DEFAULT_OWNER_OPERATION_WINDOW_SECONDS
+
+    def __post_init__(self) -> None:
+        """Refuse a ceiling that would deny the product or a window that never frees a slot.
+
+        Raises:
+            ValueError: If any ceiling or the window is not positive.
+        """
+        limits = (
+            self.plan_generation_limit,
+            self.research_run_limit,
+            self.tutor_turn_limit,
+            self.export_limit,
+            self.window_seconds,
+        )
+        if any(value < 1 for value in limits):
+            raise ValueError("an owner operation ceiling and its window are at least one")
+
+    def limit_for(self, family: OperationFamily) -> int:
+        """Return the ceiling one operation family is counted against.
+
+        Args:
+            family: The operation family whose ceiling is read.
+
+        Returns:
+            The configured count, always at least one.
+        """
+        match family:
+            case OperationFamily.PLAN_GENERATION:
+                return self.plan_generation_limit
+            case OperationFamily.RESEARCH_RUN:
+                return self.research_run_limit
+            case OperationFamily.TUTOR_TURN:
+                return self.tutor_turn_limit
+            case OperationFamily.EXPORT:
+                return self.export_limit
+
+
+class OperationBudgetDecision(StrEnum):
+    """The closed outcome of one admission decision, used in the structured log record."""
+
+    ADMITTED = "admitted"  # The first operation under this run identifier took a slot.
+    REPLAYED = "replayed"  # The same run was already admitted in the window; no slot was spent.
+    REFUSED = "refused"  # The family ceiling was spent; the operation did not run.
+    RELEASED = "released"  # A claim that failed after admission returned the unused slot.
+
+
+@dataclass(frozen=True, slots=True)
+class OperationAdmission:
+    """One admitted operation and the state of its family counter after the admission.
+
+    Attributes:
+        operation: Registered operation name the slot belongs to.
+        family: Family the operation counts against.
+        run_id: Run the admission is bound to, so a retry of the same run spends no second slot.
+        count: Operations admitted in this owner, journey and family window including this one.
+        limit: Family ceiling the count is compared with.
+        replayed: True when this run was already admitted and no slot was spent now.
+    """
+
+    operation: str
+    family: OperationFamily
+    run_id: RunId
+    count: int
+    limit: int
+    replayed: bool
+
+    def __post_init__(self) -> None:
+        """Refuse a value that could not describe an admission.
+
+        Raises:
+            ValueError: If the count, ceiling or family/run facts are inconsistent.
+        """
+        if self.count < 1 or self.limit < 1:
+            raise ValueError("an admitted operation reports positive counts")
+        if self.count > self.limit:
+            raise ValueError("an admitted operation cannot exceed its family ceiling")
+
+
+@dataclass(frozen=True, slots=True)
+class _OperationAdmissionRecord:
+    """One live slot in a rolling window, kept in process memory.
+
+    Attributes:
+        run_id: Run the slot was taken for; a repeat of this identifier spends no second slot.
+        admitted_at: Timezone-aware instant the slot was taken; decides when it leaves the window.
+    """
+
+    run_id: RunId
+    admitted_at: datetime
+
+
+class OwnerOperationLedger:
+    """Per-owner, per-journey rolling counters for the four operation families.
+
+    The ledger is in process memory and guarded by a lock, deliberately parallel to the live-model
+    ledger: this one counts admitted operations, not dollars, and never reads or writes a spend
+    row. Its state is per process, so a restart clears it; S4-04 owns the shared rate limiter that
+    will replace this local counter. A run already admitted inside the window keeps its slot when
+    retried or replayed, which is what makes one admitted operation cost one slot.
+
+    A refusal is computed before any mutation: the operation that would exceed the ceiling is not
+    recorded, so no later read can mistake a refused call for a spent slot. The caller must stop
+    before its model call, research run or write; the run row and its saved inputs remain untouched.
+    """
+
+    def __init__(self, ceilings: OwnerOperationCeilings) -> None:
+        """Bind the ledger to its ceilings.
+
+        Args:
+            ceilings: The four family ceilings and the one rolling window.
+        """
+        self._ceilings = ceilings
+        self._lock = Lock()
+        self._records: dict[
+            tuple[str, str | None, OperationFamily], list[_OperationAdmissionRecord]
+        ] = {}
+
+    @property
+    def ceilings(self) -> OwnerOperationCeilings:
+        """Return the configured ceilings this ledger applies.
+
+        Returns:
+            The immutable ceilings value, so a caller can report the ceiling without reading state.
+        """
+        return self._ceilings
+
+    def admit(
+        self, scope: Scope, *, operation: str, run_id: RunId, now: datetime
+    ) -> OperationAdmission:
+        """Admit one operation or refuse it before the caller does any work.
+
+        Args:
+            scope: Owner and optional journey the operation belongs to. The journey is part of the
+                counter key, so one journey cannot exhaust another's budget.
+            operation: Registered operation name; its family decides the ceiling.
+            run_id: Run identifier the admission is bound to. A retry of an already admitted run
+                returns `replayed=True` without spending a second slot.
+            now: Timezone-aware instant the decision is made; injected so a test never sleeps.
+
+        Returns:
+            The admission with its family counter and ceiling.
+
+        Raises:
+            ValueError: If `now` is naive or the operation has no counted family.
+            OwnerOperationBudgetFailure: If the family already has its ceiling of live slots.
+                Nothing was recorded and the caller must not start the operation.
+        """
+        if now.utcoffset() is None:
+            raise ValueError("an operation budget decision needs a timezone-aware instant")
+        family = operation_family(operation)
+        if family is None:
+            raise ValueError(
+                f"operation {operation!r} is not counted by an owner operation ceiling"
+            )
+        key = (scope.owner_id, scope.journey_id, family)
+        limit = self._ceilings.limit_for(family)
+        with self._lock:
+            records = self._live_records(key, now)
+            for record in records:
+                if record.run_id == run_id:
+                    # A retry, a resumed attempt or a replay of this run already holds its slot.
+                    self._log(
+                        operation, family, OperationBudgetDecision.REPLAYED, limit, len(records)
+                    )
+                    return OperationAdmission(
+                        operation=operation,
+                        family=family,
+                        run_id=run_id,
+                        count=len(records),
+                        limit=limit,
+                        replayed=True,
+                    )
+            if len(records) >= limit:
+                retry_after = self._retry_after_seconds(records, now=now)
+                self._log(operation, family, OperationBudgetDecision.REFUSED, limit, len(records))
+                raise OwnerOperationBudgetFailure(
+                    operation=operation,
+                    family=family,
+                    limit=limit,
+                    retry_after_seconds=retry_after,
+                )
+            records.append(_OperationAdmissionRecord(run_id=run_id, admitted_at=now))
+            count = len(records)
+            self._log(operation, family, OperationBudgetDecision.ADMITTED, limit, count)
+            return OperationAdmission(
+                operation=operation,
+                family=family,
+                run_id=run_id,
+                count=count,
+                limit=limit,
+                replayed=False,
+            )
+
+    def release(self, scope: Scope, admission: OperationAdmission) -> None:
+        """Return the slot one admission took when the operation never started.
+
+        Args:
+            scope: Owner and optional journey the admission was charged to.
+            admission: The admission `admit` returned. A replayed admission owns no new slot and
+                this method is a no-op for it.
+
+        Notes:
+            The runner calls this only when the claim after admission failed, so no lease, attempt
+            or other write exists for the run. That failure is not the operation's fault, and
+            keeping the slot would charge a caller for work it never got to do.
+        """
+        if admission.replayed:
+            return
+        key = (scope.owner_id, scope.journey_id, admission.family)
+        with self._lock:
+            records = self._records.get(key, [])
+            remaining = [record for record in records if record.run_id != admission.run_id]
+            self._records[key] = remaining
+            if len(remaining) != len(records):
+                self._log(
+                    admission.operation,
+                    admission.family,
+                    OperationBudgetDecision.RELEASED,
+                    admission.limit,
+                    len(remaining),
+                )
+
+    def usage(self, scope: Scope, family: OperationFamily, *, now: datetime) -> int:
+        """Return the live slot count for one owner, journey and family.
+
+        Args:
+            scope: Owner and optional journey whose counter is read.
+            family: Family to read.
+            now: Timezone-aware instant the window ends at.
+
+        Returns:
+            The number of admitted operations still inside the window.
+
+        Raises:
+            ValueError: If `now` is naive.
+        """
+        if now.utcoffset() is None:
+            raise ValueError("operation budget usage needs a timezone-aware instant")
+        with self._lock:
+            return len(self._live_records((scope.owner_id, scope.journey_id, family), now))
+
+    def _live_records(
+        self, key: tuple[str, str | None, OperationFamily], now: datetime
+    ) -> list[_OperationAdmissionRecord]:
+        """Prune and return the live slots for one counter key.
+
+        Args:
+            key: Owner, journey and family the slots belong to.
+            now: Instant the window ends at.
+
+        Returns:
+            The mutable list of records still inside the window. Records older than the window are
+            removed, so the same list is the counter and the pruning result.
+
+        Notes:
+            The lock is already held by the caller. A record exactly one window old is expired, so
+            the refusal's reported wait and the slot that becomes available agree.
+        """
+        records = self._records.setdefault(key, [])
+        window = timedelta(seconds=self._ceilings.window_seconds)
+        live = [record for record in records if now - record.admitted_at < window]
+        self._records[key] = live
+        return live
+
+    def _retry_after_seconds(
+        self, records: list[_OperationAdmissionRecord], *, now: datetime
+    ) -> int:
+        """Return the whole seconds until the oldest live slot leaves the window.
+
+        Args:
+            records: The live records that exhausted the ceiling, oldest first.
+            now: Instant the refusal is decided at.
+
+        Returns:
+            At least one second. Waiting that long frees exactly one slot.
+        """
+        if not records:
+            return self._ceilings.window_seconds
+        oldest = records[0].admitted_at
+        remaining = self._ceilings.window_seconds - (now - oldest).total_seconds()
+        return max(1, math.ceil(remaining))
+
+    def _log(
+        self,
+        operation: str,
+        family: OperationFamily,
+        decision: OperationBudgetDecision,
+        limit: int,
+        count: int,
+    ) -> None:
+        """Write one content-free decision record.
+
+        Args:
+            operation: Registered operation name.
+            family: Operation family the decision belongs to.
+            decision: Closed admission outcome.
+            limit: Family ceiling the decision compared against.
+            count: Live count in the window at decision time.
+
+        Notes:
+            The record carries no owner, journey, run or request identifier and no input text.
+            `count` is a number, not a set of identifiers, so telemetry can count admissions and
+            refusals without learning who or what was involved.
+        """
+        _BUDGET_LOGGER.info(
+            "operation_budget_decision",
+            extra={
+                "operation": operation,
+                "family": family.value,
+                "decision": decision.value,
+                "limit": limit,
+                "count": count,
+                "window_seconds": self._ceilings.window_seconds,
+            },
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class OperationPolicy:
     """The runner's bounded policy, derived once from the runtime limits.
 
@@ -433,12 +911,15 @@ class OperationPolicy:
         lease_seconds: How long one claim fences a run without a renewal.
         max_attempts: Claims one run may take, including the first.
         budget: Per-owner run ceiling, or `None` when no owner-wide ceiling is configured yet.
-            X.11 supplies the operation-family ceilings through the same object.
+        operations: Per-owner, per-journey family ledger, or `None` when this runner counts no
+            family. X.11 supplies it from the settings-derived ceilings; a runner built without it
+            keeps X.09's behaviour and counts no operation family.
     """
 
     lease_seconds: int
     max_attempts: int
     budget: OwnerBudget | None = None
+    operations: OwnerOperationLedger | None = None
 
     def __post_init__(self) -> None:
         """Refuse a policy that could not bound anything.
@@ -1041,12 +1522,35 @@ class OperationRunner:
             owner_id, now=self._clock(), window_seconds=window_seconds
         )
 
+    def owner_operation_usage(self, scope: Scope, family: OperationFamily) -> int:
+        """Return one owner and journey's live slots in an operation family.
+
+        Args:
+            scope: Owner and optional journey whose counter is read. A different journey has its
+                own counter, so this read never reports another journey's usage.
+            family: Family to read.
+
+        Returns:
+            The operations admitted inside the configured window.
+
+        Raises:
+            ValueError: If this runner's policy configures no per-operation ledger. A silent zero
+                would report an unmeasured budget as spent, which is worse than saying it is not
+                configured.
+        """
+        ledger = self._policy.operations
+        if ledger is None:
+            raise ValueError("this runner configures no per-owner operation ledger")
+        return ledger.usage(scope, family, now=self._clock())
+
     def run_once(self, scope: Scope, run_id: RunId, work: RunStep, *, holder: str) -> RunResult:
         """Claim the run, do the work outside any transaction, then complete it.
 
         A completed run replays its stored result and writes nothing, so a retried request mints no
-        attempt and duplicates no checkpoint. Otherwise the sequence is claim, work, complete, each
-        a separate short transaction with no write open while `work` runs.
+        attempt and duplicates no checkpoint. Otherwise the sequence is admit against the
+        operation-family ceiling, claim, work, complete, each a separate short transaction with no
+        write open while `work` runs. A refused admission happens before the claim and changes
+        nothing.
 
         Args:
             scope: Authenticated owner and optional journey.
@@ -1064,6 +1568,8 @@ class OperationRunner:
             RunTerminalFailure: If a terminal run is neither complete nor replayable.
             AttemptsExhaustedFailure: If the attempt cap is reached; the run is now `failed`.
             OwnerBudgetFailure: If the owner budget is spent; the run is now `failed`.
+            OwnerOperationBudgetFailure: If the owner's family ceiling is spent. The refusal is
+                decided before the claim, so the run and its inputs are untouched.
             RolewardError: Whatever the step raised, after the run was released or failed. A
                 retryable failure with attempts left leaves the run resumable; a non-retryable
                 failure or the last attempt leaves it failed.
@@ -1082,8 +1588,45 @@ class OperationRunner:
                 result=None if stored is None else stored.payload,
                 replayed=True,
             )
-        claim = self.claim(scope, run_id, holder=holder)
+        # A per-operation ceiling is checked before the claim, so an exhausted family stops the
+        # operation before a lease, a checkpoint or a model call exists. The admitted run holds its
+        # slot for the window, so a retry or a recovered attempt spends no second one.
+        admission = self._admit_operation(scope, snapshot)
+        try:
+            claim = self.claim(scope, run_id, holder=holder)
+        except Exception:
+            # The claim wrote nothing this operation owns: give back the slot an admission took so
+            # a failed claim is not charged as an operation that ran.
+            if admission is not None:
+                ledger = self._policy.operations
+                if ledger is not None:
+                    ledger.release(scope, admission)
+            raise
         return self.execute(claim, work)
+
+    def _admit_operation(self, scope: Scope, snapshot: RunSnapshot) -> OperationAdmission | None:
+        """Count one fresh run against its operation family, or refuse before the claim.
+
+        Args:
+            scope: Authenticated owner and optional journey the run belongs to.
+            snapshot: The stored run, read before the claim, which names the operation and run.
+
+        Returns:
+            The admission when the runner configures a family ledger and the operation has a
+            family; `None` when either is absent, in which case X.09's behaviour is unchanged.
+
+        Raises:
+            OwnerOperationBudgetFailure: If the owner and journey have spent the family ceiling.
+        """
+        ledger = self._policy.operations
+        if ledger is None:
+            return None
+        family = operation_family(snapshot.operation)
+        if family is None:
+            return None
+        return ledger.admit(
+            scope, operation=snapshot.operation, run_id=snapshot.run_id, now=self._clock()
+        )
 
     def execute(self, claim: RunClaim, work: RunStep) -> RunResult:
         """Do the external work under one live claim and complete the run.

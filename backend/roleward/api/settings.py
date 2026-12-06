@@ -32,7 +32,9 @@ Card X.05 adds the I2–I4 runtime values. Three groups stay deliberately separa
 
 * **Runtime limits.** The operation-run lease and attempt cap (X.09), the per-turn retrieval
   ceiling and four per-owner operation ceilings (X.11). They are implementation defaults, bounded
-  so a typo cannot turn a retry policy into a loop or a ceiling into a denial of the product.
+  so a typo cannot turn a retry policy into a loop or a ceiling into a denial of the product. The
+  four operation ceilings share the documented `OWNER_OPERATION_WINDOW_SECONDS` window and count
+  admitted operations, never USD; `live_budget_usd` stays the only money setting.
 * **The live model.** `ROLEWARD_LLM_MODE`, the Deploy endpoint and model, the `SecretStr` key and
   `ROLEWARD_LIVE_BUDGET_USD`. The owner authorised **$30** for this milestone, so 30 is both the
   default and the hard ceiling: a configuration asking for more is refused at startup rather than
@@ -67,6 +69,11 @@ from pydantic import (
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from roleward.engine.runtime.runner import (
+    DEFAULT_OWNER_OPERATION_WINDOW_SECONDS,
+    OwnerOperationCeilings,
+)
 
 #: Prefix every environment variable carries (plan section 7).
 ENV_PREFIX: Final[str] = "ROLEWARD_"
@@ -166,6 +173,14 @@ DEFAULT_OWNER_EXPORT_LIMIT: Final[int] = 20
 
 #: Upper bound on any per-owner operation ceiling, so a typo cannot deny the product.
 MAX_OWNER_OPERATION_LIMIT: Final[int] = 1_000
+
+#: Rolling window the four per-owner operation ceilings count over.
+#:
+#: It is one documented server-side constant rather than a fifth environment variable: the plan
+#: section 7 setting surface is frozen at X.05 and `.env.example` must stay in step with
+#: `SETTING_NAMES`, so adding a variable would be a settings-surface change this card does not own.
+#: A learner can reason about "per day" from this value; the ceilings remain the configurable part.
+OWNER_OPERATION_WINDOW_SECONDS: Final[int] = DEFAULT_OWNER_OPERATION_WINDOW_SECONDS
 
 #: Integer micro-USD in one US dollar; LIVE.02 keeps all money in this unit.
 MICRO_USD_PER_USD: Final[int] = 1_000_000
@@ -563,6 +578,26 @@ class Settings(BaseSettings):
             conversion exact, so LIVE.02 can compare a charge without a float or a round.
         """
         return _micro_usd(self.live_budget_usd)
+
+    @property
+    def owner_operation_ceilings(self) -> OwnerOperationCeilings:
+        """Return the four per-owner operation ceilings as the ledger's typed value.
+
+        The ceilings are the validated `ROLEWARD_OWNER_*_LIMIT` fields, read once from the process
+        configuration. A client cannot raise one: nothing in this model is writable after
+        validation, no request field feeds a ceiling, and the value is constructed only on the
+        server. The shared window is the documented server-side constant above.
+
+        Returns:
+            The plan-generation, research-run, tutor-turn and export ceilings with their window.
+        """
+        return OwnerOperationCeilings(
+            plan_generation_limit=self.owner_plan_generation_limit,
+            research_run_limit=self.owner_research_run_limit,
+            tutor_turn_limit=self.owner_tutor_turn_limit,
+            export_limit=self.owner_export_limit,
+            window_seconds=OWNER_OPERATION_WINDOW_SECONDS,
+        )
 
     @property
     def live_ledger_cap_micro_usd(self) -> int:

@@ -16,6 +16,10 @@ Four rules shape this module:
   path — the method, the status, the rounded duration and the typed error code a failure handler
   recorded; it carries no header, query, body, message or traceback. The sink is `off` unless the
   configuration enables a local file, so this adds no side effect to a default deployment.
+  A `BUDGET_EXCEEDED` request additionally emits one `budget_refused` record naming the matched
+  route, the 429 status, the typed code and — when the route performs one of the four counted
+  operations — the registered operation name. That record carries no ceiling, owner, journey, run,
+  query or operation input; the ceiling and the decision are structured budget-log fields.
 * **The API origin is locked down.** `X-Content-Type-Options: nosniff`, `Referrer-Policy:
   no-referrer` and a CSP that allows no resource at all are applied to every response this
   application produces, including the one an unhandled exception generates. The policy is for a
@@ -35,6 +39,7 @@ import re
 import time
 import uuid
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Final
 
@@ -45,12 +50,20 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from roleward.api.telemetry import (
+    TelemetryEvent,
+    TelemetryRecord,
     emit,
     recorded_error_code,
     request_event,
     route_template,
 )
 from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.runtime.operation_registry import (
+    EXPORT_JOURNEY,
+    GENERATE_PLAN,
+    PREPARE_SOURCE_PACK,
+    TUTOR_TURN,
+)
 
 #: Correlation header the API accepts and echoes.
 REQUEST_ID_HEADER: Final[str] = "X-Request-ID"
@@ -74,6 +87,24 @@ SECURITY_HEADERS: Final[Mapping[str, str]] = MappingProxyType(
 
 #: Logger carrying one redacted record per HTTP request.
 ACCESS_LOGGER_NAME: Final[str] = "roleward.api.access"
+
+#: Method and matched route template of each operation a per-owner ceiling counts.
+#:
+#: The middleware sees the template the router matched, not a requested path, so this table maps
+#: the four counted operations to the exact template and method that perform them. A budget refusal
+#: on any other route is still counted as a refusal, with no operation name because the closed
+#: catalogue has none for it.
+OPERATION_ROUTES: Final[Mapping[tuple[str, str], str]] = MappingProxyType(
+    {
+        ("POST", "/api/v1/journeys/{journey_id}/plans"): GENERATE_PLAN,
+        (
+            "POST",
+            "/api/v1/journeys/{journey_id}/activities/{activity_id}/prepare",
+        ): PREPARE_SOURCE_PACK,
+        ("POST", "/api/v1/sessions/{session_id}/turns"): TUTOR_TURN,
+        ("POST", "/api/v1/journeys/{journey_id}/export"): EXPORT_JOURNEY,
+    }
+)
 
 #: Longest request method the access log records; the HTTP grammar is far shorter.
 LOGGED_METHOD_MAX_LENGTH: Final[int] = 16
@@ -101,6 +132,58 @@ def sanitise_log_text(value: str, limit: int) -> str:
     """
     printable = "".join(char if char.isprintable() else "?" for char in value)
     return printable[:limit]
+
+
+def budget_operation(method: str, route: str) -> str | None:
+    """Return the counted operation a matched route performs, when it is one of the four.
+
+    Args:
+        method: Sanitised, bounded request method.
+        route: Matched route template from the router, never a requested path.
+
+    Returns:
+        A registered operation name from the closed catalogue, or `None` for a route no per-owner
+        operation ceiling covers. No requested path, parameter or query is consulted.
+    """
+    return OPERATION_ROUTES.get((method.upper(), route))
+
+
+def budget_refused_event(
+    *,
+    request_id: str,
+    route: str,
+    status_code: int,
+    operation: str | None,
+    occurred_at: datetime | None = None,
+) -> TelemetryRecord:
+    """Build the one content-free telemetry record a budget refusal emits.
+
+    Args:
+        request_id: Correlation identifier the request middleware assigned.
+        route: Matched route template, or `<unmatched>`.
+        status_code: Final HTTP status the client received; a refusal is always 429.
+        operation: Registered operation name when the route performs a counted operation.
+        occurred_at: Instant to record; defaults to now.
+
+    Returns:
+        A `budget_refused` record carrying exactly the facts its allowlist row permits: route,
+        status, operation and typed code. There is no message, ceiling, owner, journey, run or
+        input field, so the record can be counted without carrying content. The ceiling and the
+        decision travel in the engine's structured budget log instead.
+
+    Raises:
+        pydantic.ValidationError: If a fact outside the event's allowlist row is supplied, which is
+            a programmer error this model refuses before a sink writes it.
+    """
+    return TelemetryRecord(
+        event=TelemetryEvent.BUDGET_REFUSED,
+        occurred_at=occurred_at if occurred_at is not None else datetime.now(UTC),
+        request_id=request_id,
+        route=route,
+        status_code=status_code,
+        operation=operation,
+        error_code=ErrorCode.BUDGET_EXCEEDED,
+    )
 
 
 def new_request_id() -> str:
@@ -256,17 +339,32 @@ class AccessLogMiddleware:
                     "duration_ms": round(duration_ms, 1),
                 },
             )
+            request_id = ensure_request_id(scope)
+            route = route_template(scope)
+            error_code = escaped_error or recorded_error_code(request)
             emit(
                 request_event(
-                    request_id=ensure_request_id(scope),
+                    request_id=request_id,
                     method=method,
-                    route=route_template(scope),
+                    route=route,
                     status_code=status,
                     duration_ms=duration_ms,
-                    error_code=escaped_error or recorded_error_code(request),
+                    error_code=error_code,
                 ),
                 app=request.app,
             )
+            if error_code is ErrorCode.BUDGET_EXCEEDED:
+                # One refusal, one count. The event names the matched template and the server-side
+                # operation, never the requested path or any identifier from the refusal.
+                emit(
+                    budget_refused_event(
+                        request_id=request_id,
+                        route=route,
+                        status_code=status,
+                        operation=budget_operation(method, route),
+                    ),
+                    app=request.app,
+                )
 
 
 class SecurityHeadersMiddleware:

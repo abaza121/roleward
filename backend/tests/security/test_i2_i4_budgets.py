@@ -17,6 +17,7 @@ and no network. Databases are real migrated files, because the gate is a SQLite 
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -39,11 +40,22 @@ from roleward.engine.contracts.ids import RunId
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import NotFoundFailure
 from roleward.engine.runtime.errors import BudgetFailure, ProviderFailure
+from roleward.engine.runtime.operation_registry import (
+    EXPORT_JOURNEY,
+    GENERATE_PLAN,
+    PREPARE_SOURCE_PACK,
+    TUTOR_TURN,
+)
 from roleward.engine.runtime.runner import (
+    BUDGET_DECISION_LOGGER_NAME,
+    OperationFamily,
     OperationPolicy,
     OperationRunner,
     OwnerBudget,
     OwnerBudgetFailure,
+    OwnerOperationBudgetFailure,
+    OwnerOperationCeilings,
+    OwnerOperationLedger,
     OwnerUsage,
 )
 
@@ -167,6 +179,7 @@ def _seed_run(
     owner_id: str = OWNER,
     started_at: datetime = START,
     attempt_count: int = 0,
+    operation: str = OPERATION,
 ) -> None:
     """Insert one pinned run row for a budget case.
 
@@ -176,12 +189,13 @@ def _seed_run(
         owner_id: Owner the run belongs to; it must already exist.
         started_at: Instant the run was pinned, which decides its usage window.
         attempt_count: Claims already recorded, so a case can start with a spent slot.
+        operation: Registered operation name the run belongs to; its family decides the ceiling.
     """
     with engine.connect() as connection:
         connection.execute(
             insert(OPERATION_RUNS).values(
                 run_id=run_id,
-                operation=OPERATION,
+                operation=operation,
                 owner_id=owner_id,
                 journey_id=None,
                 idempotency_key=f"replay-{run_id[-4:]}",
@@ -245,14 +259,16 @@ def _runner(
     clock: _Clock,
     *,
     budget: OwnerBudget | None,
+    operations: OwnerOperationLedger | None = None,
     max_attempts: int = 3,
 ) -> OperationRunner:
-    """Build a runner over one engine with an explicit owner budget.
+    """Build a runner over one engine with an explicit owner run budget and family ledger.
 
     Args:
         engine: This test's engine.
         clock: Injected instant source.
-        budget: Per-owner ceiling, or `None` for a case that only counts usage.
+        budget: Per-owner run ceiling, or `None` for a case that only counts usage.
+        operations: Per-owner operation-family ledger, or `None` when no family is counted.
         max_attempts: Attempt cap the policy enforces.
 
     Returns:
@@ -260,7 +276,12 @@ def _runner(
     """
     return OperationRunner(
         repository=SqliteRunRepository(engine),
-        policy=OperationPolicy(lease_seconds=300, max_attempts=max_attempts, budget=budget),
+        policy=OperationPolicy(
+            lease_seconds=300,
+            max_attempts=max_attempts,
+            budget=budget,
+            operations=operations,
+        ),
         clock=clock,
     )
 
@@ -528,3 +549,321 @@ def test_owner_usage_counts_claims_attempts_and_terminal_runs(engine: Engine) ->
     usage = runner.owner_usage(OWNER)
     assert _usage_counts(usage) == (3, 4, 2, 1)
     assert usage.oldest_claim_at == START
+
+
+# --- X.11: per-owner operation-family ceilings ------------------------------------------------
+
+
+def _operation_ceilings(
+    *,
+    plan: int = 2,
+    research: int = 2,
+    tutor: int = 4,
+    export: int = 2,
+    window: int = 3600,
+) -> OwnerOperationCeilings:
+    """Build one explicit set of family ceilings for a test.
+
+    Args:
+        plan: Plan-generation ceiling.
+        research: Research-run ceiling.
+        tutor: Tutor-turn ceiling.
+        export: Export ceiling.
+        window: Rolling window in seconds.
+
+    Returns:
+        The validated ceilings.
+    """
+    return OwnerOperationCeilings(
+        plan_generation_limit=plan,
+        research_run_limit=research,
+        tutor_turn_limit=tutor,
+        export_limit=export,
+        window_seconds=window,
+    )
+
+
+def test_each_operation_family_counts_against_its_own_ceiling() -> None:
+    """Plan, research, tutor and export each have a counter that refuses at its own value."""
+    ledger = OwnerOperationLedger(_operation_ceilings(plan=2, research=1, tutor=3, export=1))
+    scope = Scope(owner_id=OWNER, journey_id="journey:0190f3a0-0000-7000-8000-0000000000d1")
+
+    ledger.admit(scope, operation=GENERATE_PLAN, run_id=RUN_A, now=START)
+    second_plan = ledger.admit(scope, operation=GENERATE_PLAN, run_id=RUN_B, now=START)
+    assert second_plan.count == 2
+    with pytest.raises(OwnerOperationBudgetFailure) as plan_refused:
+        ledger.admit(scope, operation=GENERATE_PLAN, run_id=RUN_C, now=START)
+    assert plan_refused.value.code is ErrorCode.BUDGET_EXCEEDED
+    assert dict(plan_refused.value.details)["limit"] == 2
+
+    ledger.admit(scope, operation=PREPARE_SOURCE_PACK, run_id=RUN_A, now=START)
+    with pytest.raises(OwnerOperationBudgetFailure) as research_refused:
+        ledger.admit(scope, operation=PREPARE_SOURCE_PACK, run_id=RUN_C, now=START)
+    assert dict(research_refused.value.details)["limit"] == 1
+
+    for run_id in (RUN_A, RUN_B, RUN_C):
+        ledger.admit(scope, operation=TUTOR_TURN, run_id=run_id, now=START)
+    with pytest.raises(OwnerOperationBudgetFailure):
+        ledger.admit(
+            scope,
+            operation=TUTOR_TURN,
+            run_id="run:0190f3a0-0000-7000-8000-0000000000e4",
+            now=START,
+        )
+
+    ledger.admit(scope, operation=EXPORT_JOURNEY, run_id=RUN_A, now=START)
+    with pytest.raises(OwnerOperationBudgetFailure) as export_refused:
+        ledger.admit(scope, operation=EXPORT_JOURNEY, run_id=RUN_B, now=START)
+    assert dict(export_refused.value.details)["limit"] == 1
+
+    assert ledger.usage(scope, OperationFamily.PLAN_GENERATION, now=START) == 2
+    assert ledger.usage(scope, OperationFamily.RESEARCH_RUN, now=START) == 1
+    assert ledger.usage(scope, OperationFamily.TUTOR_TURN, now=START) == 3
+    assert ledger.usage(scope, OperationFamily.EXPORT, now=START) == 1
+
+
+def test_one_journey_and_one_owner_have_independent_operation_counters() -> None:
+    """A spent journey or owner does not charge another journey or owner."""
+    ledger = OwnerOperationLedger(_operation_ceilings(plan=1))
+    first = Scope(owner_id=OWNER, journey_id="journey:0190f3a0-0000-7000-8000-0000000000d1")
+    second = Scope(owner_id=OWNER, journey_id="journey:0190f3a0-0000-7000-8000-0000000000d2")
+    other_owner = Scope(
+        owner_id=OTHER_OWNER, journey_id="journey:0190f3a0-0000-7000-8000-0000000000d1"
+    )
+
+    ledger.admit(first, operation=GENERATE_PLAN, run_id=RUN_A, now=START)
+    ledger.admit(second, operation=GENERATE_PLAN, run_id=RUN_B, now=START)
+    ledger.admit(other_owner, operation=GENERATE_PLAN, run_id=RUN_C, now=START)
+
+    with pytest.raises(OwnerOperationBudgetFailure):
+        ledger.admit(first, operation=GENERATE_PLAN, run_id=RUN_B, now=START)
+
+    assert ledger.usage(first, OperationFamily.PLAN_GENERATION, now=START) == 1
+    assert ledger.usage(second, OperationFamily.PLAN_GENERATION, now=START) == 1
+    assert ledger.usage(other_owner, OperationFamily.PLAN_GENERATION, now=START) == 1
+    assert ledger.usage(first, OperationFamily.RESEARCH_RUN, now=START) == 0
+
+
+def test_a_family_ceiling_stops_before_the_claim_and_leaves_the_run_retryable(
+    engine: Engine,
+) -> None:
+    """The second plan run is refused before its step, with no lease, attempt or write."""
+    _seed_owner(engine)
+    _seed_run(engine, RUN_A)
+    _seed_run(engine, RUN_B)
+    clock = _Clock(START)
+    operations = OwnerOperationLedger(_operation_ceilings(plan=1))
+    runner = _runner(engine, clock, budget=None, operations=operations)
+    scope = _scope()
+    runner.run_once(scope, RUN_A, lambda context: _result("first"), holder="process:first")
+    worked: list[str] = []
+
+    def never_runs(context: object) -> Mapping[str, object]:
+        """Record an unsafe step call.
+
+        Args:
+            context: Unused live claim.
+
+        Returns:
+            Never returns.
+
+        Raises:
+            AssertionError: Always, because the family gate must stop before the step.
+        """
+        del context
+        worked.append("family-gate-called-the-step")
+        raise AssertionError("a family-refused run must not do work")
+
+    with pytest.raises(OwnerOperationBudgetFailure) as refused:
+        runner.run_once(scope, RUN_B, never_runs, holder="process:second")
+
+    assert worked == []
+    assert refused.value.retryable is True
+    assert dict(refused.value.details) == {
+        "operation": GENERATE_PLAN,
+        "limit": 1,
+        "retry_after_seconds": 3600,
+    }
+    stored = _stored_run(engine, RUN_B)
+    assert stored.status == OperationStatus.NEEDS_INPUT.value
+    assert stored.attempt_count == 0
+    assert stored.lease_holder is None
+    assert stored.result_hash is None
+    assert stored.error_code is None
+    assert _checkpoint_count(engine, RUN_B) == 0
+    assert runner.owner_operation_usage(scope, OperationFamily.PLAN_GENERATION) == 1
+
+    # The same input succeeds once the window frees the slot; nothing had to be re-pinned.
+    clock.advance(3600)
+    completed = runner.run_once(scope, RUN_B, lambda context: _result("b"), holder="process:third")
+
+    assert completed.status is OperationStatus.COMPLETE
+    assert runner.owner_operation_usage(scope, OperationFamily.PLAN_GENERATION) == 1
+
+
+def test_a_retry_and_a_replay_spend_one_operation_slot(engine: Engine) -> None:
+    """A retried attempt and a completed replay keep their one slot; a fresh run takes the next."""
+    _seed_owner(engine)
+    _seed_run(engine, RUN_A)
+    _seed_run(engine, RUN_B)
+    _seed_run(engine, RUN_C)
+    clock = _Clock(START)
+    operations = OwnerOperationLedger(_operation_ceilings(plan=2))
+    runner = _runner(engine, clock, budget=None, operations=operations)
+    scope = _scope()
+
+    def retryable(context: object) -> Mapping[str, object]:
+        """Fail one attempt retryably.
+
+        Args:
+            context: Unused live claim.
+
+        Returns:
+            Never returns.
+
+        Raises:
+            ProviderFailure: Always, marked retryable.
+        """
+        del context
+        raise ProviderFailure(ErrorCode.PROVIDER_UNAVAILABLE, PROVIDER_MESSAGE, retryable=True)
+
+    with pytest.raises(ProviderFailure):
+        runner.run_once(scope, RUN_A, retryable, holder="process:first")
+    assert runner.owner_operation_usage(scope, OperationFamily.PLAN_GENERATION) == 1
+    runner.run_once(scope, RUN_A, lambda context: _result("a"), holder="process:second")
+    assert runner.owner_operation_usage(scope, OperationFamily.PLAN_GENERATION) == 1
+
+    replayed = runner.run_once(
+        scope,
+        RUN_A,
+        lambda context: _result("must-not-run"),
+        holder="process:third",
+    )
+    assert replayed.replayed is True
+    assert runner.owner_operation_usage(scope, OperationFamily.PLAN_GENERATION) == 1
+
+    runner.run_once(scope, RUN_B, lambda context: _result("b"), holder="process:fourth")
+    assert runner.owner_operation_usage(scope, OperationFamily.PLAN_GENERATION) == 2
+    with pytest.raises(OwnerOperationBudgetFailure):
+        runner.run_once(scope, RUN_C, lambda context: _result("c"), holder="process:fifth")
+
+
+def test_a_refused_operation_reports_the_slot_the_window_frees() -> None:
+    """The wait is the time left on the oldest admitted operation, not the whole window."""
+    clock = _Clock(START)
+    ledger = OwnerOperationLedger(_operation_ceilings(plan=1, window=3600))
+    scope = Scope(owner_id=OWNER, journey_id="journey:0190f3a0-0000-7000-8000-0000000000d1")
+    ledger.admit(scope, operation=GENERATE_PLAN, run_id=RUN_A, now=START)
+
+    with pytest.raises(OwnerOperationBudgetFailure) as refused:
+        ledger.admit(
+            scope, operation=GENERATE_PLAN, run_id=RUN_B, now=clock.now + timedelta(seconds=3000)
+        )
+
+    assert dict(refused.value.details)["retry_after_seconds"] == 600
+
+
+def test_the_budget_decision_log_carries_operation_decision_and_ceiling_only(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Admission, replay and refusal each log one content-free record; identifiers never appear."""
+    caplog.set_level(logging.INFO, logger=BUDGET_DECISION_LOGGER_NAME)
+    ledger = OwnerOperationLedger(_operation_ceilings(plan=1, window=3600))
+    journey = "journey:0190f3a0-0000-7000-8000-0000000000d1"
+    scope = Scope(owner_id=OWNER, journey_id=journey)
+
+    ledger.admit(scope, operation=GENERATE_PLAN, run_id=RUN_A, now=START)
+    ledger.admit(scope, operation=GENERATE_PLAN, run_id=RUN_A, now=START)
+    with pytest.raises(OwnerOperationBudgetFailure):
+        ledger.admit(scope, operation=GENERATE_PLAN, run_id=RUN_B, now=START)
+
+    records = [
+        record for record in caplog.records if record.getMessage() == "operation_budget_decision"
+    ]
+    assert [record.decision for record in records] == [
+        "admitted",
+        "replayed",
+        "refused",
+    ]
+    for record in records:
+        assert record.operation == GENERATE_PLAN
+        assert record.limit == 1
+        assert record.family == OperationFamily.PLAN_GENERATION.value
+        assert record.count >= 1
+        assert record.window_seconds == 3600
+        assert not hasattr(record, "owner_id")
+        assert not hasattr(record, "journey_id")
+        assert not hasattr(record, "run_id")
+    assert OWNER not in caplog.text
+    assert journey not in caplog.text
+    assert RUN_A not in caplog.text
+    assert RUN_B not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("operation", "family"),
+    (
+        (GENERATE_PLAN, OperationFamily.PLAN_GENERATION),
+        (PREPARE_SOURCE_PACK, OperationFamily.RESEARCH_RUN),
+        (TUTOR_TURN, OperationFamily.TUTOR_TURN),
+        (EXPORT_JOURNEY, OperationFamily.EXPORT),
+    ),
+)
+def test_the_runner_counts_every_operation_family(
+    engine: Engine, operation: str, family: OperationFamily
+) -> None:
+    """The runner's gate charges each catalogue operation to its own family ceiling."""
+    _seed_owner(engine)
+    _seed_run(engine, RUN_A, operation=operation)
+    _seed_run(engine, RUN_B, operation=operation)
+    clock = _Clock(START)
+    operations = OwnerOperationLedger(
+        OwnerOperationCeilings(
+            plan_generation_limit=1,
+            research_run_limit=1,
+            tutor_turn_limit=1,
+            export_limit=1,
+            window_seconds=3600,
+        )
+    )
+    runner = _runner(engine, clock, budget=None, operations=operations)
+    scope = _scope()
+    runner.run_once(scope, RUN_A, lambda context: _result(operation), holder="process:first")
+    worked: list[str] = []
+
+    def never_runs(context: object) -> Mapping[str, object]:
+        """Fail if a refused family calls its step.
+
+        Args:
+            context: Unused live claim.
+
+        Returns:
+            Never returns.
+
+        Raises:
+            AssertionError: Always, because the ceiling must stop before the step.
+        """
+        del context
+        worked.append(operation)
+        raise AssertionError("a family-refused run must not do work")
+
+    with pytest.raises(OwnerOperationBudgetFailure) as refused:
+        runner.run_once(scope, RUN_B, never_runs, holder="process:second")
+
+    assert worked == []
+    assert dict(refused.value.details)["operation"] == operation
+    assert dict(refused.value.details)["limit"] == 1
+    assert runner.owner_operation_usage(scope, family) == 1
+    assert _stored_run(engine, RUN_B).status == OperationStatus.NEEDS_INPUT.value
+
+
+def test_a_failed_claim_returns_the_slot_it_admitted() -> None:
+    """A slot taken before a claim is released when the operation never started."""
+    ledger = OwnerOperationLedger(_operation_ceilings(plan=1))
+    scope = Scope(owner_id=OWNER, journey_id="journey:0190f3a0-0000-7000-8000-0000000000d1")
+    admission = ledger.admit(scope, operation=GENERATE_PLAN, run_id=RUN_A, now=START)
+    assert ledger.usage(scope, OperationFamily.PLAN_GENERATION, now=START) == 1
+
+    ledger.release(scope, admission)
+
+    assert ledger.usage(scope, OperationFamily.PLAN_GENERATION, now=START) == 0
