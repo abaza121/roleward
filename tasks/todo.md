@@ -958,12 +958,17 @@ and its evidence is recorded in the ledger.
   lint clean. An oversized render is refused and never truncated, the manifest stays metadata-only, and
   the page states the two privacy omissions in its own words.
 
-- [ ] **W.11 · Build the account data controls** · lane D · est 0.8 · deps: I4.09, W.09
+- [x] **W.11 · Build the account data controls** · lane D · est 0.8 · deps: I4.09, W.09
   Add the signed-in account deletion flow: what is deleted and what is retained, a typed confirmation,
   CSRF and expected version, a clear pending/error/complete state, sign-out after success, and no
   dark-pattern default. Link it from the existing data page without changing the privacy wording.
   Acceptance: `npm run test -- --run src/features/settings/AccountData.test.tsx && npm run typecheck`.
   Allowlist: `frontend/src/features/settings/**`, `frontend/src/api/account.ts`.
+  **Done:** `c237683` (merge `0b3efe2`). Verified in the integration tree: 24 settings tests passed,
+  typecheck and lint clean. The generation is the highest journey version (1 only with no journey), the
+  confirmation is the exact signed-in email and is never the default focus, a stale refusal keeps the
+  typed text, and the receipt is rendered before one sign-out. Only the availability claims changed on
+  the data page; the stored/provider/retention/telemetry paragraphs are pinned byte-identical by test.
 
 - [x] **W.09 · Wire the core-path shell** · orchestrator/lane B · est 0.5 · deps: W.01, W.04
   Add the plan and notebook routes behind the session guard; one top-level heading per page;
