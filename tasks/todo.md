@@ -528,7 +528,7 @@ and its evidence is recorded in the ledger.
   `backend/tests/invariants/test_i4_attempts.py`.
   Backlog: I4-01 · T16/T18.
 
-- [ ] **I4.02 · Assess against the frozen rubric** · lane D · est 1.0 · deps: I4.01, X.06
+- [x] **I4.02 · Assess against the frozen rubric** · lane D · est 1.0 · deps: I4.01, X.06
   Implement `assess_attempt`: the assessor sees the attempt, rubric and relevant scoped references,
   never the tutor's suggested grade or unrelated profile. Validate exactly one result per criterion,
   known criterion IDs, enum results, exact response excerpts, matching rubric version, no model overall
@@ -539,6 +539,15 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/engine/runtime/assessment.py`,
   `backend/tests/invariants/test_i4_assessment.py`.
   Backlog: I4-01 · S5-01 · T17–T19.
+  **Done 2026-12-05:** `4f1068f` (merge `0653393`). The assessor sees the attempt, the frozen rubric and
+  relevant scoped references only; exactly one result per criterion, known ids, enum results, exact
+  response excerpts, matching rubric version, no model overall grade, and observations on known
+  concepts. The aggregate is runtime-owned: all required met → `met`; critical failure → `not met`;
+  missing critical evidence → `insufficient`; otherwise `partial`/`not met`/`insufficient`. T17/T18
+  fail closed. 26 tests. **Carried to X.10:** the assessment replay guard (`EvaluationStore`) and
+  observation minting/persistence; `AssessmentAttemptPayload.replay_key` is validated but unused here.
+  **Fixed forward separately:** three files from SEARCH.02 were not formatter-clean, so the repo-wide
+  format gate was red; `0653393` applies the formatter (layout only).
 
 - [ ] **I4.03 · Mint evidence and project skill state** · lane D · est 1.0 · deps: I4.02
   Mint one scoped `Evidence` record per accepted evaluation with method, assistance, rubric version,
