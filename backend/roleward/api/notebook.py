@@ -966,12 +966,17 @@ class PackPrepareBody(StrictModel):
             pack for another objective.
         domain_hints: Public domain hints that narrow research, at most three and never private
             text.
+        research_again: The learner's explicit request to research again. Omitted or false reuses
+            the current pack when the request's own inputs are unchanged, whatever the pack's
+            status, and starts no research; true skips reuse, so the preparation researches and
+            commits a new version.
     """
 
     plan_id: PlanId
     plan_version: RecordVersion
     objective_id: ObjectiveId
     domain_hints: tuple[PublicDomainHint, ...] = Field(default=(), max_length=MAX_DOMAIN_HINTS)
+    research_again: Annotated[bool, Field(strict=True)] = False
 
     def model_post_init(self, context: object) -> None:
         """Refuse a repeated domain hint.
@@ -1036,8 +1041,8 @@ class PackPreparationResult(StrictModel):
         pack: The committed or reused `LessonSourcePack` version, with its coverage and status.
         activity_id: Activity the path named, repeated so a client can prove the pack answers it.
         sources: Every source the preparation assessed or selected, in identifier order.
-        reused: True when the current pack still described this selection and no version was
-            written.
+        reused: True when the current pack was written for this exact request, whatever its status,
+            and no version was written.
         researched: True only when a bounded research run was made.
         research_run: The one research run this call made, or `None` when the library was adequate.
         search_mode: Which research seam the preparation used; `fixture` contacted nothing.
@@ -1517,7 +1522,8 @@ class NotebookSurface(Protocol):
         Args:
             scope: Owner and journey the pack belongs to.
             activity_id: `activity:<uuid7>` activity the path names and the pack serves.
-            request: The approved plan version, objective and public domain hints.
+            request: The approved plan version, objective, public domain hints and the learner's
+                explicit research-again request.
 
         Returns:
             The committed or reused pack with its sources and research run.

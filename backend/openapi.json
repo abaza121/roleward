@@ -5301,7 +5301,7 @@
       },
       "PackPreparationResult": {
         "additionalProperties": false,
-        "description": "One prepared or reused pack, with the sources and the research run it spent.\n\nAttributes:\n    pack: The committed or reused `LessonSourcePack` version, with its coverage and status.\n    activity_id: Activity the path named, repeated so a client can prove the pack answers it.\n    sources: Every source the preparation assessed or selected, in identifier order.\n    reused: True when the current pack still described this selection and no version was\n        written.\n    researched: True only when a bounded research run was made.\n    research_run: The one research run this call made, or `None` when the library was adequate.\n    search_mode: Which research seam the preparation used; `fixture` contacted nothing.\n    library_source_count: Captured sources the scope held before any researched source.",
+        "description": "One prepared or reused pack, with the sources and the research run it spent.\n\nAttributes:\n    pack: The committed or reused `LessonSourcePack` version, with its coverage and status.\n    activity_id: Activity the path named, repeated so a client can prove the pack answers it.\n    sources: Every source the preparation assessed or selected, in identifier order.\n    reused: True when the current pack was written for this exact request, whatever its status,\n        and no version was written.\n    researched: True only when a bounded research run was made.\n    research_run: The one research run this call made, or `None` when the library was adequate.\n    search_mode: Which research seam the preparation used; `fixture` contacted nothing.\n    library_source_count: Captured sources the scope held before any researched source.",
         "properties": {
           "activity_id": {
             "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -10017,7 +10017,7 @@
     },
     "/api/v1/journeys/{journey_id}/activities/{activity_id}/prepare": {
       "post": {
-        "description": "Prepare the activity's source pack from the approved plan version and objective the body names. An adequate current pack whose policy, activity, objective version, exclusions and facet labels still match is reused without research. A prepared pack publishes its closed ready, limited or blocked status with the coverage and the sources it assessed; no private query, candidate detail or answer text reaches research. The response is uncacheable.",
+        "description": "Prepare the activity's source pack from the approved plan version and objective the body names. A current pack whose policy, activity, objective version, exclusions and facet labels still match is reused without research, whatever its status, so preparing the same request twice answers the same pack version and spends no research budget; the body's `research_again` is the learner's explicit request to skip reuse and research again. A prepared pack publishes its closed ready, limited or blocked status with the coverage and the sources it assessed, and a reused pack reports the coverage as currently assessed; no private query, candidate detail or answer text reaches research. The response is uncacheable.",
         "operationId": "prepareActivitySourcePack",
         "parameters": [
           {
@@ -10046,7 +10046,7 @@
             "application/json": {
               "schema": {
                 "additionalProperties": false,
-                "description": "One request to prepare or reuse an immutable source pack for one activity.\n\nThe body states only the plan version and objective from which the application resolves the\nactivity's rubric; it cannot name an owner, a journey, a model instruction or a research budget\nwider than the operator's ceiling. The path names the activity.\n\nAttributes:\n    plan_id: `plan:<uuid7>` approved plan the activity belongs to.\n    plan_version: Exact approved plan version the activity was read from.\n    objective_id: Objective the pack teaches, so a later plan revision cannot quietly prepare a\n        pack for another objective.\n    domain_hints: Public domain hints that narrow research, at most three and never private\n        text.",
+                "description": "One request to prepare or reuse an immutable source pack for one activity.\n\nThe body states only the plan version and objective from which the application resolves the\nactivity's rubric; it cannot name an owner, a journey, a model instruction or a research budget\nwider than the operator's ceiling. The path names the activity.\n\nAttributes:\n    plan_id: `plan:<uuid7>` approved plan the activity belongs to.\n    plan_version: Exact approved plan version the activity was read from.\n    objective_id: Objective the pack teaches, so a later plan revision cannot quietly prepare a\n        pack for another objective.\n    domain_hints: Public domain hints that narrow research, at most three and never private\n        text.\n    research_again: The learner's explicit request to research again. Omitted or false reuses\n        the current pack when the request's own inputs are unchanged, whatever the pack's\n        status, and starts no research; true skips reuse, so the preparation researches and\n        commits a new version.",
                 "properties": {
                   "domain_hints": {
                     "default": [],
@@ -10073,6 +10073,11 @@
                   "plan_version": {
                     "$ref": "#/components/schemas/RecordVersion"
                   },
+                  "research_again": {
+                    "default": false,
+                    "title": "Research Again",
+                    "type": "boolean"
+                  },
                   "schema_version": {
                     "const": 1,
                     "default": 1,
@@ -10090,7 +10095,7 @@
               }
             }
           },
-          "description": "The approved plan version and objective the pack serves, plus at most three public domain hints. No member names an owner, a journey, an activity, a budget or a model instruction.",
+          "description": "The approved plan version and objective the pack serves, at most three public domain hints, and the learner's explicit research-again request. No member names an owner, a journey, an activity, a budget or a model instruction.",
           "required": true
         },
         "responses": {

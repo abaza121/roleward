@@ -1759,7 +1759,8 @@ class _NotebookSurface:
         Args:
             scope: Owner and journey the pack belongs to.
             activity_id: Activity the path names and the pack serves.
-            request: The approved plan version, objective and public domain hints.
+            request: The approved plan version, objective, public domain hints and the learner's
+                explicit research-again request.
 
         Returns:
             The committed or reused pack with its sources and research run.
@@ -1837,6 +1838,7 @@ class _NotebookSurface:
                     rubric=rubric,
                     domain_hints=request.domain_hints,
                     budget=self._research_budget(),
+                    research_again=request.research_again,
                 ),
                 library=self._stores.notebook,
                 index=self._stores.passages,
