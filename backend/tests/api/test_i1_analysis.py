@@ -225,7 +225,10 @@ START: Final[datetime] = datetime(2026, 12, 6, 9, 0, tzinfo=UTC)
 
 #: Session timestamps; the fixture session is live for the whole test.
 SEEDED_AT: Final[datetime] = START - timedelta(hours=1)
-SEEDED_EXPIRY: Final[datetime] = START + timedelta(hours=11)
+#: The fixture proves analysis behaviour, not session expiry, so its session must outlive any clock
+#: the suite is run under: a finite pin rots the day the wall clock passes it. 9999-12-31 is the
+#: latest instant this type can name, so no run instant can expire it.
+SEEDED_EXPIRY: Final[datetime] = datetime(9999, 12, 31, tzinfo=UTC)
 
 #: The frozen scenario this module reads its synthetic texts from.
 SCENARIO: Final[str] = "backend-01"
