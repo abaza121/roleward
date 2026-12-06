@@ -70,7 +70,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from threading import Lock
-from typing import Final
+from typing import Annotated, Final, Protocol, runtime_checkable
+
+from pydantic import AwareDatetime, Field, StringConstraints
 
 from roleward.adapters.pdf_preview import FixturePdfPreview
 from roleward.adapters.source_fixtures import FixtureSourceAcquisition
@@ -80,15 +82,32 @@ from roleward.api.intake import (
     PdfUpload,
     build_intake_service,
 )
+from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode
-from roleward.engine.contracts.ids import RunId, SourceId
+from roleward.engine.contracts.envelope import RecordVersion
+from roleward.engine.contracts.ids import (
+    ActivityId,
+    ObjectiveId,
+    PlanId,
+    RunId,
+    SourceId,
+    SpanId,
+)
+from roleward.engine.contracts.notebook import (
+    LearningNotebook,
+    LessonSourcePack,
+    NotebookSelectionRevision,
+    ResearchRun,
+    SourceEvaluation,
+)
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
     CapturedPreviewLineage,
+    SourceSnapshot,
     SourceVisibility,
 )
 from roleward.engine.ports.passages import PassageIndex, PassageRebuildReceipt
-from roleward.engine.ports.pdf_preview import PdfPreview
+from roleward.engine.ports.pdf_preview import MAX_PDF_BYTES, PdfPreview
 from roleward.engine.ports.source_acquisition import (
     SourceAcquisition,
     SourceAcquisitionError,
@@ -96,14 +115,18 @@ from roleward.engine.ports.source_acquisition import (
 from roleward.engine.ports.store import RecordStore
 from roleward.engine.runtime.errors import ConflictFailure, NotFoundFailure
 from roleward.engine.runtime.ingestion import SourceIngestionService
-from roleward.engine.runtime.input_text import normalise_input_text
+from roleward.engine.runtime.input_text import MAX_INPUT_TEXT_BYTES, normalise_input_text
 from roleward.engine.runtime.notebook import (
+    MAX_DOMAIN_HINT_CHARS,
+    MAX_DOMAIN_HINTS,
     NOTEBOOK_ADMISSION_POLICY_VERSION,
     AdmittedNotebookSource,
     NotebookConfirmation,
     NotebookMaterial,
     NotebookPreview,
     NotebookPreviewPage,
+    PackSearchMode,
+    SourceCard,
     admit_notebook_source,
     require_confirmed_notebook_preview,
 )
@@ -771,3 +794,749 @@ def _receipt(admitted: AdmittedNotebookSource) -> NotebookSourceReceipt:
         index=admitted.index,
         policy_version=admitted.policy_version,
     )
+
+
+# ---------------------------------------------------------------------------------------------
+# I3.09 wire documents and the seam X.10 binds (pack preparation, notebook read and selection).
+#
+# The private-source preview and confirmation compositions above are I3.10's. This section adds the
+# other three notebook operations the transport publishes and the one protocol the mount card
+# implements. Every result is an allowlist of identifiers, versions, closed states and metadata:
+# the notebook view names sources by snapshot so a client can open the exact version it selected,
+# and no document carries stored text, a prompt, a provider message or another journey's record.
+# ---------------------------------------------------------------------------------------------
+
+#: Application-state attribute the composed notebook surface is published under.
+#:
+#: X.10 composes the storage-backed implementation and sets this attribute in the application
+#: factory. The attribute is named here, beside the protocol it holds, so the binding and the
+#: reader cannot drift apart.
+NOTEBOOK_SURFACE_ATTRIBUTE: Final[str] = "notebook_surface"
+
+#: Application-state attribute the I3.10 admission service is published under.
+#:
+#: The preview/confirm routes depend on the service itself, which owns the process-local preview
+#: registry; X.10 sets this attribute once, with the one registry the process serves.
+NOTEBOOK_ADMISSION_ATTRIBUTE: Final[str] = "notebook_admission_service"
+
+#: Text a request that reached a notebook route through an unbound application is answered with.
+#:
+#: It names a composition defect, never a learner outcome: a router mounted without its surface is
+#: an application built wrongly, so it fails loudly instead of pretending the notebook is empty.
+MISSING_NOTEBOOK_SURFACE_MESSAGE: Final[str] = (
+    "this application holds no notebook surface; the mount card composes the storage-backed "
+    "implementation onto app.state before the notebook router is included"
+)
+
+#: Text a preview request that reached an unbound application is answered with.
+MISSING_NOTEBOOK_ADMISSION_MESSAGE: Final[str] = (
+    "this application holds no notebook admission service; the mount card composes the I3.10 "
+    "service and its one preview registry onto app.state before the notebook router is included"
+)
+
+#: Largest JSON body a pack-preparation or notebook-selection request accepts.
+#:
+#: Both carry only identifiers, versions, two bounded identifier lists and one prose reason; 16 KiB
+#: covers the JSON envelope, escaping and whitespace while keeping the read bounded.
+MAX_NOTEBOOK_BODY_BYTES: Final[int] = 16 * 1024
+
+#: Largest JSON body one text or URL preview accepts.
+#:
+#: The engine's private-text ceiling is 128 KiB, and JSON escaping can multiply one character with
+#: quotes, backslashes or non-ASCII code points. 1 MiB therefore covers the whole ceiling without
+#: letting an oversize body be read at all; the engine still refuses its own byte ceiling.
+MAX_NOTEBOOK_SOURCE_BODY_BYTES: Final[int] = 1024 * 1024
+
+#: Largest PDF upload the preview route reads, equal to the preview port's own ceiling.
+MAX_NOTEBOOK_PDF_BODY_BYTES: Final[int] = MAX_PDF_BYTES
+
+#: Longest display title, private locator, applicability and publisher the wire accepts.
+MAX_NOTEBOOK_TITLE_CHARS: Final[int] = 200
+MAX_NOTEBOOK_LOCATOR_CHARS: Final[int] = 512
+MAX_NOTEBOOK_APPLICABILITY_CHARS: Final[int] = 200
+MAX_NOTEBOOK_PUBLISHER_CHARS: Final[int] = 200
+
+#: Longest learner-facing reason a notebook revision accepts.
+MAX_NOTEBOOK_REASON_CHARS: Final[int] = 2_000
+
+#: Longest previewed text the wire accepts, transcribed from the one input-text byte ceiling.
+MAX_NOTEBOOK_TEXT_CHARS: Final[int] = MAX_INPUT_TEXT_BYTES
+
+#: Longest process-local preview handle a confirmation accepts.
+MAX_PREVIEW_HANDLE_CHARS: Final[int] = 128
+
+#: Most snapshots one notebook revision may change on each side.
+MAX_NOTEBOOK_SELECTION_ENTRIES: Final[int] = 64
+
+#: One non-blank display string, without surrounding whitespace.
+NonBlankNotebookText = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
+
+#: One public domain hint: short, non-blank and never private text.
+PublicDomainHint = Annotated[
+    str,
+    StringConstraints(
+        min_length=1,
+        max_length=MAX_DOMAIN_HINT_CHARS,
+        strip_whitespace=True,
+    ),
+]
+
+
+class NotebookSourceView(StrictModel):
+    """One source the notebook selects or excludes, with the version a citation would name.
+
+    Attributes:
+        snapshot: The immutable snapshot metadata: version, kind, title, locator, applicability and
+            visibility. It is metadata only, so the notebook list never returns stored text.
+        selected: True when the learner selected this snapshot for future teaching.
+        excluded: True when the learner explicitly excluded it. LKRES §6 keeps an exclusion in force
+            until the learner names the snapshot as selected again.
+        available: True when at least one passage of this snapshot is still readable, so a client
+            can distinguish an addressable selection from a source that became unavailable.
+    """
+
+    snapshot: SourceSnapshot
+    selected: bool
+    excluded: bool
+    available: bool
+
+    def model_post_init(self, context: object) -> None:
+        """Require exactly one selection state for the snapshot.
+
+        Args:
+            context: Pydantic's post-initialisation context; unused.
+
+        Raises:
+            ValueError: If the snapshot is both selected and excluded, or neither. The stored
+                notebook keeps the two lists disjoint and covering every listed source.
+        """
+        del context
+        if self.selected == self.excluded:
+            raise ValueError("a notebook source view is exactly one of selected or excluded")
+
+
+class NotebookDocument(StrictModel):
+    """The journey's notebook: its versioned selection, pin and the sources it names.
+
+    Attributes:
+        notebook: The stored `LearningNotebook` contract record: plan pin, selected and excluded
+            snapshots, active packs and note references.
+        version: Optimistic version of the stored notebook row, at least 1.
+        sources: One view per listed snapshot, in the notebook's selected-then-excluded order.
+    """
+
+    notebook: LearningNotebook
+    version: RecordVersion
+    sources: tuple[NotebookSourceView, ...] = ()
+
+    def model_post_init(self, context: object) -> None:
+        """Require the source views to describe exactly the stored selection.
+
+        Args:
+            context: Pydantic's post-initialisation context; unused.
+
+        Raises:
+            ValueError: If a selected or excluded snapshot is missing, listed twice, or listed with
+                the wrong state. A view that disagrees with the notebook would show a source the
+                learner did not decide about.
+        """
+        del context
+        selected = tuple(view.snapshot.id for view in self.sources if view.selected)
+        excluded = tuple(view.snapshot.id for view in self.sources if view.excluded)
+        if selected != self.notebook.selected_snapshot_ids:
+            raise ValueError("the notebook view lists exactly the selected snapshots, in order")
+        if excluded != self.notebook.excluded_snapshot_ids:
+            raise ValueError("the notebook view lists exactly the excluded snapshots, in order")
+        identities = [view.snapshot.id for view in self.sources]
+        if len(set(identities)) != len(identities):
+            raise ValueError("the notebook view lists each source snapshot once")
+
+
+class PackPrepareBody(StrictModel):
+    """One request to prepare or reuse an immutable source pack for one activity.
+
+    The body states only the plan version and objective from which the application resolves the
+    activity's rubric; it cannot name an owner, a journey, a model instruction or a research budget
+    wider than the operator's ceiling. The path names the activity.
+
+    Attributes:
+        plan_id: `plan:<uuid7>` approved plan the activity belongs to.
+        plan_version: Exact approved plan version the activity was read from.
+        objective_id: Objective the pack teaches, so a later plan revision cannot quietly prepare a
+            pack for another objective.
+        domain_hints: Public domain hints that narrow research, at most three and never private
+            text.
+    """
+
+    plan_id: PlanId
+    plan_version: RecordVersion
+    objective_id: ObjectiveId
+    domain_hints: tuple[PublicDomainHint, ...] = Field(default=(), max_length=MAX_DOMAIN_HINTS)
+
+    def model_post_init(self, context: object) -> None:
+        """Refuse a repeated domain hint.
+
+        Args:
+            context: Pydantic's post-initialisation context; unused.
+
+        Raises:
+            ValueError: If two hints are the same label. A repeated hint would narrow nothing and
+                would spend one of the three documented slots twice.
+        """
+        del context
+        if len(set(self.domain_hints)) != len(self.domain_hints):
+            raise ValueError("a pack request names each public domain hint once")
+
+
+class PackSourceView(StrictModel):
+    """One source the preparation assessed or selected, with its reviewed evaluation.
+
+    Attributes:
+        snapshot: Immutable snapshot metadata: version, kind, title, locator, applicability and
+            visibility. It carries no stored text.
+        evaluation: The reviewed `SourceEvaluation`: authority, relevance, licence review, decision
+            and reasons.
+        stored: Whether this source is in the captured library after the preparation.
+        excerpt_available: Whether an indexed passage of this source may be shown; False for a
+            metadata-only or unavailable source.
+        card: Which source-panel state the learner is shown.
+        coverage_passage_ids: Indexed passages of this source that evidence a facet, each once.
+    """
+
+    snapshot: SourceSnapshot
+    evaluation: SourceEvaluation
+    stored: bool
+    excerpt_available: bool
+    coverage_passage_ids: tuple[SpanId, ...] = ()
+    card: SourceCard = SourceCard.SELECTED
+
+    def model_post_init(self, context: object) -> None:
+        """Prove the evaluation reviews the snapshot beside it and the flags are coherent.
+
+        Args:
+            context: Pydantic's post-initialisation context; unused.
+
+        Raises:
+            ValueError: If the evaluation names another snapshot, a coverage passage repeats, or an
+                excerpt is claimed for a source that was not stored.
+        """
+        del context
+        if self.evaluation.snapshot_id != self.snapshot.id:
+            raise ValueError("a evaluated source's evaluation names the snapshot beside it")
+        if len(set(self.coverage_passage_ids)) != len(self.coverage_passage_ids):
+            raise ValueError("a pack source lists each coverage passage once")
+        if self.excerpt_available and not self.stored:
+            raise ValueError("an excerpt is only available for a stored source")
+
+
+class PackPreparationResult(StrictModel):
+    """One prepared or reused pack, with the sources and the research run it spent.
+
+    Attributes:
+        pack: The committed or reused `LessonSourcePack` version, with its coverage and status.
+        activity_id: Activity the path named, repeated so a client can prove the pack answers it.
+        sources: Every source the preparation assessed or selected, in identifier order.
+        reused: True when the current pack still described this selection and no version was
+            written.
+        researched: True only when a bounded research run was made.
+        research_run: The one research run this call made, or `None` when the library was adequate.
+        search_mode: Which research seam the preparation used; `fixture` contacted nothing.
+        library_source_count: Captured sources the scope held before any researched source.
+    """
+
+    pack: LessonSourcePack
+    activity_id: ActivityId
+    sources: tuple[PackSourceView, ...] = ()
+    reused: bool
+    researched: bool
+    research_run: ResearchRun | None = None
+    search_mode: PackSearchMode = PackSearchMode.FIXTURE
+    library_source_count: int = Field(ge=0)
+
+    def model_post_init(self, context: object) -> None:
+        """Prove the report agrees with the pack it publishes.
+
+        Args:
+            context: Pydantic's post-initialisation context; unused.
+
+        Raises:
+            ValueError: If the pack was built for another activity, a source repeats, a reused
+                preparation claims a research run, or the research flags disagree.
+        """
+        del context
+        if self.pack.activity_id != self.activity_id:
+            raise ValueError("a prepared pack answers the activity the path names")
+        identities = [source.snapshot.id for source in self.sources]
+        if len(set(identities)) != len(identities):
+            raise ValueError("a prepared pack evaluates each source once")
+        if self.reused and self.researched:
+            raise ValueError("a reused pack ran no research")
+        if self.researched != (self.research_run is not None):
+            raise ValueError("a preparation reports a research run exactly when it researched")
+
+
+class NotebookSelectionBody(StrictModel):
+    """One revision of one journey's notebook selection.
+
+    The two lists are the selection *after* the revision, exactly as they will read on the stored
+    notebook. The stored version the request replaces is named by `expected_notebook_version`, so a
+    stale write is refused rather than silently overwriting a decision the learner has not seen.
+
+    Attributes:
+        plan_id: `plan:<uuid7>` plan the notebook works against.
+        plan_version: Exact approved plan version this selection was made under.
+        reason: One paragraph the learner can read explaining the change.
+        expected_notebook_version: Version the learner last saw, or `None` for a first revision.
+        selected_snapshot_ids: Snapshots selected after the revision, each once.
+        excluded_snapshot_ids: Snapshots excluded after the revision, each once and disjoint from
+            the selected ones.
+    """
+
+    plan_id: PlanId
+    plan_version: RecordVersion
+    reason: Annotated[
+        str,
+        StringConstraints(
+            min_length=1, max_length=MAX_NOTEBOOK_REASON_CHARS, strip_whitespace=True
+        ),
+    ]
+    expected_notebook_version: RecordVersion | None = None
+    selected_snapshot_ids: tuple[SourceId, ...] = ()
+    excluded_snapshot_ids: tuple[SourceId, ...] = ()
+
+    def model_post_init(self, context: object) -> None:
+        """Prove the revision is one real, disjoint, bounded change.
+
+        Args:
+            context: Pydantic's post-initialisation context; unused.
+
+        Raises:
+            ValueError: If a snapshot is listed twice on one side or on both sides, if the revision
+                names no snapshot, or if one side is over the documented count bound.
+        """
+        del context
+        for label, identifiers in (
+            ("selects", self.selected_snapshot_ids),
+            ("excludes", self.excluded_snapshot_ids),
+        ):
+            if len(set(identifiers)) != len(identifiers):
+                raise ValueError(f"a notebook revision {label} each source snapshot once")
+            if len(identifiers) > MAX_NOTEBOOK_SELECTION_ENTRIES:
+                raise ValueError(
+                    f"a notebook revision lists at most {MAX_NOTEBOOK_SELECTION_ENTRIES} {label}"
+                )
+        if set(self.selected_snapshot_ids) & set(self.excluded_snapshot_ids):
+            raise ValueError(
+                "a notebook revision cannot select and exclude the same source snapshot"
+            )
+        if not (self.selected_snapshot_ids or self.excluded_snapshot_ids):
+            raise ValueError("a notebook revision selects or excludes at least one source")
+
+
+class NotebookSelectionResult(StrictModel):
+    """One committed notebook revision and the versioned selection it produced.
+
+    Attributes:
+        revision: The `NotebookSelectionRevision` the commit produced, with both versions and the
+            reason the learner read.
+        notebook: The stored selection after the revision.
+        version: Optimistic version of the stored notebook row, which equals the revision's
+            `notebook_version`.
+    """
+
+    revision: NotebookSelectionRevision
+    notebook: LearningNotebook
+    version: RecordVersion
+
+    def model_post_init(self, context: object) -> None:
+        """Prove the revision and the stored notebook describe one selection.
+
+        Args:
+            context: Pydantic's post-initialisation context; unused.
+
+        Raises:
+            ValueError: If the versions, plan pin or selections disagree.
+        """
+        del context
+        if self.version != self.revision.notebook_version:
+            raise ValueError("the notebook row carries the version the revision produced")
+        if self.notebook.plan_id != self.revision.plan_id:
+            raise ValueError("the notebook row names the plan the revision names")
+        if self.notebook.plan_version != self.revision.plan_version:
+            raise ValueError("the notebook row pins the plan version the revision pins")
+        if self.notebook.selected_snapshot_ids != self.revision.selected_snapshot_ids:
+            raise ValueError("the notebook row selects what the revision selected")
+        if self.notebook.excluded_snapshot_ids != self.revision.excluded_snapshot_ids:
+            raise ValueError("the notebook row excludes what the revision excluded")
+        if self.notebook.active_packs != self.revision.active_packs:
+            raise ValueError("the notebook row activates the packs the revision activates")
+
+
+class NotebookTextPreviewBody(StrictModel):
+    """One pasted or edited note plus the descriptive metadata a snapshot will record.
+
+    Attributes:
+        text: Text exactly as the learner submitted it. The I1 input-text rule normalises it once
+            and refuses an empty or oversize value; nothing here trims or rewrites it.
+        locator: Private paste locator the text came from, for example `paste:notebook-note`.
+        title: Display title the snapshot will record.
+        applicability: What the material applies to.
+        publisher: Publisher or site name when known, otherwise `None`.
+    """
+
+    text: Annotated[str, StringConstraints(min_length=1, max_length=MAX_NOTEBOOK_TEXT_CHARS)]
+    locator: Annotated[
+        str,
+        StringConstraints(
+            min_length=1, max_length=MAX_NOTEBOOK_LOCATOR_CHARS, strip_whitespace=True
+        ),
+    ]
+    title: Annotated[
+        str,
+        StringConstraints(min_length=1, max_length=MAX_NOTEBOOK_TITLE_CHARS, strip_whitespace=True),
+    ]
+    applicability: Annotated[
+        str,
+        StringConstraints(
+            min_length=1, max_length=MAX_NOTEBOOK_APPLICABILITY_CHARS, strip_whitespace=True
+        ),
+    ]
+    publisher: (
+        Annotated[
+            str,
+            StringConstraints(
+                min_length=1, max_length=MAX_NOTEBOOK_PUBLISHER_CHARS, strip_whitespace=True
+            ),
+        ]
+        | None
+    ) = None
+
+
+class NotebookUrlPreviewBody(StrictModel):
+    """One fixture URL submission plus the descriptive metadata a snapshot will record.
+
+    Attributes:
+        url: Locator to resolve. The acquisition port validates and canonicalises it, so the fetch
+            policy has exactly one spelling and this value adds no URL grammar of its own.
+        title: Display title the snapshot will record.
+        applicability: What the material applies to.
+        publisher: Publisher or site name when known, otherwise `None`.
+    """
+
+    url: Annotated[
+        str,
+        StringConstraints(
+            min_length=1, max_length=MAX_NOTEBOOK_LOCATOR_CHARS, strip_whitespace=True
+        ),
+    ]
+    title: Annotated[
+        str,
+        StringConstraints(min_length=1, max_length=MAX_NOTEBOOK_TITLE_CHARS, strip_whitespace=True),
+    ]
+    applicability: Annotated[
+        str,
+        StringConstraints(
+            min_length=1, max_length=MAX_NOTEBOOK_APPLICABILITY_CHARS, strip_whitespace=True
+        ),
+    ]
+    publisher: (
+        Annotated[
+            str,
+            StringConstraints(
+                min_length=1, max_length=MAX_NOTEBOOK_PUBLISHER_CHARS, strip_whitespace=True
+            ),
+        ]
+        | None
+    ) = None
+
+
+class NotebookPdfPreviewMetadata(StrictModel):
+    """The descriptive metadata one PDF preview supplies outside its binary body.
+
+    The metadata travels in the query string rather than the body, because the body is the uploaded
+    document itself and a multipart envelope would need a parser dependency the project does not
+    pin. The access log never records the query string, so a private title cannot reach a log line.
+
+    Attributes:
+        locator: Private upload locator the text came from, for example `upload:notebook-note.pdf`.
+        title: Display title the snapshot will record.
+        applicability: What the material applies to.
+        publisher: Publisher or site name when known, otherwise `None`.
+    """
+
+    locator: Annotated[
+        str,
+        StringConstraints(
+            min_length=1, max_length=MAX_NOTEBOOK_LOCATOR_CHARS, strip_whitespace=True
+        ),
+    ]
+    title: Annotated[
+        str,
+        StringConstraints(min_length=1, max_length=MAX_NOTEBOOK_TITLE_CHARS, strip_whitespace=True),
+    ]
+    applicability: Annotated[
+        str,
+        StringConstraints(
+            min_length=1, max_length=MAX_NOTEBOOK_APPLICABILITY_CHARS, strip_whitespace=True
+        ),
+    ]
+    publisher: (
+        Annotated[
+            str,
+            StringConstraints(
+                min_length=1, max_length=MAX_NOTEBOOK_PUBLISHER_CHARS, strip_whitespace=True
+            ),
+        ]
+        | None
+    ) = None
+
+
+class NotebookPreviewPageDocument(StrictModel):
+    """One page locator of a previewed PDF, in the same offset space as the previewed text.
+
+    Attributes:
+        page_number: One-based page number.
+        start: Zero-based code-point offset where the page starts.
+        end: Exclusive code-point offset where the page ends.
+    """
+
+    page_number: Annotated[int, Field(ge=1)]
+    start: Annotated[int, Field(ge=0)]
+    end: Annotated[int, Field(ge=0)]
+
+    def model_post_init(self, context: object) -> None:
+        """Require a non-empty page span.
+
+        Args:
+            context: Pydantic's post-initialisation context; unused.
+
+        Raises:
+            ValueError: If the page ends before or at its start, so no text belongs to it.
+        """
+        del context
+        if self.end <= self.start:
+            raise ValueError("a preview page span is non-empty")
+
+
+class NotebookPreviewDocument(StrictModel):
+    """One editable preview of private material, before any source is stored.
+
+    The document carries the exact text the learner edits and confirms, its content hash and the
+    metadata the snapshot will record. It is not a snapshot: the handle is process-local, nothing
+    has been written, and a confirmation names only this handle and hash.
+
+    Attributes:
+        preview_id: Process-local `preview:<uuid7>` handle of this preview.
+        material: Which intake path produced the text (`text`, `pdf` or `url`).
+        text: The previewed text, already in the ingest offset space.
+        content_hash: Lowercase or uppercase SHA-256 of the stored UTF-8 bytes of `text`.
+        locator: Canonical or private locator the text came from.
+        title: Display title the snapshot will record.
+        applicability: What the material applies to.
+        publisher: Publisher or site name when known, otherwise `None`.
+        pages: Page locators for a previewed PDF, in page order; empty for other material.
+        page_count: Pages the parser reported for a PDF, or `None` when no parser ran.
+        parser: Parser identity the PDF gate reported, or `None`.
+        captured_at: Capture date the URL transport reported, or `None`.
+    """
+
+    preview_id: Annotated[
+        str,
+        StringConstraints(min_length=1, max_length=MAX_PREVIEW_HANDLE_CHARS, strip_whitespace=True),
+    ]
+    material: NotebookMaterial
+    text: Annotated[str, StringConstraints(min_length=1)]
+    content_hash: Annotated[str, StringConstraints(pattern=r"^[0-9a-fA-F]{64}$")]
+    locator: Annotated[
+        str,
+        StringConstraints(
+            min_length=1, max_length=MAX_NOTEBOOK_LOCATOR_CHARS, strip_whitespace=True
+        ),
+    ]
+    title: Annotated[
+        str,
+        StringConstraints(min_length=1, max_length=MAX_NOTEBOOK_TITLE_CHARS, strip_whitespace=True),
+    ]
+    applicability: Annotated[
+        str,
+        StringConstraints(
+            min_length=1, max_length=MAX_NOTEBOOK_APPLICABILITY_CHARS, strip_whitespace=True
+        ),
+    ]
+    publisher: str | None = None
+    pages: tuple[NotebookPreviewPageDocument, ...] = ()
+    page_count: Annotated[int, Field(ge=1)] | None = None
+    parser: str | None = None
+    captured_at: AwareDatetime | None = None
+
+    def model_post_init(self, context: object) -> None:
+        """Prove the page locators describe one coherent PDF preview.
+
+        Args:
+            context: Pydantic's post-initialisation context; unused.
+
+        Raises:
+            ValueError: If page numbers repeat or do not ascend, or the page count contradicts the
+                locators. A preview whose pages disagree with its own text cannot be confirmed.
+        """
+        del context
+        numbers = [page.page_number for page in self.pages]
+        if len(set(numbers)) != len(numbers) or numbers != sorted(numbers):
+            raise ValueError("a preview lists its page locators once, in page order")
+        if self.pages and self.page_count != len(self.pages):
+            raise ValueError("a previewed PDF reports the page count its locators cover")
+
+
+class NotebookConfirmationBody(StrictModel):
+    """The learner's explicit confirmation of exactly one preview.
+
+    The body carries no text, title or locator: the preview is the source of those facts, so a
+    confirmation cannot change the content or the provenance the learner reviewed. It names the
+    preview handle, echoes the previewed hash and takes its replay key from the header.
+
+    Attributes:
+        preview_id: Process-local handle of the preview the learner confirmed.
+        content_hash: The previewed SHA-256 the client echoes, in either case.
+    """
+
+    preview_id: Annotated[
+        str,
+        StringConstraints(min_length=1, max_length=MAX_PREVIEW_HANDLE_CHARS, strip_whitespace=True),
+    ]
+    content_hash: Annotated[str, StringConstraints(pattern=r"^[0-9a-fA-F]{64}$")]
+
+
+class PassageIndexDocument(StrictModel):
+    """What one passage rebuild wrote, and the digests that prove the result equals the plan.
+
+    Attributes:
+        source_count: Authoritative source versions the rebuild indexed.
+        written: Chunks inserted because their boundary was not stored.
+        updated: Chunks whose stored text, offsets or locator were rewritten.
+        unchanged: Chunks whose stored row already matched the plan.
+        removed: Rows deleted because the current versions no longer produce their boundary.
+        expected_digest: Digest of the plan the rebuild wrote.
+        stored_digest: Digest of the rows read back after the commit.
+        current: True when both digests are equal.
+    """
+
+    source_count: Annotated[int, Field(ge=0)]
+    written: Annotated[int, Field(ge=0)]
+    updated: Annotated[int, Field(ge=0)]
+    unchanged: Annotated[int, Field(ge=0)]
+    removed: Annotated[int, Field(ge=0)]
+    expected_digest: NonBlankNotebookText
+    stored_digest: NonBlankNotebookText
+    current: bool
+
+
+class NotebookSourceReceiptDocument(StrictModel):
+    """One committed private notebook source, described by metadata, hash and lineage only.
+
+    Attributes:
+        source_id: Application-issued `source:<uuid7>` snapshot identifier.
+        version: Immutable snapshot version; always `1` for a captured source.
+        kind: Snapshot kind the commit recorded; the fixed `notebook_upload` value.
+        title: Display title the snapshot records.
+        locator: Private locator the text came from.
+        applicability: What the stored material applies to.
+        content_hash: SHA-256 of the exact stored UTF-8 bytes.
+        byte_count: Size of the stored text as UTF-8 bytes.
+        created_at: Commit instant the stored row carries, timezone-aware.
+        replayed: True when the commit returned an earlier attempt's receipt.
+        preview_id: Process-local handle of the preview the source was confirmed from.
+        visibility: Scope the stored source records; always journey-private.
+        lineage: The preview lineage stored beside the text.
+        index: The passage rebuild that ran after the commit.
+        policy_version: Admission policy the commit was produced under.
+    """
+
+    source_id: SourceId
+    version: RecordVersion
+    kind: NonBlankNotebookText
+    title: NonBlankNotebookText
+    locator: NonBlankNotebookText
+    applicability: NonBlankNotebookText
+    content_hash: NonBlankNotebookText
+    byte_count: Annotated[int, Field(ge=0)]
+    created_at: AwareDatetime
+    replayed: bool
+    preview_id: NonBlankNotebookText
+    visibility: SourceVisibility
+    lineage: CapturedPreviewLineage
+    index: PassageIndexDocument
+    policy_version: NonBlankNotebookText
+
+
+@runtime_checkable
+class NotebookSurface(Protocol):
+    """The pack, notebook and selection operations the transport calls (X.10 implements this).
+
+    Every method takes the caller's `Scope` first and applies it inside the read or commit it runs,
+    so a pack, a notebook or a source belonging to another owner or journey is the identical
+    `NotFoundFailure` an absent one raises. A revision is refused with `STALE_VERSION` when the
+    expected version no longer matches, and a preparation occupies one bounded research run at most.
+    No method takes an owner, a journey or a replay key from a body.
+    """
+
+    def prepare_pack(
+        self, scope: Scope, activity_id: ActivityId, request: PackPrepareBody
+    ) -> PackPreparationResult:
+        """Prepare or reuse one immutable source-pack version for the scope's journey.
+
+        Args:
+            scope: Owner and journey the pack belongs to.
+            activity_id: `activity:<uuid7>` activity the path names and the pack serves.
+            request: The approved plan version, objective and public domain hints.
+
+        Returns:
+            The committed or reused pack with its sources and research run.
+
+        Raises:
+            NotFoundFailure: If the plan version, activity or objective is not visible in the
+                scope.
+            PermissionFailure: `POLICY_REJECTED` when the configured search mode is not a
+                documented one.
+            ConflictFailure: If the current pack changed between the read and the commit.
+            InvalidDocumentFailure: If a stored source, pack or selection no longer decodes.
+        """
+        ...
+
+    def read_notebook(self, scope: Scope) -> NotebookDocument:
+        """Read the journey's one notebook, with the sources it selects and excludes.
+
+        Args:
+            scope: Owner and journey to read inside.
+
+        Returns:
+            The stored notebook, its version and one metadata-only view per listed source.
+
+        Raises:
+            NotFoundFailure: If the journey is not visible in the caller's scope. A journey with no
+                notebook yet answers with an empty first revision rather than a missing record.
+            InvalidDocumentFailure: If a stored notebook or source row no longer decodes.
+        """
+        ...
+
+    def select_sources(
+        self, scope: Scope, request: NotebookSelectionBody
+    ) -> NotebookSelectionResult:
+        """Commit one new version of the journey's notebook selection.
+
+        Args:
+            scope: Owner and journey the notebook belongs to.
+            request: The plan pin, the approved selection and exclusions, and the version replaced.
+
+        Returns:
+            The committed revision and the stored selection it produced.
+
+        Raises:
+            NotFoundFailure: If the journey, the plan version or a named snapshot is not visible in
+                the scope.
+            ConflictFailure: `STALE_VERSION` when the expected notebook version no longer matches;
+                both versions travel in the details and nothing is written.
+            ValidationFailure: `INVALID_DOCUMENT` when a source cannot be selected or excluded, for
+                example because it belongs to another journey.
+            InvalidDocumentFailure: If a stored notebook or source row no longer decodes.
+        """
+        ...
