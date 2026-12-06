@@ -98,6 +98,12 @@ after it.
 ## Version and change record
 
 - `v1` (2026-12-05): first scripted lesson assets, authored for the frozen `backend-01` scenario. Two
-  lessons are recorded: an idempotency lesson that cites the frozen replay passage, and a
-  dependency-injection lifetimes lesson delivered in limited mode because no permitted passage covers
-  that objective, so it cites nothing and says why.
+  lessons are recorded: an idempotency lesson, and a dependency-injection lifetimes lesson delivered
+  in limited mode because no permitted passage covers that objective, so it cites nothing and says
+  why.
+- The recorded idempotency citation names the passage the request renders rather than a frozen
+  boundary: its `snapshot_id` and `span_id` are repin placeholders resolved from the permitted
+  passage the engine states at the reviewed `i2-i4` IDM-02 note's chunk window (ADR-005 amendment),
+  because the passage index mints those identifiers per run. The body, the exercise, the objective,
+  the rubric reference and the claim offsets are unchanged, and the runtime still validates the
+  citation structurally against the exact pack version it pinned.

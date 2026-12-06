@@ -17,7 +17,9 @@ call, and this module is their gate. It proves four things and nothing weaker:
   contradictory-source answer cites both versions and surfaces the disagreement, the fabricated
   excerpt fails `verify` against the stored answer, and the wrong-rubric results are rejected before
   an aggregate can exist. Each case is a fixture that a runtime check must refuse, never placeholder
-  text.
+  text. A lesson citation naming a span the pinned pack never indexed is one of them: the asset
+  pins the passage the request renders, and the structural `span_exists` rule still refuses any
+  other identifier.
 * **The stream contract.** `TutorStream` emits provisional `text_delta` events and exactly one
   terminal validated result; a closed stream leaves an interrupted draft and no final answer, and a
   repaired answer may differ from the text that was streamed (ADR-010, D-14).
@@ -37,7 +39,7 @@ from typing import Final, cast
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import Engine, insert
+from sqlalchemy import Engine, insert, select
 
 from roleward.adapters.llm.scripted import (
     PROMPTS_ROOT,
@@ -51,18 +53,19 @@ from roleward.adapters.llm.scripted import (
     load_prompt_manifest,
 )
 from roleward.adapters.persistence.lessons import SqliteLessonStore
+from roleward.adapters.persistence.passages import SqlitePassageIndex
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import JOURNEYS, OWNERS, PASSAGES
 from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
-from roleward.dev.fixtures import ScenarioInputs, load_scenario
+from roleward.dev.fixtures import ScenarioInputs, load_scenario, research_corpus
 from roleward.engine.contracts.assessment import (
     AssessorProposal,
     ResponseExcerpt,
     aggregate_criterion_results,
 )
 from roleward.engine.contracts.base import StrictModel
-from roleward.engine.contracts.enums import ErrorCode, RubricOutcome
-from roleward.engine.contracts.ids import ActivityId, ObjectiveId, PackId, SourceId
+from roleward.engine.contracts.enums import CoverageState, ErrorCode, RubricOutcome
+from roleward.engine.contracts.ids import ActivityId, ObjectiveId, PackId, SourceId, SpanId
 from roleward.engine.contracts.knowledge import ContractValidationError
 from roleward.engine.contracts.notebook import (
     CitationSupportStatus,
@@ -85,7 +88,8 @@ from roleward.engine.contracts.planning import (
     Rubric,
 )
 from roleward.engine.contracts.scope import Scope
-from roleward.engine.contracts.sources import SourceSnapshot, normalise_source_text
+from roleward.engine.contracts.sources import normalise_source_text
+from roleward.engine.library.citations import CitationCheck
 from roleward.engine.ports.model_gateway import (
     GenerationLimits,
     ModelGateway,
@@ -96,7 +100,6 @@ from roleward.engine.ports.model_gateway import (
     TutorStreamResult,
     TutorTextDelta,
 )
-from roleward.engine.ports.passages import passage_content_hash
 from roleward.engine.ports.store import CapturedSourceRecord
 from roleward.engine.ports.topic_research import (
     PublicTopicQuery,
@@ -108,10 +111,12 @@ from roleward.engine.runtime.errors import ProviderFailure
 from roleward.engine.runtime.input_text import NormalisedText
 from roleward.engine.runtime.knowledge_seed import SeedCatalog, load_committed_seed
 from roleward.engine.runtime.lesson import (
+    LessonCitationFailure,
     LessonMaterialisationRequest,
     MaterialisedLesson,
     materialise_lesson,
 )
+from roleward.engine.runtime.notebook import CorpusSource
 
 #: Backend root, resolved from this file so no working directory is assumed.
 BACKEND_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
@@ -139,6 +144,32 @@ ACTIVITY_ID: Final[str] = "activity:01a24276-7600-71e9-a083-f934820f105c"
 SNAPSHOT_ID: Final[str] = "source:01a24276-7600-71e9-a083-f933fd592533"
 SPAN_REPLAY: Final[str] = "span:01a24276-7600-71e9-a083-f932b7e2d623"
 SPAN_SUPERSEDED: Final[str] = "span:01a24276-7600-71e9-a083-f9600d24b1e2"
+
+#: Reviewed `i2-i4` corpus note the committed lesson body restates, and the exact passage the
+#: runtime index derives from it. The committed citation names that passage, so the world a lesson
+#: materialises in must hold the note's own chunk rather than a boundary a citation manifest froze.
+CORPUS_NOTE_LOCATOR: Final[str] = "idempotency-outcome-replay.md"
+CORPUS_NOTE_SNAPSHOT: Final[SourceId] = "source:0192c0de-1000-7000-8000-0000000003ed"
+CORPUS_NOTE_PASSAGE_LOCATOR: Final[str] = (
+    "evaluations/scenarios/i2-i4/sources/idempotency-outcome-replay.md#chars=0-869"
+)
+
+#: Display locator the committed citation states: the reviewed corpus manifest's own section
+#: locator for that passage. A citation's display locator is display only (LKRES §7 hands its
+#: resolution to L1-02), so the fixture states the reviewed record's value rather than the index's
+#: mechanical chunk window.
+CORPUS_NOTE_DISPLAY_LOCATOR: Final[str] = "IDM-02 section 2, Guidance"
+
+#: Span the render-context tests state for that passage. The world's own chunk is indexed by the
+#: real passage index, so its identifier is minted per run; a request built by hand only has to
+#: state one span, and the tests compare the resolved citation against it.
+CORPUS_NOTE_SPAN: Final[SpanId] = "span:0192c0de-2000-7000-8000-0000000007d5"
+
+#: The phrase the committed citation rests on. The reviewed note and the frozen scenario's
+#: operations note each state the same replay rule in their own words, and the committed asset
+#: cites the passage that states it, so the fixture identifies its passage by that phrase rather
+#: than by an identifier the passage index mints per run.
+CITATION_PHRASE: Final[str] = "status code and body"
 
 #: The frozen annotation answers the assessor cases are judged against.
 ANSWER_INITIAL: Final[str] = "in-memory-flag"
@@ -788,7 +819,8 @@ class LessonWorld:
         activity_id: Idempotency activity identifier, in the minted form a plan route writes.
         di_activity_id: DI-lifetimes activity identifier, minted the same way.
         pack_id: Pack identifier of the prepared version, minted rather than the asset's literal.
-        snapshot_id: Snapshot of the frozen operations note the citation quotes.
+        snapshot_id: Snapshot of the reviewed corpus note the committed lesson cites.
+        note_span_id: Span identifier the passage index minted for that note's one chunk.
     """
 
     engine: Engine
@@ -799,17 +831,19 @@ class LessonWorld:
     di_activity_id: ActivityId
     pack_id: PackId
     snapshot_id: SourceId
+    note_span_id: SpanId
 
 
 @pytest.fixture()
 def lesson_world(migrated_db_path: Path) -> Iterator[LessonWorld]:
-    """Seed the frozen scenario under engine-minted identifiers for one lesson materialisation.
+    """Seed the reviewed corpus note under engine-minted identifiers for one lesson materialisation.
 
-    A route-created journey mints its activity and pack identifiers during the run, which a
-    committed response cannot know. This fixture binds the planner fixture's reviewed objectives,
-    activities and rubrics to such identifiers, captures the frozen operations note, inserts its
-    two frozen passage rows and commits the prepared pack under a minted identifier, so every
-    runtime read is the one a route would have produced and only the identifiers are new.
+    A route-created journey mints its activity and pack identifiers during the run and indexes the
+    captured source it teaches from, which a committed response cannot know. This fixture binds the
+    planner fixture's reviewed objectives, activities and rubrics to such identifiers, captures the
+    reviewed `i2-i4` note the committed lesson body restates, indexes it through the real passage
+    index and commits the prepared pack over that note, so every runtime read is the one a route
+    would have produced and only the identifiers are new.
 
     Args:
         migrated_db_path: Copy of the session's upgraded database template.
@@ -843,10 +877,10 @@ def lesson_world(migrated_db_path: Path) -> Iterator[LessonWorld]:
         scope = Scope(owner_id=LESSON_OWNER, journey_id=LESSON_JOURNEY)
         records = SqliteRecordStore(engine)
         lessons = SqliteLessonStore(engine)
+        note_source = _corpus_note_source()
+        snapshot_id, note_span_id = _capture_corpus_note(records, engine, scope, note_source)
         plan = _generate(PLANNER_TASK, PlanProposal).output
-        _put_lesson_records(records, scope, plan)
-        snapshot = _frozen_note_snapshot()
-        _put_lesson_source(records, engine, scope, snapshot)
+        _put_lesson_records(records, scope, plan, note_span_id=note_span_id)
         yield LessonWorld(
             engine=engine,
             scope=scope,
@@ -855,23 +889,30 @@ def lesson_world(migrated_db_path: Path) -> Iterator[LessonWorld]:
             activity_id=MINTED_ACTIVITY_ID,
             di_activity_id=MINTED_DI_ACTIVITY_ID,
             pack_id=MINTED_PACK_ID,
-            snapshot_id=snapshot.id,
+            snapshot_id=snapshot_id,
+            note_span_id=note_span_id,
         )
     finally:
         engine.dispose()
 
 
-def _put_lesson_records(records: SqliteRecordStore, scope: Scope, plan: PlanProposal) -> None:
-    """Store the two activities, objectives and rubrics one lesson run reads.
+def _put_lesson_records(
+    records: SqliteRecordStore, scope: Scope, plan: PlanProposal, *, note_span_id: SpanId
+) -> None:
+    """Store the two activities, objectives, rubrics and pack one lesson run reads.
 
     The proposal supplies the reviewed content; this helper binds it to the identifiers a plan route
-    mints, because the committed response's placeholders must echo those and not the fixture's.
+    mints, because the committed response's placeholders must echo those and not the fixture's. The
+    pack is the frozen limited pack rebased onto the reviewed corpus note: this world indexes that
+    note's own chunk, so the covered facets name the span the index minted rather than a boundary a
+    committed citation manifest froze.
 
     Args:
         records: Scoped record store to write through.
         scope: Owner and journey the records belong to.
         plan: Planner proposal whose objectives, activities and rubrics are reviewed fixture
             content.
+        note_span_id: Span identifier the index minted for the corpus note's one chunk.
 
     Raises:
         AssertionError: If the proposal does not carry the objective, activity or rubric this seed
@@ -919,11 +960,42 @@ def _put_lesson_records(records: SqliteRecordStore, scope: Scope, plan: PlanProp
             expected_version=None,
         )
     # The frozen pack is limited and was prepared for the frozen activity; renaming its identifiers
-    # is the one change, and a limited pack may be attached to another activity when accepted.
-    pack = _frozen_pack().model_copy(
-        update={"id": MINTED_PACK_ID, "activity_id": MINTED_ACTIVITY_ID}
-    )
+    # and rebasing it onto the reviewed corpus note is the only change, because this world indexes
+    # that note's own chunk and a limited pack may be attached to another activity when accepted.
+    pack = _lesson_pack(note_span_id)
     records.put(scope, pack.id, pack, created_at=LESSON_INSTANT, expected_version=None)
+
+
+def _lesson_pack(note_span_id: SpanId) -> LessonSourcePack:
+    """Return the frozen limited pack rebased onto the reviewed corpus note this asset cites.
+
+    The committed citation names the corpus note's passage, so the pack must select the snapshot
+    holding it and state the span the index minted for that chunk. This helper renames the frozen
+    pack's identifiers to the ones a route mints and points it at the note the world captured; the
+    conflicting and missing facets stay as the frozen pack states them, because this fixture
+    captures one source.
+
+    Args:
+        note_span_id: Span identifier the index minted for the note's one chunk.
+
+    Returns:
+        The validated pack version this world's lesson pins.
+    """
+    frozen = _frozen_pack()
+    facets = tuple(
+        facet.model_copy(update={"passage_ids": (note_span_id,)})
+        if facet.status is CoverageState.COVERED
+        else facet
+        for facet in frozen.coverage.facets
+    )
+    return frozen.model_copy(
+        update={
+            "id": MINTED_PACK_ID,
+            "activity_id": MINTED_ACTIVITY_ID,
+            "selected_snapshot_ids": (CORPUS_NOTE_SNAPSHOT,),
+            "coverage": frozen.coverage.model_copy(update={"facets": facets}),
+        }
+    )
 
 
 def _proposed_activity(plan: PlanProposal, key: str) -> ProposedActivity:
@@ -946,90 +1018,124 @@ def _proposed_activity(plan: PlanProposal, key: str) -> ProposedActivity:
     raise AssertionError(f"the planner proposal must propose the {key} activity")
 
 
-def _frozen_note_snapshot() -> SourceSnapshot:
-    """Return the frozen operations-note snapshot the committed lesson cites.
+def _corpus_note_source() -> CorpusSource:
+    """Return the reviewed `i2-i4` corpus note the committed lesson body restates.
 
     Returns:
-        The scenario snapshot whose locator names the operations note.
+        The corpus source whose locator names the stored-outcome replay note.
 
     Raises:
-        AssertionError: If the scenario carries no operations note, which would make the committed
-            citation unresolvable.
+        AssertionError: If the reviewed corpus no longer carries that note, which would mean the
+            committed asset and this fixture disagree about which passage it cites.
     """
-    for candidate in _scenario().snapshots:
-        if candidate.locator.endswith("request-idempotency.md"):
-            return candidate
-    raise AssertionError("backend-01 must freeze the operations note")
+    for source in research_corpus():
+        if source.snapshot.locator.endswith(CORPUS_NOTE_LOCATOR):
+            return source
+    raise AssertionError(f"the reviewed corpus must carry {CORPUS_NOTE_LOCATOR}")
 
 
-def _put_lesson_source(
-    records: SqliteRecordStore, engine: Engine, scope: Scope, snapshot: SourceSnapshot
-) -> None:
-    """Capture the frozen operations note and insert the two passage rows it cites.
+def _capture_corpus_note(
+    records: SqliteRecordStore, engine: Engine, scope: Scope, source: CorpusSource
+) -> tuple[SourceId, SpanId]:
+    """Capture the reviewed corpus note and index it exactly as a route-prepared pack does.
 
-    The passage index mints identifiers for a fresh capture, so the committed asset's frozen
-    `span:<uuid7>` reference would not exist in a route-prepared pack. The frozen citation manifest
-    is the reviewed source of those boundaries, exactly as the I3.05 suite seeds them.
+    A route captures the source a researched pack selected and rebuilds the derived passage index,
+    which mints a `span:<uuid7>` per chunk and states that chunk's display locator. This fixture
+    takes that path instead of hand-writing frozen boundaries, so the world holds the identifiers
+    and the locator a real preparation produces and the committed citation must resolve against.
 
     Args:
         records: Scoped record store to write through.
-        engine: This test's engine, used for the two passage rows.
+        engine: This test's engine, used for the index rebuild and the row read.
         scope: Owner and journey the source belongs to.
-        snapshot: Frozen operations-note snapshot the citation names.
+        source: Reviewed corpus source the lesson teaches from.
+
+    Returns:
+        The snapshot the capture stored and the span identifier the index minted for its chunk.
+
+    Raises:
+        AssertionError: If the rebuild left the note with anything but one indexed chunk, which
+            would mean the corpus text changed under the committed citation.
     """
-    note_text = normalise_source_text(_scenario().sources["request-idempotency"])
-    # The engine stores and re-verifies the bare hexadecimal digest the frozen manifest prefixes.
+    note_text = normalise_source_text(source.text)
+    # The engine stores and re-verifies the bare hexadecimal digest the corpus manifest prefixes.
     captured = CapturedSourceRecord(
-        snapshot=snapshot.model_copy(
+        snapshot=source.snapshot.model_copy(
             update={"content_hash": NormalisedText(note_text).content_hash}
         ),
         text=note_text,
     )
-    records.put(scope, snapshot.id, captured, created_at=LESSON_INSTANT, expected_version=None)
-    with engine.begin() as connection:
-        for chunk_index, passage_id in enumerate((SPAN_REPLAY, SPAN_SUPERSEDED), start=100):
-            span = _scenario().passages[passage_id]
-            assert span.snapshot_id == snapshot.id
+    records.put(
+        scope, source.snapshot.id, captured, created_at=LESSON_INSTANT, expected_version=None
+    )
+    receipt = SqlitePassageIndex(engine, clock=lambda: LESSON_INSTANT).rebuild(scope)
+    assert receipt.current, "the passage index must match the plan it wrote"
+    with engine.connect() as connection:
+        spans = tuple(
             connection.execute(
-                insert(PASSAGES).values(
-                    passage_id=passage_id,
-                    owner_id=scope.owner_id,
-                    journey_id=scope.journey_id,
-                    source_id=snapshot.id,
-                    source_version=snapshot.version,
-                    chunk_index=chunk_index,
-                    span_start=span.start,
-                    span_end=span.end,
-                    locator=span.locator,
-                    text=span.excerpt,
-                    content_hash=passage_content_hash(span.excerpt),
-                    created_at=LESSON_INSTANT,
+                select(PASSAGES.c.passage_id)
+                .where(
+                    PASSAGES.c.owner_id == scope.owner_id,
+                    PASSAGES.c.journey_id == scope.journey_id,
+                    PASSAGES.c.source_id == source.snapshot.id,
                 )
-            )
+                .order_by(PASSAGES.c.chunk_index)
+            ).scalars()
+        )
+    assert len(spans) == 1, f"the note indexes {len(spans)} chunks; the asset cites one"
+    return source.snapshot.id, spans[0]
 
 
-def _lesson_request_context(*, activity_id: str = ACTIVITY_ID, pack_id: str = PACK_ID) -> str:
-    """Render the request field lines a lesson repin placeholder echoes.
+def _lesson_request_context(
+    *,
+    activity_id: str = ACTIVITY_ID,
+    pack_id: str = PACK_ID,
+    span_id: str = CORPUS_NOTE_SPAN,
+    snapshot_id: str = CORPUS_NOTE_SNAPSHOT,
+    locator: str = CORPUS_NOTE_PASSAGE_LOCATOR,
+) -> str:
+    """Render the request fields and permitted passage a lesson repin placeholder reads.
 
-    The engine renders the whole lesson context; the adapter reads only the fields a placeholder
-    names, so this test context carries the two engine-owned identifiers and nothing else. Values
-    are exact, because the engine compares the resolved value exactly.
+    The engine renders the whole lesson context, and the adapter reads only the fields a placeholder
+    names. This context therefore carries the two engine-owned identifiers and one permitted
+    passage in the engine's own block form, because the committed citation pins its span and
+    snapshot from the passage the request renders. Values are exact, because the engine compares
+    the resolved value exactly.
 
     Args:
         activity_id: Activity identifier the request pins.
         pack_id: Pack identifier the request pins.
+        span_id: Span identifier the rendered passage states.
+        snapshot_id: Snapshot identifier the rendered passage states.
+        locator: Display locator the rendered passage states.
 
     Returns:
         A request context in the engine's `name: value` field form.
     """
-    return f"activity_id: {activity_id}\npack_id: {pack_id}\n"
+    excerpt = json.dumps(
+        "A later request that presents an existing key receives the stored status code and body, "
+        "and the handler does not run again.",
+        ensure_ascii=False,
+    )
+    return (
+        "# Lesson materialisation context\n"
+        "\n"
+        f"activity_id: {activity_id}\n"
+        f"pack_id: {pack_id}\n"
+        "permitted_passages:\n"
+        f"- span_id: {span_id}\n"
+        f"  snapshot_id: {snapshot_id}\n"
+        f"  locator: {locator}\n"
+        f"  excerpt: {excerpt}\n"
+    )
 
 
 def _lesson_payload() -> dict[str, object]:
     """Return the committed idempotency response as a mutable JSON document.
 
     Returns:
-        The recorded response, whose engine-owned identifiers are repin placeholders by default.
+        The recorded response, whose engine-minted identifiers and pack-rendered passage fields are
+        repin placeholders by default.
     """
     return _response_document(LESSON_TASK, "response-backend-01-idempotency.json")
 
@@ -1101,23 +1207,24 @@ def _materialise_seeded_lesson(
     )
 
 
-def test_the_idempotency_lesson_cites_the_frozen_replay_passage() -> None:
-    """The lesson pins the frozen pack version, and its citation resolves to a selected passage."""
-    lesson = _generate(LESSON_TASK, Lesson, _lesson_request_context()).output
-    pack = _frozen_pack()
-    passages = _scenario().passages
+def test_the_idempotency_lesson_cites_the_reviewed_note_passage() -> None:
+    """The lesson pins the request's pack, and its citation names the passage the pack renders."""
+    lesson = _generate(LESSON_TASK, Lesson, _lesson_request_context(pack_id=MINTED_PACK_ID)).output
+    pack = _lesson_pack(CORPUS_NOTE_SPAN)
 
-    assert lesson.pack.pack_id == PACK_ID
+    assert lesson.pack.pack_id == MINTED_PACK_ID
     assert lesson.pack.version == PACK_VERSION
-    assert pack.id == PACK_ID and pack.version == PACK_VERSION
+    assert pack.id == MINTED_PACK_ID and pack.version == PACK_VERSION
     assert lesson.activity_id == ACTIVITY_ID
     assert lesson.objective_id == "objective:api-idempotency"
     assert lesson.rubric_version == "1"
     assert len(lesson.citations) == 1
     citation = lesson.citations[0]
-    assert citation.span_id == SPAN_REPLAY
-    assert citation.snapshot_id == SNAPSHOT_ID
+    # The citation is the passage the request rendered, not the boundary a citation manifest froze.
+    assert citation.span_id == CORPUS_NOTE_SPAN
+    assert citation.snapshot_id == CORPUS_NOTE_SNAPSHOT
     assert citation.snapshot_id in pack.selected_snapshot_ids
+    assert citation.display_locator == CORPUS_NOTE_DISPLAY_LOCATOR
     assert citation.validation is CitationValidationState.VALIDATED
     assert citation.support is None
     validate_pack_citations(pack, lesson.citations)
@@ -1125,14 +1232,15 @@ def test_the_idempotency_lesson_cites_the_frozen_replay_passage() -> None:
     claim = citation.claim_slice(lesson.body)
     assert claim == lesson.body[citation.claim_start : citation.claim_end]
     assert "replays the stored status code and body" in claim
-    assert SPAN_REPLAY in passages
-    assert "replays the stored" in passages[SPAN_REPLAY].excerpt
+    note = _corpus_note_source()
+    assert CORPUS_NOTE_LOCATOR in note.snapshot.locator
+    assert "stored status code and body" in normalise_source_text(note.text)
 
 
 def test_the_di_lifetimes_lesson_states_that_no_selected_passage_covers_it() -> None:
     """The second lesson is honest: no passage covers the objective, so it cites none."""
     lesson = _generate(LESSON_TASK, LessonDiLifetimes, _lesson_request_context()).output
-    pack = _frozen_pack()
+    pack = _lesson_pack(CORPUS_NOTE_SPAN)
 
     assert lesson.objective_id == "objective:di-lifetimes"
     assert lesson.citations == ()
@@ -1144,7 +1252,7 @@ def test_the_di_lifetimes_lesson_states_that_no_selected_passage_covers_it() -> 
 
 
 def test_a_lesson_placeholder_resolves_to_the_request_identifier() -> None:
-    """The two lesson assets echo the request's identifiers instead of the frozen literals."""
+    """The lesson asset echoes the request's identifiers instead of the frozen literals."""
     lesson = _generate(
         LESSON_TASK,
         Lesson,
@@ -1155,14 +1263,25 @@ def test_a_lesson_placeholder_resolves_to_the_request_identifier() -> None:
     assert lesson.activity_id == MINTED_ACTIVITY_ID
     assert lesson.pack.pack_id == MINTED_PACK_ID
     assert len(lesson.citations) == 1
-    assert lesson.citations[0].pack_id == MINTED_PACK_ID
-    # Only the two identifiers move: the body, exercise, rubric reference and citation stay put.
+    citation = lesson.citations[0]
+    assert citation.pack_id == MINTED_PACK_ID
+    assert citation.span_id == CORPUS_NOTE_SPAN
+    assert citation.snapshot_id == CORPUS_NOTE_SNAPSHOT
+    # Only the identifiers move: the body, exercise, rubric reference and citation offsets stay put.
     assert lesson.body == recorded["body"]
     assert lesson.exercise == recorded["exercise"]
     assert lesson.rubric_version == "1"
-    assert lesson.citations[0].span_id == SPAN_REPLAY
-    assert lesson.citations[0].claim_start == 293
-    assert lesson.citations[0].claim_end == 389
+    assert citation.claim_start == 293
+    assert citation.claim_end == 389
+    assert citation.display_locator == CORPUS_NOTE_DISPLAY_LOCATOR
+    # The recorded citation declares the phrase its claim rests on, so the asset and this test
+    # cannot disagree about which passage it means.
+    recorded_citations = cast("list[Mapping[str, object]]", recorded["citations"])
+    for field in ("snapshot_id", "span_id"):
+        assert recorded_citations[0][field] == {
+            "$pin": field,
+            "$of": {"excerpt": CITATION_PHRASE},
+        }
 
 
 def test_a_literal_activity_id_is_still_refused_by_the_engine(
@@ -1221,7 +1340,8 @@ def test_a_repinned_lesson_materialises_under_minted_identifiers(
     assert citation.pack_id == MINTED_PACK_ID
     assert citation.pack_version == PACK_VERSION
     assert citation.snapshot_id == lesson_world.snapshot_id
-    assert citation.span_id == SPAN_REPLAY
+    assert citation.span_id == lesson_world.note_span_id
+    assert citation.display_locator == CORPUS_NOTE_DISPLAY_LOCATOR
     assert citation.validation is CitationValidationState.VALIDATED
 
 
@@ -1301,6 +1421,124 @@ def test_a_request_that_renders_one_pin_twice_cannot_answer_a_placeholder() -> N
         ScriptedGateway().generate(LESSON_TASK, context, Lesson, LIMITS)
 
     assert "activity_id" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "span_id",
+    (
+        # The frozen `backend-01` operations-note span: a real span of another pack, the exact
+        # reference F-GOLDEN-10 reported, which this pack never indexed.
+        SPAN_REPLAY,
+        # An identifier no capture ever minted.
+        "span:0192c0de-4000-7000-8000-0000000000ff",
+    ),
+)
+def test_a_citation_outside_the_pack_is_refused_by_span_exists(
+    lesson_world: LessonWorld, tmp_path: Path, span_id: str
+) -> None:
+    """The structural rule still bites: a span the pack does not hold is refused, not resolved.
+
+    The committed asset pins a passage the pack renders, so this case replaces only that identifier
+    with one the pinned pack version never indexed. The pin mechanism must not have turned the
+    citation check into an echo of whatever a fixture names.
+    """
+    payload = _lesson_payload()
+    citations = cast("list[dict[str, object]]", payload["citations"])
+    citations[0]["span_id"] = span_id
+    gateway = ScriptedGateway(prompts_root=_write_lesson_prompt_tree(tmp_path, payload))
+
+    with pytest.raises(LessonCitationFailure) as refused:
+        _materialise_seeded_lesson(lesson_world, gateway)
+
+    assert refused.value.check is CitationCheck.SPAN_EXISTS
+    assert refused.value.code is ErrorCode.UNKNOWN_REFERENCE
+    assert "span_exists" in refused.value.message
+    assert span_id in refused.value.message
+    assert lesson_world.lessons.current_lesson(lesson_world.scope, MINTED_ACTIVITY_ID) is None
+
+
+def test_a_passage_pin_without_a_rendered_passage_is_a_typed_refusal() -> None:
+    """A passage pin is refused when the request renders no permitted-passage block."""
+    context = f"activity_id: {ACTIVITY_ID}\npack_id: {PACK_ID}\n"
+
+    with pytest.raises(PinResolutionError) as refused:
+        ScriptedGateway().generate(LESSON_TASK, context, Lesson, LIMITS)
+
+    assert "permitted_passage" in str(refused.value)
+
+
+def test_a_passage_pin_stating_no_rendered_text_is_a_typed_refusal(tmp_path: Path) -> None:
+    """A phrase no rendered passage states is refused, not resolved to a similar passage."""
+    payload = _lesson_payload()
+    citations = cast("list[dict[str, object]]", payload["citations"])
+    citations[0]["span_id"] = {"$pin": "span_id", "$of": {"excerpt": "a rule no passage states"}}
+    gateway = ScriptedGateway(prompts_root=_write_lesson_prompt_tree(tmp_path, payload))
+
+    with pytest.raises(PinResolutionError) as refused:
+        gateway.generate(LESSON_TASK, _lesson_request_context(), Lesson, LIMITS)
+
+    assert "no permitted passage" in str(refused.value)
+
+
+def test_a_passage_pin_naming_an_unrendered_locator_is_a_typed_refusal(tmp_path: Path) -> None:
+    """A locator the request never renders is refused, not resolved to a nearby passage."""
+    payload = _lesson_payload()
+    citations = cast("list[dict[str, object]]", payload["citations"])
+    citations[0]["span_id"] = {
+        "$pin": "span_id",
+        "$of": {"locator": "Section 3, Recording the outcome"},
+    }
+    gateway = ScriptedGateway(prompts_root=_write_lesson_prompt_tree(tmp_path, payload))
+
+    with pytest.raises(PinResolutionError) as refused:
+        gateway.generate(LESSON_TASK, _lesson_request_context(), Lesson, LIMITS)
+
+    assert "locator" in str(refused.value)
+
+
+def test_a_passage_pin_that_two_passages_answer_is_a_typed_refusal(tmp_path: Path) -> None:
+    """Two rendered passages holding one selector value are refused rather than either chosen."""
+    payload = _lesson_payload()
+    citations = cast("list[dict[str, object]]", payload["citations"])
+    citations[0]["span_id"] = {"$pin": "span_id", "$of": {"locator": CORPUS_NOTE_PASSAGE_LOCATOR}}
+    context = (
+        _lesson_request_context()
+        + f"- span_id: {SPAN_REPLAY}\n"
+        + f"  snapshot_id: {CORPUS_NOTE_SNAPSHOT}\n"
+        + f"  locator: {CORPUS_NOTE_PASSAGE_LOCATOR}\n"
+    )
+    gateway = ScriptedGateway(prompts_root=_write_lesson_prompt_tree(tmp_path, payload))
+
+    with pytest.raises(PinResolutionError) as refused:
+        gateway.generate(LESSON_TASK, context, Lesson, LIMITS)
+
+    assert "2 permitted passages" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "escape",
+    (
+        # A passage's text identifies it; a proposal has no field to echo that text into.
+        {"$pin": "excerpt", "$of": {"excerpt": CITATION_PHRASE}},
+        # The echoed field must be one the engine renders for a passage.
+        {"$pin": "objective_version", "$of": {"locator": CORPUS_NOTE_PASSAGE_LOCATOR}},
+        # A selector states exactly one field and one authored value.
+        {"$pin": "span_id", "$of": {"locator": CORPUS_NOTE_PASSAGE_LOCATOR, "chunk": "0"}},
+    ),
+)
+def test_a_malformed_passage_pin_is_a_typed_refusal(
+    escape: Mapping[str, object], tmp_path: Path
+) -> None:
+    """A passage pin has one shape: a rendered field, an exact selector and nothing beside it."""
+    payload = _lesson_payload()
+    citations = cast("list[dict[str, object]]", payload["citations"])
+    citations[0]["span_id"] = dict(escape)
+    gateway = ScriptedGateway(prompts_root=_write_lesson_prompt_tree(tmp_path, payload))
+
+    with pytest.raises(PinResolutionError) as refused:
+        gateway.generate(LESSON_TASK, _lesson_request_context(), Lesson, LIMITS)
+
+    assert "passage" in str(refused.value)
 
 
 def test_the_supported_tutor_answer_cites_a_passage_the_turn_retrieved() -> None:

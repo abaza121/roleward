@@ -20,11 +20,21 @@
         "$pin": "pack_id"
       },
       "pack_version": 1,
-      "snapshot_id": "source:01a24276-7600-71e9-a083-f933fd592533",
-      "span_id": "span:01a24276-7600-71e9-a083-f932b7e2d623",
+      "snapshot_id": {
+        "$pin": "snapshot_id",
+        "$of": {
+          "excerpt": "status code and body"
+        }
+      },
+      "span_id": {
+        "$pin": "span_id",
+        "$of": {
+          "excerpt": "status code and body"
+        }
+      },
       "claim_start": 293,
       "claim_end": 389,
-      "display_locator": "Section 3, Recording the outcome",
+      "display_locator": "IDM-02 section 2, Guidance",
       "support": null,
       "validation": "validated"
     }

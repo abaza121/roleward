@@ -22,7 +22,7 @@ review_gap          PUT  /journeys/{id}/gap-review            200
 generate_plan       POST /journeys/{id}/plans                 201
 approve_plan        POST /journeys/{id}/plans/{v}/approve     200
 prepare_source_pack POST /journeys/{id}/activities/{a}/prepare 200
-materialise_lesson  POST /journeys/{id}/activities/{a}/lessons 422  (seeded, see below)
+materialise_lesson  POST /journeys/{id}/activities/{a}/lessons 201
 start_session       POST /journeys/{id}/sessions              200
 record_exposure     POST /sessions/{id}/exposures             201
 submit_attempt_1-3  POST /journeys/{id}/attempts              201
@@ -40,33 +40,27 @@ committed rows back through the scoped stores. Restart is a second application o
 file, and the replay is the approval and attempt routes called again with their original keys.
 
 `GoldenJourney.steps` records every step with its mode, and
-`test_the_step_audit_names_every_route_and_seeded_step` pins the exact sequence, so a new or
-re-seeded step fails instead of drifting in silently. Only `materialise_lesson` is `seeded`; every
-other step runs through its route with no seeded material and no workaround. The three former
-seeds — plan, approval and the two non-initial assessments — are gone: generation reads the journey
-contract in the owner scope the create route stores it (`5ba6f4d`), approval resolves the
-`constraints` pin through the same scope (`298ff0b`), pack preparation answers from the fixture
-research corpus (`dfbd3df`, `6c206e6`) with normalised snapshot hashes (`ae14628`), and the
-assessment surface selects the recorded judgement by the attempt ordinal it states (`3a8fdc5`).
-The evidence fold lets a later independent pass supersede an earlier judged failure (`ed4f194`,
-ADR-009 amendment), so the projection reaches `demonstrated` only after the third attempt and never
-averages the three results.
+`test_the_step_audit_names_every_route_and_no_seeded_step` pins the exact sequence, so a new or
+re-seeded step fails instead of drifting in silently. Every step is `route`: no plan, pack, lesson,
+approval or judgement is seeded, and the journey holds no workaround. The seeds that this card
+found are gone: generation reads the journey contract in the owner scope the create route stores
+it (`5ba6f4d`), approval resolves the `constraints` pin through the same scope (`298ff0b`), pack
+preparation answers from the fixture research corpus (`dfbd3df`, `6c206e6`) with normalised
+snapshot hashes (`ae14628`), and the assessment surface selects the recorded judgement by the
+attempt ordinal it states (`3a8fdc5`). The evidence fold lets a later independent pass supersede an
+earlier judged failure (`ed4f194`, ADR-009 amendment), so the projection reaches `demonstrated`
+only after the third attempt and never averages the three results.
 
-**The one step still refused, with its exact refusal recorded (F-GOLDEN-04b, open).**
-`POST .../lessons` answers `422 UNKNOWN_REFERENCE` with
-`details: {"field": "citations"}` and a `span_exists` message naming
-`span:01a24276-7600-71e9-a083-f932b7e2d623`. The committed `lesson-materialiser/v1` response was
-repinned for engine-minted identifiers (`ecb6967`, ADR-005 amendment), and those pins now resolve
-from the request: the route reaches citation validation. What the fixture still cites is the frozen
-span of `backend-01`'s private operations note, while this journey's pack is researched from the
-reviewed `i2-i4` corpus, whose own IDM-02 note the committed body plainly restates. A repin
-placeholder only echoes a field the request renders, and no request field carries that span, so the
-committed citation cannot be resolved for this pack. The journey records the exact refusal and then
-materialises the same committed prose through the real `materialise_lesson` entry point with a
-test-local adapter that copies every engine-owned pin the fixture states and re-anchors the single
-citation to the pack's own indexed passage; the runtime still validates the citation structurally
-and still refuses any other pack, activity or version. This is a finding for a product-side fix of
-the committed asset, not an assertion to soften.
+**The lesson now runs through its route.** `POST .../lessons` answers `201` with the committed
+prose and a citation that resolves against this journey's pack. The committed
+`lesson-materialiser/v1` response was repinned for engine-minted identifiers (`ecb6967`,
+ADR-005 amendment), and F-GOLDEN-10 closed the last one: the passage index also mints the
+`span:<uuid7>` and `snapshot_id` a citation names, so the fixture states those with the
+`{"$pin": …, "$of": {"excerpt": …}}` form, which reads them from the one permitted passage the
+engine renders that states the replay rule the claim restates. The asset therefore cites the
+passage the runtime pack contains, and the citation is still validated structurally: the pack,
+snapshot, offset, excerpt and claim-span checks all run, and a span the pack does not index is
+still refused.
 
 **Observation, reported rather than decided.** The prepared pack selects the journey's own captured
 job advert and candidate CV beside the researched IDM-02 note, because every captured source of the
@@ -91,18 +85,16 @@ from typing import TYPE_CHECKING, Final, Literal, cast
 
 import httpx
 import pytest
-from sqlalchemy import Engine
 
-from roleward.adapters.llm.scripted import ScriptedGateway
 from roleward.adapters.persistence.lessons import SqliteLessonStore
 from roleward.adapters.persistence.plans import SqliteJourneyPointers
 from roleward.adapters.persistence.projections import SqliteProjectionStore, SqliteReadinessStore
 from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
 from roleward.api.assessment import AttemptAssessmentResult, AttemptSubmissionResult
 from roleward.api.auth import CSRF_HEADER_NAME
-from roleward.api.errors import FailureEnvelope, OperationFailure
 from roleward.api.notebook import PackPreparationResult
 from roleward.api.routes.notebook import PackEnvelope
+from roleward.api.sessions import LessonMaterialisationResult
 from roleward.dev.fixtures import ScenarioInputs, load_scenario, research_corpus
 from roleward.engine.contracts.assessment import (
     Attempt,
@@ -111,10 +103,8 @@ from roleward.engine.contracts.assessment import (
     ReadinessReport,
     readiness_counts,
 )
-from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import (
     CoverageState,
-    ErrorCode,
     RubricOutcome,
     SkillState,
 )
@@ -126,7 +116,6 @@ from roleward.engine.contracts.evidence import (
 )
 from roleward.engine.contracts.ids import ObjectiveId
 from roleward.engine.contracts.notebook import (
-    Citation,
     CitationValidationState,
     Lesson,
     LessonSourcePack,
@@ -144,16 +133,12 @@ from roleward.engine.contracts.planning import (
 )
 from roleward.engine.contracts.requirements import RequirementBasis
 from roleward.engine.contracts.scope import Scope
-from roleward.engine.ports.model_gateway import GenerationLimits, ModelResult
 from roleward.engine.ports.passages import PassageRecord
 from roleward.engine.ports.store import RecordType
 from roleward.engine.runtime.evidence import SkillStateProjection, StoredProjection
 from roleward.engine.runtime.lesson import (
     FIRST_LESSON_VERSION,
-    LESSON_MATERIALISER_TASK,
-    LessonMaterialisationRequest,
     StoredLesson,
-    materialise_lesson,
 )
 from roleward.engine.runtime.notebook import (
     FIXTURE_RESEARCH_PROVIDER,
@@ -222,15 +207,20 @@ SCENARIO_ID: Final[str] = "backend-01"
 CORPUS_NOTE_LOCATOR: Final[str] = "idempotency-outcome-replay.md"
 
 #: The phrasing the committed lesson body and the IDM-02 note share, used to pick the passage the
-#: seeded citation resolves against instead of guessing by position.
+#: committed citation resolves against instead of guessing by position.
 CORPUS_NOTE_CLAIM: Final[str] = "stored status code and body"
 
-#: The claim sentence of the committed lesson body the citation's offsets must address.
-LESSON_CLAIM: Final[str] = "A duplicate request whose key already has a stored outcome"
+#: Display locator the committed citation states: the reviewed corpus manifest's own section
+#: locator for the note's passage, which is display only and not validated against an index.
+CORPUS_NOTE_DISPLAY_LOCATOR: Final[str] = "IDM-02 section 2, Guidance"
 
-#: The span the committed lesson asset still cites, from `backend-01`'s private note. The route
-#: refusal names it, and the finding this module records is that no request context can repin it.
-LESSON_FIXTURE_SPAN: Final[str] = "span:01a24276-7600-71e9-a083-f932b7e2d623"
+#: The claim clause of the committed lesson body the citation's offsets address. The committed
+#: asset addresses the clause that restates the note's replay rule, and the offsets are the
+#: fixture's own, so the citation must resolve exactly there.
+LESSON_CLAIM: Final[str] = (
+    "the service\n"
+    "replays the stored status code and body, and the handler does not run a second time."
+)
 
 #: Synthetic addresses; `example.test` is reserved, unroutable and never a real person's address.
 LEARNER_EMAIL: Final[str] = "golden-i2-i4@example.test"
@@ -356,8 +346,9 @@ EXPECTED_STEPS: Final[tuple[str, ...]] = (
     "download",
 )
 
-#: Steps the mounted surface cannot serve on this baseline. Only the lesson's citation is stale.
-SEEDED_STEPS: Final[tuple[str, ...]] = ("materialise_lesson",)
+#: Steps the mounted surface cannot serve on this baseline. None remains: F-GOLDEN-10 repinned the
+#: committed lesson citation to the passage the prepared pack contains.
+SEEDED_STEPS: Final[tuple[str, ...]] = ()
 
 #: One step's execution mode, as the journey observed it.
 type StepMode = Literal["route", "seeded"]
@@ -420,23 +411,6 @@ class ProjectionObservation:
 
 
 @dataclass(frozen=True, slots=True)
-class LessonCitationPins:
-    """The one pack passage the seeded lesson's citation must resolve against.
-
-    Attributes:
-        pack_id: Pack version the route prepared, whose passage set is the citation set.
-        pack_version: Exact version of that pack.
-        passage: Passage of that pack the committed claim states.
-        claim: Claim sentence of the committed body the offsets address.
-    """
-
-    pack_id: str
-    pack_version: int
-    passage: PassageRecord
-    claim: str
-
-
-@dataclass(frozen=True, slots=True)
 class GoldenJourney:
     """Everything the one golden journey observed, as committed documents and stored records.
 
@@ -472,13 +446,11 @@ class GoldenJourney:
         prepared: The route's own preparation report, with its sources and research run.
         pack: The source pack the route prepared.
         pack_passages: Every indexed passage of the sources the pack selected.
-        note_passage: The IDM-02 passage of the reviewed corpus the seeded citation resolves
+        note_passage: The IDM-02 passage of the reviewed corpus the committed citation resolves
             against, and the source the export must name.
-        lesson: The lesson the runtime materialised after the route refused the stale citation.
+        lesson: The lesson the mounted route materialised from the committed proposal.
         lesson_row: The stored lesson row, with its limited-mode provenance.
-        lesson_route_failure: The `422 UNKNOWN_REFERENCE` document the lesson route wrote.
-        lesson_route_body: The exact response body the lesson route answered with.
-        lesson_citation_span: Passage identifier the seeded lesson cites.
+        lesson_citation_span: Passage identifier the committed citation names.
         session_id: Study session the start route created.
         exposure: Exposure result the route recorded.
         attempts: The three immutable attempts, in ordinal order.
@@ -553,8 +525,6 @@ class GoldenJourney:
     note_passage: PassageRecord
     lesson: Lesson
     lesson_row: StoredLesson
-    lesson_route_failure: OperationFailure
-    lesson_route_body: str
     lesson_citation_span: str
     session_id: str
     exposure: dict[str, object]
@@ -666,18 +636,6 @@ def _result(response: httpx.Response) -> dict[str, object]:
     return as_object(as_object(response.json())["result"])
 
 
-def _failure(response: httpx.Response) -> OperationFailure:
-    """Return the typed failure document one non-2xx response carries.
-
-    Args:
-        response: Refused response to read.
-
-    Returns:
-        The validated failure naming the code, safe message, details and retryability.
-    """
-    return FailureEnvelope.model_validate(response.json()).result
-
-
 def _record_route(
     steps: list[StepTrace],
     step: str,
@@ -702,43 +660,6 @@ def _record_route(
     )
 
 
-def _record_refusal(
-    steps: list[StepTrace],
-    step: str,
-    method: str,
-    path: str,
-    response: httpx.Response,
-    *,
-    mode: StepMode,
-) -> OperationFailure:
-    """Record one refused route call and return its typed failure document.
-
-    Args:
-        steps: Trace being built.
-        step: Stable step name.
-        method: HTTP method the call used.
-        path: Route path the call addressed.
-        response: Response the route refused with.
-        mode: Whether the caller continued through the runtime (`seeded`) or stopped (`route`).
-
-    Returns:
-        The failure document, so the caller can assert the documented code and message.
-    """
-    failure = _failure(response)
-    steps.append(
-        StepTrace(
-            step,
-            mode,
-            method,
-            path,
-            response.status_code,
-            failure.code.value,
-            failure.message,
-        )
-    )
-    return failure
-
-
 def _create_journey_with_version(
     client: httpx.Client, session: Session, *, form: dict[str, object], key: str
 ) -> tuple[str, int]:
@@ -759,134 +680,6 @@ def _create_journey_with_version(
     _require(response, 201, "create journey")
     result = _result(response)
     return as_text(result["journey_id"]), as_int(result["version"])
-
-
-class RepinnedLessonGateway(ScriptedGateway):
-    """The committed lesson proposal with its citation re-anchored to the prepared pack.
-
-    The mounted lesson route resolves the fixture's engine-owned pins from the request (the
-    `ecb6967` repin), then refuses because the committed citation still names `backend-01`'s
-    private note, which this journey's `i2-i4` pack never selected (F-GOLDEN-04b, open). A repin
-    placeholder can only echo a field the request renders, and no request field carries that span,
-    so the fixture — not the runtime — is what cannot answer here.
-
-    This test-local adapter therefore forwards the real request context to the real scripted
-    resolution, so every identifier, version and rubric pin is the fixture's own resolved value,
-    and replaces only the one citation with the pack's indexed IDM-02 passage at the claim sentence
-    the committed body states. The runtime still compares every pin exactly, still requires the
-    cited snapshot to be one the pack selected, and still validates the span structurally, so the
-    lesson is committed by the product's own path rather than by this test.
-
-    Attributes:
-        _pins: The pack and passage this materialisation's citation resolves against.
-    """
-
-    _pins: LessonCitationPins
-
-    def __init__(self, *, pins: LessonCitationPins) -> None:
-        """Bind the gateway to the one materialisation it answers.
-
-        Args:
-            pins: Pack version and passage the citation must name.
-        """
-        super().__init__()
-        self._pins = pins
-
-    def generate[ProposalT: StrictModel](
-        self,
-        task: str,
-        context: str,
-        output_schema: type[ProposalT],
-        limits: GenerationLimits,
-    ) -> ModelResult[ProposalT]:
-        """Return the committed proposal with the pack's own passage as its citation.
-
-        Args:
-            task: Task slug; the committed asset is the lesson-materialiser response.
-            context: Prompt-ready context, forwarded so the fixture's `$pin` placeholders resolve
-                exactly as they do through the route.
-            output_schema: Strict proposal model the runtime asked for.
-            limits: Generation budget the runtime supplied.
-
-        Returns:
-            The committed prose with every resolved pin and the re-anchored citation.
-
-        Raises:
-            AssertionError: If the gateway is asked for another task or the committed body does not
-                state the claim the citation addresses, which would mean the asset and this test
-                disagree.
-        """
-        assert task == LESSON_MATERIALISER_TASK, task
-        generation = super().generate(task, context, Lesson, limits)
-        body = generation.output.body
-        claim_start = body.index(self._pins.claim)
-        citation = Citation(
-            pack_id=self._pins.pack_id,
-            pack_version=self._pins.pack_version,
-            snapshot_id=self._pins.passage.source_id,
-            span_id=self._pins.passage.passage_id,
-            claim_start=claim_start,
-            claim_end=claim_start + len(self._pins.claim),
-            display_locator=self._pins.passage.locator,
-            support=None,
-            validation=CitationValidationState.VALIDATED,
-        )
-        repinned = generation.output.model_copy(update={"citations": (citation,)})
-        return ModelResult(
-            output=output_schema.model_validate(repinned.model_dump(mode="python")),
-            prompt_version=generation.prompt_version,
-            model_version=generation.model_version,
-            usage=generation.usage,
-            repairs=generation.repairs,
-        )
-
-
-def _seed_lesson(
-    engine: Engine,
-    scope: Scope,
-    *,
-    activity: Activity,
-    pack: LessonSourcePack,
-    passage: PassageRecord,
-) -> StoredLesson:
-    """Materialise the one lesson through the real runtime with the prepared pack's citation.
-
-    The mounted route cannot accept the committed citation for this pack (F-GOLDEN-04b), but the
-    product's own `materialise_lesson` still owns the pins, the citation validation and the
-    limited-mode gate. This hands it the committed proposal through `RepinnedLessonGateway` and
-    reads the commit back from the store, so nothing here decides a rule the runtime would decide.
-
-    Args:
-        engine: The application's engine.
-        scope: Owner and journey the lesson belongs to.
-        activity: Activity the lesson teaches.
-        pack: Pack version the route prepared.
-        passage: Passage of that pack the citation resolves against.
-
-    Returns:
-        The stored lesson row, including its limited-mode provenance.
-    """
-    pack_ref = SourcePackRef(pack_id=pack.id, version=pack.version)
-    materialised = materialise_lesson(
-        scope,
-        LessonMaterialisationRequest(
-            activity_id=activity.id,
-            pack=pack_ref,
-            accept_limited_pack=True,
-        ),
-        records=SqliteRecordStore(engine),
-        lessons=SqliteLessonStore(engine),
-        gateway=RepinnedLessonGateway(
-            pins=LessonCitationPins(
-                pack_id=pack.id,
-                pack_version=pack.version,
-                passage=passage,
-                claim=LESSON_CLAIM,
-            )
-        ),
-        clock=lambda: datetime.now(UTC),
-    )
-    return SqliteLessonStore(engine).stored_lesson(scope, activity.id, materialised.lesson.version)
 
 
 def _projection_observation(
@@ -1150,7 +943,6 @@ def journey(
     assert job_text is not None, f"{SCENARIO_ID} must carry a job text"
     assert candidate_text is not None, f"{SCENARIO_ID} must carry a candidate text"
     steps: list[StepTrace] = []
-
     with serve(database_path) as harness:
         client = harness.client
         engine = harness.engine
@@ -1383,9 +1175,8 @@ def journey(
         note_source = _corpus_note_source()
         note_passage = _corpus_note_passage(pack_passages, note_source)
 
-        # The lesson: the mounted route resolves the fixture's engine-owned pins, then refuses the
-        # committed citation's stale `backend-01` span (F-GOLDEN-04b, open). The exact refusal is
-        # recorded and the real runtime materialises the same prose against this pack's own note.
+        # The lesson: the mounted route resolves the committed proposal's engine-owned identifiers
+        # and the passage the pack renders, then validates the citation against this pack version.
         pack_ref = {"pack_id": pack.id, "version": pack.version}
         lesson_path = f"/api/v1/journeys/{journey_id}/activities/{activity.id}/lessons"
         lesson_response = client.post(
@@ -1393,12 +1184,10 @@ def journey(
             json={"pack": pack_ref, "accept_limited_pack": True},
             headers=_write_headers(session, LESSON_KEY),
         )
-        lesson_route_failure = _record_refusal(
-            steps, "materialise_lesson", "POST", lesson_path, lesson_response, mode="seeded"
-        )
-        lesson_route_body = lesson_response.text
-        lesson_row = _seed_lesson(engine, scope, activity=activity, pack=pack, passage=note_passage)
-        lesson = lesson_row.lesson
+        _record_route(steps, "materialise_lesson", "POST", lesson_path, lesson_response, 201)
+        lesson_result = LessonMaterialisationResult.model_validate(_result(lesson_response))
+        lesson = lesson_result.lesson
+        lesson_row = SqliteLessonStore(engine).stored_lesson(scope, activity.id, lesson.version)
         citation_span = as_text(lesson.citations[0].span_id)
 
         # Start the session through the route and record one reading exposure.
@@ -1637,8 +1426,6 @@ def journey(
         note_passage=note_passage,
         lesson=lesson,
         lesson_row=lesson_row,
-        lesson_route_failure=lesson_route_failure,
-        lesson_route_body=lesson_route_body,
         lesson_citation_span=citation_span,
         session_id=session_id,
         exposure=exposure,
@@ -1825,37 +1612,33 @@ def _after(journey: GoldenJourney, step: str, skill_id: str) -> ProjectionObserv
     return matches[0]
 
 
-def test_the_step_audit_names_every_route_and_seeded_step(journey: GoldenJourney) -> None:
-    """Every recorded step is named, in order, and each deviation names its refusal."""
+def test_the_step_audit_names_every_route_and_no_seeded_step(journey: GoldenJourney) -> None:
+    """Every recorded step is named, in order, served by its route and nothing else."""
     assert tuple(trace.step for trace in journey.steps) == EXPECTED_STEPS
     seeded = {trace.step for trace in journey.steps if trace.mode == "seeded"}
     assert seeded == set(SEEDED_STEPS), seeded
+    assert seeded == set(), "the golden journey holds no seeded step"
     for trace in journey.steps:
         assert trace.message
-        if trace.mode == "route":
-            assert trace.status in {200, 201}, trace
-            assert trace.code is None, trace
+        assert trace.mode == "route", trace
+        assert trace.status in {200, 201}, trace
+        assert trace.code is None, trace
 
-    # The plan, approval and pack routes serve a journey the create route minted, and the plan and
-    # pack are the product's own commits rather than seeded material.
+    # The plan, approval, pack and lesson routes serve a journey the create route minted, and the
+    # plan, pack and lesson are the product's own commits rather than seeded material.
     assert _step(journey, "generate_plan").status == 201
     assert _step(journey, "approve_plan").status == 200
     assert _step(journey, "prepare_source_pack").status == 200
+    lesson_step = _step(journey, "materialise_lesson")
+    assert lesson_step.status == 201, lesson_step
+    assert lesson_step.path.endswith(f"/activities/{journey.activity.id}/lessons")
 
-    # The one refused step: the lesson fixture's committed citation names a `backend-01` span that
-    # this journey's researched `i2-i4` pack never selected. Nothing in the request can repin it.
-    lesson = _step(journey, "materialise_lesson")
-    assert lesson.status == 422
-    assert lesson.code == ErrorCode.UNKNOWN_REFERENCE.value
-    assert lesson.message == journey.lesson_route_failure.message
-    assert journey.lesson_route_failure.details == {"field": "citations"}
-    assert LESSON_FIXTURE_SPAN in journey.lesson_route_failure.message
-    assert "span_exists" in journey.lesson_route_failure.message
-    assert f'"code":"{ErrorCode.UNKNOWN_REFERENCE.value}"' in journey.lesson_route_body.replace(
-        " ", ""
+    # The route's own lesson is the committed prose with a citation this pack validates, so the
+    # step after it reads a real lesson rather than a seeded stand-in.
+    assert journey.lesson.pack == SourcePackRef(
+        pack_id=journey.pack.id, version=journey.pack.version
     )
-    assert LESSON_FIXTURE_SPAN in journey.lesson_route_body
-    assert "Traceback" not in journey.lesson_route_body
+    assert journey.lesson.citations[0].validation is CitationValidationState.VALIDATED
 
     # Every assessment was judged by its route: no seeded judgement remains.
     for index in (1, 2, 3):
@@ -1996,12 +1779,15 @@ def test_the_lesson_materialises_with_validated_citations(journey: GoldenJourney
     assert as_text(citation.span_id) == journey.lesson_citation_span
     assert citation.snapshot_id == journey.note_passage.source_id
     assert journey.note_passage.passage_id == citation.span_id
-    assert citation.display_locator == journey.note_passage.locator
+    assert citation.display_locator == CORPUS_NOTE_DISPLAY_LOCATOR
     # The claim span addresses the claim sentence in the committed body, and the cited passage is
     # one the pack selected, indexed and published in its citation set.
     assert lesson.body[citation.claim_start : citation.claim_end] == LESSON_CLAIM
     assert citation.snapshot_id in journey.pack.selected_snapshot_ids
     assert citation.span_id in {passage.passage_id for passage in journey.pack_passages}
+    # The cited passage is the reviewed note's own chunk and the claim restates its rule.
+    assert "stored status code and body" in journey.note_passage.text
+    assert "replays the stored status code and body" in LESSON_CLAIM
 
     # The session and the reading exposure pin the same lesson, pack and objective.
     assert as_text(journey.exposure["next_attempt_assistance"]) == AssistanceLevel.UNASSISTED.value
