@@ -27,21 +27,26 @@ type NavDestination = {
  *
  * The label is the page's own `h1` so a reader who follows an entry is named the same thing by the
  * page they reach. The journey form comes first, because every other destination reports on the
- * journey it saves.
+ * journey it saves. Every address is under `/app`, which is where this shell is mounted: `/` itself
+ * is the public landing page and is reachable from the "Start" entry instead.
  */
 const JOURNEY_DESTINATIONS: readonly NavDestination[] = [
-  { to: "/journey", label: "Journey" },
-  { to: "/journey/plan", label: "Plan" },
-  { to: "/journey/notebook", label: "Notebook and tutor" },
-  { to: "/journey/assessment", label: "Assess your work" },
-  { to: "/journey/progress", label: "Progress" },
-  { to: "/journey/readiness", label: "Readiness" },
-  { to: "/journey/export", label: "Export" },
+  { to: "/app/journey", label: "Journey" },
+  { to: "/app/journey/plan", label: "Plan" },
+  { to: "/app/journey/notebook", label: "Notebook and tutor" },
+  { to: "/app/journey/assessment", label: "Assess your work" },
+  { to: "/app/journey/progress", label: "Progress" },
+  { to: "/app/journey/readiness", label: "Readiness" },
+  { to: "/app/journey/export", label: "Export" },
 ];
 
 /**
- * The shell around every route: skip link, banner, navigation, metadata badges, session controls
+ * The shell around the workspace: skip link, banner, navigation, metadata badges, session controls
  * and main landmark.
+ *
+ * It is mounted at `/app` (ADR-016), so every address it links to is under that prefix, and the
+ * public pages — the landing page, sign-in and registration — render in `PublicShell` instead and
+ * never mount this component or read the session.
  *
  * The skip link is the first focusable element in the document, so one Tab reaches it and one
  * activation moves focus into `main` instead of tabbing through the navigation. Focus is moved
@@ -59,6 +64,11 @@ const JOURNEY_DESTINATIONS: readonly NavDestination[] = [
  * sign-out, so a network failure cannot look like a lost account, and the email is the only identity
  * text the shell renders.
  *
+ * The view is read here for display only, but this shell is the one place that is mounted for every
+ * workspace address, including the two that carry no session guard of their own, so it is also what
+ * asks the provider to start its one session read. The call is idempotent, so a guard that asks as
+ * well still produces a single request, and no public page mounts this shell.
+ *
  * A navigation that keeps the shell mounted changes the address inside the same document, so the
  * browser leaves focus where the previous page's control was. When the path changes, focus is
  * therefore moved to the new page's own top-level heading — made focusable for that purpose — and
@@ -75,10 +85,18 @@ const JOURNEY_DESTINATIONS: readonly NavDestination[] = [
 export function Layout(): JSX.Element {
   const mainRef = useRef<HTMLElement>(null);
   const metadata = useQuery({ queryKey: ["meta"], queryFn: getMeta });
-  const { status, session, failureCode, signOut, retrySessionCheck } = useSession();
+  const { status, session, failureCode, signOut, requestSessionCheck, retrySessionCheck } =
+    useSession();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const focusedPath = useRef<string | null>(null);
+
+  // The workspace shell needs the session for its navigation and its account controls, so it starts
+  // the one read a visitor of `/app` needs. A guarded page asks for the same read defensively; the
+  // request is a flag, so both calls produce exactly one fetch per attempt.
+  useEffect(() => {
+    requestSessionCheck();
+  }, [requestSessionCheck]);
 
   /**
    * Moves focus to the new page's heading when the address changes within the shell.
@@ -182,12 +200,12 @@ export function Layout(): JSX.Element {
             </NavLink>
           </li>
           <li>
-            <NavLink className={styles.navLink} to="/contracts">
+            <NavLink className={styles.navLink} to="/app/contracts">
               Contracts preview
             </NavLink>
           </li>
           <li>
-            <NavLink className={styles.navLink} to="/settings/data">
+            <NavLink className={styles.navLink} to="/app/settings/data">
               Data and privacy
             </NavLink>
           </li>

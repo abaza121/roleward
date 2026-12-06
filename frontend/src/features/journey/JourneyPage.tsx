@@ -234,10 +234,10 @@ export function JourneyPage(): JSX.Element {
         it. The account keeps one active journey, and every change is saved as you make it.
       </p>
       <p>
-        <Link className={shellStyles.textLink} to="/journey/inputs">
+        <Link className={shellStyles.textLink} to="/app/journey/inputs">
           Add your job and experience
         </Link>{" "}
-        <Link className={shellStyles.textLink} to="/journey/review">
+        <Link className={shellStyles.textLink} to="/app/journey/review">
           Review the analysis of your job and experience
         </Link>
       </p>

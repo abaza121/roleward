@@ -1302,7 +1302,7 @@ const test = base.extend<{ server: JourneyServer }>({
 /**
  * Signs in through the form and returns to the protected page that sent the visitor there.
  * @param page The browser page under test.
- * @param target Protected path to visit first, for example `/journey/inputs`.
+ * @param target Protected path to visit first, for example `/app/journey/inputs`.
  */
 async function signInAt(page: Page, target: string): Promise<void> {
   await page.goto(target);
@@ -1567,7 +1567,7 @@ test("saves the job advert and the experience through the intake controls", asyn
 }) => {
   // Arrange and act: an anonymous visit to the protected intake page is sent to sign in, and the
   // accepted session returns the learner to that page.
-  await signInAt(page, "/journey/inputs");
+  await signInAt(page, "/app/journey/inputs");
 
   // Assert: the sign-in landed on the protected journey page it was asked for.
   await expect(
@@ -1604,7 +1604,7 @@ test("saves the job advert and the experience through the intake controls", asyn
   expect(server.inputs.map((input) => input.kind)).toEqual(["job_text", "candidate_text"]);
 
   // Assert: the draft was never stored and the address carries no identifier of its own.
-  await expectNothingStored(page, "/journey/inputs");
+  await expectNothingStored(page, "/app/journey/inputs");
 });
 
 test("starts the three analyses and reaches the requirements and gap review", async ({
@@ -1613,7 +1613,7 @@ test("starts the three analyses and reaches the requirements and gap review", as
 }) => {
   // Arrange: the journey already holds the two saved inputs the review reads.
   server.inputs = [jobInput(), candidateInput()];
-  await signInAt(page, "/journey/review");
+  await signInAt(page, "/app/journey/review");
 
   // Act: the learner starts the chain from the protected review page.
   await startAnalyses(page);
@@ -1652,7 +1652,7 @@ test("starts the three analyses and reaches the requirements and gap review", as
   await expect(
     mappings.getByRole("heading", { name: DOCUMENTED_SKILL_ID }),
   ).toBeVisible();
-  await expectNothingStored(page, "/journey/review");
+  await expectNothingStored(page, "/app/journey/review");
 });
 
 test("quotes the posted requirement span exactly and shows all four gap bases", async ({
@@ -1661,7 +1661,7 @@ test("quotes the posted requirement span exactly and shows all four gap bases", 
 }) => {
   // Arrange
   server.inputs = [jobInput(), candidateInput()];
-  await signInAt(page, "/journey/review");
+  await signInAt(page, "/app/journey/review");
   await startAnalyses(page);
   const requirements = page.getByRole("region", { name: "Requirements" });
   const mappings = page.getByRole("region", { name: "Candidate mappings" });
@@ -1737,7 +1737,7 @@ test("records one correction with its gap, versions and replay key", async ({ pa
   // Arrange: the review is open on the self-reported mapping, the one basis whose claim a
   // correction may cite.
   server.inputs = [jobInput(), candidateInput()];
-  await signInAt(page, "/journey/review");
+  await signInAt(page, "/app/journey/review");
   await startAnalyses(page);
   const form = await openDecisionForm(page, SELF_SKILL_ID);
 
@@ -1784,7 +1784,7 @@ test("records one correction with its gap, versions and replay key", async ({ pa
   expect(server.reviewReads[1]).toBe(`${SELF_GAP_ID}@current`);
 
   // Assert: the decision lives in memory only.
-  await expectNothingStored(page, "/journey/review");
+  await expectNothingStored(page, "/app/journey/review");
 });
 
 test("reads the saved review after a reload instead of resubmitting it", async ({
@@ -1793,7 +1793,7 @@ test("reads the saved review after a reload instead of resubmitting it", async (
 }) => {
   // Arrange: a decision has already been committed at analysis version 2 and profile version 1.
   server.inputs = [jobInput(), candidateInput()];
-  await signInAt(page, "/journey/review");
+  await signInAt(page, "/app/journey/review");
   await startAnalyses(page);
   const form = await openDecisionForm(page, SELF_SKILL_ID);
   await fillCorrection(form, "Synthetic note: this is the first decision.", SELF_CLAIM_ID);
@@ -1823,7 +1823,7 @@ test("reads the saved review after a reload instead of resubmitting it", async (
   expect(server.decisions).toHaveLength(1);
   expect(server.decisions[0]?.body?.profile_id).toBe(profileId);
   await expect(page.getByRole("heading", { name: "Your decision was saved" })).toHaveCount(0);
-  await expectNothingStored(page, "/journey/review");
+  await expectNothingStored(page, "/app/journey/review");
 });
 
 test("explains a stale review, keeps the unsaved text and submits nothing until the learner acts", async ({
@@ -1833,7 +1833,7 @@ test("explains a stale review, keeps the unsaved text and submits nothing until 
   // Arrange: the store moves on between the read and the send.
   server.inputs = [jobInput(), candidateInput()];
   server.staleDecision = true;
-  await signInAt(page, "/journey/review");
+  await signInAt(page, "/app/journey/review");
   await startAnalyses(page);
   const form = await openDecisionForm(page, SELF_SKILL_ID);
   const note = "Synthetic note: this edit must survive the refusal.";
@@ -1890,12 +1890,12 @@ test("explains a stale review, keeps the unsaved text and submits nothing until 
   expect(server.decisions[1]?.headers["idempotency-key"]).not.toBe(
     server.decisions[0]?.headers["idempotency-key"],
   );
-  await expectNothingStored(page, "/journey/review");
+  await expectNothingStored(page, "/app/journey/review");
 });
 
 test("falls back to pasting when a job URL and a PDF are refused", async ({ page, server }) => {
   // Arrange
-  await signInAt(page, "/journey/inputs");
+  await signInAt(page, "/app/journey/inputs");
 
   // Act: the learner submits a locator and a PDF, which this build refuses.
   await page.getByLabel("From a job URL").check();
@@ -1937,7 +1937,7 @@ test("falls back to pasting when a job URL and a PDF are refused", async ({ page
   const lastTwo = server.saves.slice(-2).map((save) => save.body);
   expect(lastTwo[0]).toMatchObject({ kind: "job_text", text: JOB_POSTING });
   expect(lastTwo[1]).toMatchObject({ kind: "candidate_text", text: EXPERIENCE_TEXT });
-  await expectNothingStored(page, "/journey/inputs");
+  await expectNothingStored(page, "/app/journey/inputs");
 });
 
 test("completes the journey with the keyboard alone and moves focus to the error alert", async ({
@@ -1948,7 +1948,7 @@ test("completes the journey with the keyboard alone and moves focus to the error
   // state the keyboard must reach. The journey starts with no saved input: this test saves the two
   // through the intake controls, so seeding them here would list each snapshot twice.
   server.staleDecision = true;
-  await page.goto("/journey");
+  await page.goto("/app/journey");
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
 
   // Act: sign-in, the intake form and the review are all operated from the keyboard.
@@ -1989,7 +1989,7 @@ test("completes the journey with the keyboard alone and moves focus to the error
     page.getByRole("link", { name: "Review the analysis of your job and experience" }),
   );
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL((url) => url.pathname === "/journey/review");
+  await expect(page).toHaveURL((url) => url.pathname === "/app/journey/review");
   await expect(
     page.getByRole("heading", { level: 1, name: "Review the analysis" }),
   ).toBeVisible();
@@ -2045,7 +2045,7 @@ test("completes the journey with the keyboard alone and moves focus to the error
     page.getByText(/Saved decision: corrected\. Committed analysis version 3, profile version 1\./),
   ).toBeVisible();
   expect(server.decisions).toHaveLength(2);
-  await expectNothingStored(page, "/journey/review");
+  await expectNothingStored(page, "/app/journey/review");
 });
 
 test("fits a 375 by 667 viewport with no horizontal overflow and every control reachable", async ({
@@ -2055,7 +2055,7 @@ test("fits a 375 by 667 viewport with no horizontal overflow and every control r
   // Arrange
   server.inputs = [jobInput(), candidateInput()];
   await page.setViewportSize({ width: 375, height: 667 });
-  await signInAt(page, "/journey/review");
+  await signInAt(page, "/app/journey/review");
   await startAnalyses(page);
   await openDecisionForm(page, SELF_SKILL_ID);
   await expect(page.getByRole("region", { name: "Requirements" })).toBeVisible();
@@ -2086,7 +2086,7 @@ test("has no critical or serious axe violations in its default, empty, needs-inp
   // Arrange and act: the default state, with both panels and an open decision form. Each state is
   // audited with axe's full default rule set and its counts are attached to the report.
   server.inputs = [jobInput(), candidateInput()];
-  await signInAt(page, "/journey/review");
+  await signInAt(page, "/app/journey/review");
   await startAnalyses(page);
   await openDecisionForm(page, SELF_SKILL_ID);
 
@@ -2095,7 +2095,7 @@ test("has no critical or serious axe violations in its default, empty, needs-inp
 
   // Arrange and act: the empty state, where the journey has no saved input to analyse.
   server.inputs = [];
-  await page.goto("/journey/review");
+  await page.goto("/app/journey/review");
   await expect(
     page.getByText("Save a job advert and your experience first", { exact: true }),
   ).toBeVisible();
@@ -2106,7 +2106,7 @@ test("has no critical or serious axe violations in its default, empty, needs-inp
   // Arrange and act: a run that stopped needing input before it could finish.
   server.inputs = [jobInput(), candidateInput()];
   server.jobOutcome = "needs_input";
-  await page.goto("/journey/review");
+  await page.goto("/app/journey/review");
   await page.getByRole("button", { name: "Start the analyses" }).click();
   await expect(
     page.getByText("The job advert analysis needs input", { exact: true }),
@@ -2118,7 +2118,7 @@ test("has no critical or serious axe violations in its default, empty, needs-inp
   // Arrange and act: a start the server refuses, which the page renders as its error alert.
   server.jobOutcome = "complete";
   server.startFailure = true;
-  await page.goto("/journey/review");
+  await page.goto("/app/journey/review");
   await page.getByRole("button", { name: "Start the analyses" }).click();
   await expect(
     page.getByRole("heading", { name: "The job advert analysis could not continue" }),

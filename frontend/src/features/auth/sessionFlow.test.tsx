@@ -61,7 +61,7 @@ describe("session flow", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     // Act: the visitor asks for the protected page.
-    renderRoute("/journey");
+    renderRoute("/app/journey");
 
     // Assert: the sign-in page is shown and no journey request was made.
     expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeDefined();
@@ -89,7 +89,7 @@ describe("session flow", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     // Act: a fresh mount is a reload with the cookie still present.
-    renderRoute("/journey");
+    renderRoute("/app/journey");
 
     // Assert: the session read is what restored it, and the view lives in memory only.
     expect(await screen.findByRole("button", { name: "Sign out" })).toBeDefined();
@@ -119,7 +119,7 @@ describe("session flow", () => {
       ]),
     );
     vi.stubGlobal("fetch", fetchMock);
-    const router = renderRoute("/journey");
+    const router = renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
     const signOut = screen.getByRole("button", { name: "Sign out" });
 
@@ -135,7 +135,7 @@ describe("session flow", () => {
 
     // Act: the visitor asks for the protected page again.
     await act(async () => {
-      await router.navigate("/journey");
+      await router.navigate("/app/journey");
     });
 
     // Assert: the cleared session sends them back to sign in.
@@ -193,7 +193,7 @@ describe("session flow", () => {
         },
       ]),
     );
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     expect(await screen.findByText(/saved at .*\(version 1\)/i)).toBeDefined();
 
     // Act: switch accounts without remounting the providers or waiting for the cache to go stale.
@@ -216,7 +216,31 @@ describe("session flow", () => {
     expect(await screen.findByText(/saved at .*\(version 2\)/i)).toBeDefined();
   });
 
-  it("keeps a public page usable when the session check fails, and retries it", async () => {
+  it("issues no session read on the public landing page", async () => {
+    // Arrange: the public tree mounts neither the layout nor a guard, so the session route is the
+    // one answer the stub table must never be asked for. A rejected unexpected request would be a
+    // dropped connection, so a read here fails the landing page's own assertions as well.
+    const fetchMock = vi.fn(
+      stubFetch([
+        { path: "/api/v1/meta", respond: metaResponse },
+        { path: "/api/v1/auth/session", respond: () => jsonResponse(401, ANONYMOUS) },
+      ]),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Act
+    renderRoute("/");
+
+    // Assert: the public page renders and no request left the browser at all.
+    expect(await screen.findByRole("heading", { level: 1, name: "Roleward" })).toBeDefined();
+    expect(screen.getByRole("banner")).toBeDefined();
+    expect(screen.getByRole("link", { name: "Sign in" })).toBeDefined();
+    expect(screen.getByRole("link", { name: "Create an account" })).toBeDefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole("navigation", { name: "Main" })).toBeNull();
+  });
+
+  it("keeps the workspace shell usable when the session check fails, and retries it", async () => {
     // Arrange: the first session read fails at the server, which proves nothing about sign-in.
     let sessionReads = 0;
     vi.stubGlobal(
@@ -235,16 +259,17 @@ describe("session flow", () => {
       ]),
     );
 
-    // Act
-    renderRoute("/");
+    // Act: the workspace address is what starts the one read.
+    renderRoute("/app/contracts");
 
-    // Assert: the start page still renders and the failure is announced with a retry.
+    // Assert: the workspace page still renders and the failure is announced with a retry.
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Roleward foundation build" }),
+      await screen.findByRole("heading", { level: 1, name: "Contracts preview" }),
     ).toBeDefined();
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Your sign-in status could not be checked");
     expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
+    expect(sessionReads).toBe(1);
 
     // Act
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -267,7 +292,7 @@ describe("session flow", () => {
     );
 
     // Act
-    renderRoute("/journey");
+    renderRoute("/app/journey");
 
     // Assert: the shell cleared the session and explained why on the sign-in page.
     expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeDefined();

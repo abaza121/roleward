@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useEffect, useId } from "react";
 import type { JSX, ReactNode } from "react";
 import { Navigate, useLocation } from "react-router";
 import { LoadingState } from "../../components/LoadingState";
@@ -16,6 +16,12 @@ export type RequireSessionProps = {
 /**
  * Guards one route behind a confirmed session.
  *
+ * It is also where a guarded route asks for the session read: the provider reads nothing until a
+ * route asks, and this guard is mounted on every protected address and on no public one. The call
+ * is idempotent, so the several components that read the view through `useSession` — this guard,
+ * the shell, a page that needs the request token — still produce exactly one request, and a page
+ * that mounts neither the guard nor the shell leaves the provider silent.
+ *
  * The three non-authenticated states are deliberately different. `loading` announces the check and
  * leaves the heading in place, so the shell never looks empty. `failed` keeps the visitor where they
  * are with a retry, because a network failure proves nothing about their session and a redirect
@@ -25,9 +31,16 @@ export type RequireSessionProps = {
  * @returns The protected page, or the waiting, failure or redirect element.
  */
 export function RequireSession({ title, children }: RequireSessionProps): JSX.Element {
-  const { status, failureCode, retrySessionCheck } = useSession();
+  const { status, failureCode, requestSessionCheck, retrySessionCheck } = useSession();
   const location = useLocation();
   const titleId = useId();
+
+  // The provider reads nothing until a route asks. The hook has already asked on this mount, and
+  // this call states the guard's own requirement rather than relying on that; it is a flag, so the
+  // two together still send one request.
+  useEffect(() => {
+    requestSessionCheck();
+  }, [requestSessionCheck]);
 
   if (status === "anonymous") {
     return <Navigate to="/signin" replace state={{ from: location.pathname }} />;

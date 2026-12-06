@@ -1169,10 +1169,10 @@ function serve(answers: Answers = {}): Recorder {
 }
 
 /** Base path the notebook page is mounted at in the test's router. */
-const NOTEBOOK_ROUTE = "/journey/notebook";
+const NOTEBOOK_ROUTE = "/app/journey/notebook";
 
 /** Path the assessment action must navigate to; the shell wires that route later. */
-const ASSESSMENT_PATH = "/journey/assessment";
+const ASSESSMENT_PATH = "/app/journey/assessment";
 
 /** What the assessment action says it opens. */
 const ASSESSMENT_LABEL = "Write an answer for this lesson";

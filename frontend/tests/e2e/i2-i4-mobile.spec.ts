@@ -277,13 +277,13 @@ type MobileRoute = {
  * Adding them would also mean stubbing two more untouched read families for no new proof.
  */
 const ROUTES: readonly MobileRoute[] = [
-  { path: "/journey/plan", name: "the plan page" },
-  { path: "/journey/notebook", name: "the notebook and tutor page" },
-  { path: "/journey/assessment", name: "the assessment page" },
-  { path: "/journey/progress", name: "the progress page" },
-  { path: "/journey/readiness", name: "the readiness page" },
-  { path: "/journey/export", name: "the export page" },
-  { path: "/settings/data", name: "the data and privacy page" },
+  { path: "/app/journey/plan", name: "the plan page" },
+  { path: "/app/journey/notebook", name: "the notebook and tutor page" },
+  { path: "/app/journey/assessment", name: "the assessment page" },
+  { path: "/app/journey/progress", name: "the progress page" },
+  { path: "/app/journey/readiness", name: "the readiness page" },
+  { path: "/app/journey/export", name: "the export page" },
+  { path: "/app/settings/data", name: "the data and privacy page" },
 ];
 
 /**
@@ -704,7 +704,7 @@ test.describe("the I2–I4 pages at a 375 px viewport", () => {
 
 test("the viewport meta tag leaves zoom enabled", async ({ page }) => {
   // Arrange and act
-  await openRoute(page, ROUTES[0] ?? { path: "/journey/plan", name: "the plan page" });
+  await openRoute(page, ROUTES[0] ?? { path: "/app/journey/plan", name: "the plan page" });
   const content = await page.locator('meta[name="viewport"]').getAttribute("content");
 
   // Assert: the tag exists and does not forbid scaling, which would fail 1.4.4 for every reader who
@@ -755,7 +755,7 @@ test.describe("the drawer is operable with a keyboard alone", () => {
     page,
   }) => {
     // Arrange: the rail is a drawer at this width, and the opener is the one control that opens it.
-    await openRoute(page, ROUTES[0] ?? { path: "/journey/plan", name: "the plan page" });
+    await openRoute(page, ROUTES[0] ?? { path: "/app/journey/plan", name: "the plan page" });
     const navigation = page.getByRole("navigation", { name: NAV_NAME });
     const opener = navigation.getByRole("button", { name: OPENER_NAME });
     await expect(opener).toBeVisible();
@@ -798,7 +798,7 @@ test.describe("the drawer is operable with a keyboard alone", () => {
 
   test("closes from its own close control and returns focus to the opener", async ({ page }) => {
     // Arrange
-    await openRoute(page, ROUTES[0] ?? { path: "/journey/plan", name: "the plan page" });
+    await openRoute(page, ROUTES[0] ?? { path: "/app/journey/plan", name: "the plan page" });
     const navigation = page.getByRole("navigation", { name: NAV_NAME });
     const opener = navigation.getByRole("button", { name: OPENER_NAME });
     await opener.focus();
@@ -818,7 +818,7 @@ test.describe("the drawer is operable with a keyboard alone", () => {
     page,
   }) => {
     // Arrange
-    await openRoute(page, ROUTES[0] ?? { path: "/journey/plan", name: "the plan page" });
+    await openRoute(page, ROUTES[0] ?? { path: "/app/journey/plan", name: "the plan page" });
     const navigation = page.getByRole("navigation", { name: NAV_NAME });
     await navigation.getByRole("button", { name: OPENER_NAME }).focus();
     await page.keyboard.press("Enter");
@@ -855,7 +855,7 @@ test.describe("the drawer is operable with a keyboard alone", () => {
   }) => {
     // Arrange: a desktop viewport, where the rail is the list it has always been.
     await page.setViewportSize({ width: 1280, height: 800 });
-    await openRoute(page, ROUTES[0] ?? { path: "/journey/plan", name: "the plan page" });
+    await openRoute(page, ROUTES[0] ?? { path: "/app/journey/plan", name: "the plan page" });
     const navigation = page.getByRole("navigation", { name: NAV_NAME });
 
     // Assert: no drawer control exists at this width, and every destination is a visible link.
