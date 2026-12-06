@@ -1125,3 +1125,29 @@ deferred to its own post-CP13 card; it is never smuggled into an I2 allowlist.
   marked heuristic rather than fabricating a passage. The pinned refused-locator set is unchanged, all
   13 unsafe addresses still refuse the new host before any request, and exact spans/hash still hold.
   133 tests (95 baseline). No live fetch.
+
+- [ ] **F-GOLDEN-01 · Make plan generation see a route-created journey** · lane A · deps: I2.06
+  A route-created journey's `Journey` record row has `records.journey_id` NULL while
+  `PlanGenerator._freeze` reads through a journey-scoped filter, so `POST /journeys/{id}/plans` returns
+  `NOT_FOUND`. Fix the mismatch without weakening the filter. Acceptance: `uv run pytest
+  tests/api/test_i2_plans.py tests/invariants/test_i2_plan_generation.py -q`.
+- [ ] **F-GOLDEN-02 · Supply a fixture research adapter to pack preparation** · lane C (from B) · deps: I3.01
+  `_NotebookSurface._fixture_research` is None and no committed `PackResearch` fixture adapter exists, so
+  fixture-mode pack preparation always returns `POLICY_REJECTED`. Adapter plus composition seam; the
+  `app.py` wiring is `F-GOLDEN-02-WIRE` on lane D. Acceptance: `uv run pytest
+  tests/invariants/test_i3_pack_lifecycle.py tests/api/test_i3_notebook.py -q`.
+- [ ] **F-GOLDEN-02-WIRE · Pass the fixture research adapter to the notebook surface** · lane D · deps: F-GOLDEN-02
+  The `app.py` half, held behind X.11-WIRE's ownership of that file. Acceptance: `uv run pytest
+  tests/api/test_i3_notebook.py tests/integration/test_composition_binding.py -q`.
+- [x] **F-GOLDEN-03 · Let a later independent pass supersede an earlier failure** · lane D · deps: I4.03
+  The fold froze a skill at `needs_review` after any early failure, so demonstration was unreachable.
+  **Done 2026-12-05:** `ed4f194` (merge `c5b8ee3`); six tests; ADR-009 amended in `fa5d151`.
+- [ ] **F-GOLDEN-04 · Make the lesson fixture keyed to mintable ids** · lane B · deps: I3.05
+  The only registered `Lesson` response pins activity/pack ids the app cannot mint, so the lesson route
+  always refuses `INVALID_MODEL_OUTPUT`.
+- [ ] **F-GOLDEN-05 · Select the assessor fixture by attempt** · lane B · deps: I4.02
+  The assessment surface always requests `AssessorProposal`, so only the initial-failed fixture is
+  reachable and assisted/independent judgements must be seeded.
+- [ ] **F-GOLDEN-06 · Normalise the content-hash prefix** · lane B · deps: I3.01
+  Frozen snapshots carry `sha256:`-prefixed hashes while `NormalisedText`, `verify_text_hash` and
+  `_capture_candidate` compare bare hex, so no committed source can be captured or indexed.
