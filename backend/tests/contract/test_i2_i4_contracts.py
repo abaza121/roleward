@@ -1594,7 +1594,7 @@ def test_the_i2_i4_set_publishes_beside_the_frozen_sets_and_moves_no_byte() -> N
         assert schema_manifest.schema_drift(schema_set) == ()
     assert len(v1_names) == 48
     assert len(v2_names) == 4
-    assert len(v3_names) == 50
+    assert len(v3_names) == 53
 
 
 def test_every_published_i2_i4_schema_is_committed_valid_json_with_a_recorded_hash() -> None:

@@ -1,0 +1,104 @@
+{
+  "$defs": {
+    "ActivityChangeKind": {
+      "description": "The one way one activity differs between a plan version and its revision (IDD §7.2).\n\nIDD §7.2 requires \"stable objective IDs across plan revisions\" and PRD US-09 makes a revision a\nnew version rather than an edit, so a learner reviewing a revision needs to see what moved. Each\nmember is one kind of change and nothing here judges whether the change is good: an `ADDED`\nactivity is described, not recommended.\n\nAttributes:\n    ADDED: The revised version schedules an activity the base did not.\n    REMOVED: The base scheduled an activity the revised version does not; its title is the one\n        the base carried, because the activity no longer appears anywhere in the revision.\n    MOVED: The same activity is scheduled in a different week, at the same minutes.\n    RESIZED: The same activity keeps its week and changes its estimated minutes.",
+      "enum": [
+        "added",
+        "removed",
+        "moved",
+        "resized"
+      ],
+      "title": "ActivityChangeKind",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One difference in one activity between a base plan version and its revision.\n\nA change is deliberately one record per change rather than one record per activity: an activity\nthat both moves and is resized produces two records, so a reader never has to interpret a\npair of optional fields to learn what happened. Every field that does not apply to the\nrecord's `kind` is `None` rather than a sentinel value, which is why the validator states the\nexact shape each kind allows.\n\nAttributes:\n    kind: Which kind of change this record describes.\n    activity_id: `activity:<uuid7>` identifier of the activity that changed; it is the same\n        identifier on both sides, because IDD §7.2 keeps identifiers stable across revisions.\n    title: Title of the activity — the revised one for `ADDED`, `MOVED` and `RESIZED`, and the\n        base one for `REMOVED`, where no revised title exists.\n    from_week: Week the activity was scheduled in the base version, or `None` when it was absent\n        from it.\n    to_week: Week the activity is scheduled in the revised version, or `None` when the revision\n        drops it.\n    from_minutes: Exact minutes the activity carried in the base version, or `None` when it was\n        absent from it.\n    to_minutes: Exact minutes the activity carries in the revised version, or `None` when the\n        revision drops it.\n    reason: Why the learner moved, resized, added or dropped this activity. It is the learner's\n        stated reason, recorded with the change so the revision stays reviewable later.",
+  "properties": {
+    "activity_id": {
+      "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Activity Id",
+      "type": "string"
+    },
+    "from_minutes": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "From Minutes"
+    },
+    "from_week": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "From Week"
+    },
+    "kind": {
+      "$ref": "#/$defs/ActivityChangeKind"
+    },
+    "reason": {
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "title": {
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    },
+    "to_minutes": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "To Minutes"
+    },
+    "to_week": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "To Week"
+    }
+  },
+  "required": [
+    "kind",
+    "activity_id",
+    "title",
+    "reason"
+  ],
+  "title": "PlanActivityChange",
+  "type": "object"
+}

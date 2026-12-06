@@ -110,15 +110,18 @@ from .notebook import (
 from .planning import (
     Activity,
     LearningObjective,
+    PlanActivityChange,
     PlanAppendixContent,
     PlanDocument,
     PlanGenerationResult,
     PlanInputVersion,
     PlanNarrative,
     PlanProposal,
+    PlanRevisionDiff,
     PlanSectionContent,
     PlanVersion,
     PlanWeek,
+    PostponedObjective,
     ProposedActivity,
     ProposedObjective,
     ProposedRubric,
@@ -329,6 +332,11 @@ SCHEMA_I2_I4_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     PlanAppendixContent,
     PlanDocument,
     PlanGenerationResult,
+    # The plan revision a learner proposes and approves (P1): one change, its postponement impact
+    # and the diff that binds both to the two versions it compares.
+    PlanActivityChange,
+    PostponedObjective,
+    PlanRevisionDiff,
     # Notebook: what a turn was grounded on and what a lesson and session pin.
     ContextBudget,
     ManifestPassage,

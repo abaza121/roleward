@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One objective whose first scheduled week moved later, or which the revision drops.\n\nIDD §7.2 keeps objective identifiers stable across revisions, so an objective is comparable by\nidentifier alone. Comparing the *first* week that carries an activity for the objective is what\nmakes a postponement visible: moving an activity later inside the same objective's work is not a\npostponement, while a later first week means the learner reaches the objective later.\n\nAttributes:\n    objective_id: `objective:<slug>` identifier both versions target.\n    from_week: First week that carried the objective in the base version, or `None` when\n        the base scheduled nothing for it.\n    to_week: First week that carries the objective in the revision, or `None` when the revision\n        covers it nowhere.\n    reason: Why the objective moved later or was dropped. Required when `to_week` is `None`,\n        because a dropped objective is an omission the learner is shown (Engine Spec §5.2), and\n        absent when it merely moved, because the revision does not omit it.",
+  "properties": {
+    "from_week": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "From Week"
+    },
+    "objective_id": {
+      "maxLength": 64,
+      "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Objective Id",
+      "type": "string"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reason"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "to_week": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "To Week"
+    }
+  },
+  "required": [
+    "objective_id"
+  ],
+  "title": "PostponedObjective",
+  "type": "object"
+}
