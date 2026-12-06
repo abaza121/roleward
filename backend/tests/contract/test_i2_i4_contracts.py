@@ -37,6 +37,7 @@ from roleward.engine.contracts import (
     live,
     notebook,
     planning,
+    research,
     schema_manifest,
 )
 from roleward.engine.contracts.assessment import (
@@ -1551,7 +1552,7 @@ def test_a_notebook_revision_advances_exactly_one_version() -> None:
 
 def test_every_model_in_the_i2_i4_modules_is_registered_exactly_once() -> None:
     """Every new contract published, and no v1 or v2 model was republished under a new name."""
-    modules = (planning, notebook, assessment, export, live, deletion)
+    modules = (planning, notebook, assessment, export, live, deletion, research)
     discovered = {
         name
         for module in modules
@@ -1593,7 +1594,7 @@ def test_the_i2_i4_set_publishes_beside_the_frozen_sets_and_moves_no_byte() -> N
         assert schema_manifest.schema_drift(schema_set) == ()
     assert len(v1_names) == 48
     assert len(v2_names) == 4
-    assert len(v3_names) == 48
+    assert len(v3_names) == 50
 
 
 def test_every_published_i2_i4_schema_is_committed_valid_json_with_a_recorded_hash() -> None:

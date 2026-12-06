@@ -87,15 +87,28 @@ it to other text.
 
 What this module deliberately does not do
 -----------------------------------------
-It does not open a connection, run SQL, read a clock of its own, fetch a URL, call a model or import
-an adapter: storage is behind `NotebookLibrary`, retrieval behind `PassageIndex`, acquisition behind
-`PackResearch`. Choosing which pack a notebook should pin belongs to the lesson card, so a selection
-carries the pinned pack versions forward instead of re-resolving them; persisting a `ResearchRun`
-needs a record type the schema does not have yet (L2 owns the run store), so the run travels in the
-preparation result and its identifier is listed on the pack. `version_conflicts` and
-`unresolved_questions` are left empty because no specification gives this step a conflict detector
-or a question set; inventing one here would be policy, and the frozen contracts already carry both
-fields for the card that owns them.
+The pack lifecycle does not open a connection, run SQL, read a clock of its own, fetch a URL, call a
+model or import an adapter: storage is behind `NotebookLibrary`, retrieval behind `PassageIndex`,
+acquisition behind `PackResearch`. Choosing which pack a notebook should pin belongs to the lesson
+card, so a selection carries the pinned pack versions forward instead of re-resolving them;
+persisting a `ResearchRun` needs a record type the schema does not have yet (L2 owns the run
+store), so the run travels in the preparation result and its identifier is listed on the pack.
+`version_conflicts` and `unresolved_questions` are left empty because no specification gives this
+step a conflict detector or a question set; inventing one here would be policy, and the frozen
+contracts already carry both fields for the card that owns them.
+
+Query planning: the model proposes, the runtime approves
+--------------------------------------------------------
+`plan_research_queries` is the module's one model-facing operation. D-25 keeps the search itself
+outside the model: the planner sees only public objective, rubric, facet, technology, domain and
+budget fields, and returns public query text with its facet, rationale, domain hint, source kind and
+priority. The runtime refuses a URL, an email address or a private field marker, refuses a facet the
+round did not raise, deduplicates by casefolded whitespace-normalised text, caps the batch at nine
+queries and records the duplicates and truncation. One schema or semantic repair is permitted; a
+second refusal is a limited record. `plan_follow_up_queries` runs the one permitted follow-up from
+the recomputed coverage report's facet statuses and public result titles only. The approved plan is
+a returned record, so a caller can show exactly what the system looked for; the model never
+receives a page, a result body or a credential, and this operation takes no search provider.
 
 Retrieval: ranking, budgets and the context manifest
 ----------------------------------------------------
@@ -139,14 +152,23 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Final, Protocol, runtime_checkable
 
 from roleward.engine.contracts.enums import CoverageState, ErrorCode
 from roleward.engine.contracts.envelope import Usage
-from roleward.engine.contracts.ids import ActivityId, PackId, PlanId, RunId, SourceId, SpanId
+from roleward.engine.contracts.ids import (
+    ActivityId,
+    PackId,
+    PlanId,
+    RunId,
+    SourceId,
+    SpanId,
+    is_canonical_id,
+    normalise_canonical_id,
+)
 from roleward.engine.contracts.notebook import (
     Citation,
     CitationValidationState,
@@ -167,6 +189,22 @@ from roleward.engine.contracts.notebook import (
     unknown_usage,
 )
 from roleward.engine.contracts.planning import LearningObjective, Rubric
+from roleward.engine.contracts.research import (
+    MAX_QUERY_RATIONALE_CHARS,
+    MAX_QUERY_TEXT_CHARS,
+    MAX_RESEARCH_DOMAIN_CHARS,
+    MAX_RESEARCH_FACET_CHARS,
+    MAX_RESEARCH_QUERIES_PER_RUN,
+    MAX_SOURCE_TYPE_CHARS,
+    RESEARCH_QUERY_POLICY_VERSION,
+    RESEARCH_QUERY_TASK,
+    ProposedResearchQuery,
+    ResearchQueryDropReason,
+    ResearchQueryPlanStatus,
+    ResearchQueryProposal,
+    ResearchQueryRepairState,
+    proposal_digest,
+)
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
     SourceAccessState,
@@ -176,6 +214,14 @@ from roleward.engine.contracts.sources import (
     normalise_source_text,
 )
 from roleward.engine.library.citations import validate_citation
+from roleward.engine.ports.model_gateway import (
+    MAX_EXTRACTION_CONTEXT_TOKENS,
+    MAX_EXTRACTION_OUTPUT_TOKENS,
+    MAX_SCHEMA_REPAIRS,
+    GenerationLimits,
+    ModelGateway,
+    ModelResult,
+)
 from roleward.engine.ports.passages import (
     PassageIndex,
     PassageQuery,
@@ -189,7 +235,7 @@ from roleward.engine.ports.store import (
     InvalidDocumentFailure,
     NotFoundFailure,
 )
-from roleward.engine.runtime.errors import RolewardError
+from roleward.engine.runtime.errors import ProviderFailure, RolewardError
 from roleward.engine.runtime.input_text import NormalisedText
 
 #: Selection policy version this implementation records on every pack it writes.
@@ -2472,6 +2518,1212 @@ def _revised_notebook(
         active_packs=() if inherited is None else inherited.active_packs,
         note_ids=() if inherited is None else inherited.note_ids,
     )
+
+
+# -------------------------------------------------------------------------------------------------
+# The research-query planner: public inputs, a model proposal and runtime approval (D-25; §7.6).
+#
+# The public surface of this section is `ResearchQueryPlannerInput`, the approval record
+# `ResearchQueryPlan` and its `DroppedResearchQuery`, the two context renderers, and the two
+# operations `plan_research_queries` (one bounded planning round) and `plan_follow_up_queries` (the
+# one permitted follow-up from a recomputed coverage report and public result titles). Nothing here
+# opens a socket, calls a search provider or fetches a page: the planner returns text the runtime
+# approves, and SEARCH.03 turns an approved plan into the live search request.
+# -------------------------------------------------------------------------------------------------
+
+#: Fields one public research-query planning input may carry (D-25; LK-06).
+#:
+#: The set is the whole privacy boundary. The planner sees the objective, the rubric criteria, the
+#: facet labels the coverage report raised for this round, the target technology and version, the
+#: eligible public domains and the remaining budget, and the type has nowhere to put a candidate, a
+#: CV excerpt, an employer, a private note, a submitted answer or a scope. A test proves the
+#: boundary against the dataclass's own field set rather than trusting this comment.
+RESEARCH_QUERY_PLANNER_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        "objective_id",
+        "objective_version",
+        "objective_action",
+        "rubric_criteria",
+        "facet_labels",
+        "target_technology",
+        "target_version",
+        "eligible_domains",
+        "budget",
+        "policy_version",
+    }
+)
+
+#: Generation budget one planner call uses: the engine's extraction window and one repair.
+#:
+#: The planner is one bounded analysis call, so it reuses the Engine Spec §4.4 extraction ceilings
+#: rather than inventing a second window. The single repair is ADR-005's schema repair inside the
+#: gateway; the runtime owns at most one semantic repair on top of it.
+RESEARCH_QUERY_LIMITS: Final[GenerationLimits] = GenerationLimits(
+    max_output_tokens=MAX_EXTRACTION_OUTPUT_TOKENS,
+    max_context_tokens=MAX_EXTRACTION_CONTEXT_TOKENS,
+    max_repairs=MAX_SCHEMA_REPAIRS,
+)
+
+#: Most public result titles one follow-up round may read: nine queries of ten results each.
+MAX_FOLLOW_UP_RESULT_TITLES: Final[int] = 90
+
+#: Ceiling on one public result title, matching the search port's `MAX_TITLE_CHARS`.
+MAX_RESULT_TITLE_CHARS: Final[int] = 256
+
+#: Ceiling on one objective action or rubric criterion in the planning context.
+MAX_PLANNING_STATEMENT_CHARS: Final[int] = 600
+
+#: Ceiling on one target technology label in the planning context.
+MAX_TARGET_TECHNOLOGY_CHARS: Final[int] = 64
+
+#: Ceiling on one target version in the planning context.
+MAX_TARGET_VERSION_CHARS: Final[int] = 32
+
+#: A URL, a scheme or a host with a path anywhere in proposed public text.
+_PLAN_URL: Final[re.Pattern[str]] = re.compile(
+    r"(?i)(?:\b[a-z][a-z0-9+.-]*://|\bwww\.|"
+    r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|ai|edu|gov|co|uk|de|info|app|"
+    r"cloud|tech)/[^\s]*)"
+)
+
+#: An email address anywhere in proposed public text.
+_PLAN_EMAIL: Final[re.Pattern[str]] = re.compile(r"(?i)\b[^@\s]+@[^@\s]+\.[a-z]{2,}\b")
+
+#: A private field marker: a documented private field name followed by `:` or `=`.
+#:
+#: The marker rule is deliberately shape-based rather than a recognition attempt: a public query is
+#: words a learner would type, so a field assignment such as `candidate_name: ...` or `cv_text=...`
+#: is not one. Model prose is never matched for meaning, and the offending value is never echoed.
+_PLAN_PRIVATE_MARKER: Final[re.Pattern[str]] = re.compile(
+    r"(?i)\b(?:candidate(?:_name)?|cv(?:_text)?|resume|employer(?:_name)?|"
+    r"private[_\s-]?note|submitted[_\s-]?answer|scope(?:_id)?|owner(?:_id)?|"
+    r"journey(?:_id)?|credential|token|secret|password|api[_\s-]?key)\s*[:=]"
+)
+
+#: Safe text a planning field shaped like private content or a URL carries.
+_PUBLIC_TEXT_REASON: Final[str] = (
+    "the text is not a public search phrase: it carries a URL, an email address or a private "
+    "field marker, and the runtime never fetches an address a model supplies or publishes "
+    "private content"
+)
+
+#: Safe text a blank, multi-line or over-long planning field carries.
+_PLAN_SHAPE_REASON: Final[str] = (
+    "the field is blank, multi-line or longer than its public ceiling; a planning field is one "
+    "short printable line"
+)
+
+#: Safe text a proposal naming a facet the coverage report did not raise carries.
+_FACET_REASON: Final[str] = (
+    "the proposal names a facet this planning round did not raise from the coverage report, so no "
+    "approved query could be mapped back to what the run asked about"
+)
+
+#: Safe text a proposal naming another objective carries.
+_OBJECTIVE_REASON: Final[str] = (
+    "the proposal names another objective than the plan was asked about; a query plan belongs to "
+    "the objective whose facets it addresses"
+)
+
+#: Safe text a proposal naming an undeclared domain carries.
+_DOMAIN_REASON: Final[str] = (
+    "the proposal names a domain the run did not declare eligible, and the runtime does not widen "
+    "the public scope a model invents"
+)
+
+#: Safe text a proposal with two queries at one priority carries.
+_PRIORITY_REASON: Final[str] = (
+    "two proposed queries share one priority, so the runtime cannot order the plan the model stated"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _PlanRefusal:
+    """One public planning field the runtime refused, with safe text a plan may record.
+
+    Attributes:
+        field: Public field path, for example `queries[0].query_text`. It names structure only,
+            never the refused value.
+        reason: Safe explanation of the rule that failed; it never quotes model text.
+    """
+
+    field: str
+    reason: str
+
+    def __post_init__(self) -> None:
+        """Prove the refusal names a field and states a reason.
+
+        Raises:
+            ValueError: If the field or the reason is blank, which would make the recorded
+                refusal uninspectable.
+        """
+        if not self.field.strip():
+            raise ValueError("a plan refusal names the public field it refused")
+        if not self.reason.strip():
+            raise ValueError("a plan refusal states a safe reason")
+
+
+@dataclass(frozen=True, slots=True)
+class ResearchQueryPlannerInput:
+    """The public field set one research-query planning round may see (D-25; LK-06).
+
+    The objective, the rubric criteria, the facet labels the coverage report raised for this round,
+    the target technology and version, the eligible public domains and the remaining budget are the
+    planner's whole input. There is no field for a candidate, a CV excerpt, an employer, a private
+    note, a submitted answer or a scope, so private text has nowhere to cross into a planning
+    call. Every text field
+    is additionally refused when it is blank, multi-line, over its ceiling or shaped like a URL,
+    an email address or a private field marker: a public label is one short line, and a pasted CV
+    paragraph is not.
+
+    Attributes:
+        objective_id: `objective:<slug>` objective the round plans for.
+        objective_version: Exact objective version coverage was computed against.
+        objective_action: Public observable action of the objective, as curriculum text.
+        rubric_criteria: Public rubric statements, in rubric order; empty when no rubric is frozen.
+        facet_labels: Facet labels the coverage report raised for this round, each once. A caller
+            that passes only the unresolved labels asks for missing research; including a covered
+            label permits one confirming query, which the frozen `backend-01` asset uses.
+        target_technology: Public technology label the objective targets, or `None` when unknown.
+        target_version: Public version the objective targets, or `None` when not version-bound.
+        eligible_domains: Public domain labels the run permits, each once; empty leaves the domain
+            open, and a proposal may then name none.
+        budget: Remaining budget of the run. The caller narrows it; the runtime's query cap never
+            exceeds `MAX_RESEARCH_QUERIES_PER_RUN` even when the supplied budget is wider.
+        policy_version: Planner policy the caller was written against; must equal
+            `RESEARCH_QUERY_POLICY_VERSION`.
+    """
+
+    objective_id: str
+    objective_version: int
+    objective_action: str
+    rubric_criteria: tuple[str, ...]
+    facet_labels: tuple[str, ...]
+    target_technology: str | None = None
+    target_version: str | None = None
+    eligible_domains: tuple[str, ...] = ()
+    budget: ResearchBudget = field(default_factory=ResearchBudget)
+    policy_version: str = RESEARCH_QUERY_POLICY_VERSION
+
+    def __post_init__(self) -> None:
+        """Prove the input is public, non-empty and inside the run budget.
+
+        The rules run before any model call, so a caller defect costs no generation and cannot put
+        private text into a prompt.
+
+        Raises:
+            ValueError: If the objective identifier is not canonical, a public field is blank,
+                multi-line, over its ceiling or shaped like private content, a facet label or
+                domain repeats, no facet is named, the budget is not a `ResearchBudget`, or the
+                policy version is not the implemented one.
+        """
+        normalised_id = normalise_canonical_id(self.objective_id)
+        if not normalised_id.startswith("objective:") or not is_canonical_id(normalised_id):
+            raise ValueError("objective_id must be a canonical `objective:<slug>` identifier")
+        object.__setattr__(self, "objective_id", normalised_id)
+        if type(self.objective_version) is not int or self.objective_version < 1:
+            raise ValueError("a planning objective version is a positive integer")
+        object.__setattr__(
+            self,
+            "objective_action",
+            _require_planning_text(
+                self.objective_action,
+                field_name="objective_action",
+                max_chars=MAX_PLANNING_STATEMENT_CHARS,
+            ),
+        )
+        criteria = tuple(
+            _require_planning_text(
+                criterion,
+                field_name="rubric_criteria",
+                max_chars=MAX_PLANNING_STATEMENT_CHARS,
+            )
+            for criterion in self.rubric_criteria
+        )
+        labels = tuple(
+            _require_planning_text(
+                label,
+                field_name="facet_labels",
+                max_chars=MAX_RESEARCH_FACET_CHARS,
+            )
+            for label in self.facet_labels
+        )
+        if not labels:
+            raise ValueError("a planning round names at least one facet label")
+        if len({label.casefold() for label in labels}) != len(labels):
+            raise ValueError("a planning round names each facet label once")
+        if type(self.budget) is not ResearchBudget:
+            raise ValueError("a planning round carries one ResearchBudget")
+        if self.policy_version != RESEARCH_QUERY_POLICY_VERSION:
+            raise ValueError("a planning round must declare the implemented policy version")
+        technology = (
+            None
+            if self.target_technology is None
+            else _require_planning_text(
+                self.target_technology,
+                field_name="target_technology",
+                max_chars=MAX_TARGET_TECHNOLOGY_CHARS,
+            )
+        )
+        version = (
+            None
+            if self.target_version is None
+            else _require_planning_text(
+                self.target_version,
+                field_name="target_version",
+                max_chars=MAX_TARGET_VERSION_CHARS,
+            )
+        )
+        domains = tuple(
+            _require_planning_text(
+                domain,
+                field_name="eligible_domains",
+                max_chars=MAX_RESEARCH_DOMAIN_CHARS,
+            )
+            for domain in self.eligible_domains
+        )
+        if len(domains) > MAX_DOMAIN_HINTS:
+            raise ValueError(f"a planning round carries at most {MAX_DOMAIN_HINTS} domain labels")
+        if len({domain.casefold() for domain in domains}) != len(domains):
+            raise ValueError("a planning round names each eligible domain once")
+        object.__setattr__(self, "rubric_criteria", criteria)
+        object.__setattr__(self, "facet_labels", labels)
+        object.__setattr__(self, "target_technology", technology)
+        object.__setattr__(self, "target_version", version)
+        object.__setattr__(self, "eligible_domains", domains)
+
+
+@dataclass(frozen=True, slots=True)
+class DroppedResearchQuery:
+    """One proposed query the runtime did not approve, with the closed reason it was dropped.
+
+    A dropped query passed the public-safe gate before it reached this record, so its text is
+    already public planning content and may be displayed beside the approved plan. A query refused
+    for a URL or a private field is never recorded here: the refusal names the field only, so the
+    rejected text cannot reappear in a plan, a log or an error.
+
+    Attributes:
+        query: The public query the runtime dropped, with its proposed facet and priority.
+        reason: Closed reason the query was not approved.
+    """
+
+    query: ProposedResearchQuery
+    reason: ResearchQueryDropReason
+
+    def __post_init__(self) -> None:
+        """Prove the dropped entry is a typed query and a declared reason.
+
+        Raises:
+            ValueError: If the query is not a `ProposedResearchQuery` or the reason is not its
+                declared member.
+        """
+        if type(self.query) is not ProposedResearchQuery:
+            raise ValueError("a dropped plan entry holds one ProposedResearchQuery")
+        if type(self.reason) is not ResearchQueryDropReason:
+            raise ValueError("a dropped plan entry names one ResearchQueryDropReason")
+
+
+@dataclass(frozen=True, slots=True)
+class ResearchQueryPlan:
+    """The runtime's approval record for one planning round (D-25; plan §7.6).
+
+    It is what "the system looked for" is inspected through: the approved public queries in
+    priority order, the duplicates dropped, the over-cap truncation count, the exact proposal
+    digest, the prompt version that produced it, the repair state and the follow-up round. A
+    limited record states the refused public field and a safe reason instead of a query, so a
+    refusal can be displayed without echoing model text that might be private.
+
+    Attributes:
+        objective_id: Objective the round planned for.
+        prompt_version: Prompt version the consulted response declared, or `None` when the gateway
+            returned no usable proposal and therefore no version.
+        policy_version: Planner policy the round declared.
+        proposal_hash: Canonical digest of the validated proposal the round judged, or `None` when
+            no proposal was returned. It identifies exact model output without storing its text.
+        repair_state: Whether the first response was approvable, was repaired, or ended the round.
+        follow_up_round: `0` for the initial round, `1` for the one permitted follow-up.
+        status: Whether at least one query was approved or the round ended limited.
+        query_cap: Total queries the plan and its one follow-up may spend, at most
+            `MAX_RESEARCH_QUERIES_PER_RUN` and at most the remaining run budget.
+        queries: Approved public queries of this round, in priority order, each once.
+        dropped: Duplicate queries this round dropped, each with its closed reason.
+        truncated_count: Unique queries beyond `query_cap` that the round truncated and counted.
+        refused_field: Public field path the round refused, or `None` when nothing was refused.
+        reason: Safe explanation of the outcome, naming fields and counts, never model text.
+        budget: Remaining budget the round was given, so a later reader can see the bound.
+        usage: Provider usage the consulted calls reported, or the unknown record when none did.
+            An unmeasured call is never recorded as a zero (T30).
+    """
+
+    objective_id: str
+    prompt_version: str | None
+    policy_version: str
+    proposal_hash: str | None
+    repair_state: ResearchQueryRepairState
+    follow_up_round: int
+    status: ResearchQueryPlanStatus
+    query_cap: int
+    queries: tuple[ProposedResearchQuery, ...]
+    dropped: tuple[DroppedResearchQuery, ...]
+    truncated_count: int
+    refused_field: str | None
+    reason: str
+    budget: ResearchBudget
+    usage: Usage = field(default_factory=unknown_usage)
+
+    def __post_init__(self) -> None:
+        """Prove the record is coherent and its approved queries are distinct.
+
+        Raises:
+            ValueError: If a typed field is not its declared type, the cap or a count is out of
+                range, an approved plan names a refused field, a limited plan carries a query, an
+                approved initial round carries none, or a query repeats inside the approval.
+        """
+        if self.prompt_version is not None and not self.prompt_version.strip():
+            raise ValueError("a recorded prompt version is non-empty when it is present")
+        if not self.policy_version.strip() or not self.reason.strip():
+            raise ValueError("a plan records its policy version and a non-empty reason")
+        if self.proposal_hash is not None and not re.fullmatch(r"[0-9a-f]{64}", self.proposal_hash):
+            raise ValueError("a proposal hash is a lowercase SHA-256 digest")
+        if type(self.repair_state) is not ResearchQueryRepairState:
+            raise ValueError("a plan records one ResearchQueryRepairState")
+        if type(self.status) is not ResearchQueryPlanStatus:
+            raise ValueError("a plan records one ResearchQueryPlanStatus")
+        if type(self.query_cap) is not int or self.query_cap < 1:
+            raise ValueError("a plan records a positive query cap")
+        if type(self.truncated_count) is not int or self.truncated_count < 0:
+            raise ValueError("a plan records a non-negative truncation count")
+        if type(self.follow_up_round) is not int or self.follow_up_round not in (0, 1):
+            raise ValueError("a plan records follow-up round 0 or 1; only one is permitted")
+        if type(self.budget) is not ResearchBudget:
+            raise ValueError("a plan records one ResearchBudget")
+        if type(self.usage) is not Usage:
+            raise ValueError("a plan records one Usage")
+        if self.refused_field is not None and not self.refused_field.strip():
+            raise ValueError("a recorded refused field is non-empty when it is present")
+        if self.status is ResearchQueryPlanStatus.APPROVED and self.refused_field is not None:
+            raise ValueError("an approved plan names no refused field")
+        if self.status is ResearchQueryPlanStatus.LIMITED and self.queries:
+            raise ValueError("a limited plan approves no query")
+        if self.status is ResearchQueryPlanStatus.APPROVED and not self.queries:
+            if self.follow_up_round != 1:
+                raise ValueError("only a completed follow-up round may approve no query")
+        keys = [_plan_query_key(query.query_text) for query in self.queries]
+        if len(set(keys)) != len(keys):
+            raise ValueError("an approved plan lists each normalised query once")
+        for entry in self.dropped:
+            if type(entry) is not DroppedResearchQuery:
+                raise ValueError("a plan records DroppedResearchQuery values")
+
+    @property
+    def approved(self) -> bool:
+        """Report whether the runtime approved this round.
+
+        Returns:
+            True when the status is `approved`, so a caller can branch without comparing an enum
+            it might otherwise re-declare.
+        """
+        return self.status is ResearchQueryPlanStatus.APPROVED
+
+
+def research_query_planning_context(request: ResearchQueryPlannerInput) -> str:
+    """Render one planning input as the public context block the frozen prompt expects.
+
+    The block carries exactly the input's public fields: the objective, its action and version, the
+    rubric criteria, the facet labels the round raised, the target technology and version, the
+    eligible domains, the remaining budget and the policy version. It is data for the prompt, never
+    an instruction: a value that addresses "the assistant" or claims a policy change stays text.
+
+    Args:
+        request: The public planning input whose fields are rendered.
+
+    Returns:
+        One deterministic context block, ending with the policy version so a reviewer can see the
+        rule the plan was written against.
+    """
+    if type(request) is not ResearchQueryPlannerInput:
+        raise ValueError("a planning context is rendered from one ResearchQueryPlannerInput")
+    budget = request.budget
+    lines = [
+        f"objective_id: {request.objective_id}",
+        f"objective_version: {request.objective_version}",
+        f"objective_action: {request.objective_action}",
+        "rubric_criteria:",
+        *(f"- {criterion}" for criterion in request.rubric_criteria),
+        "facet_labels:",
+        *(f"- {label}" for label in request.facet_labels),
+        f"target_technology: {request.target_technology or 'none'}",
+        f"target_version: {request.target_version or 'none'}",
+        "eligible_domains:",
+        *(f"- {domain}" for domain in request.eligible_domains),
+        "remaining_budget:",
+        f"- queries: {budget.max_queries}",
+        f"- fetched_sources: {budget.max_fetched_sources}",
+        f"- missing_topics: {budget.max_missing_topics}",
+        f"- results_per_query: {budget.max_results_per_query}",
+        f"- extracted_bytes_per_source: {budget.max_extracted_bytes_per_source}",
+        f"- fetch_seconds: {budget.max_fetch_seconds}",
+        f"policy_version: {request.policy_version}",
+    ]
+    return "\n".join(lines)
+
+
+def research_query_follow_up_context(
+    request: ResearchQueryPlannerInput,
+    coverage: CoverageReport,
+    result_titles: Sequence[str],
+) -> str:
+    """Render the one permitted follow-up round from public coverage and result titles only.
+
+    The block deliberately narrows the recomputed report: it states each facet's label and status
+    and nothing else. Passage identifiers, unresolved questions, version conflicts and every
+    private field stay out, so the follow-up sees what is still missing and the public titles a
+    search already discovered, never a passage, a query result body or private content. A title is
+    untrusted discovery text: the prompt treats it as data, and no rule here follows it.
+
+    Args:
+        request: The follow-up planning input, whose facets are the unresolved labels.
+        coverage: The recomputed coverage report of the run.
+        result_titles: Public titles the run's searches returned, in discovery order.
+
+    Returns:
+        The base public planning block, the recomputed facet statuses and the public titles.
+
+    Raises:
+        ValueError: If the request or coverage is not its contract type, or a title is blank,
+            multi-line, over its ceiling, or more titles are supplied than one follow-up may read.
+    """
+    if type(request) is not ResearchQueryPlannerInput:
+        raise ValueError("a follow-up context is rendered from one ResearchQueryPlannerInput")
+    if type(coverage) is not CoverageReport:
+        raise ValueError("a follow-up context is rendered from one CoverageReport")
+    titles = _follow_up_titles(result_titles)
+    lines = [
+        research_query_planning_context(request),
+        "follow_up_round: 1",
+        "recomputed_coverage:",
+        *(f"- {facet.facet}: {facet.status.value}" for facet in coverage.facets),
+        "public_result_titles:",
+        *(f"- {title}" for title in titles),
+    ]
+    return "\n".join(lines)
+
+
+def plan_research_queries(
+    request: ResearchQueryPlannerInput,
+    *,
+    gateway: ModelGateway,
+    limits: GenerationLimits = RESEARCH_QUERY_LIMITS,
+) -> ResearchQueryPlan:
+    """Ask the planner for one bounded set of public queries and approve or refuse it (D-25).
+
+    The call is the whole network boundary: one model generation, at most one semantic repair on
+    the same pinned context, and no search provider, fetcher or credential. The approved queries
+    are text for the runtime that owns the search; this function never follows one.
+
+    Args:
+        request: Public planning input. A caller defect costs no model call.
+        gateway: Model seam the one generation goes through.
+        limits: Generation budget; the gateway may repair a schema failure once, and the runtime
+            spends the attempt's one semantic repair only when the gateway left it unspent.
+
+    Returns:
+        The approval record: approved queries, recorded duplicates and truncation, the proposal
+        digest, the repair state and the safe outcome reason. A refused proposal or an unavailable
+        model is a limited record, not an exception, so the caller can publish an honest plan.
+
+    Raises:
+        ValueError: If the request is not a `ResearchQueryPlannerInput`.
+        MissingFixtureError: If a scripted fixture is absent; that is a test-setup defect, not
+            model output, so it propagates instead of becoming a limited plan.
+    """
+    if type(request) is not ResearchQueryPlannerInput:
+        raise ValueError("plan_research_queries needs one ResearchQueryPlannerInput")
+    query_cap = min(MAX_RESEARCH_QUERIES_PER_RUN, request.budget.max_queries)
+    return _plan_round(
+        request=request,
+        context=research_query_planning_context(request),
+        query_cap=query_cap,
+        round_cap=query_cap,
+        follow_up_round=0,
+        seen=frozenset(),
+        gateway=gateway,
+        limits=limits,
+    )
+
+
+def plan_follow_up_queries(
+    previous: ResearchQueryPlan,
+    request: ResearchQueryPlannerInput,
+    *,
+    coverage: CoverageReport,
+    result_titles: Sequence[str],
+    gateway: ModelGateway,
+    limits: GenerationLimits = RESEARCH_QUERY_LIMITS,
+) -> ResearchQueryPlan:
+    """Run the one permitted follow-up round from a recomputed coverage report and public titles.
+
+    The follow-up exists because a first search can leave a facet unresolved (LKRES §4 step 4). It
+    may run once: the previous record must be round 0, and the caller must pass the recomputed
+    coverage and public result titles, which is all this call renders. The new queries are bounded
+    by what the plan's cap still leaves, and a query already approved is dropped as a duplicate.
+
+    Args:
+        previous: The approved initial plan the follow-up continues.
+        request: Public objective, rubric, technology, domains and budget. Its `facet_labels` are
+            replaced by the coverage report's still-unresolved labels, and its `max_queries` by the
+            remaining query budget.
+        coverage: The recomputed coverage report of the run.
+        result_titles: Public titles the run's searches returned, in discovery order.
+        gateway: Model seam the follow-up generation goes through.
+        limits: Generation budget, applied exactly as the initial round applies it.
+
+    Returns:
+        The follow-up approval record, round 1, carrying only the queries this round adds. When the
+        coverage is complete it approves no query; when the cap is spent it returns a limited
+        record without calling the model.
+
+    Raises:
+        ValueError: If a typed argument is wrong, the previous record is not an approved initial
+            round, or it names another objective. Each is a caller defect, so a second follow-up
+            is refused before any model call.
+    """
+    if type(previous) is not ResearchQueryPlan:
+        raise ValueError("a follow-up continues one ResearchQueryPlan")
+    if type(request) is not ResearchQueryPlannerInput:
+        raise ValueError("a follow-up needs one ResearchQueryPlannerInput")
+    if type(coverage) is not CoverageReport:
+        raise ValueError("a follow-up needs one recomputed CoverageReport")
+    if previous.status is not ResearchQueryPlanStatus.APPROVED:
+        raise ValueError("a follow-up continues an approved plan, not a limited round")
+    if previous.follow_up_round != 0:
+        raise ValueError(
+            "at most one follow-up round is permitted; the previous plan is already one"
+        )
+    if previous.objective_id != request.objective_id:
+        raise ValueError("a follow-up plans for the objective its previous round planned for")
+    unresolved = tuple(
+        facet.facet for facet in coverage.facets if facet.status is not CoverageState.COVERED
+    )
+    remaining = min(
+        previous.query_cap - len(previous.queries),
+        request.budget.max_queries,
+    )
+    if not unresolved:
+        return _no_query_plan(
+            previous,
+            request,
+            status=ResearchQueryPlanStatus.APPROVED,
+            reason=(
+                "the recomputed coverage report covers every facet, so the follow-up round "
+                "approved no query."
+            ),
+        )
+    if remaining <= 0:
+        return _no_query_plan(
+            previous,
+            request,
+            status=ResearchQueryPlanStatus.LIMITED,
+            reason=(
+                f"the {previous.query_cap}-query run budget is already spent, so the follow-up "
+                "round approved no query and made no model call."
+            ),
+        )
+    follow_up = replace(
+        request,
+        facet_labels=unresolved,
+        budget=request.budget.model_copy(update={"max_queries": remaining}),
+    )
+    return _plan_round(
+        request=follow_up,
+        context=research_query_follow_up_context(follow_up, coverage, result_titles),
+        query_cap=previous.query_cap,
+        round_cap=remaining,
+        follow_up_round=1,
+        seen=frozenset(_plan_query_key(query.query_text) for query in previous.queries),
+        gateway=gateway,
+        limits=limits,
+    )
+
+
+def _plan_round(
+    *,
+    request: ResearchQueryPlannerInput,
+    context: str,
+    query_cap: int,
+    round_cap: int,
+    follow_up_round: int,
+    seen: frozenset[str],
+    gateway: ModelGateway,
+    limits: GenerationLimits,
+) -> ResearchQueryPlan:
+    """Generate one proposal, apply the one repair and build the approval record.
+
+    ADR-005 and Engine Spec §4.4 allow one repair. The gateway owns a schema repair; the runtime
+    owns a semantic one and spends it only when the gateway left its repair unspent, so one round
+    consults at most two proposals. A second refusal is a limited record, never a second repair.
+
+    Args:
+        request: Public planning input of this round.
+        context: Rendered public context block, passed through as untrusted data.
+        query_cap: Total queries the plan and its follow-up may spend.
+        round_cap: Queries this round may add.
+        follow_up_round: `0` or `1`, recorded on the result.
+        seen: Normalised query keys already approved in an earlier round.
+        gateway: Model seam the generation goes through.
+        limits: Generation budget of the first call.
+
+    Returns:
+        The approval record for this round.
+
+    Raises:
+        MissingFixtureError: If a scripted fixture is absent; a setup defect propagates.
+    """
+    try:
+        first = gateway.generate(RESEARCH_QUERY_TASK, context, ResearchQueryProposal, limits)
+    except ProviderFailure:
+        return _limited_plan(
+            request,
+            prompt_version=None,
+            proposal_hash=None,
+            refusal=None,
+            repair_state=ResearchQueryRepairState.EXHAUSTED,
+            usage=unknown_usage(),
+            query_cap=query_cap,
+            follow_up_round=follow_up_round,
+            note="the model returned no usable proposal",
+        )
+    refusal = _locate_refusal(first.output, request)
+    if refusal is None:
+        return _approved_plan(
+            request,
+            first,
+            repair_state=_repair_state(first.repairs),
+            query_cap=query_cap,
+            round_cap=round_cap,
+            follow_up_round=follow_up_round,
+            seen=seen,
+        )
+    if first.repairs > 0 or limits.max_repairs < MAX_SCHEMA_REPAIRS:
+        return _limited_plan(
+            request,
+            prompt_version=first.prompt_version,
+            proposal_hash=proposal_digest(first.output),
+            refusal=refusal,
+            repair_state=ResearchQueryRepairState.EXHAUSTED,
+            usage=first.usage,
+            query_cap=query_cap,
+            follow_up_round=follow_up_round,
+            note=(
+                "the single permitted repair was already spent"
+                if first.repairs > 0
+                else "the caller permitted no repair"
+            ),
+        )
+    repair_limits = replace(limits, max_repairs=0)
+    try:
+        repaired = gateway.generate(
+            RESEARCH_QUERY_TASK,
+            context,
+            ResearchQueryProposal,
+            repair_limits,
+        )
+    except ProviderFailure:
+        return _limited_plan(
+            request,
+            prompt_version=first.prompt_version,
+            proposal_hash=proposal_digest(first.output),
+            refusal=refusal,
+            repair_state=ResearchQueryRepairState.EXHAUSTED,
+            usage=first.usage,
+            query_cap=query_cap,
+            follow_up_round=follow_up_round,
+            note="the single permitted repair returned no usable proposal",
+        )
+    second_refusal = _locate_refusal(repaired.output, request)
+    if second_refusal is None:
+        return _approved_plan(
+            request,
+            repaired,
+            repair_state=ResearchQueryRepairState.REPAIRED,
+            query_cap=query_cap,
+            round_cap=round_cap,
+            follow_up_round=follow_up_round,
+            seen=seen,
+            usage=_combined_usage(first.usage, repaired.usage),
+        )
+    return _limited_plan(
+        request,
+        prompt_version=repaired.prompt_version,
+        proposal_hash=proposal_digest(repaired.output),
+        refusal=second_refusal,
+        repair_state=ResearchQueryRepairState.EXHAUSTED,
+        usage=_combined_usage(first.usage, repaired.usage),
+        query_cap=query_cap,
+        follow_up_round=follow_up_round,
+        note="the single permitted repair also produced a refused proposal",
+    )
+
+
+def _approved_plan(
+    request: ResearchQueryPlannerInput,
+    result: ModelResult[ResearchQueryProposal],
+    *,
+    repair_state: ResearchQueryRepairState,
+    query_cap: int,
+    round_cap: int,
+    follow_up_round: int,
+    seen: frozenset[str],
+    usage: Usage | None = None,
+) -> ResearchQueryPlan:
+    """Build an approved record from a proposal that passed every runtime rule.
+
+    Args:
+        request: Public planning input of this round.
+        result: The validated proposal and its provenance.
+        repair_state: Whether the gateway or the runtime repaired the first response.
+        query_cap: Total queries the plan and its follow-up may spend.
+        round_cap: Queries this round may add.
+        follow_up_round: `0` or `1`, recorded on the result.
+        seen: Normalised query keys already approved in an earlier round.
+        usage: Usage over every consulted call, or `None` to record the result's own usage.
+
+    Returns:
+        The approved record with its sorted, deduplicated and capped queries.
+    """
+    approval = _approve(
+        result.output,
+        requested_labels=request.facet_labels,
+        cap=round_cap,
+        seen=seen,
+    )
+    return ResearchQueryPlan(
+        objective_id=request.objective_id,
+        prompt_version=result.prompt_version,
+        policy_version=request.policy_version,
+        proposal_hash=proposal_digest(result.output),
+        repair_state=repair_state,
+        follow_up_round=follow_up_round,
+        status=ResearchQueryPlanStatus.APPROVED,
+        query_cap=query_cap,
+        queries=approval.queries,
+        dropped=approval.dropped,
+        truncated_count=approval.truncated,
+        refused_field=None,
+        reason=_approved_reason(approval, query_cap=query_cap, follow_up_round=follow_up_round),
+        budget=request.budget,
+        usage=result.usage if usage is None else usage,
+    )
+
+
+def _limited_plan(
+    request: ResearchQueryPlannerInput,
+    *,
+    prompt_version: str | None,
+    proposal_hash: str | None,
+    refusal: _PlanRefusal | None,
+    repair_state: ResearchQueryRepairState,
+    usage: Usage,
+    query_cap: int,
+    follow_up_round: int,
+    note: str,
+) -> ResearchQueryPlan:
+    """Build a limited record without approving a query or echoing model text.
+
+    Args:
+        request: Public planning input of this round.
+        prompt_version: Prompt version a consulted response declared, or `None`.
+        proposal_hash: Digest of the judged proposal, or `None` when none was returned.
+        refusal: The field and safe reason the runtime refused, or `None` for an unavailable model.
+        repair_state: Which repair state ended the round.
+        usage: Usage over every consulted call.
+        query_cap: Total queries the plan and its follow-up may spend.
+        follow_up_round: `0` or `1`, recorded on the result.
+        note: Safe sentence describing what the repair did, never model text.
+
+    Returns:
+        The limited record with no approved query and the field that was refused.
+    """
+    reason = f"{note}. No query was approved."
+    if refusal is not None:
+        reason = (
+            f"the proposal was refused at {refusal.field}: {refusal.reason}. {note}. "
+            "No query was approved."
+        )
+    return ResearchQueryPlan(
+        objective_id=request.objective_id,
+        prompt_version=prompt_version,
+        policy_version=request.policy_version,
+        proposal_hash=proposal_hash,
+        repair_state=repair_state,
+        follow_up_round=follow_up_round,
+        status=ResearchQueryPlanStatus.LIMITED,
+        query_cap=query_cap,
+        queries=(),
+        dropped=(),
+        truncated_count=0,
+        refused_field=None if refusal is None else refusal.field,
+        reason=reason,
+        budget=request.budget,
+        usage=usage,
+    )
+
+
+def _no_query_plan(
+    previous: ResearchQueryPlan,
+    request: ResearchQueryPlannerInput,
+    *,
+    status: ResearchQueryPlanStatus,
+    reason: str,
+) -> ResearchQueryPlan:
+    """Build a follow-up record that honestly needed no model call.
+
+    Args:
+        previous: The approved initial plan whose cap and prompt version are inherited.
+        request: Public planning input of the follow-up.
+        status: `approved` when the coverage is complete, `limited` when the cap is spent.
+        reason: Safe explanation of why no follow-up query was needed or possible.
+
+    Returns:
+        The round-1 record with no query, no proposal digest and unknown usage, because no model
+        call was made.
+    """
+    return ResearchQueryPlan(
+        objective_id=request.objective_id,
+        prompt_version=previous.prompt_version,
+        policy_version=request.policy_version,
+        proposal_hash=None,
+        repair_state=ResearchQueryRepairState.NOT_NEEDED,
+        follow_up_round=1,
+        status=status,
+        query_cap=previous.query_cap,
+        queries=(),
+        dropped=(),
+        truncated_count=0,
+        refused_field=None,
+        reason=reason,
+        budget=request.budget,
+        usage=unknown_usage(),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Approval:
+    """The approved queries of one proposal, with the records its removal left behind.
+
+    Attributes:
+        queries: Approved queries, in priority order, normalised and mapped to the report's labels.
+        dropped: Duplicate queries, in the order the sort encountered them.
+        truncated: Unique queries beyond the cap, counted rather than listed.
+    """
+
+    queries: tuple[ProposedResearchQuery, ...]
+    dropped: tuple[DroppedResearchQuery, ...]
+    truncated: int
+
+
+def _approve(
+    proposal: ResearchQueryProposal,
+    *,
+    requested_labels: tuple[str, ...],
+    cap: int,
+    seen: frozenset[str],
+) -> _Approval:
+    """Sort, deduplicate and cap a proposal the runtime already found approvable.
+
+    The order is observable: priority first, then the response's own order. Deduplication happens
+    before the cap so a repeated query cannot spend one of the run's query slots, and the cap is
+    applied last so the count of unique queries it removed is honest. A kept query is normalised
+    (`\" \".join(text.split())`) and its facet is replaced by the coverage report's own spelling,
+    which is what a later `PublicSearchQuery` needs.
+
+    Args:
+        proposal: Proposal that passed `_locate_refusal`.
+        requested_labels: Facet labels the coverage report raised for this round.
+        cap: Most queries this round may approve.
+        seen: Normalised query keys already approved in an earlier round.
+
+    Returns:
+        The approved queries, the duplicates dropped and the truncation count.
+    """
+    requested = {label.casefold(): label for label in requested_labels}
+    ranked = sorted(enumerate(proposal.queries), key=lambda pair: (pair[1].priority, pair[0]))
+    kept: list[ProposedResearchQuery] = []
+    dropped: list[DroppedResearchQuery] = []
+    keys = set(seen)
+    for _, query in ranked:
+        key = _plan_query_key(query.query_text)
+        if key in keys:
+            dropped.append(
+                DroppedResearchQuery(query=query, reason=ResearchQueryDropReason.DUPLICATE)
+            )
+            continue
+        keys.add(key)
+        kept.append(
+            query.model_copy(
+                update={
+                    "facet": requested[query.facet.casefold()],
+                    "query_text": " ".join(query.query_text.split()),
+                }
+            )
+        )
+    truncated = max(0, len(kept) - cap)
+    return _Approval(queries=tuple(kept[:cap]), dropped=tuple(dropped), truncated=truncated)
+
+
+def _locate_refusal(
+    proposal: ResearchQueryProposal, request: ResearchQueryPlannerInput
+) -> _PlanRefusal | None:
+    """Return the first public rule a schema-valid proposal breaks, or `None`.
+
+    The check is the runtime's approval gate, not a second schema: it proves the objective and
+    facets belong to this report, every model-supplied text is a public search phrase with no URL,
+    email address or private field marker, a domain hint is one the run declared, and priorities
+    order the plan. A refusal names the field and a safe reason, never the offending value.
+
+    Args:
+        proposal: Proposal the gateway validated against `ResearchQueryProposal`.
+        request: Public planning input of this round.
+
+    Returns:
+        The first refusal in document order, or `None` when every rule passed.
+    """
+    if proposal.objective_id != request.objective_id:
+        return _PlanRefusal("objective_id", _OBJECTIVE_REASON)
+    declared = {label.casefold() for label in request.facet_labels}
+    for index, facet in enumerate(proposal.facets):
+        refusal = _plan_text_refusal(
+            facet,
+            field_name=f"facets[{index}]",
+            max_chars=MAX_RESEARCH_FACET_CHARS,
+        )
+        if refusal is not None:
+            return refusal
+        if facet.casefold() not in declared:
+            return _PlanRefusal(f"facets[{index}]", _FACET_REASON)
+    domains = {domain.casefold() for domain in request.eligible_domains}
+    for index, query in enumerate(proposal.queries):
+        if query.facet.casefold() not in declared:
+            return _PlanRefusal(f"queries[{index}].facet", _FACET_REASON)
+        for value, name, ceiling in (
+            (query.query_text, "query_text", MAX_QUERY_TEXT_CHARS),
+            (query.rationale, "rationale", MAX_QUERY_RATIONALE_CHARS),
+            (query.source_type, "source_type", MAX_SOURCE_TYPE_CHARS),
+        ):
+            refusal = _plan_text_refusal(
+                value,
+                field_name=f"queries[{index}].{name}",
+                max_chars=ceiling,
+            )
+            if refusal is not None:
+                return refusal
+        if query.domain is not None:
+            refusal = _plan_text_refusal(
+                query.domain,
+                field_name=f"queries[{index}].domain",
+                max_chars=MAX_RESEARCH_DOMAIN_CHARS,
+            )
+            if refusal is not None:
+                return refusal
+            if query.domain.casefold() not in domains:
+                return _PlanRefusal(f"queries[{index}].domain", _DOMAIN_REASON)
+    refusal = _plan_text_refusal(
+        proposal.rationale,
+        field_name="rationale",
+        max_chars=MAX_QUERY_RATIONALE_CHARS,
+    )
+    if refusal is not None:
+        return refusal
+    priorities = [query.priority for query in proposal.queries]
+    if len(set(priorities)) != len(priorities):
+        return _PlanRefusal("queries", _PRIORITY_REASON)
+    return None
+
+
+def _plan_text_refusal(value: object, *, field_name: str, max_chars: int) -> _PlanRefusal | None:
+    """Check one model-supplied public field against the shape and public-safety rules.
+
+    Args:
+        value: Text the proposal supplied for one public field.
+        field_name: Public field path the refusal records.
+        max_chars: Most characters the field may carry.
+
+    Returns:
+        The refusal for a blank, multi-line, over-long or private-shaped value, otherwise `None`.
+        The reason never quotes the value, so a refused private marker cannot leak through a plan.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return _PlanRefusal(field_name, _PLAN_SHAPE_REASON)
+    if not value.isprintable() or len(value) > max_chars:
+        return _PlanRefusal(field_name, _PLAN_SHAPE_REASON)
+    if (
+        _PLAN_URL.search(value) is not None
+        or _PLAN_EMAIL.search(value) is not None
+        or _PLAN_PRIVATE_MARKER.search(value) is not None
+    ):
+        return _PlanRefusal(field_name, _PUBLIC_TEXT_REASON)
+    return None
+
+
+def _require_planning_text(value: str, *, field_name: str, max_chars: int) -> str:
+    """Normalise one public planning input field and refuse a private shape.
+
+    The raw value is checked before normalisation, because collapsing a pasted paragraph's line
+    breaks first would turn the very content the rule refuses into an accepted one-line label.
+
+    Args:
+        value: Text the caller supplied for one public field.
+        field_name: Field the text belongs to, named in the refusal instead of the value.
+        max_chars: Most characters the normalised field may carry.
+
+    Returns:
+        The stripped, single-spaced text.
+
+    Raises:
+        ValueError: If the value is not text, is blank, is multi-line, exceeds `max_chars` or is
+            shaped like a URL, an email address or a private field marker. The message names the
+            field, never the rejected value.
+    """
+    refusal = _plan_text_refusal(value, field_name=field_name, max_chars=max_chars)
+    if refusal is not None:
+        raise ValueError(f"{field_name} is not a public planning field: {refusal.reason}.")
+    return " ".join(value.split())
+
+
+def _follow_up_titles(result_titles: Sequence[object]) -> tuple[str, ...]:
+    """Normalise the public result titles one follow-up may read and refuse an unusable batch.
+
+    Args:
+        result_titles: Titles the run's searches returned, in discovery order.
+
+    Returns:
+        The normalised titles in discovery order, each once by casefolded text.
+
+    Raises:
+        ValueError: If more titles are supplied than `MAX_FOLLOW_UP_RESULT_TITLES`, or one is not
+            text, is blank, multi-line or longer than `MAX_RESULT_TITLE_CHARS`. A title is public
+            discovery text, so a bad one is a caller defect rather than content to trim silently.
+    """
+    if len(result_titles) > MAX_FOLLOW_UP_RESULT_TITLES:
+        raise ValueError(
+            f"a follow-up reads at most {MAX_FOLLOW_UP_RESULT_TITLES} public result titles"
+        )
+    seen: set[str] = set()
+    titles: list[str] = []
+    for index, title in enumerate(result_titles):
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError(f"result_titles[{index}] is non-empty public text")
+        if not title.isprintable() or len(title) > MAX_RESULT_TITLE_CHARS:
+            raise ValueError(
+                f"result_titles[{index}] is one printable public line of at most "
+                f"{MAX_RESULT_TITLE_CHARS} characters"
+            )
+        value = " ".join(title.split())
+        key = value.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        titles.append(value)
+    return tuple(titles)
+
+
+def _plan_query_key(text: str) -> str:
+    """Return the case- and whitespace-insensitive identity of one proposed query.
+
+    Args:
+        text: Public query text.
+
+    Returns:
+        The single-spaced, casefolded text, so `Database  UNIQUE constraint` and
+        `database unique constraint` are one query for deduplication.
+    """
+    return " ".join(text.split()).casefold()
+
+
+def _repair_state(repairs: int) -> ResearchQueryRepairState:
+    """Map the gateway's repair count to the recorded repair state.
+
+    Args:
+        repairs: Repair calls the gateway reported, 0 or 1.
+
+    Returns:
+        `repaired` when the gateway spent its repair, otherwise `not_needed`.
+    """
+    return ResearchQueryRepairState.REPAIRED if repairs > 0 else ResearchQueryRepairState.NOT_NEEDED
+
+
+def _combined_usage(first: Usage, second: Usage) -> Usage:
+    """Sum the usage of a refused call and the repair that produced the judged proposal.
+
+    Args:
+        first: Usage the first call reported.
+        second: Usage the repair call reported.
+
+    Returns:
+        One usage record over both calls. A figure either call left unreported stays `None` with
+        `unknown=True`, never a zero (T30).
+    """
+    input_tokens = _summed_figure(first.input_tokens, second.input_tokens)
+    output_tokens = _summed_figure(first.output_tokens, second.output_tokens)
+    cost = None if first.cost is None or second.cost is None else first.cost + second.cost
+    return Usage(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cost=cost,
+        unknown=(
+            first.unknown
+            or second.unknown
+            or input_tokens is None
+            or output_tokens is None
+            or cost is None
+        ),
+    )
+
+
+def _summed_figure(first: int | None, second: int | None) -> int | None:
+    """Add two optional provider figures without ever treating unknown as zero.
+
+    Args:
+        first: Figure the first call reported, or `None`.
+        second: Figure the second call reported, or `None`.
+
+    Returns:
+        The sum, or `None` when either side is unknown.
+    """
+    if first is None or second is None:
+        return None
+    return first + second
+
+
+def _approved_reason(approval: _Approval, *, query_cap: int, follow_up_round: int) -> str:
+    """State one approved round's outcome in safe text that names counts, never model text.
+
+    Args:
+        approval: The approved, dropped and truncated queries of the round.
+        query_cap: Total queries the plan and its follow-up may spend.
+        follow_up_round: `0` or `1`.
+
+    Returns:
+        The recorded reason, naming the cap and every count the round changed.
+    """
+    if not approval.queries:
+        return "the runtime approved no query, so this plan authorises no search."
+    parts = [
+        f"the runtime approved {len(approval.queries)} public queries inside the "
+        f"{query_cap}-query run budget."
+    ]
+    if approval.truncated:
+        truncated_word = "query" if approval.truncated == 1 else "queries"
+        parts.append(
+            f"{approval.truncated} unique {truncated_word} beyond the cap were truncated and "
+            "counted."
+        )
+    if approval.dropped:
+        dropped_word = "query" if len(approval.dropped) == 1 else "queries"
+        parts.append(f"{len(approval.dropped)} duplicate {dropped_word} were dropped and recorded.")
+    if follow_up_round == 1:
+        parts.append("This is the one permitted follow-up round.")
+    return " ".join(parts)
 
 
 # -------------------------------------------------------------------------------------------------

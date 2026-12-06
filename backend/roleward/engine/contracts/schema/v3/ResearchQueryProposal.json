@@ -1,0 +1,119 @@
+{
+  "$defs": {
+    "ProposedResearchQuery": {
+      "additionalProperties": false,
+      "description": "One public query a planner proposes, before the runtime approves or refuses it.\n\nThe field set is the whole proposal: a facet copied from the coverage report, public search\nwords, an auditable rationale, the optional domain hint, the kind of source the facet needs and\na priority. There is no field for a URL, a locator, a fetch instruction, a scope, an owner, a\ncandidate, an employer, a note or a submitted answer, and `StrictModel` refuses every key this\nclass does not declare.\n\nAttributes:\n    facet: Facet of the coverage report this query addresses, copied from the report so the\n        runtime can map it back to what is missing (D-25).\n    query_text: Public words a learner would type into a public search box; the runtime, not\n        this model, turns them into a search request.\n    rationale: Why this query, for this facet, at this priority, in one public paragraph a\n        reviewer can audit (D-25).\n    domain: Public domain hint when the run declared one, otherwise `None`. The runtime refuses\n        a hint the run did not declare eligible.\n    source_type: Documented kind of source the facet needs, for example vendor documentation or\n        an engineering reference. It stays a documented string because no specification\n        enumerates source kinds for research planning.\n    priority: Search order; `1` spends the budget first. Priorities are unique inside one\n        proposal, and the runtime sorts by this number before it caps and deduplicates.",
+      "properties": {
+        "domain": {
+          "anyOf": [
+            {
+              "maxLength": 48,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Domain"
+        },
+        "facet": {
+          "maxLength": 96,
+          "minLength": 1,
+          "title": "Facet",
+          "type": "string"
+        },
+        "priority": {
+          "maximum": 32,
+          "minimum": 1,
+          "title": "Priority",
+          "type": "integer"
+        },
+        "query_text": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Query Text",
+          "type": "string"
+        },
+        "rationale": {
+          "maxLength": 600,
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "source_type": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Source Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "facet",
+        "query_text",
+        "rationale",
+        "source_type",
+        "priority"
+      ],
+      "title": "ProposedResearchQuery",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The facets and public queries one planner response proposes (D-25, plan §7.6).\n\nA proposal may cover a subset of the facets the round raised when the remaining budget cannot\nsearch them all; the runtime refuses a facet the round did not raise and maps every query back\nto the report's own label. The document is closed and carries no retrieval result, no\nbudget, no scope and no approval field, so a model cannot claim that a query was run.\n\nAttributes:\n    objective_id: `objective:<slug>` objective the unresolved facets belong to.\n    facets: Facets the coverage report raised and the plan addresses, each once, in the order\n        the report stated them.\n    queries: Proposed public queries, at least one and at most `MAX_PROPOSED_QUERIES`. The\n        runtime sorts them by priority before it deduplicates and caps them.\n    rationale: Why the plan spends the remaining budget in this order, in one public paragraph.",
+  "properties": {
+    "facets": {
+      "items": {
+        "maxLength": 96,
+        "minLength": 1,
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Facets",
+      "type": "array"
+    },
+    "objective_id": {
+      "maxLength": 64,
+      "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Objective Id",
+      "type": "string"
+    },
+    "queries": {
+      "items": {
+        "$ref": "#/$defs/ProposedResearchQuery"
+      },
+      "maxItems": 32,
+      "minItems": 1,
+      "title": "Queries",
+      "type": "array"
+    },
+    "rationale": {
+      "maxLength": 600,
+      "minLength": 1,
+      "title": "Rationale",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "objective_id",
+    "facets",
+    "queries",
+    "rationale"
+  ],
+  "title": "ResearchQueryProposal",
+  "type": "object"
+}
