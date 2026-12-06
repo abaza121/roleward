@@ -2487,7 +2487,7 @@
       },
       "FeatureFlags": {
         "additionalProperties": false,
-        "description": "Feature flags this build can honour, derived from settings only.\n\nAttributes:\n    dev_fixtures: Whether the dev-only fixture routes may be served. True only when the\n        environment is exactly `dev`, so an unknown environment fails closed.\n    live_provider: Whether a real provider endpoint is configured (`fixture` mode makes no\n        HTTP call).\n    streaming_chat: Reserved for S4-02; no streaming route exists at I0, so it stays False\n        rather than claiming a capability.",
+        "description": "Feature flags this build can honour, derived from settings only.\n\nAttributes:\n    dev_fixtures: Whether the dev-only fixture routes may be served. True only when the\n        environment is exactly `dev`, so an unknown environment fails closed.\n    live_provider: Whether a real provider endpoint is configured (`fixture` mode makes no\n        HTTP call).\n    streaming_chat: Whether this build serves a streamed tutor turn. True: one named event\n        stream, `GET /api/v1/operations/{run_id}/events`, carries a tutor turn as provisional\n        `text_delta` frames followed by the one validated `completed` frame, and\n        `GET /api/v1/operations/{run_id}` is the documented polling fallback for a client that\n        cannot hold the connection open.",
         "properties": {
           "dev_fixtures": {
             "title": "Dev Fixtures",

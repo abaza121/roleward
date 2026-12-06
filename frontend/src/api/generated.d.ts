@@ -2782,8 +2782,11 @@ export interface components {
          *             environment is exactly `dev`, so an unknown environment fails closed.
          *         live_provider: Whether a real provider endpoint is configured (`fixture` mode makes no
          *             HTTP call).
-         *         streaming_chat: Reserved for S4-02; no streaming route exists at I0, so it stays False
-         *             rather than claiming a capability.
+         *         streaming_chat: Whether this build serves a streamed tutor turn. True: one named event
+         *             stream, `GET /api/v1/operations/{run_id}/events`, carries a tutor turn as provisional
+         *             `text_delta` frames followed by the one validated `completed` frame, and
+         *             `GET /api/v1/operations/{run_id}` is the documented polling fallback for a client that
+         *             cannot hold the connection open.
          */
         FeatureFlags: {
             /** Dev Fixtures */
