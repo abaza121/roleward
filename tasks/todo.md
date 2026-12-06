@@ -651,7 +651,7 @@ and its evidence is recorded in the ledger.
   `AMBIGUOUS_ENTITY` otherwise. **X.10 needs `api/composition.py` added to its allowlist** to bind
   `PlanSurface` — that makes five production paths, inside the card rule.
 
-- [ ] **I3.09 · Expose notebook, pack, lesson, session and tutor routes (unmounted)** · lane B · est 0.9 · deps: I3.04, I3.08, I3.11
+- [x] **I3.09 · Expose notebook, pack, lesson, session and tutor routes (unmounted)** · lane B · est 0.9 · deps: I3.04, I3.08, I3.11
   Define unmounted routes for pack preparation, notebook read/selection, private source admission,
   lesson materialisation, session start/resume, exposure events, tutor turn and the tutor SSE stream
   with polling fallback. Bounded body, scope first, CSRF on writes, typed errors, no private content
@@ -660,6 +660,15 @@ and its evidence is recorded in the ledger.
   Allowlist: `backend/roleward/api/notebook.py`, `backend/roleward/api/routes/notebook.py`,
   `backend/roleward/api/sessions.py`, `backend/roleward/api/routes/sessions.py`,
   `backend/tests/api/test_i3_notebook.py`, `backend/tests/api/test_i3_sessions.py`.
+  **Done 2026-12-05:** `7dead4e` (merge `a2a3c1f`). Nine unmounted surfaces — pack preparation,
+  notebook read/selection, private preview/confirm, lesson materialisation, session start/resume,
+  exposure, tutor turn, SSE stream and polling fallback. Scope and CSRF resolve before any body is
+  decoded, foreign and unknown journeys/sessions answer identically, every write has a bounded body and
+  a typed refusal, the SSE terminal frame and the poll carry the same committed turn, an early stream
+  close retains an interrupted draft with no turn, and no private sentinel reaches a log record.
+  23 tests. `create_app` still exposes none of these paths. **X.10** binds `notebook_surface`,
+  `notebook_admission_service` and `session_surface`, includes both routers, and regenerates OpenAPI
+  and the client types.
 
 - [ ] **SEARCH.03 · Wire live search into pack preparation and the demo** · lane B · est 1.0 · deps: SEARCH.01, SEARCH.02, SEARCH.04, I3.01, I3.02
   Switch `prepare_source_pack` between fixture and live search by `ROLEWARD_SEARCH_MODE`, record the
