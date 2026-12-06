@@ -239,6 +239,20 @@ def _targets_of(template: dict[str, object]) -> list[dict[str, object]]:
     return cast(list[dict[str, object]], targets)
 
 
+def _mapping(value: object) -> dict[str, object]:
+    """Narrow one decoded JSON object to a string-keyed mapping for key comparison.
+
+    Args:
+        value: A value decoded from the document, still unknown to the checker.
+
+    Returns:
+        The same object typed as a mapping, so its exact key set can be compared without an
+        unparameterised ``dict`` type at the call site.
+    """
+    assert isinstance(value, dict)
+    return cast(dict[str, object], value)
+
+
 def _load(document: Mapping[str, object], node_ids: frozenset[str]) -> GoalTemplateDocument:
     """Load a mutated document copy through the same path the committed file uses.
 
@@ -310,13 +324,11 @@ def test_the_document_declares_its_version_and_review_status() -> None:
     for template in _templates(document):
         assert set(template) == TEMPLATE_KEYS
         assert template["document_version"] == GOAL_TEMPLATES_VERSION
-        provenance = template["provenance"]
-        assert isinstance(provenance, dict)
+        provenance = _mapping(template["provenance"])
         assert set(provenance) == TEMPLATE_PROVENANCE_KEYS
         for target in _targets_of(template):
             assert set(target) == TARGET_KEYS
-            target_provenance = target["provenance"]
-            assert isinstance(target_provenance, dict)
+            target_provenance = _mapping(target["provenance"])
             assert set(target_provenance) == TARGET_PROVENANCE_KEYS
 
 
