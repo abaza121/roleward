@@ -756,7 +756,7 @@ and its evidence is recorded in the ledger.
   `backend/tests/api/test_i4_account.py`.
   Backlog: S6-03 local core · US-17.
 
-- [ ] **I4.08 · Expose assessment, readiness, export and deletion routes (unmounted)** · lane D · est 0.9 · deps: I4.02, I4.05, I4.06, I4.07
+- [x] **I4.08 · Expose assessment, readiness, export and deletion routes (unmounted)** · lane D · est 0.9 · deps: I4.02, I4.05, I4.06, I4.07
   Define unmounted routes for attempt submission, assessment/feedback read, dispute, progress,
   readiness, export download and journey deletion. Scope first, expected versions, idempotent submit,
   bounded bodies, no raw response in telemetry or errors.
@@ -768,6 +768,15 @@ and its evidence is recorded in the ledger.
   `backend/roleward/api/deletion.py`, `backend/roleward/api/routes/deletion.py`,
   `backend/tests/api/test_i4_assessment.py`, `backend/tests/api/test_i4_readiness.py`,
   `backend/tests/api/test_i4_export_delete.py`.
+  **Done 2026-12-05:** `bd896ea` (merge `9bab7fa`). Nine paths: attempt submit, assessment, feedback,
+  review filing, progress, readiness, export render, export download and journey delete, served through
+  four structural Protocols X.10 binds on `app.state`. Scope and CSRF sit in `journey_scope` plus a
+  scope-filtered journey read **before any body byte**; a stale version is the engine's `STALE_VERSION`
+  with no write; a replay returns the original attempt with `replayed` true. Explicit caps per write
+  (256 KiB attempt, 4 KiB assessment/review/export/delete) with typed 413/415. The export download is
+  `text/markdown; charset=utf-8` with a filename built only from the approved plan version, and a missing
+  export is `NOT_FOUND` rather than an empty file. Log and error captures carry no attempt text,
+  criterion excerpt, export body or private marker. 30 tests; `create_app` still exposes none of it.
 
 - [ ] **X.10 · Mount the new surface and publish transport artifacts** · orchestrator/lane A · est 1.0 · deps: I2.06, I3.09, I4.08
   Mount every router once, update the router docstring, regenerate `openapi.json` and
