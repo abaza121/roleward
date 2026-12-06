@@ -1072,6 +1072,13 @@ backend proof. G.03–G.06 follow the web cards.
   every new route at every impact and a keyboard-only pass.
   Acceptance: `npm run test:e2e -- tests/e2e/i2-i4-journey.spec.ts && npm run build`.
   Allowlist: `frontend/tests/e2e/i2-i4-journey.spec.ts`, `frontend/tests/e2e/fixtures/**`.
+  **First pass:** `7483554` (merge `3ea81e8`). 9 tests in 15.1s against the real fixture-mode API the
+  suite starts from a temporary migrated database; **axe 0 at every impact on all seven new routes**,
+  keyboard-only pass green, register → journey → frozen intake → three analyses → gap read → account
+  deletion with its receipt and no-retrieval proof. It found **F-WEB-07** (no way to generate a plan,
+  fixed in W.01b) and **F-WEB-08** (the review page minted a UUID v4 profile id, refused 422
+  `INVALID_DOCUMENT`; fixed in `a71e83b`). Steps 3–11 are named in the file's pending block, not
+  asserted as unreachable; the follow-up drives them in one pass.
 
 - [ ] **G.04 · Run the full regression and drift gates** · lane D · est 0.8 · deps: G.01, G.02, G.03
   Run every backend and frontend command in plan §10 from a clean shell and a temporary database;
