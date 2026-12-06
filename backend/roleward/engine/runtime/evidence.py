@@ -1,7 +1,7 @@
-"""Mint scoped evidence from accepted evaluations and project one skill state from it.
+"""Mint scoped evidence from accepted evaluations, project one skill state, and review a judgement.
 
 IDD §5.2 keeps the five public skill states and the deterministic projection rule apart from the
-assessment vocabulary, and Engine Spec §5.4 publishes the rule set this module implements. Three
+assessment vocabulary, and Engine Spec §5.4 publishes the rule set this module implements. Four
 things happen here, and nothing else does.
 
 **Evidence is minted, never inferred.** `mint_evaluation_evidence` turns one committed `Evaluation`
@@ -41,6 +41,17 @@ State                         Rule
                               misconception observation about a demonstrated skill.
 ============================  ==============================================================
 
+**A review argues, an explicit resolution decides.** `review_evaluation` records a learner's
+dispute or correction beside the judgement it concerns and folds the affected projections again: the
+words and the review's key become one observation record, a *material* review raises one
+self-reported contradicting record per judged objective (`dispute_evidence`), and the fold then
+decides whether that contradiction is material to *this* state. `resolve_evaluation_review` is the
+one superseding event and is never implicit: it requires a later, unassisted attempt of the same
+activity whose own judgement published `met`, names that judgement as the authority that replaced
+the reviewed one, and withdraws the contradiction the review raised. The original attempt, the
+original judgement and the version-1 review note all stay stored and readable by version, so a
+review never rewrites history and never grants mastery from a self-report.
+
 Two rules keep the table honest. A completion is exposure, never mastery: `METHOD_CEILINGS` is the
 published cap each evidence method can support, and only a judged method whose evaluation published
 `met` **and** which `can_support_demonstration` accepts as independent can lift its cap to
@@ -69,9 +80,10 @@ parties in `conflict_evidence_ids` and `conflict_observation_ids` while `evidenc
 supporting records. Only a demonstration can be contradicted: a failed attempt beside practice is a
 weak response rather than a conflict (IDD §5.2 row 4), and it stays practice at that objective.
 Neither side of a review is deleted, replaced or outvoted, which is why the projection can be
-reviewed instead of trusted. A `resolved` or `superseded` observation no longer conflicts, which
-is how a later adequate answer resolves a review (IDD §5.3) without rewriting the history that
-produced it.
+reviewed instead of trusted. A `resolved` or `superseded` observation no longer conflicts, and a
+retired review note also withdraws the self-reported contradiction it raised (`retracted_evidence`),
+which is how an explicit resolution returns the projection to the state the surviving evidence
+justifies (IDD §5.3; Engine Spec §5.4) without rewriting the history that produced it.
 
 Watermark, persistence and rebuild
 ----------------------------------
@@ -94,11 +106,22 @@ evidence record and no projection version.
 
 What this module does not do
 ----------------------------
-It writes no SQL, opens no connection, reads no clock, mints no identifier of its own and calls no
-model. It does not decide readiness, coverage, next actions or exports (I4.05 owns those derived
-views), does not handle a learner dispute or a superseding re-assessment (I4.04 owns both, and a
-re-assessment of one attempt supersedes evidence explicitly rather than minting a second record for
-the same answer), and does not mark an observation confirmed.
+It writes no SQL, opens no connection, mints no identifier of its own, calls no model and reads no
+clock beyond the one its caller injects. It does not decide readiness, coverage, next actions or
+exports (I4.05 owns those derived views), does not re-judge the disputed answer (a re-assessment is
+I4.02's, and a review raises no second judgement of the same text), and does not mark an observation
+confirmed.
+
+A review has no identifier and no record type of its own (D-04 defines no `review:` prefix), so it
+is carried by the two registered records that can hold it honestly: one `Observation` per reviewed
+skill, whose `applicability` is the canonical review key from
+`roleward.engine.runtime.assessment`, and — when the learner claims it is material — one
+`candidate_correction` `Evidence` record per judged objective. The registered
+`ReviewEvaluationPayload` carries a replay key that this module validates but does not consume: the
+review is keyed by the
+judgement it reviews plus its kind, so a replay is recognised by its own records, and binding the
+transport's `Idempotency-Key` header to a receipt stays the mounting card's job (X.10), exactly as
+the assessment replay guard does.
 """
 
 from __future__ import annotations
@@ -109,11 +132,13 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Final, Protocol, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from roleward.engine.contracts.assessment import (
     Attempt,
     Evaluation,
+    EvaluationReview,
+    EvaluationReviewKind,
     EventWatermark,
     Observation,
     ObservationKind,
@@ -122,7 +147,7 @@ from roleward.engine.contracts.assessment import (
     ProjectionState,
 )
 from roleward.engine.contracts.base import PolicyVersion, StrictModel
-from roleward.engine.contracts.enums import RubricOutcome, SkillState
+from roleward.engine.contracts.enums import ErrorCode, RubricOutcome, SkillState
 from roleward.engine.contracts.evidence import (
     EVIDENCE_POLICY_VERSION,
     Evidence,
@@ -133,6 +158,7 @@ from roleward.engine.contracts.evidence import (
 )
 from roleward.engine.contracts.ids import (
     AttemptId,
+    EvaluationId,
     EvidenceId,
     ObjectiveId,
     ObservationId,
@@ -141,12 +167,30 @@ from roleward.engine.contracts.ids import (
 from roleward.engine.contracts.planning import LearningObjective
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import (
+    ConflictFailure,
     InvalidDocumentFailure,
+    NotFoundFailure,
     RecordStore,
     RecordType,
+    StoredRecord,
     payload_content_hash,
 )
-from roleward.engine.runtime.assessment import submission_method
+from roleward.engine.runtime.assessment import (
+    REVIEW_NOTE_KIND,
+    AttemptStore,
+    ReviewNoteKey,
+    attempt_can_demonstrate,
+    dispute_evidence,
+    review_note_applicability,
+    review_note_key,
+    submission_method,
+)
+from roleward.engine.runtime.errors import ValidationFailure
+from roleward.engine.runtime.operation_registry import (
+    REVIEW_EVALUATION,
+    ReviewEvaluationPayload,
+    ReviewEvaluationResult,
+)
 
 #: Value the `projections.kind` column holds for a skill-state projection (migration 0005).
 #:
@@ -206,6 +250,27 @@ SUPPORTING_AGGREGATES: Final[frozenset[RubricOutcome]] = frozenset(
 
 #: Aggregates that argue against the claim a supporting record would make.
 CONTRADICTING_AGGREGATES: Final[frozenset[RubricOutcome]] = frozenset({RubricOutcome.NOT_MET})
+
+#: First version of a review note, the version a learner's first review is written at.
+FIRST_REVIEW_VERSION: Final[int] = 1
+
+#: Review-note status a newly filed review carries: one unresolved signal, never a trait (IDD §5.3).
+UNRESOLVED_REVIEW_STATUS: Final[ObservationStatus] = ObservationStatus.SUSPECTED
+
+#: Review-note status an explicit resolution writes: a later adequate answer resolved the review.
+RESOLVED_REVIEW_STATUS: Final[ObservationStatus] = ObservationStatus.RESOLVED
+
+#: Adapter proving a minted identifier is a D-04 `evidence:<uuid7>` value.
+_EVIDENCE_ID_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(EvidenceId)
+
+#: Adapter proving a minted identifier is a D-04 `observation:<uuid7>` value.
+_OBSERVATION_ID_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(ObservationId)
+
+#: Adapter proving a named identifier is a D-04 `evaluation:<uuid7>` value.
+_EVALUATION_ID_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(EvaluationId)
+
+#: Adapter proving a named identifier is a D-04 `attempt:<uuid7>` value.
+_ATTEMPT_ID_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(AttemptId)
 
 
 @dataclass(frozen=True, slots=True)
@@ -779,6 +844,42 @@ def mint_observations(
     )
 
 
+def retracted_evidence(records: ProjectionRecords) -> frozenset[EvidenceId]:
+    """Collect the records an explicit resolution withdrew from one fold's input.
+
+    Engine Spec §5.4 rebuilds "only from non-retracted, non-superseded evidence". Retraction is an
+    explicit event rather than an edit: a review note that is no longer live (resolved or
+    superseded, IDD §5.3) stops arguing against the judgement it disputed, and the self-reported
+    contradictions it raised stop counting. The records stay stored and readable by version, which
+    is how the dispute stays in the history; only the projection stops resting on them.
+
+    The predicate is deliberately narrow. A note may name any evidence, and a judged record — the
+    failed attempt another judgement minted, for instance — is history the projection must keep
+    arguing about, so only a `candidate_correction` record that contradicts the claim is
+    retractable.
+
+    Args:
+        records: The fold's input, including the observations read for the same skill.
+
+    Returns:
+        The retracted evidence identifiers; empty when every note is still live, which is the
+        ordinary state of a scope that has not resolved a review.
+    """
+    contradictions = {
+        accepted.evidence.id
+        for accepted in records.evidence
+        if accepted.evidence.method is EvidenceMethod.CANDIDATE_CORRECTION
+        and accepted.evidence.claim_direction is EvidenceClaimDirection.CONTRADICTS
+    }
+    return frozenset(
+        evidence_id
+        for observation in records.observations
+        if observation.status not in LIVE_OBSERVATION_STATUSES
+        for evidence_id in observation.evidence_ids
+        if evidence_id in contradictions
+    )
+
+
 def build_skill_state(
     *,
     skill_id: SkillId,
@@ -817,7 +918,12 @@ def build_skill_state(
             "a skill projection names each required objective once; a repeated objective would "
             "count one requirement twice in the missing list (I4.03 acceptance 4)."
         )
-    fold = _Fold(skill_id, projection_scope, required)
+    fold = _Fold(
+        skill_id,
+        projection_scope,
+        required,
+        retracted=retracted_evidence(records),
+    )
     for accepted in sorted(records.evidence, key=lambda item: item.evidence.id):
         fold.apply_evidence(accepted)
     for observation in sorted(records.observations, key=lambda item: item.id):
@@ -918,6 +1024,9 @@ class _Fold:
         _skill_state: Strongest supporting state of skill-level evidence.
         _skill_contradictions: Contradicting evidence identifier about the skill itself.
         _misconceptions: Live misconception observations about the skill.
+        _parties: Live observations with the evidence they name, so a review note can be named as
+            one party to the disagreement it caused.
+        _retracted: Evidence identifiers a retired review withdrew from the fold.
     """
 
     def __init__(
@@ -925,6 +1034,8 @@ class _Fold:
         skill_id: SkillId,
         projection_scope: EvidenceScope,
         required: tuple[ObjectiveId, ...],
+        *,
+        retracted: frozenset[EvidenceId] = frozenset(),
     ) -> None:
         """Start an empty fold for one skill at one scope.
 
@@ -932,6 +1043,8 @@ class _Fold:
             skill_id: Canonical skill the projection reports.
             projection_scope: Stated scope of the claim.
             required: Required objectives, sorted and duplicate-free.
+            retracted: Evidence a retired review withdrew (Engine Spec §5.4). The records stay
+                stored; this fold stops resting on them.
         """
         self._skill_id = skill_id
         self._scope = projection_scope
@@ -952,6 +1065,8 @@ class _Fold:
         self._skill_state = SkillState.NOT_ASSESSED
         self._skill_contradictions: set[EvidenceId] = set()
         self._misconceptions: set[ObservationId] = set()
+        self._parties: list[tuple[ObservationId, frozenset[EvidenceId]]] = []
+        self._retracted = retracted
 
     def apply_evidence(self, accepted: AcceptedEvidence) -> None:
         """Fold one accepted evidence record into the objective or skill it supports or contradicts.
@@ -975,6 +1090,21 @@ class _Fold:
                 f"evidence {evidence.id} is stated at another scope; IDD §5.2 allows a state only "
                 "at the scope its evidence was gathered for."
             )
+        if (
+            evidence.objective_id is not None
+            and evidence.objective_id not in self._objective_states
+        ):
+            raise ValueError(
+                f"evidence {evidence.id} is about {evidence.objective_id}, which this projection's "
+                "scope does not require; folding it would decide an objective the scope never "
+                "stated."
+            )
+        if evidence.id in self._retracted:
+            # Engine Spec §5.4 folds only non-retracted evidence. The membership checks above run
+            # first, so a retracted record that belongs elsewhere still raises instead of being
+            # silently dropped; a record that belongs here was withdrawn by an explicit resolution
+            # and is now history the projection no longer rests on.
+            return
         contradicted = evidence.claim_direction is EvidenceClaimDirection.CONTRADICTS
         if evidence.objective_id is None:
             self._skill_support.add(evidence.id)
@@ -985,11 +1115,6 @@ class _Fold:
             self._skill_state = _stronger(self._skill_state, _supported_state(accepted))
             return
         objective_id = evidence.objective_id
-        if objective_id not in self._objective_states:
-            raise ValueError(
-                f"evidence {evidence.id} is about {objective_id}, which this projection's scope "
-                "does not require; folding it would decide an objective the scope never stated."
-            )
         self._supporting[objective_id].add(evidence.id)
         if contradicted:
             self._contradictions[objective_id].add(evidence.id)
@@ -1034,6 +1159,8 @@ class _Fold:
             and observation.status in LIVE_OBSERVATION_STATUSES
         ):
             self._misconceptions.add(observation.id)
+        if observation.status in LIVE_OBSERVATION_STATUSES:
+            self._parties.append((observation.id, frozenset(observation.evidence_ids)))
 
     def freeze(
         self, *, policy_version: PolicyVersion, watermark: EventWatermark
@@ -1067,6 +1194,15 @@ class _Fold:
         conflict_observations: set[ObservationId] = (
             set(self._misconceptions) if demonstrates_something else set()
         )
+        if conflict_evidence:
+            # A review note is a party to the review it caused: a learner's dispute names the
+            # contradicting record it raised, so the projection states the agreement's other side
+            # instead of reporting a contradiction nobody filed.
+            conflict_observations |= {
+                observation_id
+                for observation_id, evidence_ids in self._parties
+                if evidence_ids & conflict_evidence
+            }
         state = self._state(demonstrated=demonstrated)
         if conflict_evidence or conflict_observations:
             state = SkillState.NEEDS_REVIEW
@@ -1368,3 +1504,1247 @@ def _evidence_by_objective(
             continue
         indexed[payload.objective_id] = payload
     return MappingProxyType(indexed)
+
+
+# ---------------------------------------------------------------------------------------------
+# I4.04: reviewing, disputing and explicitly resolving one judgement.
+# ---------------------------------------------------------------------------------------------
+#
+# The state machine this section implements, and the one the delivery card names:
+#
+#   evaluation (immutable)                       attempt (immutable)
+#        |                                            |
+#        +---------------- review_evaluation ---------+
+#        |          (dispute or correction)           |
+#        v                                            v
+#   review note at version 1 + (when material) one contradicting evidence record per judged
+#   objective, and the affected skill projection is folded again: a contradiction material to a
+#   demonstrated state makes it `needs_review`, and a review the projection does not demonstrate is
+#   recorded without changing it.
+#
+#   review note at version 1
+#        |
+#        +---------------- resolve_evaluation_review (explicit, never implicit) -------------+
+#        |          requires a LATER, INDEPENDENT attempt of the same activity whose own      |
+#        |          evaluation published `met`, and names that evaluation as the authority    |
+#        v                                                                                    v
+#   review note at version 2 (status `resolved`, resolution named) and the retracted
+#   contradiction: the projection folds the surviving evidence again and reports the state the new
+#   evidence implies. The original attempt, the original evaluation and the version-1 note all stay
+#   stored, readable by their exact version.
+#
+# Nothing here rewrites a judgement, deletes a record, blends two verdicts or lets a self-report
+# establish a state: a review can lower a projection to review, never raise one.
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationReviewRequest:
+    """One learner review of one judgement, with the review version the caller expects to find.
+
+    A plain value: no connection, no clock and no callback, so `review_evaluation` validates it
+    before any read happens. It validates every public field through the registered
+    `ReviewEvaluationPayload`, so a rationale that is not one paragraph or a replay key outside the
+    transport's grammar is refused here exactly as the operation surface refuses it.
+    `expected_version` travels beside that payload because a review is keyed by the judgement it
+    reviews plus its kind — the registered payload has no version field — so the optimistic guard is
+    the caller's own statement about the review note it read.
+
+    Attributes:
+        replay_key: Caller-chosen replay key of this review, validated as the registered payload
+            validates it. The runtime recognises a replay by the review's own key (judgement and
+            kind) and the facts the learner stated, so this value is not stored: binding the
+            transport's `Idempotency-Key` to a receipt belongs to the mounting card (X.10).
+        evaluation_id: `evaluation:<uuid7>` judgement under review.
+        kind: Whether the learner disputes the judgement or supplies a correction (I4.04).
+        rationale: What the learner says, one paragraph. It becomes the stored review note's
+            statement, so it must satisfy `PlainProse`.
+        material: Whether the learner claims the review is material to the state they saw. The fold
+            decides separately whether it is material to this projection, so a claim is recorded
+            rather than trusted.
+        expected_version: Review-note version the caller asserts exists, `0` meaning "no review of
+            this judgement and kind exists yet". A different stored version is `STALE_VERSION` and
+            nothing is written.
+    """
+
+    replay_key: str
+    evaluation_id: EvaluationId
+    kind: EvaluationReviewKind
+    rationale: str
+    material: bool
+    expected_version: int
+
+    def __post_init__(self) -> None:
+        """Refuse a request the operation cannot act on.
+
+        Raises:
+            ValueError: If the expected version is not a non-negative integer, or any public field
+                fails the registered `ReviewEvaluationPayload` contract. Both are caller defects,
+                refused before anything is read or written.
+        """
+        if isinstance(self.expected_version, bool) or not isinstance(self.expected_version, int):
+            raise ValueError(
+                "a review names the integer review-note version it expects, 0 asserting none exists"
+            )
+        if self.expected_version < 0:
+            raise ValueError("a review-note version is zero or one-based, never negative")
+        if type(self.material) is not bool:
+            raise ValueError("a review records materiality as a boolean, never a truthy value")
+        try:
+            payload = ReviewEvaluationPayload(
+                replay_key=self.replay_key,
+                evaluation_id=self.evaluation_id,
+                kind=self.kind,
+                rationale=self.rationale,
+                material=self.material,
+            )
+        except ValidationError as error:
+            raise ValueError(
+                "a review must satisfy the registered ReviewEvaluationPayload: a valid replay key, "
+                "an evaluation identifier, a review kind, one paragraph of rationale and a boolean "
+                "materiality claim"
+            ) from error
+        # The contract strips surrounding whitespace; storing the same value keeps a replayed
+        # request identical to the note it filed.
+        object.__setattr__(self, "rationale", payload.rationale)
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationReviewResolutionRequest:
+    """What one caller asks a resolution to do: resolve one review with one later assessment.
+
+    Attributes:
+        evaluation_id: `evaluation:<uuid7>` reviewed judgement whose review is resolved.
+        kind: Which review of that judgement is resolved (`dispute` or `correction`).
+        expected_version: Review-note version the caller read. It must be the stored current one;
+            a resolution never rewinds a review, so an already resolved note is `STALE_VERSION`.
+        resolving_attempt_id: `attempt:<uuid7>` later, independent attempt that resolves it.
+        resolving_evaluation_id: `evaluation:<uuid7>` accepted judgement of that attempt, whose
+            evidence becomes the authority the projection folds.
+    """
+
+    evaluation_id: EvaluationId
+    kind: EvaluationReviewKind
+    expected_version: int
+    resolving_attempt_id: AttemptId
+    resolving_evaluation_id: EvaluationId
+
+    def __post_init__(self) -> None:
+        """Refuse a resolution request that names something no record could be.
+
+        Raises:
+            ValueError: If any identifier is not its D-04 value, the kind is not one
+                `EvaluationReviewKind` member, or the expected version is not positive. The
+                identifier checks are repeated by every read, but refusing them here keeps a
+                malformed request out of the read path entirely.
+        """
+        _EVALUATION_ID_ADAPTER.validate_python(self.evaluation_id)
+        _EVALUATION_ID_ADAPTER.validate_python(self.resolving_evaluation_id)
+        _ATTEMPT_ID_ADAPTER.validate_python(self.resolving_attempt_id)
+        if type(self.kind) is not EvaluationReviewKind:
+            raise ValueError("a resolution names one EvaluationReviewKind member")
+        if isinstance(self.expected_version, bool) or not isinstance(self.expected_version, int):
+            raise ValueError("a resolution names the integer review-note version it read")
+        if self.expected_version < FIRST_REVIEW_VERSION:
+            raise ValueError(
+                "a resolution names the positive review-note version it read; a resolution never "
+                "asserts that no review exists"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationReviewResolution:
+    """What one resolution committed: the resolved review, its authority and its projections.
+
+    Attributes:
+        review: The review as it now stands, with `superseding_evaluation_id` naming the accepted
+            judgement whose evidence replaced the reviewed one.
+        review_version: Version of the review note this resolution wrote; the version-1 note stays
+            stored as history.
+        reviewed_evaluation: The immutable judgement the learner reviewed. It is reported so a
+            caller can prove it was neither rewritten nor deleted by the resolution.
+        resolving_evaluation: The accepted `met` judgement of the later independent attempt.
+        retracted_evidence_ids: Contradicting records the resolution withdrew from the fold, each
+            once. They stay stored; only the projection stops resting on them (Engine Spec §5.4).
+        projections: The projection rows this resolution folded again, in skill then scope order.
+    """
+
+    review: EvaluationReview
+    review_version: int
+    reviewed_evaluation: Evaluation
+    resolving_evaluation: Evaluation
+    retracted_evidence_ids: tuple[EvidenceId, ...]
+    projections: tuple[ProjectionWrite, ...]
+
+
+def review_evaluation(
+    scope: Scope,
+    request: EvaluationReviewRequest,
+    *,
+    records: RecordStore,
+    attempts: AttemptStore,
+    projections: SkillProjectionStore,
+    clock: Callable[[], datetime],
+    new_evidence_id: Callable[[], EvidenceId],
+    new_observation_id: Callable[[], ObservationId],
+) -> ReviewEvaluationResult:
+    """Record one learner dispute or correction against one stored judgement.
+
+    The order is observable and is the card's contract: refuse a caller defect, read the judgement
+    and the attempt it judged, find the review already filed for that judgement and kind, return it
+    when this request repeats it and refuse it as stale when it does not, then build every record
+    before writing any of them, then write the contradiction (when the review is material), then the
+    review note, then fold the affected projections again. Nothing is written before every refusal
+    has passed, and a replay writes nothing at all.
+
+    The original is never touched. The reviewed evaluation, the attempt it judged and their records
+    are read, never rewritten: a review is a second record beside them, and a material review adds a
+    third one that *argues* rather than asserts (`dispute_evidence`).
+
+    Args:
+        scope: Journey-scoped authorisation; a review belongs to the journey its judgement does.
+        request: The review, its kind, the learner's words, their materiality claim and the
+            review-note version they expect.
+        records: Scope-filtered record store the judgement and the attempt's evidence are read from
+            and the review's records are written through.
+        attempts: Scope-filtered attempt reads; the reviewed attempt is read by the identifier the
+            judgement names.
+        projections: The I4.03 projection port; every affected skill-scope projection is folded
+            again from the records after the review is stored.
+        clock: Callable returning the filing instant; it must be timezone-aware.
+        new_evidence_id: Authority minting each `evidence:<uuid7>` contradiction identifier. It is
+            called only for a material review and never for a replay.
+        new_observation_id: Authority minting each `observation:<uuid7>` review-note identifier. It
+            is called only when the review will be written, never for a replay.
+
+    Returns:
+        The committed review and, always for a filing, no superseding evaluation: a review argues
+        about a judgement rather than replacing it. `ReviewEvaluationResult.superseding_evaluation`
+        is therefore `None`, and an authority that does replace the judgement is recorded only by
+        `resolve_evaluation_review`.
+
+    Raises:
+        ValueError: If the scope is not journey-scoped, the request is not one
+            `EvaluationReviewRequest`, the clock is not callable or a minted identifier is not its
+            D-04 value. Caller defects, refused before anything is read.
+        NotFoundFailure: If the judgement or the attempt it judged is not visible in the scope. A
+            foreign judgement and an unknown one raise the identical failure.
+        ConflictFailure: `STALE_VERSION` when the review already filed for this judgement and kind
+            does not describe this request, or when the expected version is not the stored one. Both
+            versions travel in the details and nothing is written.
+        InvalidDocumentFailure: If a stored record does not decode as the contract it claims, or the
+            judgement does not describe the attempt it is read with.
+
+    Notes:
+        A judgement that decided nothing minted no evidence, so a review of it targets no
+        projection: its note is stored without a skill and no projection is folded, which is why a
+        material claim about such a judgement records itself without downgrading anything.
+    """
+    if scope.journey_id is None:
+        raise ValueError("review_evaluation needs a journey-scoped Scope")
+    if type(request) is not EvaluationReviewRequest:
+        raise ValueError("review_evaluation needs one EvaluationReviewRequest")
+    instant = _clock_value(clock, operation=REVIEW_EVALUATION)
+
+    evaluation, reviewed_version, attempt = _reviewed_judgement(
+        records, attempts, scope, request.evaluation_id
+    )
+    targets = _disputed_targets(records, scope, evaluation, attempt)
+    filed = _stored_review_notes(records, scope, evaluation.id, request.kind)
+    if filed:
+        current = _review_note_version(filed)
+        if _repeats_filed_review(
+            filed,
+            request=request,
+            attempt_id=attempt.id,
+            targets=targets,
+        ):
+            return ReviewEvaluationResult(
+                review=_filed_review(filed, request=request, attempt_id=attempt.id),
+                superseding_evaluation=None,
+            )
+        raise ConflictFailure(
+            expected_version=request.expected_version,
+            actual_version=current,
+        )
+    if request.expected_version != 0:
+        # The caller asserted a review version that no review of this judgement holds.
+        raise ConflictFailure(expected_version=request.expected_version, actual_version=0)
+
+    planned_evidence = _planned_contradictions(
+        request=request,
+        evaluation=evaluation,
+        attempt=attempt,
+        targets=targets,
+        observed_at=instant,
+        new_evidence_id=new_evidence_id,
+    )
+    planned_notes = _planned_review_notes(
+        request=request,
+        attempt=attempt,
+        targets=targets,
+        evidence=planned_evidence,
+        requested_at=instant,
+        reviewed_version=reviewed_version,
+        new_observation_id=new_observation_id,
+    )
+
+    for contradiction in planned_evidence:
+        _commit_review_record(records, scope, contradiction, instant)
+    for note in planned_notes:
+        _commit_review_record(records, scope, note, instant)
+    _reproject_reviewed_targets(projections, scope, targets, stored_at=instant)
+    return ReviewEvaluationResult(
+        # A filing reports the review as filed: the resolution's authority is reported by
+        # `resolve_evaluation_review`, so the registered result keeps its own same-attempt rule.
+        review=EvaluationReview(
+            evaluation_id=evaluation.id,
+            attempt_id=attempt.id,
+            kind=request.kind,
+            rationale=planned_notes[0].statement,
+            material=request.material,
+            superseding_evaluation_id=None,
+            requested_at=instant,
+        ),
+        superseding_evaluation=None,
+    )
+
+
+def resolve_evaluation_review(
+    scope: Scope,
+    request: EvaluationReviewResolutionRequest,
+    *,
+    records: RecordStore,
+    attempts: AttemptStore,
+    projections: SkillProjectionStore,
+    clock: Callable[[], datetime],
+) -> EvaluationReviewResolution:
+    """Resolve one review explicitly, through a later independent acknowledgement of the skill.
+
+    Engine Spec §5.4: "A later adequate independent attempt may resolve an observation, with an
+    explicit superseding event." This function *is* that event. It is never called implicitly by a
+    later assessment, it refuses anything short of a later unassisted attempt whose own judgement
+    published `met`, and it records which judgement replaced the reviewed one. Nothing is averaged:
+    the fold either rests on a record or does not (there is no score anywhere in the payload), and
+    after the resolution the contradiction this review raised is retracted while every record stays
+    stored.
+
+    Args:
+        scope: Journey-scoped authorisation; the review and both attempts belong to its journey.
+        request: The reviewed judgement and review kind, the review-note version the caller read,
+            and the later attempt plus its accepted judgement.
+        records: Scope-filtered record store the notes, both judgements and their evidence are read
+            from and the resolved note is written through.
+        attempts: Scope-filtered attempt reads for the reviewed and the resolving attempt.
+        projections: The I4.03 projection port; the affected projections are folded again after the
+            resolved note is stored.
+        clock: Callable returning the resolution instant; it must be timezone-aware.
+
+    Returns:
+        The resolved review, its note version, both judgements, the retracted records and the
+        projections folded again.
+
+    Raises:
+        ValueError: If the scope is not journey-scoped, the request is not one
+            `EvaluationReviewResolutionRequest` or the clock is not callable.
+        NotFoundFailure: If the reviewed judgement, its attempt, the review note, the resolving
+            attempt or the resolving judgement is not visible in the scope, or the resolving
+            judgement minted no evidence. Every case is the identical failure a read raises.
+        ConflictFailure: `STALE_VERSION` when the review note's stored version is not the expected
+            one, so a second resolution or a concurrent filing cannot be silently overwritten, and
+            when the reviewed judgement's record version moved after the review was filed.
+        InvalidDocumentFailure: If a stored note is not a review note, a record does not decode as
+            the contract it claims, or a judgement does not describe its attempt.
+        ValidationFailure: `POLICY_REJECTED` when the resolving attempt is not a later, independent
+            attempt of the same activity, or its judgement is not a `met` verdict. A resolution
+            never grants mastery from a self-report or from a repeated, assisted or failed answer.
+    """
+    if scope.journey_id is None:
+        raise ValueError("resolve_evaluation_review needs a journey-scoped Scope")
+    if type(request) is not EvaluationReviewResolutionRequest:
+        raise ValueError("resolve_evaluation_review needs one EvaluationReviewResolutionRequest")
+    instant = _clock_value(clock, operation=REVIEW_EVALUATION)
+
+    evaluation, reviewed_version, reviewed_attempt = _reviewed_judgement(
+        records, attempts, scope, request.evaluation_id
+    )
+    filed = _stored_review_notes(records, scope, evaluation.id, request.kind)
+    if not filed:
+        raise NotFoundFailure()
+    current = _review_note_version(filed)
+    if request.expected_version != current:
+        raise ConflictFailure(expected_version=request.expected_version, actual_version=current)
+    review_key = _review_key_of_notes(filed)
+    if review_key.reviewed_version != reviewed_version:
+        # The judgement moved under the review: an evaluator override rewrote it, so the review
+        # argues about a version that no longer stands. Refusals precede every write.
+        raise ConflictFailure(
+            expected_version=review_key.reviewed_version,
+            actual_version=reviewed_version,
+        )
+
+    resolving_attempt = attempts.stored_attempt(scope, request.resolving_attempt_id)
+    resolving_evaluation, _ = _read_evaluation(records, scope, request.resolving_evaluation_id)
+    _require_resolving_assessment(
+        resolving_evaluation,
+        resolving_attempt,
+        reviewed_evaluation=evaluation,
+        reviewed_attempt=reviewed_attempt,
+    )
+    resolving_evidence = _attempt_evidence(
+        records, scope, resolving_attempt.id, resolving_evaluation.rubric_version
+    )
+    if not resolving_evidence:
+        raise NotFoundFailure()
+    filed_notes = tuple(_review_note(stored) for stored in filed)
+    raised_ids = tuple(
+        sorted({evidence_id for note in filed_notes for evidence_id in note.evidence_ids})
+    )
+    raised = _named_evidence(records, scope, raised_ids)
+    # Only a self-reported contradiction may be retracted. A judged record — a failed attempt,
+    # say — is history the projection must keep arguing about, so the predicate is narrow on
+    # purpose and matches the one the fold applies.
+    retracted = tuple(
+        sorted(
+            record.id
+            for record in raised
+            if record.claim_direction is EvidenceClaimDirection.CONTRADICTS
+            and record.method is EvidenceMethod.CANDIDATE_CORRECTION
+        )
+    )
+    targets = _evidence_targets((*raised, *resolving_evidence))
+
+    resolved_versions: list[int] = []
+    for stored, note in zip(filed, filed_notes, strict=True):
+        note_key = _required_review_key(stored)
+        if note_key != review_key:
+            raise InvalidDocumentFailure(
+                "the review notes of one judgement disagree on their key, so one resolved review "
+                "cannot describe both.",
+                record_id=note.id,
+                field="applicability",
+            )
+        resolving_ids = tuple(
+            sorted(
+                record.id
+                for record in resolving_evidence
+                if note.skill_id is None or record.skill_id == note.skill_id
+            )
+        )
+        resolved = Observation(
+            id=note.id,
+            kind=note.kind,
+            statement=note.statement,
+            concept_id=note.concept_id,
+            skill_id=note.skill_id,
+            status=RESOLVED_REVIEW_STATUS,
+            evidence_ids=tuple(sorted(set(note.evidence_ids) | set(resolving_ids))),
+            attempt_ids=tuple(sorted(set(note.attempt_ids) | {resolving_attempt.id})),
+            applicability=review_note_applicability(
+                ReviewNoteKey(
+                    evaluation_id=note_key.evaluation_id,
+                    kind=note_key.kind,
+                    material=note_key.material,
+                    requested_at=note_key.requested_at,
+                    reviewed_version=note_key.reviewed_version,
+                    resolved_by=resolving_evaluation.id,
+                )
+            ),
+            superseded_by=None,
+        )
+        version = records.put(
+            scope,
+            note.id,
+            resolved,
+            created_at=instant,
+            expected_version=stored.version,
+        )
+        if version != stored.version + 1:
+            raise InvalidDocumentFailure(
+                "the resolved review note is not the next version of the note it resolves",
+                record_id=note.id,
+                field="version",
+            )
+        resolved_versions.append(version)
+
+    written = _reproject_reviewed_targets(projections, scope, targets, stored_at=instant)
+    return EvaluationReviewResolution(
+        review=EvaluationReview(
+            evaluation_id=review_key.evaluation_id,
+            attempt_id=reviewed_attempt.id,
+            kind=review_key.kind,
+            rationale=filed_notes[0].statement,
+            material=review_key.material,
+            superseding_evaluation_id=resolving_evaluation.id,
+            requested_at=review_key.requested_at,
+        ),
+        review_version=max(resolved_versions),
+        reviewed_evaluation=evaluation,
+        resolving_evaluation=resolving_evaluation,
+        retracted_evidence_ids=retracted,
+        projections=written,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _ReviewTarget:
+    """One judged objective of the reviewed judgement, at the scope its evidence was minted for.
+
+    Attributes:
+        skill_id: Canonical skill the objective targets; the projection that folds it is filed
+            per skill and scope.
+        objective_id: Objective whose evidence the judgement minted.
+        projection_scope: Stated scope the evidence was gathered for.
+    """
+
+    skill_id: SkillId
+    objective_id: ObjectiveId
+    projection_scope: EvidenceScope
+
+
+def _reviewed_judgement(
+    records: RecordStore,
+    attempts: AttemptStore,
+    scope: Scope,
+    evaluation_id: EvaluationId,
+) -> tuple[Evaluation, int, Attempt]:
+    """Read one stored judgement and the immutable attempt it judged, proving they agree.
+
+    Args:
+        records: Scope-filtered record store the judgement is read from.
+        attempts: Scope-filtered attempt reads.
+        scope: Owner and journey the judgement must be visible in.
+        evaluation_id: `evaluation:<uuid7>` judgement under review.
+
+    Returns:
+        The judgement, the record version that was read and the attempt it names.
+
+    Raises:
+        NotFoundFailure: If the judgement or its attempt is not visible in the scope. A foreign
+            judgement and an unknown one raise the identical failure.
+        InvalidDocumentFailure: If the record is not an `Evaluation` naming this identifier, or the
+            judgement does not describe the attempt it is read with.
+    """
+    evaluation, version = _read_evaluation(records, scope, evaluation_id)
+    attempt = attempts.stored_attempt(scope, evaluation.attempt_id)
+    _require_evaluation_judged_attempt(evaluation, attempt)
+    return evaluation, version, attempt
+
+
+def _read_evaluation(
+    records: RecordStore, scope: Scope, evaluation_id: EvaluationId
+) -> tuple[Evaluation, int]:
+    """Read one stored judgement and prove it is the evaluation its identifier names.
+
+    Args:
+        records: Scope-filtered record store.
+        scope: Owner and journey the judgement must be visible in.
+        evaluation_id: `evaluation:<uuid7>` judgement to read.
+
+    Returns:
+        The current version of the judgement and that version's number, which a review names.
+
+    Raises:
+        NotFoundFailure: If the judgement is not visible in the scope.
+        InvalidDocumentFailure: If the row is not a judgement, names another identifier or is filed
+            under another record type.
+    """
+    stored = records.read(scope, evaluation_id)
+    payload = stored.payload
+    if stored.record_type is not RecordType.EVALUATION or not isinstance(payload, Evaluation):
+        raise InvalidDocumentFailure(
+            "the reviewed record is not an Evaluation contract",
+            record_id=evaluation_id,
+            field="payload",
+        )
+    if payload.id != evaluation_id:
+        raise InvalidDocumentFailure(
+            "the reviewed record names another identifier than the one reviewed",
+            record_id=evaluation_id,
+            field="id",
+        )
+    return payload, stored.version
+
+
+def _attempt_evidence(
+    records: RecordStore, scope: Scope, attempt_id: AttemptId, rubric_version: str
+) -> tuple[Evidence, ...]:
+    """Read the evidence one evaluated attempt minted under one rubric version.
+
+    Args:
+        records: Scope-filtered record store.
+        scope: Owner and journey the evidence must be visible in.
+        attempt_id: Attempt whose accepted evidence is read.
+        rubric_version: Rubric version the reviewed judgement was made under, so a later judgement
+            of the same attempt cannot be mistaken for the reviewed one.
+
+    Returns:
+        The records in identifier order.
+
+    Raises:
+        InvalidDocumentFailure: If a stored evidence row does not decode as an evidence record.
+    """
+    found: list[Evidence] = []
+    for stored in records.list(scope, RecordType.EVIDENCE):
+        payload = stored.payload
+        if not isinstance(payload, Evidence):
+            raise InvalidDocumentFailure(
+                "a stored evidence row did not decode as an evidence record",
+                record_id=stored.record_id,
+                field="payload",
+            )
+        if payload.attempt_id == attempt_id and payload.rubric_version == rubric_version:
+            found.append(payload)
+    return tuple(sorted(found, key=lambda record: record.id))
+
+
+def _disputed_targets(
+    records: RecordStore, scope: Scope, evaluation: Evaluation, attempt: Attempt
+) -> tuple[_ReviewTarget, ...]:
+    """Collect the judged objectives one review argues about, in skill then objective order.
+
+    Args:
+        records: Scope-filtered record store.
+        scope: Owner and journey the evidence must be visible in.
+        evaluation: The reviewed judgement.
+        attempt: The immutable attempt it judged.
+
+    Returns:
+        One target per (skill, objective, scope) the judgement minted evidence for. A judgement
+        that decided nothing minted nothing, so a review of it targets nothing and only records
+        itself.
+    """
+    evidence = _attempt_evidence(records, scope, attempt.id, evaluation.rubric_version)
+    targets = {
+        _ReviewTarget(
+            skill_id=record.skill_id,
+            objective_id=record.objective_id,
+            projection_scope=record.scope,
+        )
+        for record in evidence
+        if record.objective_id is not None
+    }
+    return tuple(
+        sorted(
+            targets,
+            key=lambda target: (target.skill_id, target.objective_id, target.projection_scope),
+        )
+    )
+
+
+def _evidence_targets(evidence: Sequence[Evidence]) -> tuple[_ReviewTarget, ...]:
+    """Collect the judged objectives a set of evidence records covers, in identifier order.
+
+    Args:
+        evidence: Evidence records whose objectives are folded.
+
+    Returns:
+        One target per (skill, objective, scope), each once, in identifier order.
+    """
+    targets = {
+        _ReviewTarget(
+            skill_id=record.skill_id,
+            objective_id=record.objective_id,
+            projection_scope=record.scope,
+        )
+        for record in evidence
+        if record.objective_id is not None
+    }
+    return tuple(
+        sorted(
+            targets,
+            key=lambda target: (target.skill_id, target.objective_id, target.projection_scope),
+        )
+    )
+
+
+def _stored_review_notes(
+    records: RecordStore, scope: Scope, evaluation_id: EvaluationId, kind: EvaluationReviewKind
+) -> tuple[StoredRecord[StrictModel], ...]:
+    """Read the current version of every review note one judgement already carries for one kind.
+
+    Args:
+        records: Scope-filtered record store.
+        scope: Owner and journey the notes must be visible in.
+        evaluation_id: Judgement whose reviews are looked up.
+        kind: Review kind looked up; one judgement carries at most one review of each kind.
+
+    Returns:
+        The stored notes in identifier order; empty when this judgement holds none.
+
+    Raises:
+        InvalidDocumentFailure: If a stored observation row does not decode as an observation.
+    """
+    found: list[StoredRecord[StrictModel]] = []
+    for stored in records.list(scope, RecordType.OBSERVATION):
+        payload = stored.payload
+        if not isinstance(payload, Observation):
+            raise InvalidDocumentFailure(
+                "a stored observation row did not decode as an observation record",
+                record_id=stored.record_id,
+                field="payload",
+            )
+        key = review_note_key(payload)
+        if key is None or key.evaluation_id != evaluation_id or key.kind is not kind:
+            continue
+        found.append(stored)
+    return tuple(found)
+
+
+def _review_note(stored: StoredRecord[StrictModel]) -> Observation:
+    """Return the observation payload of one stored review note.
+
+    Args:
+        stored: Stored record already selected as a review note.
+
+    Returns:
+        The observation payload.
+
+    Raises:
+        InvalidDocumentFailure: If the row did not decode as an observation, which would mean the
+            selection and the record disagree.
+    """
+    payload = stored.payload
+    if not isinstance(payload, Observation):
+        raise InvalidDocumentFailure(
+            "the stored review note is not an Observation contract",
+            record_id=stored.record_id,
+            field="payload",
+        )
+    return payload
+
+
+def _required_review_key(stored: StoredRecord[StrictModel]) -> ReviewNoteKey:
+    """Return the review key of one stored review note, refusing a note without one.
+
+    Args:
+        stored: Stored review note.
+
+    Returns:
+        The decoded review key.
+
+    Raises:
+        InvalidDocumentFailure: If the note carries no review key. The record is selected by that
+            key, so a missing one is a stored-content or routing defect rather than a learner
+            outcome.
+    """
+    key = review_note_key(_review_note(stored))
+    if key is None:
+        raise InvalidDocumentFailure(
+            "the stored review note does not carry this runtime's review key",
+            record_id=stored.record_id,
+            field="applicability",
+        )
+    return key
+
+
+def _review_key_of_notes(filed: Sequence[StoredRecord[StrictModel]]) -> ReviewNoteKey:
+    """Return the one review key the notes of one judgement and kind share.
+
+    A review is one learner's statement about one judgement, so its notes were written together and
+    carry one key. Disagreement means the notes were written by different requests, and resolving or
+    replaying them as one review would misdescribe both.
+
+    Args:
+        filed: Stored review notes of one judgement and kind.
+
+    Returns:
+        Their common review key.
+
+    Raises:
+        InvalidDocumentFailure: If the notes disagree, which no legal write path can produce.
+    """
+    keys = {_required_review_key(stored) for stored in filed}
+    if len(keys) != 1:
+        raise InvalidDocumentFailure(
+            "the review notes of one judgement carry different review keys, so they are not one "
+            "review",
+            field="applicability",
+        )
+    return next(iter(keys))
+
+
+def _review_note_version(filed: Sequence[StoredRecord[StrictModel]]) -> int:
+    """Return the version the review notes of one judgement share.
+
+    Args:
+        filed: Stored review notes of one judgement and kind.
+
+    Returns:
+        Their one common version; a review's notes are written together and resolved together.
+
+    Raises:
+        InvalidDocumentFailure: If the notes disagree on their version, which no legal write path
+            can produce.
+    """
+    versions = {stored.version for stored in filed}
+    if len(versions) != 1:
+        raise InvalidDocumentFailure(
+            "the review notes of one judgement carry different versions, so no single review "
+            "version can be reported",
+            field="version",
+        )
+    return filed[0].version
+
+
+def _reviewed_skills(targets: Sequence[_ReviewTarget]) -> tuple[SkillId | None, ...]:
+    """Return the skills one review's notes are filed for, or `(None,)` when it disputed nothing.
+
+    Args:
+        targets: Judged objectives the review argues about.
+
+    Returns:
+        The distinct skills in identifier order; a review of a judgement that minted no evidence
+        carries one note without a skill, because IDD §5.3 files an observation about a learner
+        either way and the review still has to be stored and reviewable.
+    """
+    skills = tuple(sorted({target.skill_id for target in targets}))
+    return skills if skills else (None,)
+
+
+def _repeats_filed_review(
+    filed: Sequence[StoredRecord[StrictModel]],
+    *,
+    request: EvaluationReviewRequest,
+    attempt_id: AttemptId,
+    targets: Sequence[_ReviewTarget],
+) -> bool:
+    """Report whether the review already filed describes this request exactly.
+
+    A replay is recognised by the review's own key plus the facts the learner stated: the
+    materiality claim, the words and the reviewed attempt, and the set of skills its notes are filed
+    for. The contradiction records a material review raised are derived from the judgement's
+    evidence at filing time, so they are not compared: a judgement that has since minted more
+    evidence for the same attempt cannot turn a different review into this one, because every stated
+    fact has to match as well.
+
+    Args:
+        filed: Stored review notes already filed for this judgement and kind.
+        request: The request being compared.
+        attempt_id: Immutable attempt the reviewed judgement judged.
+        targets: Judged objectives the request would argue about.
+
+    Returns:
+        True when this request is the review the notes already record.
+    """
+    notes = tuple(_review_note(stored) for stored in filed)
+    keys = tuple(_required_review_key(stored) for stored in filed)
+    if any(key.material is not request.material for key in keys):
+        return False
+    if {note.skill_id for note in notes} != set(_reviewed_skills(targets)):
+        return False
+    return all(
+        note.statement == request.rationale and note.attempt_ids == (attempt_id,) for note in notes
+    )
+
+
+def _filed_review(
+    filed: Sequence[StoredRecord[StrictModel]],
+    *,
+    request: EvaluationReviewRequest,
+    attempt_id: AttemptId,
+) -> EvaluationReview:
+    """Build the contract view of a review that was already filed, exactly as it was filed.
+
+    Args:
+        filed: Stored review notes of this judgement and kind.
+        request: The replaying request, which names the kind under review.
+        attempt_id: Immutable attempt the reviewed judgement judged.
+
+    Returns:
+        The review as filed: its stored words, its recorded claim and its filing instant, with no
+        superseding evaluation, because a filing never replaces the judgement it reviews.
+    """
+    key = _review_key_of_notes(filed)
+    return EvaluationReview(
+        evaluation_id=key.evaluation_id,
+        attempt_id=attempt_id,
+        kind=request.kind,
+        rationale=_review_note(filed[0]).statement,
+        material=key.material,
+        superseding_evaluation_id=None,
+        requested_at=key.requested_at,
+    )
+
+
+def _planned_contradictions(
+    *,
+    request: EvaluationReviewRequest,
+    evaluation: Evaluation,
+    attempt: Attempt,
+    targets: Sequence[_ReviewTarget],
+    observed_at: datetime,
+    new_evidence_id: Callable[[], EvidenceId],
+) -> tuple[Evidence, ...]:
+    """Build every contradicting record one material review raises, before any of them is written.
+
+    Args:
+        request: The review being filed.
+        evaluation: The reviewed judgement.
+        attempt: The immutable attempt it judged.
+        targets: Judged objectives the review argues about.
+        observed_at: Filing instant from the caller's clock.
+        new_evidence_id: Authority minting each identifier; called only for a material review.
+
+    Returns:
+        One record per target, in target order; empty for an immaterial review, which argues about
+        nothing and therefore lowers nothing.
+
+    Raises:
+        ValueError: If the identifier factory is not callable.
+        InvalidDocumentFailure: If the judgement does not describe the attempt.
+    """
+    if not request.material:
+        return ()
+    if not callable(new_evidence_id):
+        raise ValueError("review_evaluation needs a callable evidence identifier factory")
+    return tuple(
+        dispute_evidence(
+            evaluation=evaluation,
+            attempt=attempt,
+            objective_id=target.objective_id,
+            skill_id=target.skill_id,
+            scope=target.projection_scope,
+            evidence_id=_minted_evidence_id(new_evidence_id),
+            observed_at=observed_at,
+        )
+        for target in targets
+    )
+
+
+def _planned_review_notes(
+    *,
+    request: EvaluationReviewRequest,
+    attempt: Attempt,
+    targets: Sequence[_ReviewTarget],
+    evidence: Sequence[Evidence],
+    requested_at: datetime,
+    reviewed_version: int,
+    new_observation_id: Callable[[], ObservationId],
+) -> tuple[Observation, ...]:
+    """Build every review note one filed review writes, before any of them is written.
+
+    Args:
+        request: The review being filed.
+        attempt: The immutable attempt the reviewed judgement judged.
+        targets: Judged objectives the review argues about.
+        evidence: The contradicting records the review raises, in target order.
+        requested_at: Filing instant from the caller's clock.
+        reviewed_version: Record version of the judgement the learner read, which the key records.
+        new_observation_id: Authority minting each note identifier.
+
+    Returns:
+        One note per reviewed skill, or one note without a skill when the judgement decided nothing.
+        Each note is `suspected`: one disagreement is one signal, never a trait (IDD §5.3).
+
+    Raises:
+        ValueError: If the identifier factory is not callable; a note cannot be stored without one.
+    """
+    if not callable(new_observation_id):
+        raise ValueError("review_evaluation needs a callable observation identifier factory")
+    applicability = review_note_applicability(
+        ReviewNoteKey(
+            evaluation_id=request.evaluation_id,
+            kind=request.kind,
+            material=request.material,
+            requested_at=requested_at,
+            reviewed_version=reviewed_version,
+        )
+    )
+    notes: list[Observation] = []
+    for skill_id in _reviewed_skills(targets):
+        notes.append(
+            Observation(
+                id=_minted_observation_id(new_observation_id),
+                kind=REVIEW_NOTE_KIND,
+                statement=request.rationale,
+                skill_id=skill_id,
+                status=UNRESOLVED_REVIEW_STATUS,
+                evidence_ids=tuple(
+                    sorted(
+                        record.id
+                        for record in evidence
+                        if skill_id is None or record.skill_id == skill_id
+                    )
+                ),
+                attempt_ids=(attempt.id,),
+                applicability=applicability,
+                superseded_by=None,
+            )
+        )
+    return tuple(notes)
+
+
+def _commit_review_record(
+    records: RecordStore, scope: Scope, payload: Evidence | Observation, instant: datetime
+) -> None:
+    """Write one immutably filed review record at version 1 of its own identifier.
+
+    Args:
+        records: Scope-filtered record store; the only write route (ADR-002).
+        scope: Journey-scoped authorisation the row belongs to.
+        payload: The contradiction or the review note to store.
+        instant: Commit instant from the caller's clock, timezone-aware.
+
+    Raises:
+        ConflictFailure: If the identifier already exists, which a fresh minted identifier cannot
+            legitimately do.
+        InvalidDocumentFailure: If the committed row is not the first version of its identifier.
+    """
+    version = records.put(scope, payload.id, payload, created_at=instant, expected_version=None)
+    if version != FIRST_REVIEW_VERSION:
+        raise InvalidDocumentFailure(
+            "the committed review record is not the first version of its own identifier",
+            record_id=payload.id,
+            field="version",
+        )
+
+
+def _reproject_reviewed_targets(
+    projections: SkillProjectionStore,
+    scope: Scope,
+    targets: Sequence[_ReviewTarget],
+    *,
+    stored_at: datetime,
+) -> tuple[ProjectionWrite, ...]:
+    """Fold every affected skill-scope projection again from the records just written.
+
+    Args:
+        projections: The I4.03 projection port.
+        scope: Journey-scoped authorisation.
+        targets: Judged objectives whose projections are affected.
+        stored_at: Commit instant for the derived rows.
+
+    Returns:
+        The projection writes, in skill then scope order. A review that changes nothing decidable
+        produces identical payload bytes, so the port reports it as no write.
+
+    Raises:
+        ValueError: If a projection's required objectives cannot be established.
+        ConflictFailure: `STALE_VERSION` if a stored row is newer than the fold's watermark.
+    """
+    pairs = tuple(sorted({(target.skill_id, target.projection_scope) for target in targets}))
+    return tuple(
+        project_skill_state(
+            projections,
+            scope,
+            skill_id=skill_id,
+            projection_scope=projection_scope,
+            required_objective_ids=_required_objectives(
+                projections, scope, skill_id, projection_scope, targets
+            ),
+            stored_at=stored_at,
+        )
+        for skill_id, projection_scope in pairs
+    )
+
+
+def _required_objectives(
+    projections: SkillProjectionStore,
+    scope: Scope,
+    skill_id: SkillId,
+    projection_scope: EvidenceScope,
+    targets: Sequence[_ReviewTarget],
+) -> tuple[ObjectiveId, ...]:
+    """Return the required objectives the projection of one skill at one scope folds.
+
+    A stored projection already states the requirement set it was built under, and a review must not
+    narrow it: folding a demonstrated row with a smaller required set would silently promote an
+    objective nobody demonstrated. Only when no row exists yet is the set derived from the evidence
+    the reviewed judgement minted.
+
+    Args:
+        projections: The I4.03 projection port.
+        scope: Journey-scoped authorisation.
+        skill_id: Canonical skill whose projection is folded.
+        projection_scope: Stated scope of the claim.
+        targets: Judged objectives the review argues about.
+
+    Returns:
+        The required objective identifiers, sorted.
+
+    Raises:
+        ValueError: If no row exists and no target names this skill at this scope; there would be
+            nothing to project, and a vacuous requirement set is refused by `build_skill_state`.
+    """
+    stored = projections.stored_projection(scope, skill_id, projection_scope)
+    if stored is not None:
+        return stored.projection.required_objective_ids
+    required = tuple(
+        sorted(
+            {
+                target.objective_id
+                for target in targets
+                if target.skill_id == skill_id and target.projection_scope == projection_scope
+            }
+        )
+    )
+    if not required:
+        raise ValueError(
+            f"a review of {skill_id} at scope {projection_scope} has no required objective to "
+            "project; I4.05 owns the wider requirement set a stored row would state."
+        )
+    return required
+
+
+def _named_evidence(
+    records: RecordStore, scope: Scope, evidence_ids: Sequence[EvidenceId]
+) -> tuple[Evidence, ...]:
+    """Read the evidence records one stored note names.
+
+    Args:
+        records: Scope-filtered record store.
+        scope: Owner and journey the records must be visible in.
+        evidence_ids: Evidence identifiers the note links, in identifier order.
+
+    Returns:
+        The records, in the order given.
+
+    Raises:
+        NotFoundFailure: If one of them is not visible in the scope.
+        InvalidDocumentFailure: If a row is not filed under the evidence record type or does not
+            decode as an evidence record.
+    """
+    found: list[Evidence] = []
+    for evidence_id in evidence_ids:
+        stored = records.read(scope, evidence_id)
+        payload = stored.payload
+        if stored.record_type is not RecordType.EVIDENCE or not isinstance(payload, Evidence):
+            raise InvalidDocumentFailure(
+                "the review note names a record that is not an evidence record",
+                record_id=evidence_id,
+                field="payload",
+            )
+        found.append(payload)
+    return tuple(found)
+
+
+def _require_resolving_assessment(
+    resolving_evaluation: Evaluation,
+    resolving_attempt: Attempt,
+    *,
+    reviewed_evaluation: Evaluation,
+    reviewed_attempt: Attempt,
+) -> None:
+    """Prove the resolving judgement is a later, independent, adequate assessment of one activity.
+
+    Engine Spec §5.4 allows a later *adequate independent* attempt to resolve an observation, and
+    IDD §5.2 forbids treating assistance, a repeated answer or a weak result as one. Every condition
+    is checked here, so no caller can resolve a review by naming any record it happens to hold.
+
+    Args:
+        resolving_evaluation: Judgement the caller names as the authority.
+        resolving_attempt: The attempt that judgement judged.
+        reviewed_evaluation: The reviewed judgement, read so its attempt is known.
+        reviewed_attempt: The attempt the reviewed judgement judged.
+
+    Raises:
+        InvalidDocumentFailure: If the resolving judgement does not describe the resolving attempt,
+            or the two attempts answer different activities.
+        ValidationFailure: `POLICY_REJECTED` when the resolving attempt is the reviewed attempt, is
+            not later, was assisted or is of a method that cannot support demonstration, or when its
+            judgement did not publish `met`. A resolution never promotes a self-report.
+    """
+    _require_evaluation_judged_attempt(resolving_evaluation, resolving_attempt)
+    if reviewed_evaluation.activity_id != reviewed_attempt.activity_id:
+        raise InvalidDocumentFailure(
+            "the reviewed judgement names another activity than its attempt answers",
+            record_id=reviewed_evaluation.id,
+            field="activity_id",
+        )
+    if resolving_attempt.activity_id != reviewed_attempt.activity_id:
+        raise ValidationFailure(
+            ErrorCode.POLICY_REJECTED,
+            "the resolving attempt answers another activity than the reviewed judgement; Engine "
+            "Spec §5.4 resolves a review with a later attempt of the same activity.",
+            details={"field": "activity_id", "record_id": resolving_attempt.id},
+        )
+    if resolving_attempt.id == reviewed_attempt.id:
+        raise ValidationFailure(
+            ErrorCode.POLICY_REJECTED,
+            "a review is resolved by a later attempt, not by the answer it judged; re-assessing "
+            "one attempt supersedes evidence rather than resolving a dispute about it.",
+            details={"field": "attempt_id", "record_id": resolving_attempt.id},
+        )
+    if resolving_attempt.attempt_number <= reviewed_attempt.attempt_number:
+        raise ValidationFailure(
+            ErrorCode.POLICY_REJECTED,
+            "the resolving attempt is not later than the attempt under review; Engine Spec §5.4 "
+            "requires a later independent attempt.",
+            details={"field": "attempt_number", "record_id": resolving_attempt.id},
+        )
+    if not attempt_can_demonstrate(resolving_attempt):
+        raise ValidationFailure(
+            ErrorCode.POLICY_REJECTED,
+            "the resolving attempt was assisted or of a method that cannot support demonstration; "
+            "IDD §5.2 keeps an assisted answer to practice, so it cannot resolve a dispute.",
+            details={"field": "assistance", "record_id": resolving_attempt.id},
+        )
+    if resolving_evaluation.aggregate is not RubricOutcome.MET:
+        raise ValidationFailure(
+            ErrorCode.POLICY_REJECTED,
+            "the resolving judgement did not publish `met`; Engine Spec §5.4 resolves a review "
+            "with an adequate assessment, and a partial or failed answer resolves nothing.",
+            details={"field": "aggregate", "record_id": resolving_evaluation.id},
+        )
+
+
+def _clock_value(clock: Callable[[], datetime], *, operation: str) -> datetime:
+    """Read the injected clock once and prove it returned a usable instant.
+
+    Args:
+        clock: Callable returning the instant the review records.
+        operation: Operation name used in the refusal.
+
+    Returns:
+        The timezone-aware instant.
+
+    Raises:
+        ValueError: If the clock is not callable, or returned a naive datetime. A naive instant
+            would compare as local time on one machine and UTC on another.
+    """
+    if not callable(clock):
+        raise ValueError(f"{operation} needs a callable clock")
+    instant = clock()
+    if instant.utcoffset() is None:
+        raise ValueError(f"the {operation} clock must return a timezone-aware datetime")
+    return instant
+
+
+def _minted_evidence_id(new_evidence_id: Callable[[], EvidenceId]) -> EvidenceId:
+    """Mint one contradiction identifier through the injected factory and prove its shape.
+
+    Args:
+        new_evidence_id: Authority that mints the identifier.
+
+    Returns:
+        The validated `evidence:<uuid7>` identifier.
+
+    Raises:
+        ValueError: If the factory returns a value D-04 does not allow.
+    """
+    try:
+        return _EVIDENCE_ID_ADAPTER.validate_python(new_evidence_id())
+    except ValidationError as error:
+        raise ValueError(
+            "the evidence identifier factory returned a value D-04 does not allow"
+        ) from error
+
+
+def _minted_observation_id(new_observation_id: Callable[[], ObservationId]) -> ObservationId:
+    """Mint one review-note identifier through the injected factory and prove its shape.
+
+    Args:
+        new_observation_id: Authority that mints the identifier.
+
+    Returns:
+        The validated `observation:<uuid7>` identifier.
+
+    Raises:
+        ValueError: If the factory returns a value D-04 does not allow.
+    """
+    try:
+        return _OBSERVATION_ID_ADAPTER.validate_python(new_observation_id())
+    except ValidationError as error:
+        raise ValueError(
+            "the observation identifier factory returned a value D-04 does not allow"
+        ) from error
