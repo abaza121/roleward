@@ -764,6 +764,49 @@ def test_malformed_provider_body_is_a_typed_failure_without_echoed_text(tmp_path
     assert len(double.generation_requests()) == 1
 
 
+def test_a_malformed_completion_carries_its_shape_without_its_text(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A refused 2xx body reports its envelope shape, and no content, in the diagnostic."""
+    _write_prompt(tmp_path, "contract-probe")
+    body: dict[str, object] = {
+        "id": "chatcmpl-synthetic",
+        "object": "chat.completion",
+        "model": LIVE_MODEL,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": None},
+                "finish_reason": "length",
+            }
+        ],
+        "usage": dict(REPORTED_USAGE),
+        f"note_for_{REDACTION_MARKER}": "unexpected provider text",
+    }
+    double = DeployDouble(generation=[httpx.Response(200, json=body)])
+    gateway = _probed_gateway(double, tmp_path)
+
+    with caplog.at_level(logging.DEBUG, logger="roleward.adapters.llm.live"):
+        with pytest.raises(LiveProviderError) as caught:
+            gateway.generate("contract-probe", SYNTHETIC_CONTEXT, LiveProbeProposal, LIMITS)
+
+    shape = caught.value.malformed_shape
+    assert shape is not None
+    assert shape.body_is_json is True
+    assert shape.choices_length == 1
+    assert shape.choice_keys == ("finish_reason", "index", "message")
+    assert shape.message_keys == ("content", "role")
+    assert shape.content_python_type == "NoneType"
+    assert shape.content_length is None
+    assert shape.content_part_count is None
+    assert shape.finish_reason == "length"
+    # The unexpected non-token key is counted but never printed, and no body text is attached.
+    assert shape.top_level_key_count == 6
+    assert REDACTION_MARKER not in repr(shape)
+    assert REDACTION_MARKER not in str(caught.value)
+    assert all(REDACTION_MARKER not in record.getMessage() for record in caplog.records)
+
+
 def test_invalid_json_is_repaired_once_and_both_calls_are_recorded(tmp_path: Path) -> None:
     """ADR-005: one bounded repair, with the invalid call's usage still recorded."""
     _write_prompt(tmp_path, "contract-probe")

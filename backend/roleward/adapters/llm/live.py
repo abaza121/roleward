@@ -172,6 +172,10 @@ class LiveProviderError(ProviderFailure):
     Attributes:
         kind: Closed reason code describing the failure.
         status: HTTP status of the failed response, or `None` when no response existed.
+        malformed_shape: Structural summary of a 2xx body the completion parser refused, or `None`
+            when the failure is not a malformed completion. It holds key names, type names and
+            counts only, so a diagnostic can say what the body looked like without carrying a
+            provider message, a prompt or model output.
     """
 
     def __init__(
@@ -183,6 +187,7 @@ class LiveProviderError(ProviderFailure):
         status: int | None = None,
         retryable: bool = False,
         details: ErrorDetails | None = None,
+        malformed_shape: MalformedCompletionShape | None = None,
     ) -> None:
         """Build one redacted provider failure.
 
@@ -193,10 +198,12 @@ class LiveProviderError(ProviderFailure):
             status: HTTP status of the failed response, or `None` when no response existed.
             retryable: Whether a caller may retry the same request unchanged.
             details: Optional D-06 allowlisted facts; no adapter call site supplies provider text.
+            malformed_shape: Text-free structure of a refused 2xx body, for a diagnostic log line.
         """
         super().__init__(code, message, details=details, retryable=retryable)
         self.kind = kind
         self.status = status
+        self.malformed_shape = malformed_shape
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,6 +271,70 @@ class _Completion:
     content: str
     reported_model: str | None
     usage: ProviderUsage
+
+
+#: Grammar a provider-controlled key name must match before a diagnostic may print it.
+#:
+#: Envelope keys are short tokens, so a long or punctuated key is not something a Chat Completions
+#: object should carry. Printing only token-shaped keys keeps a diagnostic from becoming a channel
+#: for provider text, while still naming the fields a reviewer needs to diagnose a shape mismatch.
+SAFE_KEY_PATTERN: Final[str] = r"[A-Za-z_][A-Za-z0-9_-]{0,23}"
+
+#: How many safe key names one shape summary prints per level.
+MAX_SHAPE_KEYS: Final[int] = 12
+
+#: Closed vocabulary of a Chat Completions `finish_reason`, mapped from provider text.
+FINISH_REASONS: Final[frozenset[str]] = frozenset(
+    {"stop", "length", "tool_calls", "content_filter", "function_call"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class MalformedCompletionShape:
+    """Text-free structure of one 2xx body the Chat Completions parser refused.
+
+    A malformed 2xx body used to be reported only as a kind and a status, which cannot say whether
+    the provider answered with a legitimate variant the adapter should accept or with an empty
+    completion. This record names the envelope's shape instead: safe key names, Python type names
+    and counts. It never carries message content, an excerpt, a provider message or a header, so a
+    diagnostic may print it and a test can prove the redaction.
+
+    Attributes:
+        body_bytes: Size of the response body in bytes.
+        body_is_json: Whether the body parsed as a JSON object at all.
+        top_level_keys: Sorted safe key names of the top-level object, capped at `MAX_SHAPE_KEYS`.
+        top_level_key_count: Distinct key count at the top level, including names not printed.
+        choices_length: Length of `choices` when it is a list, otherwise `0`.
+        choice_keys: Sorted safe key names of `choices[0]` when it is an object.
+        choice_key_count: Distinct key count of `choices[0]`, including names not printed.
+        message_keys: Sorted safe key names of `choices[0].message` when it is an object.
+        message_key_count: Distinct key count of that message, including names not printed.
+        content_python_type: `type(content).__name__`, or `"absent"` when the message has none.
+        content_types: Sorted element type names when `content` is a list, otherwise empty.
+        content_length: Code-point length when `content` is a string, otherwise `None`.
+        content_part_count: Element count when `content` is a list, otherwise `None`.
+        content_item_keys: Sorted safe key names across object elements of a list content.
+        content_item_key_count: Distinct element key count, including names not printed.
+        finish_reason: The closed `finish_reason` value, `"other"` for an unrecognised string or
+            `None` when the field is absent.
+    """
+
+    body_bytes: int
+    body_is_json: bool
+    top_level_keys: tuple[str, ...]
+    top_level_key_count: int
+    choices_length: int
+    choice_keys: tuple[str, ...]
+    choice_key_count: int
+    message_keys: tuple[str, ...]
+    message_key_count: int
+    content_python_type: str
+    content_types: tuple[str, ...]
+    content_length: int | None
+    content_part_count: int | None
+    content_item_keys: tuple[str, ...]
+    content_item_key_count: int
+    finish_reason: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -491,6 +562,124 @@ def _parse_completion(response: httpx.Response) -> _Completion | None:
         content=content,
         reported_model=reported_model if isinstance(reported_model, str) else None,
         usage=_reported_usage(document) or ProviderUsage.unreported(),
+    )
+
+
+def _safe_key_names(value: Mapping[str, object]) -> tuple[tuple[str, ...], int]:
+    """Return the printable key names of one JSON object and its full distinct key count.
+
+    Args:
+        value: Parsed JSON object from an untrusted provider body.
+
+    Returns:
+        The sorted key names that match `SAFE_KEY_PATTERN`, capped at `MAX_SHAPE_KEYS`, and the
+        number of distinct keys the object actually holds. A key that is not a short token is
+        counted but never printed, so provider-supplied text cannot ride a diagnostic line.
+    """
+    safe = sorted(key for key in value if re.fullmatch(SAFE_KEY_PATTERN, key) is not None)
+    return tuple(safe[:MAX_SHAPE_KEYS]), len(value)
+
+
+def _content_shape(
+    message: Mapping[str, object] | None,
+) -> tuple[str, tuple[str, ...], int | None, int | None]:
+    """Summarise one assistant message's `content` without reading any of its text.
+
+    Args:
+        message: The parsed `choices[0].message` object, or `None` when it is absent.
+
+    Returns:
+        The value's Python type name (or `"absent"`), the sorted element type names when the value
+        is a list, the code-point length when it is a string, and the element count when it is a
+        list. Nothing here returns the value itself.
+    """
+    if message is None or "content" not in message:
+        return "absent", (), None, None
+    value = message["content"]
+    type_name = type(value).__name__
+    if isinstance(value, str):
+        return type_name, (), len(value), None
+    if isinstance(value, list):
+        elements = cast("list[object]", value)
+        types = tuple(sorted({type(item).__name__ for item in elements}))
+        return type_name, types, None, len(elements)
+    return type_name, (), None, None
+
+
+def _completion_shape(response: httpx.Response) -> MalformedCompletionShape:
+    """Summarise the structure of one 2xx body the completion parser refused.
+
+    Args:
+        response: Provider response already known to have a 2xx status.
+
+    Returns:
+        The text-free shape a diagnostic may log. The body is re-read here, after the parser already
+        refused it, so this function repeats no acceptance rule and can never turn a refusal into a
+        success.
+    """
+    body_bytes = len(response.content)
+    document = _json_document(response.text)
+    if document is None:
+        return MalformedCompletionShape(
+            body_bytes=body_bytes,
+            body_is_json=False,
+            top_level_keys=(),
+            top_level_key_count=0,
+            choices_length=0,
+            choice_keys=(),
+            choice_key_count=0,
+            message_keys=(),
+            message_key_count=0,
+            content_python_type="absent",
+            content_types=(),
+            content_length=None,
+            content_part_count=None,
+            content_item_keys=(),
+            content_item_key_count=0,
+            finish_reason=None,
+        )
+    top_level_keys, top_level_key_count = _safe_key_names(document)
+    choices = document.get("choices")
+    choice_list: list[object] = cast("list[object]", choices) if isinstance(choices, list) else []
+    choice = _mapping(choice_list[0]) if choice_list else None
+    choice_keys, choice_key_count = _safe_key_names(choice) if choice is not None else ((), 0)
+    message = _mapping(choice.get("message")) if choice is not None else None
+    message_keys, message_key_count = _safe_key_names(message) if message is not None else ((), 0)
+    content = None if message is None else message.get("content")
+    content_python_type, content_types, content_length, content_part_count = _content_shape(message)
+    item_keys: set[str] = set()
+    item_key_count = 0
+    if isinstance(content, list):
+        for element in cast("list[object]", content):
+            item = _mapping(element)
+            if item is None:
+                continue
+            keys, count = _safe_key_names(item)
+            item_keys.update(keys)
+            item_key_count += count
+    finish_reason_value = choice.get("finish_reason") if choice is not None else None
+    finish_reason = (
+        finish_reason_value
+        if isinstance(finish_reason_value, str) and finish_reason_value in FINISH_REASONS
+        else ("other" if isinstance(finish_reason_value, str) else None)
+    )
+    return MalformedCompletionShape(
+        body_bytes=body_bytes,
+        body_is_json=True,
+        top_level_keys=top_level_keys,
+        top_level_key_count=top_level_key_count,
+        choices_length=len(choice_list),
+        choice_keys=choice_keys,
+        choice_key_count=choice_key_count,
+        message_keys=message_keys,
+        message_key_count=message_key_count,
+        content_python_type=content_python_type,
+        content_types=content_types,
+        content_length=content_length,
+        content_part_count=content_part_count,
+        content_item_keys=tuple(sorted(item_keys)[:MAX_SHAPE_KEYS]),
+        content_item_key_count=item_key_count,
+        finish_reason=finish_reason,
     )
 
 
@@ -1259,7 +1448,10 @@ class LiveGateway:
             LiveProviderError: When the provider, transport or budget check refuses the request.
         """
         completion, rejected = self._request(
-            body, parse=_parse_completion, allow_rejection=allow_rejection
+            body,
+            parse=_parse_completion,
+            allow_rejection=allow_rejection,
+            malformed_shape=_completion_shape,
         )
         if rejected:
             return None
@@ -1282,6 +1474,7 @@ class LiveGateway:
         *,
         parse: Callable[[httpx.Response], T | None],
         allow_rejection: bool = False,
+        malformed_shape: Callable[[httpx.Response], MalformedCompletionShape] | None = None,
     ) -> tuple[T | None, bool]:
         """Perform one request with at most one bounded retry.
 
@@ -1289,6 +1482,9 @@ class LiveGateway:
             body: Complete Chat Completions body.
             parse: Callback that turns a 2xx response into a value, or `None` if it is malformed.
             allow_rejection: When True, a 400 or 422 returns `(None, True)`; otherwise it fails.
+            malformed_shape: Optional summariser for a refused 2xx body. Only the completion
+                parser supplies one, because only it has a shape a reviewer can diagnose; the
+                summary carries key names, types and counts, never content.
 
         Returns:
             `(value, False)` for a parsed 2xx response, or `(None, True)` for an allowed rejection.
@@ -1306,10 +1502,12 @@ class LiveGateway:
                 value = parse(exchange.response)
                 if value is not None:
                     return value, False
+                shape = malformed_shape(exchange.response) if malformed_shape is not None else None
                 failure = self._error(
                     LiveFailureKind.MALFORMED_RESPONSE,
                     exchange.response.status_code,
                     retryable=True,
+                    malformed_shape=shape,
                 )
                 may_be_billed = True
             elif exchange.response is not None and allow_rejection and exchange.feature_rejected:
@@ -1398,7 +1596,12 @@ class LiveGateway:
         )
 
     def _error(
-        self, kind: LiveFailureKind, status: int | None, *, retryable: bool
+        self,
+        kind: LiveFailureKind,
+        status: int | None,
+        *,
+        retryable: bool,
+        malformed_shape: MalformedCompletionShape | None = None,
     ) -> LiveProviderError:
         """Build one redacted provider failure from a closed kind and a status.
 
@@ -1406,6 +1609,7 @@ class LiveGateway:
             kind: Closed reason code.
             status: HTTP status, or `None` when no response existed.
             retryable: Whether a retry of the same request is permitted.
+            malformed_shape: Text-free structure of a refused 2xx body, when one was measured.
 
         Returns:
             The typed failure. It carries no provider body, prompt, response text or credential.
@@ -1416,6 +1620,7 @@ class LiveGateway:
             kind=kind,
             status=status,
             retryable=retryable,
+            malformed_shape=malformed_shape,
         )
 
     def _result[ProposalT: StrictModel](

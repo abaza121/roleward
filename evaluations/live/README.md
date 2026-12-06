@@ -75,10 +75,20 @@ fixture, and keep the case's expectations unchanged so the comparison stays hone
 
 ## Scoring and counting
 
+Each case is scored from one generator call with a completion ceiling of Deploy's documented
+16,384 tokens. The engine's 2,000-token extraction ceiling is not enough for a reasoning model
+answering a whole plan: the live diagnostic of the pinned model spent that budget on its reasoning
+channel and returned `finish_reason=length` with empty visible content. The larger ceiling bounds the
+worst case the ledger reserves and does not spend money by itself; actual cost is the provider's
+reported usage, and an unknown row is charged the per-call ceiling in micro-USD.
+
 Each case contributes one pass or one fail with a closed reason: `passed`, `schema_invalid`,
-`reference_unresolved`, `schedule_infeasible`, `citation_unsupported`, `criterion_mismatch` or
-`spend_mismatch`. The report counts cases and passes per variant and records the ledger's
-micro-USD delta, never a percentage and never a model judgement.
+`reference_unresolved`, `schedule_infeasible`, `citation_unsupported`, `criterion_mismatch`,
+`spend_mismatch` or `provider_failure`. `provider_failure` is a live-only outcome: the gateway
+failed before it produced a document, so the case counts as a fail, its possibly billed call is
+charged as an unknown row and the rest of the comparison still runs. The report counts cases and
+passes per variant and records the ledger's micro-USD delta, never a percentage and never a model
+judgement.
 
 ## Adding a case
 
