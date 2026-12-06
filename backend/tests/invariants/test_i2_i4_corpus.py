@@ -406,7 +406,7 @@ def test_every_snapshot_has_a_consistent_synthetic_locator_and_title() -> None:
 
 
 def test_questions_cover_the_four_cases_with_the_expected_counts() -> None:
-    """The questions split as six adequate, three missing, four conflicting and three versioned."""
+    """The questions split as ten adequate, five missing, five conflicting and four versioned."""
     scenario = _scenario()
     corpus = scenario.corpus
     assert corpus is not None
