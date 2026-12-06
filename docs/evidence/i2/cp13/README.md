@@ -10,6 +10,17 @@ or decision change; its own commit contains this file only.
 commit. A fresh offline run during assembly is recorded in §2.1 because it found one clock-dependent
 failure family the committed receipt predates.
 
+**Addendum — the merged head.** The owner committed the analyze-route work as `edbe992`, seven lane
+commits were merged, and the whole gate was re-run at `2a855ac` plus this file:
+[regression-receipt-merged.md](regression-receipt-merged.md) records 3085 backend tests passed, 536
+Vitest in 32 files, **47** Playwright, Pyright 0/0/0 and every dev check clean, together with the two
+wave-5 live receipts the pack recorded as missing: `pytest -m live tests/live/test_deploy_gateway.py`
+passed, and `live-smoke --budget-usd 30` completed and recorded [live-smoke.json](live-smoke.json)
+(123 micro-USD, 29,999,444 of 30,000,000 remaining). Criterion 13's "the plan's own `-m live` smoke was
+never run" clause is therefore closed; its other two limitations stand unchanged. The clock-dependent
+failure family in §2.1 is closed by `f249cbb` and `0852108`, which fixed nine more modules that carried
+the same fixed-instant session expiry.
+
 ## 1. Scope and commit
 
 | Fact | Value |

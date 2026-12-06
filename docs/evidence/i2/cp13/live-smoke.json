@@ -1,0 +1,44 @@
+{
+  "budget_checks": 6,
+  "budget_usd": "30",
+  "command": "live-smoke",
+  "error_code": null,
+  "ledger": {
+    "cap_micro_usd": 30000000,
+    "opening_charge_micro_usd": 433,
+    "over_cap": false,
+    "recorded_cost_micro_usd": 123,
+    "records": 2,
+    "remaining_micro_usd": 29999444,
+    "spent_micro_usd": 556,
+    "unknown_calls": 0,
+    "unknown_charge_micro_usd": 0
+  },
+  "probe_findings": [],
+  "reserve_micro_usd": 1337,
+  "result": {
+    "budget": {
+      "cap_micro_usd": 30000000,
+      "remaining_micro_usd": 29999444,
+      "schema_version": 1,
+      "spent_micro_usd": 556
+    },
+    "failures": [],
+    "model": "zai-org/glm-5.3-flash",
+    "prompt_version": "v1",
+    "schema_version": 1,
+    "spend": {
+      "basis": "estimated",
+      "cached_input_tokens": 0,
+      "cost_micro_usd": 22,
+      "input_tokens": 70,
+      "model": "zai-org/glm-5.3-flash",
+      "output_tokens": 101,
+      "recorded_at": "2026-12-06T22:13:02.970211Z",
+      "run_id": "run:0190f3a0-0000-7000-8000-0000000000d1",
+      "schema_version": 1
+    },
+    "status": "complete"
+  },
+  "status": "complete"
+}
