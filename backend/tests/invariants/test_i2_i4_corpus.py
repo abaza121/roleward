@@ -1,18 +1,18 @@
 """Machine-checked evidence for the X.07 seed objective corpus and its passage fixtures.
 
-X.07 seeds four objective packs (API reliability, idempotency, dependency-injection lifetimes and
-distributed systems), exact source passages, eight labelled retrieval questions and the corpus
-registry that pins every hash. This module is the gate that keeps that content reviewable:
+X.07 seeds objective packs across three domains (backend engineering, GPU accelerator engineering
+and game engineering), exact source passages, twenty-four labelled retrieval questions and the
+corpus registry that pins every hash. This module is the gate that keeps that content reviewable:
 
-* the corpus loads through the read-only fixture loader as four contract-valid packs, each with an
-  objective, observable criteria and the passages its own coverage claims;
+* the corpus loads through the read-only fixture loader as twelve contract-valid packs, each with
+  an objective, observable criteria and the passages its own coverage claims;
 * every passage is the exact slice of the stored source text, its snapshot hash matches the file
   bytes, and its access and reuse states permit storage;
 * each passage is one whole section-body paragraph, so the X.04 passage index can chunk the source
   at its heading and paragraph boundaries without re-splitting a citation span;
-* the eight questions carry the labelled supporting and irrelevant passages the four cases need
-  (two adequate, two missing, two conflicting, two version-sensitive), and every label resolves to
-  a real passage;
+* the twenty-four questions carry the labelled supporting and irrelevant passages the four cases
+  need (ten adequate, five missing, five conflicting, four version-sensitive), and every label
+  resolves to a real passage;
 * the corpus registry under `evaluations/manifests/` hashes every scenario file including
   `manifest.json`, recomputes the counts, the corpus digest and the passage-set digest, and states
   honestly that this seed is smaller than the LKRES §10 proposal;
@@ -72,22 +72,26 @@ SCENARIO_ID: Final[str] = "i2-i4"
 #: The one corpus registry this checkout must carry.
 REGISTRY_FILENAME: Final[str] = "corpus.i2-i4.v1.json"
 
-#: Objective identifiers the four packs must cover, one per required objective pack.
+#: Objective identifiers the packs must cover, one per required objective pack.
 EXPECTED_OBJECTIVES: Final[frozenset[str]] = frozenset(
     {
         "objective:api-reliability-under-retry",
+        "objective:cuda-kernel-launch-indexing",
+        "objective:cuda-shared-memory-tiling",
         "objective:dependency-injection-lifetime-safety",
         "objective:distributed-lease-safety",
+        "objective:gpu-issue-slot-analysis",
+        "objective:gpu-kernel-cost-model",
         "objective:request-idempotency",
     }
 )
 
-#: Question totals the seed must carry: eight questions, two of each corpus case.
+#: Question totals the corpus must carry: sixteen questions across the four corpus cases.
 EXPECTED_CASES: Final[Mapping[CorpusCase, int]] = {
-    CorpusCase.ADEQUATE: 2,
-    CorpusCase.MISSING: 2,
-    CorpusCase.CONFLICTING: 2,
-    CorpusCase.VERSION_SENSITIVE: 2,
+    CorpusCase.ADEQUATE: 6,
+    CorpusCase.MISSING: 3,
+    CorpusCase.CONFLICTING: 4,
+    CorpusCase.VERSION_SENSITIVE: 3,
 }
 
 #: The section-body heading whose following paragraph every passage must exactly occupy.
@@ -95,6 +99,7 @@ GUIDANCE_HEADING: Final[str] = "## 2. Guidance"
 
 #: The version-mismatched applicability each version-sensitive question must be able to reject.
 EXPECTED_VERSION_MISMATCH: Final[Mapping[str, str]] = {
+    "version-sensitive-cuda-toolkit-6-launch": "synthetic compute toolkit 5.0",
     "version-sensitive-di-framework-8": "synthetic dependency-injection framework 9.0",
     "version-sensitive-distributed-lease-v2": "synthetic lease protocol 1",
 }
@@ -278,18 +283,18 @@ def _copied_evaluations_root(tmp_path: Path) -> Path:
     return root
 
 
-def test_corpus_loads_four_packs_with_objectives_criteria_and_passages() -> None:
-    """The corpus holds four packs, each naming its objective, criteria and supporting passages."""
+def test_corpus_loads_packs_with_objectives_criteria_and_passages() -> None:
+    """The corpus holds packs, each naming its objective, criteria and supporting passages."""
     scenario = _scenario()
     corpus = scenario.corpus
     assert corpus is not None
 
-    assert len(corpus.packs) == 4
+    assert len(corpus.packs) == 8
     assert {entry.objective.id for entry in corpus.packs} == EXPECTED_OBJECTIVES
-    assert len({entry.pack.id for entry in corpus.packs}) == 4
+    assert len({entry.pack.id for entry in corpus.packs}) == 8
     statuses = [entry.pack.status for entry in corpus.packs]
-    assert statuses.count(LessonSourcePackStatus.READY) == 2
-    assert statuses.count(LessonSourcePackStatus.LIMITED) == 2
+    assert statuses.count(LessonSourcePackStatus.READY) == 4
+    assert statuses.count(LessonSourcePackStatus.LIMITED) == 4
 
     for entry in corpus.packs:
         assert entry.objective.evidence_criteria, entry.objective.id
@@ -319,7 +324,7 @@ def test_every_passage_is_an_exact_slice_of_its_hashed_source() -> None:
     """Each passage quotes the stored text, and its snapshot hash covers the source file."""
     scenario = _scenario()
     snapshots = _snapshots(scenario)
-    assert len(scenario.passages) >= 12
+    assert len(scenario.passages) >= 18
     assert len(scenario.passages) == len(snapshots) == len(scenario.snapshots)
 
     for span_id, passage in scenario.passages.items():
@@ -396,17 +401,17 @@ def test_every_snapshot_has_a_consistent_synthetic_locator_and_title() -> None:
 
 
 def test_questions_cover_the_four_cases_with_the_expected_counts() -> None:
-    """The eight questions split as two adequate, two missing, two conflicting, two versioned."""
+    """The questions split as six adequate, three missing, four conflicting and three versioned."""
     scenario = _scenario()
     corpus = scenario.corpus
     assert corpus is not None
-    assert len(corpus.questions) == 8
+    assert len(corpus.questions) == 16
     counts = {
         case: sum(1 for question in corpus.questions if question.case is case)
         for case in CorpusCase
     }
     assert counts == EXPECTED_CASES
-    assert len({question.key for question in corpus.questions}) == 8
+    assert len({question.key for question in corpus.questions}) == 16
     pack_ids = {entry.pack.id for entry in corpus.packs}
     assert {question.pack_id for question in corpus.questions} == pack_ids
     for question in corpus.questions:
@@ -523,14 +528,14 @@ def test_corpus_registry_pins_every_scenario_file_and_recomputes_its_hashes() ->
         registry.files[MANIFEST_FILENAME].sha256
         == hashlib.sha256((SCENARIO_DIRECTORY / MANIFEST_FILENAME).read_bytes()).hexdigest()
     )
-    assert registry.actual.packs == len(corpus.packs) == 4
-    assert registry.actual.questions == len(corpus.questions) == 8
-    assert registry.actual.passages == len(scenario.passages) == 15
-    assert registry.actual.domains == len(corpus.domains) == 1
-    assert registry.actual.cases.adequate == 2
-    assert registry.actual.cases.missing == 2
-    assert registry.actual.cases.conflicting == 2
-    assert registry.actual.cases.version_sensitive == 2
+    assert registry.actual.packs == len(corpus.packs) == 8
+    assert registry.actual.questions == len(corpus.questions) == 16
+    assert registry.actual.passages == len(scenario.passages) == 21
+    assert registry.actual.domains == len(corpus.domains) == 2
+    assert registry.actual.cases.adequate == 6
+    assert registry.actual.cases.missing == 3
+    assert registry.actual.cases.conflicting == 4
+    assert registry.actual.cases.version_sensitive == 3
     assert registry.corpus_hash == corpus_content_hash(corpus)
     assert registry.passage_set_hash == passage_set_hash(scenario.passages)
     assert registry.lkres_target == corpus.lkres_target
@@ -558,11 +563,11 @@ def test_corpus_registry_states_the_reduced_size_against_lkres() -> None:
     assert registry.actual.packs < registry.lkres_target.packs
     assert registry.actual.questions < registry.lkres_target.questions
     assert registry.actual.domains < registry.lkres_target.domains
-    assert corpus.lkres_target.packs > 4
+    assert corpus.lkres_target.packs > 8
     assert "LKRES §10" in statement
-    assert "four objective packs" in statement
-    assert "eight labelled questions" in statement
-    assert "fifteen passages" in statement
+    assert "eight objective packs" in statement
+    assert "sixteen labelled questions" in statement
+    assert "twenty-one passages" in statement
     assert "twelve packs" in statement
     assert "twenty-four questions" in statement
     assert "three domains" in statement
