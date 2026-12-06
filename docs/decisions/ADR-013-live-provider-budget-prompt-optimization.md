@@ -106,3 +106,17 @@ Consequences recorded here because they deviate from a documented number:
   accepted; using it remains a separate owner decision.
 - A ceiling is not a guarantee: if the model still spends 32,768 tokens on reasoning, the live result stays
   a reported limitation, never a retried loop.
+
+## Amendment — 2026-12-06 (second): the ceiling is 2^16 = 65,536
+
+The owner asked for a power-of-two ceiling larger than the first 64,000-token datum, so the live
+completion ceiling is **65,536**. Two bounded live calls support it on the same large synthetic prompt:
+at **64,000** the model returned `finish_reason=stop` with 1,760 visible characters (5,239 µUSD), and at
+**65,536** it returned `stop` with 1,651 visible characters (5,553 µUSD). Every earlier ceiling from 512
+to 32,768 ended at `length` with zero visible characters, so the empty answers were budget-bound, not a
+non-terminating prompt.
+
+`DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS` and `MAX_EXTRACTION_OUTPUT_TOKENS` both carry 65,536. The Engine
+Spec §4.4 deviation stands as recorded below, and the specification is still not edited. The reasoning
+mode is unchanged; the labelled comparison stands as measured at 32,768 because every labelled case
+answers well below the ceiling.

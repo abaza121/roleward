@@ -20,15 +20,15 @@ def test_matrix_pairs_one_format_trial_with_the_largest_plain_call() -> None:
         512,
         2_048,
         8_192,
-        32_768,
+        65_536,
     ]
     assert [case.max_tokens for case in cases if case.prompt == "large" and not case.json_mode] == [
         512,
         2_048,
         8_192,
-        32_768,
+        65_536,
     ]
-    assert [case for case in cases if case.json_mode] == [ProbeCase("large", 32_768, True)]
+    assert [case for case in cases if case.json_mode] == [ProbeCase("large", 65_536, True)]
 
 
 def test_only_allowlisted_metadata_leaves_the_response_renderer() -> None:

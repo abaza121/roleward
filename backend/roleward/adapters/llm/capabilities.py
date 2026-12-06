@@ -49,8 +49,14 @@ LIVE_PROVIDER_NAME: Final[str] = "deploy"
 #: Deploy's documented context window in tokens (D-19). A published fact, not a measurement.
 DOCUMENTED_DEPLOY_CONTEXT_TOKENS: Final[int] = 1_000_000
 
-DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS: Final[int] = 32_768
-"""Owner-approved Deploy completion ceiling (ADR-013), verified by a live call on 2026-12-06."""
+DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS: Final[int] = 65_536
+"""Owner-approved Deploy completion ceiling (ADR-013), verified by a live call on 2026-12-06.
+
+Deploy published 16,384. LIVE.05 measured the pinned reasoning model spending the whole completion
+budget on reasoning and returning empty visible content; LIVE.06 measured the same large prompt
+answering at 64,000. The owner set 2^16 = 65,536: a power of two, larger than the datum that
+answered, and confirmed by a live call rather than assumed from documentation.
+"""
 
 
 class ProbeFinding(StrEnum):

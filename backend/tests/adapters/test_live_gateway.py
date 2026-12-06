@@ -441,7 +441,7 @@ def test_declared_capabilities_claim_nothing_before_the_probe(tmp_path: Path) ->
     assert capabilities.supports_json_mode is False
     assert capabilities.reports_token_usage is False
     assert capabilities.context_window_tokens == 1_000_000
-    assert capabilities.max_output_tokens == 32_768
+    assert capabilities.max_output_tokens == 65_536
     assert double.requests == []
 
 
@@ -925,8 +925,8 @@ def test_engine_ceiling_is_admitted_by_the_live_gateway(tmp_path: Path) -> None:
 
     gateway.generate("contract-probe", SYNTHETIC_CONTEXT, LiveProbeProposal, limits)
 
-    assert MAX_EXTRACTION_OUTPUT_TOKENS == 32_768
-    assert _request_document(double.generation_requests()[0])["max_tokens"] == 32_768
+    assert MAX_EXTRACTION_OUTPUT_TOKENS == 65_536
+    assert _request_document(double.generation_requests()[0])["max_tokens"] == 65_536
 
 
 def test_max_output_tokens_above_the_documented_ceiling_is_refused(tmp_path: Path) -> None:
@@ -937,7 +937,9 @@ def test_max_output_tokens_above_the_documented_ceiling_is_refused(tmp_path: Pat
     _write_prompt(tmp_path, "contract-probe")
     double = DeployDouble()
     gateway = _probed_gateway(double, tmp_path)
-    oversized = GenerationLimits(max_output_tokens=32_769, max_context_tokens=2048)
+    oversized = GenerationLimits(
+        max_output_tokens=MAX_EXTRACTION_OUTPUT_TOKENS + 1, max_context_tokens=2048
+    )
 
     with pytest.raises(ValueError, match="documented"):
         gateway.generate("contract-probe", SYNTHETIC_CONTEXT, LiveProbeProposal, oversized)

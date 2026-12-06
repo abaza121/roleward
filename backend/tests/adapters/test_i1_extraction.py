@@ -1086,7 +1086,7 @@ def test_a_request_beyond_the_model_window_asks_for_smaller_input() -> None:
 def test_a_request_above_the_ceiling_is_refused() -> None:
     """A limit above the decided ceiling is a new decision, so the budget type refuses it.
 
-    The completion ceiling is the owner-decided 32,768 of ADR-013's 2026-12-06 amendment rather than
+    The completion ceiling is the owner-decided 65,536 of ADR-013's 2026-12-06 amendment rather than
     Engine Spec section 4.4's 2,000, so the bound is read from the constant: the rule under test is
     that anything above the ceiling is refused, not the number the ceiling happens to have.
     """

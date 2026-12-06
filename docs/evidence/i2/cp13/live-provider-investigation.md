@@ -346,3 +346,32 @@ charges above are the actual ledger deltas at the common 32,768-token valuation.
 - The original [`prompt-optimization.json`](prompt-optimization.json) was byte-unchanged.
   `git hash-object --no-filters` returned `32421fefb08be678987ef545fc05456b4d12925e`
   before and after the measurements.
+
+## 64,000-token datum (2026-12-06, owner-requested)
+
+One bounded diagnostic call at `max_tokens: 64000` on the same large synthetic prompt that had exhausted
+every ceiling up to 32,768:
+
+| Prompt | Ceiling | HTTP | Finish reason | Visible chars | Prompt tokens | Completion | Reasoning | Cost (µUSD) |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Large | 64,000 | 200 | **`stop`** | **1,760** | 1,545 | 30,358 | 29,662 | 5,239 |
+
+The model terminated on its own with 1,760 visible characters: at 64,000 the large prompt is answered, so
+the earlier empties were ceiling-bound rather than a non-terminating prompt. The call was charged 5,239
+µUSD; the shared ledger moved from 232,836 to 233,506 µUSD of cumulative charges. No prompt or response
+text is recorded here.
+
+## 65,536-token confirmation (2026-12-06, power-of-two ceiling)
+
+The owner set the ceiling to 2^16 = 65,536, larger than the 64,000-token datum, and one bounded call
+confirmed it on the same large synthetic prompt:
+
+| Prompt | Ceiling | HTTP | Finish reason | Visible chars | Prompt tokens | Completion | Reasoning | Cost (µUSD) |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Large | 65,536 | 200 | `stop` | 1,651 | 1,545 | 32,203 | 31,517 | 5,553 |
+
+`DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS` and `MAX_EXTRACTION_OUTPUT_TOKENS` now carry 65,536. Every ceiling
+from 512 to 32,768 had returned `length` with zero visible characters on this prompt; 64,000 and 65,536
+both return `stop`. The labelled comparison stands as measured at 32,768: its cases answer well below
+the ceiling, so the higher bound changes no pass count. Shared ledger after this call: 247,296 µUSD of
+cumulative charges, 29,752,704 µUSD remaining of the 30 USD.

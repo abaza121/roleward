@@ -64,10 +64,12 @@ PROMPT_VERSION_PATTERN: Final[str] = r"^v[1-9][0-9]*$"
 #: Engine Spec section 4.4 ceiling on prompt tokens for one extraction/assessment call.
 MAX_EXTRACTION_CONTEXT_TOKENS: Final[int] = 8_000
 
-MAX_EXTRACTION_OUTPUT_TOKENS: Final[int] = 32_768
+MAX_EXTRACTION_OUTPUT_TOKENS: Final[int] = 65_536
 """Owner-approved deviation from Engine Spec §4.4's 2,000 output tokens.
 
-The live provider counts reasoning against the same budget as visible output. ADR-013 governs
+The live provider counts reasoning against the same budget as visible output: the large prompt
+returned empty visible content at every ceiling up to 32,768 and answered at 64,000. The owner set
+2^16 = 65,536, so the bound is a power of two larger than the datum that answered. ADR-013 governs
 this implementation ceiling until a specification revision incorporates the owner decision.
 """
 
