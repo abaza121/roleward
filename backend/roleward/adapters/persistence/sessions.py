@@ -23,52 +23,84 @@ rows a single learner's journeys own. The list is ordered by record identifier, 
 `session:<uuid7>` value is creation order, so the newest open session is chosen deterministically
 rather than by the order a driver returned.
 
-Turns are read, never written
------------------------------
+Turns are read, and one exchange is written
+------------------------------------------
 A committed turn is one journal row whose `aggregate_type` is `session`, whose `aggregate_id` is the
 session identifier, and whose `event_type` is `session_message_saved` (Engine Spec §3.4). I3.08 owns
-that write; this adapter reads the newest such row inside the caller's scope and decodes its payload
-as a `TutorTurn`, so a resume can re-render the last completed turn. It appends nothing: an event
-that committed on its own would describe a change set that never landed. The read is a scan of the
-scope's journal in `event_seq` order, stopping at the newest match; revision 0006 indexes the
+that write: `commit_turn` writes the learner's message and the validated tutor answer, the session's
+next version with its last-turn pointer and cleared draft, and the replay guard in one short
+`BEGIN IMMEDIATE`. The engine prepares every value and has already returned from the model call, so
+the transaction has no prompt, search or network work inside it. A stream a transport closed before
+validation writes only `store_draft`: the interrupted provisional text, no turn and no receipt. The
+reads stay the same scan of the scope's journal in `event_seq` order; revision 0006 indexes the
 journal by scope and sequence rather than by aggregate, and this card adds no migration, so a later
 index on the aggregate is a recorded schema decision rather than a guess made here.
 
+The session-message milestone
+-----------------------------
+`session_message_saved` is the Engine Spec §3.4 step I3.06 and I3.08 share, but C3's projection
+vocabulary folds only the three journey steps the progress list shows, and this card may not edit
+that module. The journal append therefore passes a session-scoped value whose `.value` is the
+documented step name; the journal writes the same text and applies the same canonical encoding,
+scope check and duplicate detection to it.
+
 What this adapter does not do
 -----------------------------
-It does not read a clock, mint a session identifier, choose a lesson version, rank passages or
-call a model: the operation supplies the session payload, its identifier and the commit instant. It
-never updates or deletes a session row, and it never rewrites a journal event.
+It does not read a clock, mint a session or event identifier, choose a lesson version, rank
+passages, validate citations or call a model: the operation supplies the session payload, both
+turns, their identifiers and the commit instant. It never updates or deletes a session row, and
+it never rewrites a journal event.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from enum import StrEnum
 from typing import Final, cast
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import ColumnElement, Engine, RowMapping, select
+from sqlalchemy import ColumnElement, Connection, Engine, RowMapping, insert, select
+from sqlalchemy.exc import IntegrityError
 
-from roleward.adapters.persistence.sqlite.metadata import EVENTS
+from roleward.adapters.persistence.sqlite.journal import NewEvent, append
+from roleward.adapters.persistence.sqlite.metadata import EVENTS, IDEMPOTENCY_KEYS
 from roleward.adapters.persistence.sqlite.store import (
     SqliteRecordStore,
+    _current_record,  # pyright: ignore[reportPrivateUsage]
+    _timestamp_text,  # pyright: ignore[reportPrivateUsage]
     read_transaction,
+    write_record_version,
+    write_transaction,
 )
 from roleward.engine.contracts.base import StrictModel
-from roleward.engine.contracts.ids import ActivityId, EventId
+from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.contracts.ids import ActivityId, EventId, SessionId
 from roleward.engine.contracts.notebook import StudySession, StudySessionStatus, TutorTurn
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import (
+    ConflictFailure as StoreConflictFailure,
+)
+from roleward.engine.ports.store import (
     InvalidDocumentFailure,
+    NotFoundFailure,
     RecordType,
     StoredRecord,
 )
+from roleward.engine.runtime.errors import ConflictFailure
+from roleward.engine.runtime.operation_registry import TUTOR_TURN
+from roleward.engine.runtime.projection import JourneyMilestone
 from roleward.engine.runtime.session import (
     SESSION_TURN_AGGREGATE_TYPE,
     SESSION_TURN_EVENT_TYPE,
     SessionCommit,
     StoredSession,
     StoredTurn,
+)
+from roleward.engine.runtime.tutor import (
+    DraftCommit,
+    StoredTurnReceipt,
+    TurnCommit,
+    TurnCommitResult,
 )
 
 #: Safe text a stored session payload that is not one coherent session carries.
@@ -83,8 +115,27 @@ INVALID_TURN_MESSAGE: Final[str] = (
     "completed turn cannot be re-rendered"
 )
 
+#: Safe text a stored replay guard that cannot be followed carries.
+INVALID_RECEIPT_MESSAGE: Final[str] = (
+    "the stored tutor-turn replay guard does not carry a readable request digest and event "
+    "pointer, so the original turn cannot be replayed"
+)
+
 #: Adapter that validates a stored event identifier against the `event:<uuid7>` grammar.
 _EVENT_ID_ADAPTER: Final[TypeAdapter[EventId]] = TypeAdapter(EventId)
+
+
+class _SessionMessageSaved(StrEnum):
+    """The Engine Spec §3.4 journal step one committed session message records.
+
+    C3's projection folds the three journey steps the progress list shows, and I3.08 may not edit
+    that module, so this adapter names the shared session step locally. `append` reads only
+    `.value`; the journal stores the same documented text and applies its own scope, duplicate and
+    canonical-encoding rules to the payload.
+    """
+
+    SESSION_MESSAGE_SAVED = SESSION_TURN_EVENT_TYPE
+
 
 #: Columns one turn read selects, written out rather than `SELECT *` so a metadata change cannot
 #: silently widen what this adapter decodes.
@@ -227,6 +278,227 @@ class SqliteSessionStore:
             row = connection.execute(statement).mappings().one_or_none()
         return None if row is None else _stored_turn(row, session)
 
+    def stored_session(self, scope: Scope, session_id: SessionId) -> StoredSession:
+        """Read one session row inside the caller's scope.
+
+        Args:
+            scope: Owner and optional journey the caller is authorised for.
+            session_id: `session:<uuid7>` session to read.
+
+        Returns:
+            The decoded session with its record version and stored provenance.
+
+        Raises:
+            NotFoundFailure: If the session is not visible in the scope; a foreign and an unknown
+                identifier raise the identical failure.
+            InvalidDocumentFailure: If the stored row does not decode as one session, its content
+                hash no longer describes it, or its payload names another identifier.
+        """
+        record = self._records.read(scope, session_id)
+        if record.record_type is not RecordType.SESSION:
+            raise InvalidDocumentFailure(
+                "the stored row is not a study-session record",
+                record_id=session_id,
+                field="record_type",
+            )
+        return _stored_session(record)
+
+    def recent_turns(
+        self, scope: Scope, session: StudySession, limit: int
+    ) -> tuple[StoredTurn, ...]:
+        """Read the newest committed turns of one session, newest first.
+
+        Args:
+            scope: Owner and optional journey the caller is authorised for.
+            session: Session whose turns are read.
+            limit: Positive maximum number of turns to return.
+
+        Returns:
+            The newest turns in descending `event_seq` order; older turns are not fetched, so the
+            statement itself bounds a long conversation.
+
+        Raises:
+            InvalidDocumentFailure: If a stored turn payload does not decode as a `TutorTurn` or
+                names another session.
+            ValueError: If the limit is not positive.
+        """
+        if type(limit) is not int or limit < 1:
+            raise ValueError("a recent-turn read needs a positive limit")
+        statement = (
+            _TURN_SELECT.where(
+                *_turn_scope(scope),
+                EVENTS.c.event_type == SESSION_TURN_EVENT_TYPE,
+                EVENTS.c.aggregate_type == SESSION_TURN_AGGREGATE_TYPE,
+                EVENTS.c.aggregate_id == session.id,
+            )
+            .order_by(EVENTS.c.event_seq.desc())
+            .limit(limit)
+        )
+        with read_transaction(self._engine) as connection:
+            rows = connection.execute(statement).mappings().all()
+        return tuple(_stored_turn(row, session) for row in rows)
+
+    def stored_turn_receipt(self, scope: Scope, replay_key: str) -> StoredTurnReceipt | None:
+        """Read the receipt one replay key already committed for `tutor_turn`.
+
+        Args:
+            scope: Owner and optional journey the key is bound to. The frozen key is
+                `(owner, operation, key)`.
+            replay_key: Caller-chosen key the turn was asked under.
+
+        Returns:
+            The receipt the key committed, or `None` when this key committed nothing. A key another
+            owner used is the same `None` as an unused key.
+
+        Raises:
+            InvalidDocumentFailure: If the stored row does not carry a usable digest and pointer.
+            ValueError: If the replay key is blank.
+        """
+        _require_replay_key(replay_key)
+        with read_transaction(self._engine) as connection:
+            return _stored_turn_receipt(connection, scope, replay_key)
+
+    def stored_turn(self, scope: Scope, session: StudySession, event_id: EventId) -> StoredTurn:
+        """Read one committed turn of one session by its event identifier.
+
+        Args:
+            scope: Owner and optional journey the caller is authorised for.
+            session: Session the turn must belong to.
+            event_id: `event:<uuid7>` identifier the receipt points at.
+
+        Returns:
+            The committed turn with its event identifier.
+
+        Raises:
+            NotFoundFailure: If no turn event of this session is visible under that identifier; a
+                foreign event and an unknown one raise the identical failure.
+            InvalidDocumentFailure: If the payload is not a `TutorTurn`, names another session, or
+                the identifier is outside the event grammar.
+        """
+        with read_transaction(self._engine) as connection:
+            return _read_turn_by_event(connection, scope, session, event_id)
+
+    def commit_turn(self, scope: Scope, request: TurnCommit) -> TurnCommitResult:
+        """Commit one exchange and its replay guard in the repository's write transaction.
+
+        The order inside the one transaction is the replay lookup, the session version check, the
+        next-free-index guard, the session record version, the learner event, the tutor event and
+        the replay guard. Nothing slow runs here: the engine prepared both turns and the commit
+        instant, and the model call returned before this call.
+
+        Args:
+            scope: Owner and journey-scoped authorisation; the rows' scope columns come from here.
+            request: The prepared session version, both turns, the replay key and the digest.
+
+        Returns:
+            The committed tutor turn, or the turn the key already committed when this exact
+            request is a replay. A replay writes nothing at all.
+
+        Raises:
+            ConflictFailure: `IDEMPOTENCY_CONFLICT` when the key committed another request, or
+                `STALE_VERSION` when the session version or the next free turn index moved.
+            NotFoundFailure: If the session is not visible in the scope.
+            InvalidDocumentFailure: If the session row is not a session, the next stored turn
+                index is not readable, or the committed rows cannot be decoded.
+            ValueError: If the request is malformed; a caller defect, not a learner outcome.
+        """
+        if type(request) is not TurnCommit:
+            raise ValueError("commit_turn needs one TurnCommit")
+        with write_transaction(self._engine) as connection:
+            previous = _stored_turn_receipt(connection, scope, request.replay_key)
+            if previous is not None:
+                if previous.request_hash != request.request_hash:
+                    raise ConflictFailure(
+                        ErrorCode.IDEMPOTENCY_CONFLICT,
+                        f"replay key {request.replay_key} already committed a different "
+                        f"tutor turn for {request.tutor_turn.session_id}; one key is one turn.",
+                        details={"operation": TUTOR_TURN, "field": "replay_key"},
+                    )
+                stored = _read_turn_by_event(connection, scope, request.session, previous.event_id)
+                return TurnCommitResult(stored=stored, replayed=True)
+
+            _require_session_version(connection, scope, request)
+            next_free = _newest_turn_index(connection, scope, request.session.id) + 1
+            if request.learner_turn.index != next_free:
+                raise ConflictFailure(
+                    ErrorCode.STALE_VERSION,
+                    f"learner turn {request.learner_turn.index} was expected for "
+                    f"{request.session.id} but the next free index is {next_free}; a concurrent "
+                    "message took the index, so nothing is written.",
+                    details={
+                        "field": "expected_turn_index",
+                        "expected_version": request.learner_turn.index,
+                        "actual_version": next_free,
+                    },
+                    retryable=True,
+                )
+
+            write_record_version(
+                connection,
+                scope,
+                request.session.id,
+                request.session,
+                created_at=request.created_at,
+                expected_version=request.expected_session_version,
+            )
+            append(
+                connection,
+                scope,
+                _turn_event(request.learner_event_id, request.learner_turn),
+                occurred_at=request.created_at,
+            )
+            append(
+                connection,
+                scope,
+                _turn_event(request.tutor_event_id, request.tutor_turn),
+                occurred_at=request.created_at,
+            )
+            _insert_receipt(connection, scope, request)
+            return TurnCommitResult(
+                stored=StoredTurn(event_id=request.tutor_event_id, turn=request.tutor_turn),
+                replayed=False,
+            )
+
+    def store_draft(self, scope: Scope, request: DraftCommit) -> None:
+        """Write the interrupted draft on one open session.
+
+        Args:
+            scope: Owner and optional journey the caller is authorised for.
+            request: The prepared session version carrying the interrupted tutor draft.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` when the session moved since it was read. Nothing is
+                written, and the provisional text was never a turn.
+            NotFoundFailure: If the session is not visible in the scope.
+            InvalidDocumentFailure: If the stored row is not a session.
+            ValueError: If the request is malformed.
+        """
+        if type(request) is not DraftCommit:
+            raise ValueError("store_draft needs one DraftCommit")
+        with write_transaction(self._engine) as connection:
+            current = _current_record(connection, scope, request.session.id)
+            if current is None:
+                raise NotFoundFailure()
+            version, record_type = current
+            if record_type != RecordType.SESSION.value:
+                raise InvalidDocumentFailure(
+                    "the stored row is not a study-session record",
+                    record_id=request.session.id,
+                    field="record_type",
+                )
+            if version != request.expected_version:
+                raise StoreConflictFailure(
+                    expected_version=request.expected_version, actual_version=version
+                )
+            write_record_version(
+                connection,
+                scope,
+                request.session.id,
+                request.session,
+                created_at=request.created_at,
+                expected_version=request.expected_version,
+            )
+
 
 def _turn_scope(scope: Scope) -> tuple[ColumnElement[bool], ...]:
     """Return the predicates that confine a turn read to its authorised scope.
@@ -331,3 +603,251 @@ def _stored_turn(row: RowMapping, session: StudySession) -> StoredTurn:
             field="session_id",
         )
     return StoredTurn(event_id=event_id, turn=turn)
+
+
+def _require_session_version(connection: Connection, scope: Scope, request: TurnCommit) -> None:
+    """Check that the committed turn builds on the session version the caller read.
+
+    Args:
+        connection: Connection inside the commit's write transaction, under the write lock.
+        scope: Owner and journey the session must be visible in.
+        request: The prepared turn commit whose expected session version is checked.
+
+    Raises:
+        NotFoundFailure: If the session is not visible in the scope.
+        InvalidDocumentFailure: If the stored row is not a study-session record.
+        ConflictFailure: `STALE_VERSION` when the stored version differs from the expected one.
+    """
+    current = _current_record(connection, scope, request.session.id)
+    if current is None:
+        raise NotFoundFailure()
+    version, record_type = current
+    if record_type != RecordType.SESSION.value:
+        raise InvalidDocumentFailure(
+            "the stored row is not a study-session record",
+            record_id=request.session.id,
+            field="record_type",
+        )
+    if version != request.expected_session_version:
+        raise StoreConflictFailure(
+            expected_version=request.expected_session_version, actual_version=version
+        )
+
+
+def _newest_turn_index(connection: Connection, scope: Scope, session_id: SessionId) -> int:
+    """Read the highest committed turn index of one session inside the write transaction.
+
+    Args:
+        connection: Connection inside the commit's write transaction; it holds the write lock, so
+            the index cannot move between this read and the events the caller appends.
+        scope: Owner and optional journey the caller is authorised for.
+        session_id: Session whose journal rows are counted.
+
+    Returns:
+        The highest stored turn index, or `0` when the session holds no turn, so the first learner
+        turn is 1.
+
+    Raises:
+        InvalidDocumentFailure: If a stored turn payload carries no positive integer `index`, which
+            would make the next index ambiguous.
+    """
+    statement = (
+        select(EVENTS.c.payload["index"].as_integer())
+        .where(
+            *_turn_scope(scope),
+            EVENTS.c.event_type == SESSION_TURN_EVENT_TYPE,
+            EVENTS.c.aggregate_type == SESSION_TURN_AGGREGATE_TYPE,
+            EVENTS.c.aggregate_id == session_id,
+        )
+        .order_by(EVENTS.c.event_seq.desc())
+        .limit(1)
+    )
+    highest = connection.execute(statement).scalar_one_or_none()
+    if highest is None:
+        return 0
+    if not isinstance(highest, int) or highest < 1:
+        raise InvalidDocumentFailure(
+            "a stored session turn carries no positive integer index",
+            record_id=session_id,
+            field="index",
+        )
+    return highest
+
+
+def _read_turn_by_event(
+    connection: Connection, scope: Scope, session: StudySession, event_id: EventId
+) -> StoredTurn:
+    """Read one committed turn of one session by its event identifier.
+
+    Args:
+        connection: Connection inside the caller's read or write transaction.
+        scope: Owner and optional journey the caller is authorised for.
+        session: Session the turn must belong to.
+        event_id: Event identifier the receipt points at.
+
+    Returns:
+        The committed turn with its event identifier.
+
+    Raises:
+        NotFoundFailure: If no turn event of this session is visible under that identifier; a
+            foreign event and an unknown one are the same answer (D-06).
+        InvalidDocumentFailure: If the stored payload is not a `TutorTurn` or names another
+            session.
+    """
+    statement = _TURN_SELECT.where(
+        *_turn_scope(scope),
+        EVENTS.c.event_id == event_id,
+        EVENTS.c.event_type == SESSION_TURN_EVENT_TYPE,
+        EVENTS.c.aggregate_type == SESSION_TURN_AGGREGATE_TYPE,
+        EVENTS.c.aggregate_id == session.id,
+    ).limit(1)
+    row = connection.execute(statement).mappings().one_or_none()
+    if row is None:
+        raise NotFoundFailure()
+    return _stored_turn(row, session)
+
+
+def _stored_turn_receipt(
+    connection: Connection, scope: Scope, replay_key: str
+) -> StoredTurnReceipt | None:
+    """Read one owner's tutor-turn replay guard for one key, or report that none exists.
+
+    Args:
+        connection: Connection inside the caller's read or write transaction.
+        scope: Owner the key is bound to. The frozen key is `(owner, operation, key)`.
+        replay_key: Caller-chosen replay key.
+
+    Returns:
+        The decoded receipt, or `None` when this key committed nothing in this scope.
+
+    Raises:
+        InvalidDocumentFailure: If the stored pointer is not an `event:<uuid7>` identifier or the
+            stored digest is not a lowercase SHA-256 value, because the receipt could not be
+            followed.
+    """
+    statement = select(
+        IDEMPOTENCY_KEYS.c.request_hash,
+        IDEMPOTENCY_KEYS.c.response_hash,
+    ).where(
+        IDEMPOTENCY_KEYS.c.owner_id == scope.owner_id,
+        IDEMPOTENCY_KEYS.c.operation == TUTOR_TURN,
+        IDEMPOTENCY_KEYS.c.key == replay_key,
+    )
+    row = connection.execute(statement).one_or_none()
+    if row is None:
+        return None
+    request_hash = _require_text(row[0], field="request_hash")
+    pointer_value = row[1]
+    if pointer_value is None:
+        raise InvalidDocumentFailure(INVALID_RECEIPT_MESSAGE, field="response_hash")
+    event_id = _require_event_id(_require_text(pointer_value, field="response_hash"))
+    try:
+        return StoredTurnReceipt(request_hash=request_hash, event_id=event_id)
+    except ValueError as error:
+        raise InvalidDocumentFailure(INVALID_RECEIPT_MESSAGE, field="request_hash") from error
+
+
+def _insert_receipt(connection: Connection, scope: Scope, request: TurnCommit) -> None:
+    """Insert the replay guard row that binds one key to one committed tutor turn.
+
+    Args:
+        connection: Connection inside the commit's write transaction, after both events.
+        scope: Owner the key is bound to; the row's owner column comes from here.
+        request: The committed turns, their digest, run and commit instant.
+
+    Raises:
+        RuntimeError: If the insert collides despite the lookup under the same write lock. That is
+            an impossible state for this path, so it is reported as a defect and rolls back.
+    """
+    try:
+        connection.execute(
+            insert(IDEMPOTENCY_KEYS).values(
+                owner_id=scope.owner_id,
+                operation=TUTOR_TURN,
+                key=request.replay_key,
+                request_hash=request.request_hash,
+                run_id=request.run_id,
+                # The frozen column is the guard's pointer to the operation's result; the turn
+                # event carries the full payload and its own content hashes.
+                response_hash=request.tutor_event_id,
+                created_at=_timestamp_text(request.created_at),
+            )
+        )
+    except IntegrityError as error:
+        raise RuntimeError(
+            "the tutor-turn replay guard collided inside BEGIN IMMEDIATE; the lookup under the "
+            "same write lock should have been the only decision about this key"
+        ) from error
+
+
+def _turn_event(event_id: EventId, turn: TutorTurn) -> NewEvent:
+    """Build the journal event one committed session message is written as.
+
+    Args:
+        event_id: `event:<uuid7>` identifier of the message.
+        turn: The committed turn payload.
+
+    Returns:
+        The journal event, whose corpus is the turn's canonical JSON document and whose milestone
+        is the shared `session_message_saved` step.
+    """
+    milestone = cast(JourneyMilestone, _SessionMessageSaved.SESSION_MESSAGE_SAVED)
+    return NewEvent(
+        event_id=event_id,
+        event_type=milestone,
+        aggregate_type=SESSION_TURN_AGGREGATE_TYPE,
+        aggregate_id=turn.session_id,
+        payload=turn.model_dump(mode="json"),
+        aggregate_version=None,
+    )
+
+
+def _require_replay_key(replay_key: str) -> None:
+    """Check that one replay key is non-blank text.
+
+    Args:
+        replay_key: Caller-chosen replay key.
+
+    Raises:
+        ValueError: If the key is blank, which is a caller defect rather than a domain outcome.
+    """
+    if not replay_key.strip():
+        raise ValueError("a tutor-turn replay key is non-blank text")
+
+
+def _require_text(value: object, *, field: str) -> str:
+    """Check that one stored column holds non-empty text.
+
+    Args:
+        value: Column value the adapter read.
+        field: Column name, used as the allowlisted `field` detail.
+
+    Returns:
+        The text.
+
+    Raises:
+        InvalidDocumentFailure: If the value is not text or is blank, which means the row was
+            written outside the documented shape.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise InvalidDocumentFailure(INVALID_RECEIPT_MESSAGE, field=field)
+    return value
+
+
+def _require_event_id(value: str) -> EventId:
+    """Prove one stored pointer is a D-04 `event:<uuid7>` identifier.
+
+    Args:
+        value: Stored pointer text.
+
+    Returns:
+        The validated identifier.
+
+    Raises:
+        InvalidDocumentFailure: If the text is not an event identifier, so the receipt cannot be
+            followed to the turn it claims to point at.
+    """
+    try:
+        return _EVENT_ID_ADAPTER.validate_python(value)
+    except ValidationError as error:
+        raise InvalidDocumentFailure(INVALID_RECEIPT_MESSAGE, field="response_hash") from error
