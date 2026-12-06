@@ -76,9 +76,12 @@ Gate evidence, in order:
     spends the whole completion budget on its reasoning channel; the large planner prompt returned
     HTTP 200 with empty visible content at every ceiling. Report:
     [live-provider-investigation.md](../docs/evidence/i2/cp13/live-provider-investigation.md).
-  - **LIVE.06 is in flight and merged nowhere:** raise `DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS` and
-    `MAX_EXTRACTION_OUTPUT_TOKENS` to 32,768, prove the endpoint accepts the request, and re-run the
-    labelled set under a 100,000 micro-USD allowance. The ADR-013 amendment is the only record.
+  - LIVE.06 `32ccd99` (+ `e575ba8`): Deploy accepted 32,768 and both constants now carry **65,536
+    (2^16)**, the owner's power-of-two choice. The large prompt answers at 64,000 and 65,536 with
+    visible content, so the earlier empties were budget-bound; the labelled rerun gave v1 8 of 9 and
+    v2 6 of 9, nothing promoted. Card spend 64,266 micro-USD; the shared ledger holds 29,752,704 of
+    the 30 USD. Reports: [investigation](../docs/evidence/i2/cp13/live-provider-investigation.md) and
+    [32,768 comparison](../docs/evidence/i2/cp13/prompt-optimization-32768.json).
 - **G.06, the offline CP13 pack, is still to assemble**; the CP13 owner gate is therefore not taken.
   The live report row must state LIVE.06's outcome, including a bounded/limited result if the ceiling
   is still exhausted.
@@ -96,7 +99,7 @@ Gate evidence, in order:
    diagnostic), then P.07 (revision-diff UI after P.04 and P.06). Wave 7 (P.01 corpus expansion,
    P.02 `gameplay-01`, P.03 responsive/mobile) runs while the run continues.
 
-**Next ready card:** G.06. LIVE.06 is in flight, so it is not ready; P1 unlocks only after CP13.
+**Next ready card:** G.06. P1 unlocks only after CP13.
 
 ## 5. Open residuals — do not silently close
 
@@ -127,7 +130,7 @@ name must be reconciled at CP13.
 
 **Live:** F-LIVE-02, the pinned provider returns empty visible content at the completion ceiling for
 the largest planner and lesson prompts, so the live smoke and live golden path must expect a bounded,
-reported failure or a limited outcome, not a retry loop. LIVE.06 is the 32,768-token attempt to
+reported failure or a limited outcome, not a retry loop. LIVE.06 raised the ceiling to 65,536 and
 resolve it and has not landed.
 
 **Unrecorded identifiers.** The G.05 brief also names F-WEB-12 and F-LIVE-03. No commit, evidence row,

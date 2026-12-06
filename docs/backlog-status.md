@@ -276,8 +276,8 @@ merged, but the wave never closed as its own gate because I3.06 and I4.01 merged
 started, and no receipt names the wave-1 gate. Wave 2 complete (closed at `fcbcecb`; the mount and
 client proof is `33595ca`). Wave 3 complete (closed at `9b01ee8`; the axe and keyboard half ran in
 G.03). Wave 4 complete through G.04 and its receipt; G.06, the offline CP13 pack, is the one wave-4
-artefact still to assemble. Wave 5 is part-done: LIVE.03–LIVE.05 merged, LIVE.06 is in flight, and the
-wave-5 checkpoint and CP13 are not reached. P1 has not started.
+artefact still to assemble. Wave 5 is part-done: LIVE.03–LIVE.06 merged with the five-dollar optimization cycle and the
+65,536-token ceiling measured, and the wave-5 checkpoint and CP13 are not reached. P1 has not started.
 
 **How to read the Evidence column.** `todo` means the count is the acceptance recorded in
 [tasks/todo.md](../tasks/todo.md) for that card at merge; `receipt row N` means the command and count
@@ -414,6 +414,7 @@ a gate or record commit has no merge and is marked `—`.
 | LIVE.03 | done | `9cc3dc3` | `d2e4437` | todo: 38 tests; `optimize-prompts --help` states the $5.00 default; no live call |
 | LIVE.04 | done | `e87713f` (+ `7cbc45b`) | `6fcc1dd` | [prompt-optimization report](evidence/i2/cp13/prompt-optimization-report.md): v1 6 of 9 at 19,201 micro-USD, v2 5 of 9 at 20,206; nothing promoted; cumulative 58,681 micro-USD inside the $5 cycle |
 | LIVE.05 | done | `f204c5f` | `9a6ea72` | [live-provider investigation](evidence/i2/cp13/live-provider-investigation.md): 9 live calls, 7,713 micro-USD, 512–16,384 sweep; the large prompt returned empty visible content at every ceiling; 10 probe invariants and 25 mocked adapter tests. The ceiling decision record `f7361a4` is a direct milestone commit |
+| LIVE.06 | done | `4674859` (+ the 65,536 change `e575ba8`) | `32ccd99` | [live-provider investigation](evidence/i2/cp13/live-provider-investigation.md) addendum and [second optimization report](evidence/i2/cp13/prompt-optimization-32768.json): Deploy accepted 32,768; the large prompt answered at 64,000 (`stop`, 1,760 visible characters) and 65,536 (`stop`, 1,651), so the earlier empty answers were budget-bound; the labelled rerun gave v1 8 of 9 at 26,757 micro-USD and v2 6 of 9 at 31,621, nothing promoted; card spend 64,266 micro-USD |
 
 **LIVE.06 is in flight and merged nowhere.** It raises `DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS` and
 `MAX_EXTRACTION_OUTPUT_TOKENS` to the owner's 32,768 ceiling, proves the endpoint accepts the request
@@ -436,13 +437,14 @@ CLEANUP-I1.
 | F-WEB-05 | The progress read publishes only the next-action report, not completion, attempts, study time or skill state | open; named in the page's limitation panel |
 | F-WEB-15 | Forcing research on an already-adequate pack bumps the pack version without a research run | recorded limit of the research-again flag |
 | F-WEB-16 | The download is `journey-export-plan-v2.md` while the page copy says `obsidian.md` | open; the copy or the filename must be reconciled at CP13 |
-| F-LIVE-02 | The pinned provider returns empty visible content at the completion ceiling for the largest planner and lesson prompts | open; LIVE.06 is the 32,768-token attempt and has not landed |
+| F-LIVE-02 | The pinned provider returns empty visible content at the completion ceiling for the largest planner and lesson prompts | closed by LIVE.06: every labelled planner and lesson case answers at 32,768, and the large synthetic prompt answers at the 64,000 and 65,536 ceilings; the remaining risk is cost, not correctness |
 | Brave-key alias | The Brave credential is read from `ROLEWARD_SEARCH_API_KEY` only, never the plan §7.6 `BRAVE_API_KEY` alias | open; the settings change belongs to X.05/the search owner |
 | Export privacy | The manifest is metadata-only and prints no locator, but a journey-private upload a pack linked to an objective can contribute its redacted title and publisher; no visibility check excludes private sources by kind | open dependency |
 | Notebook version row | One `notebooks` row per journey plus an optimistic counter; a prior revision is named by `previous_version` rather than stored | recorded schema limit (I3.03) |
 | Observation minting | Assessment observations are validated but not minted or persisted; only suspected observations and review notes are minted | open (X.10a) |
 | Session-surface protocol | `record_exposure`/`start_turn` carry no session id although the path names one, so several active sessions are refused as ambiguous | open (X.10b) |
-| F-WEB-12, F-LIVE-03 | Named by the G.05 brief, with no recorded occurrence in any commit, evidence row, task note or decision record | not claimed; listed in the handoff as unrecorded identifiers |
+| F-WEB-12 | No route closes a study session and start-or-resume refuses a second active one per journey, so switching a taught activity answers `422 INVALID_DOCUMENT` | recorded residual; with one assessed activity the switch target disappears |
+| F-LIVE-03 | The provider's completion budget is shared with its reasoning channel | closed by LIVE.06: the 64,000 and 65,536 ceilings return `stop` with visible content, so the empties were budget-bound |
 
 ## Evidence log
 
