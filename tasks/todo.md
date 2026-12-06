@@ -952,7 +952,7 @@ and its evidence is recorded in the ledger.
 **Ordering:** G.01 and G.02 run immediately after X.10, before the UI breadth; they are the run's
 backend proof. G.03–G.06 follow the web cards.
 
-- [ ] **G.01 · Prove the golden backend journey** · lane A · est 1.2 · deps: Wave 2
+- [x] **G.01 · Prove the golden backend journey** · lane A · est 1.2 · deps: Wave 2
   Exercise Engine Spec §9.1 through the real app and a temporary SQLite database with frozen
   `backend-01` inputs: analysis → reviewed gap → plan → pack → lesson → three attempts (initial,
   assisted, independent) → evaluation → evidence/projection → readiness → export → restart → replay.
@@ -961,13 +961,20 @@ backend proof. G.03–G.06 follow the web cards.
   Acceptance: `uv run pytest tests/invariants/test_i2_i4_golden.py -q && uv run python -m
   roleward.dev check-fixtures`.
   Allowlist: `backend/tests/invariants/test_i2_i4_golden.py`, `backend/tests/fixtures/i2_i4/**`.
+  **Done:** `9fa453a` (merge `115f850`), repaired at `97f7068` (merge `5e90b92`). Verified in the
+  integration tree: 9 golden tests passed; `check-fixtures` clean, 3 scenarios. All 19 steps reach
+  the mounted routes with no seeded material.
 
-- [ ] **G.02 · Prove two-actor isolation across the new boundaries** · lane B · est 0.8 · deps: Wave 2
+- [x] **G.02 · Prove two-actor isolation across the new boundaries** · lane B · est 0.8 · deps: Wave 2
   Two synthetic sessions, two journeys and known foreign identifiers across plans, packs, passages,
   notebooks, lessons, sessions, turns, attempts, evaluations, evidence, projections, readiness, export
   and deletion. Foreign and unknown responses are byte-identical; no trace or log carries content.
   Acceptance: `uv run pytest tests/invariants/test_i2_i4_isolation.py tests/security -q`.
   Allowlist: `backend/tests/invariants/test_i2_i4_isolation.py`, `backend/tests/security/**`.
+  **Done:** `13be8f6` + `1fd280f` + `7360b57` (merged with the milestone base in `d33dfb7`). Verified
+  in the integration tree: **70 passed** (13 isolation + 57 security). The F-GOLDEN-07 assertion is
+  unchanged and now proves the refusal, so finding 3 is closed by `478d2ea` rather than by a test
+  edit; the module docstring records findings 1–3 as closed.
 
 - [ ] **G.03 · Run the browser journey** · lane C · est 1.2 · deps: W.10, G.01
   Playwright against the built app and fixture API: sign in, review, generate/approve plan, open the
