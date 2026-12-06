@@ -68,8 +68,9 @@ decision, not a configuration tweak.
 
 ## Amendment — 2026-12-06: the optimization cycle is capped at $5
 
-The owner lowered the cap for the prompt-optimization cycle only: LIVE.04 runs with
-`roleward.dev optimize-prompts --budget-usd 5`, so one optimization pass costs at most five US dollars.
+The owner lowered the cap for the prompt-optimization cycle only: `roleward.dev optimize-prompts`
+defaults to `--budget-usd 5`, so one optimization pass costs at most five US dollars unless the operator
+lowers the argument.
 The reasoning is that a short measured pass is enough to prove D-21's harness and promote a variant if
 one wins; a longer search can be approved later on this record's revisit trigger.
 
