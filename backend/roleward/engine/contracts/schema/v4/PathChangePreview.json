@@ -1,0 +1,82 @@
+{
+  "$defs": {
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The read-only difference a requested path change would make (D-40; ADR-014 §8).\n\nIt reports the same four things the P.04 plan revision review reports — what would be added,\nremoved and reordered, and the minute delta — and adds the evidence and rubrics the change would\ntouch, so a learner can see which recorded work it affects. It is one vocabulary, not a second\ndiff shape, and it writes nothing: the path, plan and evidence stay addressable until the\nlearner approves the change.\n\nAttributes:\n    expected_path_version: Path version the preview was computed against, copied from the\n        request, so the approval can refuse a preview computed from another path.\n    added: Step keys the change would add, each once.\n    removed: Step keys the change would remove, each once.\n    reordered: Step keys whose position changes while they stay in the path, each once.\n    minutes_delta: Net change in the path's rough minute budget, or `None` when the change does\n        not alter it. A negative value removes minutes; the sign is the delta the learner\n        reviews.\n    affected_evidence_ids: Evidence records the change puts out of the path's scope, each once.\n        Nothing is deleted: the evidence stays addressable and the change states that it no\n        longer supports a step of this path (ADR-014 §8).\n    affected_rubric_ids: Rubrics whose activity the change would re-place, each once.",
+  "properties": {
+    "added": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Added",
+      "type": "array"
+    },
+    "affected_evidence_ids": {
+      "default": [],
+      "items": {
+        "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "title": "Affected Evidence Ids",
+      "type": "array"
+    },
+    "affected_rubric_ids": {
+      "default": [],
+      "items": {
+        "maxLength": 64,
+        "pattern": "^rubric:[a-z0-9]+(?:-[a-z0-9]+)*$",
+        "type": "string"
+      },
+      "title": "Affected Rubric Ids",
+      "type": "array"
+    },
+    "expected_path_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "minutes_delta": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Minutes Delta"
+    },
+    "removed": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Removed",
+      "type": "array"
+    },
+    "reordered": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Reordered",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "expected_path_version"
+  ],
+  "title": "PathChangePreview",
+  "type": "object"
+}

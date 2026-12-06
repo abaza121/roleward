@@ -1,0 +1,62 @@
+{
+  "$defs": {
+    "RecordVersion": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A learner's requested path change, stated against the versions they reviewed.\n\nA change is proposed before it is written: the request names the versions the learner read, and\nthe runtime either produces a `PathChangePreview` or refuses the request as stale. Nothing here\nmutates a path (ADR-014 §8).\n\nAttributes:\n    expected_path_version: Path version the learner is looking at; a mismatch is `STALE_VERSION`\n        at preview time, before any write.\n    goal_version: Goal version the change is aimed at, so a preview cannot be applied to a goal\n        the learner has since replaced.\n    profile_version: Skill profile version the change was reasoned from.\n    availability_minutes: Minutes per week the learner now has, when the change is about time.\n        `None` means the change leaves availability alone.\n    note: The learner's own word on why they want the change, bounded.",
+  "properties": {
+    "availability_minutes": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Availability Minutes"
+    },
+    "expected_path_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "goal_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "note": {
+      "anyOf": [
+        {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Note"
+    },
+    "profile_version": {
+      "$ref": "#/$defs/RecordVersion"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "expected_path_version",
+    "goal_version",
+    "profile_version"
+  ],
+  "title": "PathChangeRequest",
+  "type": "object"
+}
