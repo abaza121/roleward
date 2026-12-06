@@ -80,18 +80,22 @@ EXPECTED_OBJECTIVES: Final[frozenset[str]] = frozenset(
         "objective:cuda-shared-memory-tiling",
         "objective:dependency-injection-lifetime-safety",
         "objective:distributed-lease-safety",
+        "objective:game-fixed-step-loop",
+        "objective:game-frame-time-budget",
+        "objective:game-input-latency",
+        "objective:game-object-lifecycle",
         "objective:gpu-issue-slot-analysis",
         "objective:gpu-kernel-cost-model",
         "objective:request-idempotency",
     }
 )
 
-#: Question totals the corpus must carry: sixteen questions across the four corpus cases.
+#: Question totals the corpus must carry: twenty-four questions across the four corpus cases.
 EXPECTED_CASES: Final[Mapping[CorpusCase, int]] = {
-    CorpusCase.ADEQUATE: 6,
-    CorpusCase.MISSING: 3,
-    CorpusCase.CONFLICTING: 4,
-    CorpusCase.VERSION_SENSITIVE: 3,
+    CorpusCase.ADEQUATE: 10,
+    CorpusCase.MISSING: 5,
+    CorpusCase.CONFLICTING: 5,
+    CorpusCase.VERSION_SENSITIVE: 4,
 }
 
 #: The section-body heading whose following paragraph every passage must exactly occupy.
@@ -102,6 +106,7 @@ EXPECTED_VERSION_MISMATCH: Final[Mapping[str, str]] = {
     "version-sensitive-cuda-toolkit-6-launch": "synthetic compute toolkit 5.0",
     "version-sensitive-di-framework-8": "synthetic dependency-injection framework 9.0",
     "version-sensitive-distributed-lease-v2": "synthetic lease protocol 1",
+    "version-sensitive-game-input-engine-4": "synthetic engine version 3",
 }
 
 #: One `Synthetic <topic> note <CODE>: <title>` heading, which names the synthetic locator code.
@@ -289,12 +294,12 @@ def test_corpus_loads_packs_with_objectives_criteria_and_passages() -> None:
     corpus = scenario.corpus
     assert corpus is not None
 
-    assert len(corpus.packs) == 8
+    assert len(corpus.packs) == 12
     assert {entry.objective.id for entry in corpus.packs} == EXPECTED_OBJECTIVES
-    assert len({entry.pack.id for entry in corpus.packs}) == 8
+    assert len({entry.pack.id for entry in corpus.packs}) == 12
     statuses = [entry.pack.status for entry in corpus.packs]
-    assert statuses.count(LessonSourcePackStatus.READY) == 4
-    assert statuses.count(LessonSourcePackStatus.LIMITED) == 4
+    assert statuses.count(LessonSourcePackStatus.READY) == 6
+    assert statuses.count(LessonSourcePackStatus.LIMITED) == 6
 
     for entry in corpus.packs:
         assert entry.objective.evidence_criteria, entry.objective.id
@@ -324,7 +329,7 @@ def test_every_passage_is_an_exact_slice_of_its_hashed_source() -> None:
     """Each passage quotes the stored text, and its snapshot hash covers the source file."""
     scenario = _scenario()
     snapshots = _snapshots(scenario)
-    assert len(scenario.passages) >= 18
+    assert len(scenario.passages) >= 24
     assert len(scenario.passages) == len(snapshots) == len(scenario.snapshots)
 
     for span_id, passage in scenario.passages.items():
@@ -405,13 +410,13 @@ def test_questions_cover_the_four_cases_with_the_expected_counts() -> None:
     scenario = _scenario()
     corpus = scenario.corpus
     assert corpus is not None
-    assert len(corpus.questions) == 16
+    assert len(corpus.questions) == 24
     counts = {
         case: sum(1 for question in corpus.questions if question.case is case)
         for case in CorpusCase
     }
     assert counts == EXPECTED_CASES
-    assert len({question.key for question in corpus.questions}) == 16
+    assert len({question.key for question in corpus.questions}) == 24
     pack_ids = {entry.pack.id for entry in corpus.packs}
     assert {question.pack_id for question in corpus.questions} == pack_ids
     for question in corpus.questions:
@@ -528,14 +533,14 @@ def test_corpus_registry_pins_every_scenario_file_and_recomputes_its_hashes() ->
         registry.files[MANIFEST_FILENAME].sha256
         == hashlib.sha256((SCENARIO_DIRECTORY / MANIFEST_FILENAME).read_bytes()).hexdigest()
     )
-    assert registry.actual.packs == len(corpus.packs) == 8
-    assert registry.actual.questions == len(corpus.questions) == 16
-    assert registry.actual.passages == len(scenario.passages) == 21
-    assert registry.actual.domains == len(corpus.domains) == 2
-    assert registry.actual.cases.adequate == 6
-    assert registry.actual.cases.missing == 3
-    assert registry.actual.cases.conflicting == 4
-    assert registry.actual.cases.version_sensitive == 3
+    assert registry.actual.packs == len(corpus.packs) == 12
+    assert registry.actual.questions == len(corpus.questions) == 24
+    assert registry.actual.passages == len(scenario.passages) == 27
+    assert registry.actual.domains == len(corpus.domains) == 3
+    assert registry.actual.cases.adequate == 10
+    assert registry.actual.cases.missing == 5
+    assert registry.actual.cases.conflicting == 5
+    assert registry.actual.cases.version_sensitive == 4
     assert registry.corpus_hash == corpus_content_hash(corpus)
     assert registry.passage_set_hash == passage_set_hash(scenario.passages)
     assert registry.lkres_target == corpus.lkres_target
@@ -549,8 +554,8 @@ def test_corpus_registry_pins_every_scenario_file_and_recomputes_its_hashes() ->
     assert SCENARIO_ID in discover_scenarios()
 
 
-def test_corpus_registry_states_the_reduced_size_against_lkres() -> None:
-    """The seed records its smaller size against the LKRES §10 proposal instead of implying it."""
+def test_corpus_registry_states_its_size_and_limits_against_lkres() -> None:
+    """The corpus records the size it reaches and what that size still does not claim."""
     scenario = _scenario()
     corpus = scenario.corpus
     assert corpus is not None
@@ -560,19 +565,19 @@ def test_corpus_registry_states_the_reduced_size_against_lkres() -> None:
     assert corpus.lkres_target.packs == 12
     assert corpus.lkres_target.questions == 24
     assert corpus.lkres_target.domains == 3
-    assert registry.actual.packs < registry.lkres_target.packs
-    assert registry.actual.questions < registry.lkres_target.questions
-    assert registry.actual.domains < registry.lkres_target.domains
-    assert corpus.lkres_target.packs > 8
+    assert registry.actual.packs == registry.lkres_target.packs
+    assert registry.actual.questions == registry.lkres_target.questions
+    assert registry.actual.domains == registry.lkres_target.domains
+    assert corpus.lkres_target.packs > 4
     assert "LKRES §10" in statement
-    assert "eight objective packs" in statement
-    assert "sixteen labelled questions" in statement
-    assert "twenty-one passages" in statement
+    assert "twelve objective packs" in statement
+    assert "twenty-four labelled questions" in statement
+    assert "twenty-seven passages" in statement
+    assert "three domains" in statement
     assert "twelve packs" in statement
     assert "twenty-four questions" in statement
-    assert "three domains" in statement
-    assert "smaller" in statement
-    assert "not a reviewed gold benchmark" in statement
+    assert "synthetic hand-written corpus rather than a reviewed gold benchmark" in statement
+    assert "no retrieval metric has been measured" in statement
 
 
 def test_corpus_and_registry_hashes_are_deterministic_over_key_order() -> None:
