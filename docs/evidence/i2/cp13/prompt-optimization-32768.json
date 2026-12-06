@@ -1,0 +1,37 @@
+{
+  "baseline": {
+    "cases": 9,
+    "passed": 8,
+    "schema_version": 1,
+    "spend_micro_usd": 26757,
+    "variant": {
+      "description": "The committed v1 prompt assets for the planner, the lesson materialiser, the tutor and the assessor, unchanged, as the run's comparison baseline.",
+      "label": "baseline-v1",
+      "schema_version": 1,
+      "version": "v1"
+    }
+  },
+  "budget": {
+    "cap_micro_usd": 194244,
+    "remaining_micro_usd": 35734,
+    "schema_version": 1,
+    "spent_micro_usd": 158510
+  },
+  "candidates": [
+    {
+      "cases": 9,
+      "passed": 6,
+      "schema_version": 1,
+      "spend_micro_usd": 31621,
+      "variant": {
+        "description": "The candidate prompt set: the same four tasks with the output contract stated before the context and the citation rule repeated before the closing output block. The four v2 version directories under backend/roleward/prompts/tasks/ carry the authored assets, and each asset's change record states its one-paragraph rationale for why the change is expected to score better on this labelled set.",
+        "label": "candidate-v2",
+        "schema_version": 1,
+        "version": "v2"
+      }
+    }
+  ],
+  "decision": "This pass measures both variants at 32768 tokens and keeps the baseline pin.",
+  "promoted": null,
+  "schema_version": 1
+}

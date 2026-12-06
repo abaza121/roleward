@@ -64,8 +64,12 @@ PROMPT_VERSION_PATTERN: Final[str] = r"^v[1-9][0-9]*$"
 #: Engine Spec section 4.4 ceiling on prompt tokens for one extraction/assessment call.
 MAX_EXTRACTION_CONTEXT_TOKENS: Final[int] = 8_000
 
-#: Engine Spec section 4.4 ceiling on completion tokens for one extraction/assessment call.
-MAX_EXTRACTION_OUTPUT_TOKENS: Final[int] = 2_000
+MAX_EXTRACTION_OUTPUT_TOKENS: Final[int] = 32_768
+"""Owner-approved deviation from Engine Spec §4.4's 2,000 output tokens.
+
+The live provider counts reasoning against the same budget as visible output. ADR-013 governs
+this implementation ceiling until a specification revision incorporates the owner decision.
+"""
 
 #: Engine Spec section 4.4 ceiling on model calls for one initial analysis run.
 MAX_ANALYSIS_CALLS: Final[int] = 12

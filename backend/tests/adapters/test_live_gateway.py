@@ -39,7 +39,11 @@ from roleward.adapters.llm.scripted import MissingFixtureError
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import Usage
-from roleward.engine.ports.model_gateway import GenerationLimits, ModelGatewayError
+from roleward.engine.ports.model_gateway import (
+    MAX_EXTRACTION_OUTPUT_TOKENS,
+    GenerationLimits,
+    ModelGatewayError,
+)
 
 #: Synthetic endpoint and model; neither is the owner's account or a reachable host.
 LIVE_BASE_URL: Final[str] = "https://deploy.test/api/v1"
@@ -421,7 +425,10 @@ def _probed_gateway(
 
 
 def test_declared_capabilities_claim_nothing_before_the_probe(tmp_path: Path) -> None:
-    """A record that was never measured reports no streaming, JSON mode or token accounting."""
+    """Keep unprobed features false and disclose the owner-approved ADR-013 ceiling.
+
+    The 2026-12-06 live call verified that Deploy accepts this request limit.
+    """
     double = DeployDouble()
     gateway = _gateway(double, prompts_root=tmp_path)
 
@@ -434,7 +441,7 @@ def test_declared_capabilities_claim_nothing_before_the_probe(tmp_path: Path) ->
     assert capabilities.supports_json_mode is False
     assert capabilities.reports_token_usage is False
     assert capabilities.context_window_tokens == 1_000_000
-    assert capabilities.max_output_tokens == 16_384
+    assert capabilities.max_output_tokens == 32_768
     assert double.requests == []
 
 
@@ -902,12 +909,35 @@ def test_missing_prompt_asset_is_a_setup_defect_not_model_output(tmp_path: Path)
     assert len(double.generation_requests()) == 0
 
 
+def test_engine_ceiling_is_admitted_by_the_live_gateway(tmp_path: Path) -> None:
+    """ADR-013 sets the engine's ceiling above Engine Spec §4.4 for billed reasoning.
+
+    The normal live gateway must send that ceiling unchanged to Deploy.
+    """
+    _write_prompt(tmp_path, "contract-probe")
+    double = DeployDouble(
+        generation=[_completion_response('{"headline": "synthetic", "items": ["json-object"]}')],
+    )
+    gateway = _probed_gateway(double, tmp_path)
+    limits = GenerationLimits(
+        max_output_tokens=MAX_EXTRACTION_OUTPUT_TOKENS, max_context_tokens=2048
+    )
+
+    gateway.generate("contract-probe", SYNTHETIC_CONTEXT, LiveProbeProposal, limits)
+
+    assert MAX_EXTRACTION_OUTPUT_TOKENS == 32_768
+    assert _request_document(double.generation_requests()[0])["max_tokens"] == 32_768
+
+
 def test_max_output_tokens_above_the_documented_ceiling_is_refused(tmp_path: Path) -> None:
-    """A caller asking for more than Deploy's documented ceiling is refused before spending."""
+    """Refuse a caller above the ADR-013 ceiling before it incurs spend.
+
+    The 2026-12-06 measurement established request acceptance at the ceiling.
+    """
     _write_prompt(tmp_path, "contract-probe")
     double = DeployDouble()
     gateway = _probed_gateway(double, tmp_path)
-    oversized = GenerationLimits(max_output_tokens=16_385, max_context_tokens=2048)
+    oversized = GenerationLimits(max_output_tokens=32_769, max_context_tokens=2048)
 
     with pytest.raises(ValueError, match="documented"):
         gateway.generate("contract-probe", SYNTHETIC_CONTEXT, LiveProbeProposal, oversized)

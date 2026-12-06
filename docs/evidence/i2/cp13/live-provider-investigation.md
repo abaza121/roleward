@@ -135,3 +135,214 @@ allowance alone cannot give an individual completion more tokens.
   `backend/tests/api/test_i3_sessions.py`, outside this card's allowlist.
 - No prompt or response text appears in this artefact. It records counts and
   protocol metadata without HTTP headers or credentials.
+
+## 32,768-token re-measurement (LIVE.06, 2026-12-06)
+
+Lane A fast-forwarded from `f204c5f` to `f7361a4` with
+`git merge --ff-only milestone-i2-i4`. The ordinary acceptance probe sent
+`max_tokens: 32768` to Deploy's pinned `zai-org/glm-5.3-flash` endpoint before
+either constant changed. Deploy accepted it, returned HTTP 200 with
+`finish_reason=stop`, and reported 40 prompt and 57 completion tokens. The
+ledger estimated the call at 12 µUSD.
+
+Under the [ADR-013 owner decision](../../../decisions/ADR-013-live-provider-budget-prompt-optimization.md),
+`DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS` moved from 16,384 to 32,768, and
+`MAX_EXTRACTION_OUTPUT_TOKENS` moved from 2,000 to 32,768. The engine's
+constant records the deviation from Engine Spec §4.4. Generation used the
+provider's default reasoning mode.
+
+### Synthetic matrix commands
+
+These PowerShell invocations ran from `backend/`, in separate processes.
+The first selects one ordinary case and temporarily prices its 32,768-token
+envelope so the source constants can stay at their previous values until the
+endpoint answers.
+
+```powershell
+$env:PYTHONIOENCODING = 'utf-8'
+$env:UV_NO_CACHE = '1'
+$env:UV_NO_SYNC = '1'
+if ([string]::IsNullOrWhiteSpace($env:DEPLOY_API_KEY)) { throw 'DEPLOY_API_KEY is empty' }
+$env:ROLEWARD_LLM_MODE = 'live'
+$env:ROLEWARD_LLM_BASE_URL = 'https://api-cdn.deploy.com/api/v1'
+$env:ROLEWARD_LLM_MODEL = 'zai-org/glm-5.3-flash'
+$env:ROLEWARD_LLM_API_KEY = $env:DEPLOY_API_KEY
+$env:ROLEWARD_LLM_TIMEOUT_SECONDS = '240'
+@(
+    'from dataclasses import replace'
+    'from pathlib import Path'
+    'from roleward.dev import provider_probe as probe'
+    'probe.build_matrix = lambda: (probe.ProbeCase("ordinary", 32768),)'
+    'probe.EVALUATION_LIMITS = replace(probe.EVALUATION_LIMITS, max_output_tokens=32768)'
+    'raise SystemExit(probe.probe_provider(Path("C:/Users/abaza/orca/workspaces/roleward/terrapin/backend/data/roleward.sqlite3")))'
+) | uv run python -
+exit $LASTEXITCODE
+```
+
+The second selects only the matching large case and uses the new limits.
+
+```powershell
+$env:PYTHONIOENCODING = 'utf-8'
+$env:UV_NO_CACHE = '1'
+$env:UV_NO_SYNC = '1'
+if ([string]::IsNullOrWhiteSpace($env:DEPLOY_API_KEY)) { throw 'DEPLOY_API_KEY is empty' }
+$env:ROLEWARD_LLM_MODE = 'live'
+$env:ROLEWARD_LLM_BASE_URL = 'https://api-cdn.deploy.com/api/v1'
+$env:ROLEWARD_LLM_MODEL = 'zai-org/glm-5.3-flash'
+$env:ROLEWARD_LLM_API_KEY = $env:DEPLOY_API_KEY
+$env:ROLEWARD_LLM_TIMEOUT_SECONDS = '240'
+@(
+    'from pathlib import Path'
+    'from roleward.dev import provider_probe as probe'
+    'probe.build_matrix = lambda: (probe.ProbeCase("large", 32768),)'
+    'raise SystemExit(probe.probe_provider(Path("C:/Users/abaza/orca/workspaces/roleward/terrapin/backend/data/roleward.sqlite3")))'
+) | uv run python -
+exit $LASTEXITCODE
+```
+
+### Synthetic matrix
+
+| Prompt | Ceiling | HTTP | Finish reason | Visible chars | Prompt tokens | Completion tokens | Reasoning tokens | Reasoning chars | Total tokens | Cost (µUSD) |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary | 32,768 | 200 | `stop` | 13 | 40 | 57 | 50 | 192 | 97 | 12 |
+| Large | 32,768 | 200 | `length` | 0 | 1,545 | 32,768 | 32,769 | 101,894 | 34,313 | 5,649 |
+
+Both requests reported zero cached input tokens. The large prompt consumed
+the full completion budget and emitted zero visible characters. Deploy's
+separate reasoning counter exceeded the completion count by one. Ledger
+pricing used the reported completion count.
+
+### Labelled comparison command
+
+The default harness admission would reserve 30 × 5,971 = 179,130 µUSD
+upfront for 18 cases and up to 12 compatibility requests. This one-off
+invocation reserved 5,971 µUSD for the next serial request and kept the
+harness's fresh ledger check before every call. Each group of at most six
+512-token compatibility requests fits within that reservation. Transport
+retries and case repairs were both zero. The harness loaded the same cases
+and variants, ran its existing scorers, and wrote its standard report to the
+new path. The two synthetic calls used 5,661 µUSD, so the requested
+comparison allowance was 94,339 µUSD.
+
+```powershell
+$env:PYTHONIOENCODING = 'utf-8'
+$env:UV_NO_CACHE = '1'
+$env:UV_NO_SYNC = '1'
+if ([string]::IsNullOrWhiteSpace($env:DEPLOY_API_KEY)) { throw 'DEPLOY_API_KEY is empty' }
+$env:ROLEWARD_LLM_MODE = 'live'
+$env:ROLEWARD_LLM_BASE_URL = 'https://api-cdn.deploy.com/api/v1'
+$env:ROLEWARD_LLM_MODEL = 'zai-org/glm-5.3-flash'
+$env:ROLEWARD_LLM_API_KEY = $env:DEPLOY_API_KEY
+$env:ROLEWARD_LLM_TIMEOUT_SECONDS = '240'
+$env:ROLEWARD_LLM_MAX_RETRIES = '0'
+$env:LIVE06_RERUN_BUDGET_USD = '0.094339'
+if (Test-Path -LiteralPath '../docs/evidence/i2/cp13/prompt-optimization-32768.json') { throw 'Report already exists' }
+@(
+    'import json'
+    'import logging'
+    'import os'
+    'from dataclasses import replace'
+    'from decimal import Decimal'
+    'from roleward.adapters.llm.live import PROBE_MAX_OUTPUT_TOKENS, LiveGateway, LiveProviderError'
+    'from roleward.dev import cli, optimize'
+    'from roleward.dev.provider_probe import render_response'
+    'from roleward.engine.runtime.live_budget import CallCeiling'
+    ''
+    'guarded = optimize._guarded'
+    'attempt = LiveGateway._attempt'
+    'make_gateway = cli._LiveGatewayFactory.__call__'
+    'limits = optimize.EVALUATION_LIMITS'
+    'ceiling = CallCeiling.for_limits(limits)'
+    'probe_call = CallCeiling(limits.max_context_tokens, PROBE_MAX_OUTPUT_TOKENS)'
+    'assert limits.max_output_tokens == 32768 and limits.max_repairs == 0'
+    'assert cli.SMOKE_PROBE_CALLS * probe_call.per_call_micro_usd <= ceiling.per_call_micro_usd'
+    ''
+    'def rolling_guard(request, *, ceiling, **kwargs):'
+    '    return guarded(request, ceiling=replace(ceiling, calls=1), **kwargs)'
+    ''
+    'def charged_capability_probe(factory, variant, guard):'
+    '    try:'
+    '        return make_gateway(factory, variant, guard)'
+    '    except LiveProviderError:'
+    '        guard.record_unknown()'
+    '        raise'
+    ''
+    'def measured_attempt(gateway, body):'
+    '    generated = body.get("max_tokens") == limits.max_output_tokens'
+    '    if generated:'
+    '        assert "reasoning_effort" not in body'
+    '    exchange = attempt(gateway, body)'
+    '    if generated:'
+    '        response = exchange.response'
+    '        try:'
+    '            document = None if response is None else response.json(parse_float=Decimal)'
+    '        except (ValueError, RecursionError):'
+    '            document = None'
+    '        status = None if response is None else response.status_code'
+    '        print(json.dumps(render_response(status, document), sort_keys=True), flush=True)'
+    '    return exchange'
+    ''
+    'optimize._guarded = rolling_guard'
+    'cli._LiveGatewayFactory.__call__ = charged_capability_probe'
+    'LiveGateway._attempt = measured_attempt'
+    'logging.getLogger("httpx").setLevel(logging.WARNING)'
+    'raise SystemExit(cli.main(['
+    '    "optimize-prompts", "--live", "--budget-usd", os.environ["LIVE06_RERUN_BUDGET_USD"],'
+    '    "--db", "C:/Users/abaza/orca/workspaces/roleward/terrapin/backend/data/roleward.sqlite3",'
+    '    "--report", "../docs/evidence/i2/cp13/prompt-optimization-32768.json",'
+    '    "--baseline", "baseline-v1", "--candidate", "candidate-v2",'
+    '    "--decision", "This pass measures both variants at 32768 tokens and keeps the baseline pin.",'
+    ']))'
+) | uv run python -
+exit $LASTEXITCODE
+```
+
+### Labelled comparison results
+
+| Variant | Cases | Passed | Case charges (µUSD) | Planner visible | Planner passed | Lesson visible | Lesson passed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline-v1` | 9 | 8 | 26,757 | 2 | 1 | 3 | 3 |
+| `candidate-v2` | 9 | 6 | 31,621 | 2 | 1 | 3 | 1 |
+
+All 18 labelled calls returned HTTP 200 with `finish_reason=stop` and visible
+content. The baseline's planner schedule case and the candidate's planner schema,
+lesson schema and lesson reference cases failed schema validation. The lesson
+citation case passed for both variants. The separate large synthetic prompt still
+exhausted 32,768 completion tokens. `v1` remains the pin. [Machine report](prompt-optimization-32768.json)
+
+### Spend and balances
+
+The comparison added 20 ledger rows. Sixteen estimated rows totalled 34,721 µUSD,
+including the two compatibility probes at 124 and 103 µUSD. The four unknown rows
+each charged the 5,971 µUSD ceiling after schema validation failed. The per-variant
+case charges exclude the compatibility probes.
+
+| Account | Cap (µUSD) | New charges (µUSD) | Remaining (µUSD) |
+| --- | ---: | ---: | ---: |
+| Labelled re-measurement | 94,339 | 58,605 | 35,734 |
+| Whole card, including both synthetic calls | 100,000 | 64,266 | 35,734 |
+| Shared milestone | 30,000,000 | 64,266 | 29,841,490 |
+
+The same LIVE.04 and LIVE.05 ledger held 66,394 µUSD in cumulative spend at the
+old ceiling. The existing ledger calculation raised the conservative charge on
+each of its ten previous unknown rows from 3,186 to 5,971 µUSD. That difference
+added 27,850 µUSD to the opening accounting balance, for an opening balance of
+94,244 µUSD and a final balance of 158,510 µUSD in cumulative charges. The new
+charges above are the actual ledger deltas at the common 32,768-token valuation.
+
+### Verification
+
+- `uv run pytest tests/adapters/test_live_gateway.py tests/invariants/test_provider_probe.py -q`
+  passed 36 tests. `uv run python -m roleward.dev export-schemas --check` reported no drift.
+- `uv run ruff check .`, `uv run mypy roleward` and `npx --no-install pyright` passed.
+  Ruff formatting passed for all four changed Python files. The repository-wide
+  `uv run ruff format --check .` still flags the pre-existing formatting issue in
+  [`test_i3_sessions.py`](../../../../backend/tests/api/test_i3_sessions.py).
+- The full offline run, `uv run pytest -q --tb=short`, reported 3,038 passed, 1 failed,
+  1 skipped and 1 deselected. The failure is the hard-coded 2,000-token assertion in
+  [`test_i1_extraction.py`](../../../../backend/tests/adapters/test_i1_extraction.py),
+  which is outside this card's allowlist. The raised limit now rejects requests
+  above 32,768 tokens.
+- The original [`prompt-optimization.json`](prompt-optimization.json) was byte-unchanged.
+  `git hash-object --no-filters` returned `32421fefb08be678987ef545fc05456b4d12925e`
+  before and after the measurements.
