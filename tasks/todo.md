@@ -618,7 +618,7 @@ and its evidence is recorded in the ledger.
   `resolved`, requires a later unassisted attempt whose own judgement published `met`, and keeps the
   original attempt and evaluation intact.
 
-- [ ] **I4.05 · Project next action and readiness** · lane D · est 0.9 · deps: I4.03
+- [x] **I4.05 · Project next action and readiness** · lane D · est 0.9 · deps: I4.03
   Implement `get_next_action` and `get_readiness`: deterministic recommendation order, evidence-linked
   reasons, no silent plan change, and per-requirement coverage `adequate`/`partial`/`missing` with a
   review flag. The denominator is actual job requirements, split essential/desirable; inferred topics
@@ -628,6 +628,14 @@ and its evidence is recorded in the ledger.
   `backend/roleward/adapters/persistence/projections.py`,
   `backend/tests/invariants/test_i4_readiness.py`.
   Backlog: I4-03 · S5-03/04 · T26.
+  **Done 2026-12-05:** `695cfe8` (merge `72bb885`). 34 tests. Coverage is folded per requirement from
+  the pinned job snapshot and the stored skill projections: `adequate`/`partial`/`missing` with a review
+  flag, an unknown mapping is `missing`, inferred topics stay out of the denominator, and the result
+  carries counts and states only — no percentage, no score, no hiring probability. The next action
+  follows the published order (review, missing essential, smallest partial gap, earliest unfinished) and
+  writes no plan record; both views cache under the plan version with the journal watermark. **X.10**
+  binds the `ReadinessStore` port (`readiness_records`, `stored_readiness`, `store_readiness`,
+  `stored_next_action`, `store_next_action`, `report_key` and the two projection kinds).
 
 - [ ] **Wave 1 checkpoint · Internal** — Scheduler T11–T13; generation/approval T10/T14; pack and
   retrieval invariants; lesson/session/citation/tutor paths; assessment T17–T19; evidence T20/T21;
