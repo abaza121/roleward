@@ -3,16 +3,18 @@ import styles from "./SettingsDataPage.module.css";
 
 /**
  * Data and privacy page: a static description of what this build stores, what it sends, what it
- * keeps and which controls do not exist yet.
+ * keeps and which data controls exist.
  *
  * The page is deliberately static. It reads nothing from the API, holds no state and reaches no
  * provider, so the disclosure cannot drift with a server response and still renders when the API is
- * down. Its five sections are the disclosures the owner sign-off covers, and every sentence is
- * written for this commit: a capability that does not exist is named as missing rather than
- * described as if it worked. Nothing here is a legal claim, and the page never offers a control it
- * cannot honour. The telemetry bullet restates the sink's own allowlist, because local mode writes
- * that file today, and the retention paragraph separates the 30-day helper from a scheduled job
- * that does not exist.
+ * down. Its five sections are the disclosures the owner sign-off covers. The privacy wording of the
+ * stored-data, provider, retention and telemetry paragraphs is frozen and is asserted
+ * character-for-character by the component test; only the availability sections name the controls
+ * this build now has, and they link to the account deletion section mounted beside this page rather
+ * than offering the control here. Nothing here is a legal claim, the page never offers a control it
+ * cannot honour, and a route or feature it does not have is still named as missing. The telemetry
+ * bullet restates the sink's own allowlist, because local mode writes that file today, and the
+ * retention paragraph separates the 30-day helper from a scheduled job that does not exist.
  * @returns The data and privacy page.
  */
 export function SettingsDataPage(): JSX.Element {
@@ -25,8 +27,8 @@ export function SettingsDataPage(): JSX.Element {
       </p>
       <p className={styles.notice}>
         <strong>No real personal data yet.</strong> Do not enter a real CV, a real job advert or
-        anything about a real person. The export and deletion controls that would let you take data
-        back or remove it are not built.
+        anything about a real person. Account deletion and the journey export exist; deleting one
+        journey from the interface does not.
       </p>
 
       <section className={styles.panel} aria-labelledby="stored-title">
@@ -53,7 +55,8 @@ export function SettingsDataPage(): JSX.Element {
               Your journey: a signed-in learner can create the account&rsquo;s one active journey and
               resume it later. This build stores its title, its mode, its start date with either a
               duration in weeks or a target date, the weekly hours declared and the weekly capacity
-              derived from them, and its status. Export and deletion of a journey do not exist.
+              derived from them, and its status. A journey&rsquo;s approved plan version can be
+              exported as a Markdown note; deleting one journey from the interface is not available.
             </li>
             <li>
               Request log lines on the server: a request identifier, the method, the path, the
@@ -150,21 +153,29 @@ export function SettingsDataPage(): JSX.Element {
 
       <section className={styles.panel} aria-labelledby="controls-title">
         <h2 className={styles.panelTitle} id="controls-title">
-          Export and deletion are not available yet
+          Export and deletion controls
         </h2>
         <div className={styles.body}>
           <p>
-            Export is not available. There is no download of your account, your journey or anything
-            else this build stores.
+            Export exists for a journey. The journey workspace renders an approved plan version as
+            one Markdown note for import into Obsidian; the note carries the plan&rsquo;s own
+            sections and lists its sources by metadata only, so no passage text or private source
+            leaves the build through it.
           </p>
           <p>
-            Deletion is not available. There is no delete button, no account deletion and no way to
-            remove a journey from the interface.
+            Deletion exists for the account. The account deletion control removes every journey of
+            this account and the data derived from it, the account record and its sessions, and it
+            keeps one hashed receipt that states what was removed and when. It asks you to type the
+            account&rsquo;s email address, and it refuses a confirmation that is out of date.{" "}
+            <a className={styles.link} href="#account-deletion">
+              Go to the account deletion control
+            </a>
+            .
           </p>
           <p>
-            The deletion and export controls are planned for a later milestone and must be verified
-            before real data is accepted. Because they do not exist, this build does not accept real
-            personal data.
+            Deleting one journey from the interface is not available. The account deletion above
+            removes all of them at once, and the <em>Asking for removal today</em> section names the
+            operator-only route that remains.
           </p>
         </div>
       </section>
@@ -175,20 +186,22 @@ export function SettingsDataPage(): JSX.Element {
         </h2>
         <div className={styles.body}>
           <p>
-            There is no automated control, so removal is a manual arrangement for this alpha. Send a
-            written request to the operator who runs this build and name the email address of the
-            account.
+            For your own account, use the account deletion control. It removes every journey, the
+            account and its sessions in one transaction, and it shows the receipt the server
+            returned: one count per stored family, the time of the deletion and the receipt&rsquo;s
+            hash. If you cannot use that control, send a written request to the operator who runs this
+            build and name the email address of the account.
           </p>
           <p>
-            The operator removes the account, its owner record, its session records and any journey
-            records by hand from the SQLite file, and confirms in writing what was removed. A backup
-            taken with the documented backup command is a separate copy and has to be removed the
-            same way.
+            An operator can still remove data by hand from the SQLite file, and that is the only
+            route for a backup taken with the documented backup command. A backup is a separate
+            copy: deleting the account does not remove it, so the operator has to remove it the same
+            way.
           </p>
           <p>
-            This is an arrangement with the operator, not a feature of this build. It depends on the
-            operator having access to the machine and its copies, and it is the only removal route
-            until the deletion controls exist.
+            The account deletion is a feature of this build. Removing a backup, or any copy the
+            server no longer holds, remains an arrangement with the operator and depends on access
+            to the machine and its copies.
           </p>
         </div>
       </section>
