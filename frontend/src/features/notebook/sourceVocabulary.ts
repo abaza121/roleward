@@ -24,6 +24,7 @@ import type {
   SourceAuthorityTier,
   SourceCardState,
   SourceDecision,
+  SourceSnapshot,
   SourceVisibility,
 } from "../../api/notebook";
 
@@ -231,6 +232,23 @@ const ACCESS_STATES: Readonly<Record<SourceAccessState, string>> = {
  */
 export function describeAccess(access: SourceAccessState): VocabularyEntry<SourceAccessState> {
   return { token: access, gloss: ACCESS_STATES[access] };
+}
+
+/** The two reuse policies a snapshot may carry, with what each one allows. */
+const REUSE_POLICIES: Readonly<Record<SourceSnapshot["reuse_policy"], string>> = {
+  permitted: "the content may be stored and its passages quoted within the recorded licence",
+  metadata_only: "only metadata may be kept, so no excerpt and no quoted passage is shown",
+};
+
+/**
+ * Renders one reuse policy, the source's rights over its stored content.
+ * @param policy Closed policy the snapshot published.
+ * @returns The token and the sentence explaining what it allows.
+ */
+export function describeReuse(
+  policy: SourceSnapshot["reuse_policy"],
+): VocabularyEntry<SourceSnapshot["reuse_policy"]> {
+  return { token: policy, gloss: REUSE_POLICIES[policy] };
 }
 
 /** Which of the three origins the published fields establish for one source. */

@@ -31,11 +31,12 @@ import { SourceUpload } from "./SourceUpload";
  * the generated documents the routes publish, so a test fails on the flow's behaviour rather than
  * on a hand-built shape that drifted from the contract.
  *
- * The claims these tests make are the card's acceptance criteria: the two implemented entry points
- * and the announced PDF refusal, an editable preview that becomes a second preview before it can
- * be confirmed, the server's published refusal codes for a refused locator and a malformed note,
- * a draft that survives every refusal, the journey-private label read from the receipt, and
- * inclusion or exclusion through the versioned notebook selection that never claims a deletion.
+ * The claims these tests make are the card's acceptance criteria: the three published entry
+ * points and the PDF preview's typed query metadata, an editable preview that becomes a second
+ * preview before it can be confirmed, the server's published refusal codes for a refused locator,
+ * a malformed note and a refused document with its paste fallback, a draft that survives every
+ * refusal, the journey-private label read from the receipt, and inclusion or exclusion through the
+ * versioned notebook selection that never claims a deletion.
  * The sources panel is mounted beside the flow in one test, sharing its notebook read, to prove a
  * committed source is listed without its text.
  */
@@ -94,6 +95,15 @@ const EDITED_TEXT = "The synthetic note explains the fixture front end, with one
 /** The public page the URL entry point is given. */
 const PUBLIC_URL = "https://example.test/docs/synthetic";
 
+/** Display title the PDF entry point records. */
+const PDF_TITLE = "Synthetic PDF document";
+
+/** Private upload locator the PDF entry point records. */
+const PDF_LOCATOR = "upload:synthetic-document";
+
+/** The text the synthetic PDF parser extracts. */
+const PDF_TEXT = "The synthetic PDF explains the fixture front end in one parsed paragraph.";
+
 /** Canonical locator the acquisition port publishes for that page. */
 const PUBLIC_LOCATOR = "https://example.test/docs/synthetic";
 
@@ -109,6 +119,9 @@ const URL_PREVIEW_PATH = `${NOTEBOOK_PATH}/sources/preview/url`;
 /** Path of the confirmation route. */
 const CONFIRM_PATH = `${NOTEBOOK_PATH}/sources`;
 
+/** Path of the PDF preview route, whose metadata travels in the query. */
+const PDF_PREVIEW_PATH = `${NOTEBOOK_PATH}/sources/preview/pdf`;
+
 /** Path of the notebook selection revision. */
 const SELECTION_PATH = `${NOTEBOOK_PATH}/selection`;
 
@@ -120,6 +133,8 @@ type Recorder = {
   readonly textPreviews: StubbedRequest[];
   /** URL previews, including every explicit retry. */
   readonly urlPreviews: StubbedRequest[];
+  /** PDF previews, with the document bytes the flow sent. */
+  readonly pdfPreviews: StubbedRequest[];
   /** Confirmation attempts, including every retry of one preview. */
   readonly confirmations: StubbedRequest[];
   /** Notebook selection revisions. */
@@ -134,6 +149,8 @@ type Answers = {
   readonly textPreview?: ApiStub["respond"];
   /** Response for a URL preview; the happy path when omitted. */
   readonly urlPreview?: ApiStub["respond"];
+  /** Response for a PDF preview; the happy path when omitted. */
+  readonly pdfPreview?: ApiStub["respond"];
   /** Response for a confirmation; the happy path when omitted. */
   readonly confirm?: ApiStub["respond"];
   /** Response for a selection revision; the committed happy path when omitted. */
@@ -200,6 +217,15 @@ function isDisabled(element: HTMLElement): boolean {
     return element.disabled;
   }
   return false;
+}
+
+/**
+ * Reports whether a radio control is checked.
+ * @param element Control the test looked up by its role.
+ * @returns True when the control is checked.
+ */
+function isChecked(element: HTMLElement): boolean {
+  return element instanceof HTMLInputElement && element.checked;
 }
 
 /**
@@ -297,6 +323,25 @@ function notebookDocument(
     version: options.version ?? NOTEBOOK_VERSION,
     sources: [...(options.sources ?? [notebookSource()])],
   };
+}
+
+/**
+ * Builds one preview document the server would return.
+ * @param overrides Members to replace in the synthetic pasted-note default.
+ * @returns The preview document.
+ */
+function pdfPreviewDocument(): NotebookPreview {
+  return previewDocument({
+    preview_id: PREVIEW_ID_TWO,
+    material: "pdf",
+    text: PDF_TEXT,
+    content_hash: HASH_TWO,
+    locator: PDF_LOCATOR,
+    title: PDF_TITLE,
+    pages: [{ schema_version: 1, page_number: 1, start: 0, end: PDF_TEXT.length }],
+    page_count: 2,
+    parser: "pypdf 7.2.0",
+  });
 }
 
 /**
@@ -442,6 +487,7 @@ function serve(answers: Answers = {}): Recorder {
     reads: [],
     textPreviews: [],
     urlPreviews: [],
+    pdfPreviews: [],
     confirmations: [],
     selections: [],
   };
@@ -492,6 +538,19 @@ function serve(answers: Answers = {}): Recorder {
   const table = stubFetch(stubs);
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    // The PDF preview's metadata lives in the query string, so its URL cannot be matched by an
+    // exact path; the wrapper records it and lets the test answer it by its own branch.
+    if (url.startsWith(`${PDF_PREVIEW_PATH}?`) && (init?.method ?? "GET").toUpperCase() === "POST") {
+      const raw = init?.body;
+      const request: StubbedRequest = {
+        url,
+        method: "POST",
+        body: raw,
+        headers: new Headers(init?.headers),
+      };
+      recorder.pdfPreviews.push(request);
+      return Promise.resolve((answers.pdfPreview ?? (() => ok(pdfPreviewDocument())))(request));
+    }
     if (url !== SELECTION_PATH || (init?.method ?? "GET").toUpperCase() !== "PUT") {
       return table(input, init);
     }
@@ -554,6 +613,25 @@ function fillNote(text: string = NOTE_TEXT): void {
     target: { value: PUBLISHER },
   });
   fireEvent.change(screen.getByLabelText("Note text"), { target: { value: text } });
+}
+
+/**
+ * Fills the PDF form with the synthetic document and returns the bytes the flow would send.
+ * @returns The synthetic document, so a test can assert the body it carried.
+ */
+function fillPdf(): File {
+  fireEvent.click(screen.getByRole("radio", { name: "A PDF I upload" }));
+  const file = new File(["%PDF-1.7 synthetic bytes"], PDF_TITLE, { type: "application/pdf" });
+  fireEvent.change(screen.getByLabelText("Title"), { target: { value: PDF_TITLE } });
+  fireEvent.change(screen.getByLabelText("Private locator"), {
+    target: { value: PDF_LOCATOR },
+  });
+  fireEvent.change(screen.getByLabelText("Applies to"), { target: { value: APPLICABILITY } });
+  fireEvent.change(screen.getByLabelText("Publisher (optional)"), {
+    target: { value: PUBLISHER },
+  });
+  fireEvent.change(screen.getByLabelText("PDF document"), { target: { files: [file] } });
+  return file;
 }
 
 /**
@@ -639,7 +717,7 @@ afterEach(() => {
 });
 
 describe("SourceUpload entry points", () => {
-  it("renders one flow heading, labelled inputs and an announced PDF control naming its contract defect", async () => {
+  it("renders one flow heading and the three labelled entry points the contract publishes", async () => {
     const recorder = serve();
     renderUpload();
     await waitForNotebook(recorder);
@@ -654,18 +732,18 @@ describe("SourceUpload entry points", () => {
     expect(screen.getByLabelText("Publisher (optional)")).not.toBeNull();
     expect(screen.getByLabelText("Note text")).not.toBeNull();
 
-    // The PDF control is focusable and announced as unavailable, with the recorded contract defect
-    // as its description; the paste fallback is a working control beside it.
-    const pdf = screen.getByRole("button", { name: "Upload a PDF" });
-    expect(pdf.getAttribute("aria-disabled")).toBe("true");
-    const reason = screen.getByText(/F-CONTRACT-01/);
-    expect(pdf.getAttribute("aria-describedby")).toBe(reason.id);
-    const fallback = screen.getByRole("button", { name: "Paste a note instead" });
-    fireEvent.click(fallback);
-    expect(screen.getByLabelText("Private locator")).not.toBeNull();
+    // The three entry points are native radios; each replaces only the fields its own route takes.
+    expect(screen.getByRole("radio", { name: "A note I paste" })).not.toBeNull();
+    expect(screen.getByRole("radio", { name: "A public page address" })).not.toBeNull();
+    expect(screen.getByRole("radio", { name: "A PDF I upload" })).not.toBeNull();
+    const pdfRadio = screen.getByRole("radio", { name: "A PDF I upload" });
+    expect(pdfRadio.getAttribute("aria-disabled")).toBeNull();
 
-    // The two implemented entry points are native radios; the public page form replaces the
-    // pasted-note field but keeps the shared metadata fields.
+    fireEvent.click(pdfRadio);
+    expect(screen.getByLabelText("PDF document")).not.toBeNull();
+    expect(screen.getByLabelText("Private locator")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Preview the PDF" })).not.toBeNull();
+
     fireEvent.click(screen.getByRole("radio", { name: "A public page address" }));
     expect(screen.getByLabelText("Page address")).not.toBeNull();
     expect(screen.queryByLabelText("Private locator")).toBeNull();
@@ -673,6 +751,76 @@ describe("SourceUpload entry points", () => {
     expect(screen.getByLabelText("Private locator")).not.toBeNull();
 
     expect(recorder.confirmations).toHaveLength(0);
+  });
+
+  it("previews a PDF as application/pdf with its metadata in the published query", async () => {
+    const recorder = serve();
+    renderUpload();
+    await waitForNotebook(recorder);
+
+    const file = fillPdf();
+    fireEvent.click(screen.getByRole("button", { name: "Preview the PDF" }));
+    await screen.findByLabelText("Text to store");
+    expect(recorder.pdfPreviews).toHaveLength(1);
+
+    // The four documented members travel in the query and the document bytes are the body.
+    const request = recorded(recorder.pdfPreviews[0], "PDF preview");
+    const url = new URL(request.url, "https://roleward.test");
+    expect(url.pathname).toBe(PDF_PREVIEW_PATH);
+    expect(url.searchParams.get("locator")).toBe(PDF_LOCATOR);
+    expect(url.searchParams.get("title")).toBe(PDF_TITLE);
+    expect(url.searchParams.get("applicability")).toBe(APPLICABILITY);
+    expect(url.searchParams.get("publisher")).toBe(PUBLISHER);
+    expect(request.headers.get("Content-Type")).toBe("application/pdf");
+    expect(request.body).toBe(file);
+
+    // The parsed preview states its material, page count and parser, and the editor holds its text.
+    const previewRegion = regionText("Preview");
+    expect(previewRegion).toContain("pdf");
+    expect(previewRegion).toContain("2 pages were parsed");
+    expect(previewRegion).toContain("pypdf 7.2.0");
+    expect(controlValue(screen.getByLabelText("Text to store"))).toBe(PDF_TEXT);
+
+    // A document is confirmed only through the preview the learner saw.
+    fireEvent.click(screen.getByRole("button", { name: "Confirm and store this source" }));
+    await waitFor(() => expect(recorder.confirmations).toHaveLength(1));
+    expect(recorder.confirmations[0]?.body).toMatchObject({
+      preview_id: PREVIEW_ID_TWO,
+      content_hash: HASH_TWO,
+    });
+    expect(recorder.confirmations[0]?.body).not.toHaveProperty("text");
+  });
+
+  it("keeps the paste fallback and the metadata when a PDF is refused", async () => {
+    const recorder = serve({
+      pdfPreview: () =>
+        jsonResponse(
+          503,
+          failureBody("SOURCE_UNAVAILABLE", "The PDF extraction port refused this document."),
+        ),
+    });
+    renderUpload();
+    await waitForNotebook(recorder);
+
+    fillPdf();
+    fireEvent.click(screen.getByRole("button", { name: "Preview the PDF" }));
+    const previewRegion = screen.getByRole("region", { name: "Preview" });
+    const alert = await within(previewRegion).findByRole("alert");
+    const text = normalised(alert.textContent);
+    expect(text).toContain("SOURCE_UNAVAILABLE");
+    expect(text).toContain("The PDF extraction port refused this document.");
+    expect(screen.queryByLabelText("Text to store")).toBeNull();
+    expect(recorder.confirmations).toHaveLength(0);
+
+    // The fallback switches to the note entry point and loses nothing the learner typed.
+    fireEvent.click(screen.getByRole("button", { name: "Paste the text instead" }));
+    expect(isChecked(screen.getByRole("radio", { name: "A note I paste" }))).toBe(true);
+    expect(controlValue(screen.getByLabelText("Title"))).toBe(PDF_TITLE);
+    expect(controlValue(screen.getByLabelText("Private locator"))).toBe(PDF_LOCATOR);
+    expect(controlValue(screen.getByLabelText("Applies to"))).toBe(APPLICABILITY);
+    expect(controlValue(screen.getByLabelText("Publisher (optional)"))).toBe(PUBLISHER);
+    expect(screen.queryByRole("button", { name: "Confirm and store this source" })).toBeNull();
+    expect(recorder.textPreviews).toHaveLength(0);
   });
 
   it("states that no source can be added without a session and reads nothing", async () => {

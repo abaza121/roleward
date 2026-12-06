@@ -1,0 +1,1417 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { RenderResult } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AppProviders } from "../../app/providers";
+import { SessionProvider } from "../../features/auth/SessionProvider";
+import { NotebookPage } from "./NotebookPage";
+import type {
+  ActivityLesson,
+  AssistanceLevel,
+  ExposureReceipt,
+  LessonCitation,
+  LessonMaterialisation,
+  LessonPackStatus,
+  PassageExcerpt,
+  SessionDraft,
+  SessionStart,
+  StudySession,
+  TutorOperation,
+  TutorRubric,
+  TutorTurn,
+  TutorTurnAccepted,
+} from "../../api/sessions";
+import type {
+  LessonSourcePack,
+  NotebookDocument,
+  PackPreparation,
+  SourceSnapshot,
+} from "../../api/notebook";
+import type { NextAction, NextActionReport } from "../../api/progress";
+import type { components } from "../../api/generated";
+import {
+  failureBody,
+  jsonResponse,
+  sessionResponse,
+  SESSION_VIEW,
+  stubFetch,
+  successBody,
+} from "../../test/apiStubs";
+import type { ApiStub, StubbedRequest } from "../../test/apiStubs";
+
+/**
+ * Component tests for the notebook and tutor page.
+ *
+ * Every value here is synthetic: identifiers are invented, the source is an invented documentation
+ * page on the reserved `.test` domain, the hashes are repeated digits and the passages describe a
+ * fixture rather than a person. The fixtures are shaped as the generated documents the routes
+ * publish, so a test fails on the page's behaviour rather than on a hand-built shape that drifted
+ * from the contract.
+ *
+ * The claims these tests make are the card's acceptance criteria: the bootstrap issues its four
+ * requests in the contract's order and reuses the server's replay on a reload, the lesson, exercise
+ * and whole rubric render before help, the restored last turn and interrupted draft come back
+ * labelled, a provisional delta is replaced by the committed turn, a dropped stream is answered by
+ * the status route, a typed error keeps the learner's message, the hint and direct-solution
+ * controls request assistance and record the matching exposure, a citation opens its own stored
+ * passage, a refused passage shows the citation's own state and span instead of another passage, a
+ * limited pack is announced and accepted explicitly, a blocked pack stops the bootstrap, a null
+ * recommendation is announced, and a missing session reads nothing.
+ */
+
+/** Journey the page is opened for. */
+const JOURNEY_ID = "journey:0190f3a0-0000-7000-8000-abcdefabcdef";
+
+/** Activity the recommendation names. */
+const ACTIVITY_ID = "activity:0190f3a0-1000-7000-8000-abcdefabcdef";
+
+/** Objective the lesson and pack serve. */
+const OBJECTIVE_ID = "objective:0190f3a0-2000-7000-8000-abcdefabcdef";
+
+/** Approved plan the recommendation is pinned to. */
+const PLAN_ID = "plan:0190f3a0-3000-7000-8000-abcdefabcdef";
+
+/** Snapshot the lesson and turn cite. */
+const SOURCE_ID = "source:0190f3a0-4000-7000-8000-abcdefabcdef";
+
+/** Pack the lesson was materialised from. */
+const PACK_ID = "pack:0190f3a0-5000-7000-8000-abcdefabcdef";
+
+/** Session the conversation belongs to. */
+const SESSION_ID = "session:0190f3a0-6000-7000-8000-abcdefabcdef";
+
+/** Operation the tutor turn is read from. */
+const RUN_ID = "run:0190f3a0-7000-7000-8000-abcdefabcdef";
+
+/** Passage the citation quotes. */
+const SPAN_ID = "span:0190f3a0-8000-7000-8000-000000000001";
+
+/** Lesson version the session pins. */
+const LESSON_VERSION = 4;
+
+/** Pack version the lesson and session pin. */
+const PACK_VERSION = 3;
+
+/** The last committed turn's index, restored by the session start in the reload test. */
+const RESTORED_TURN_INDEX = 6;
+
+/** Title of the synthetic documentation source. */
+const SOURCE_TITLE = "Synthetic documentation page";
+
+/** Publisher of the synthetic source. */
+const PUBLISHER = "Synthetic Publisher";
+
+/** Locator of the passage the citation quotes. */
+const PASSAGE_LOCATOR = "Section 3, Recording the outcome";
+
+/** The stored excerpt the passage read publishes. */
+const PASSAGE_TEXT =
+  "The stored excerpt records a synthetic outcome and the evidence that supports it, and it is quoted nowhere else on this page.";
+
+/** The provisional text a delta frame carries; it must never become the answer. */
+const DELTA_TEXT = "Provisional characters that are never the committed answer.";
+
+/** The committed answer the terminal frame's own turn carries. */
+const COMMITTED_TEXT = "The committed synthetic answer, with the citation the server validated.";
+
+/** The answer the status route carries when the stream drops. */
+const POLLED_TEXT = "The committed answer read from the operation status instead of the stream.";
+
+/** A learner's message the tests send. */
+const LEARNER_MESSAGE = "How does the synthetic outcome record its evidence?";
+
+/** The retained draft an interrupted operation publishes. */
+const INTERRUPTED_DRAFT = "The synthetic draft the server retained when the stream was cut short.";
+
+/** The reason a blocked pack publishes. */
+const BLOCKED_REASON =
+  "The runtime found no permitted evidence for the mandatory facet of this objective.";
+
+/** The reason a limited pack publishes beside its unresolved facets. */
+const LIMITED_REASON =
+  "The runtime reached only partial coverage for one mandatory facet of this objective.";
+
+/** Base path of the journey's routes. */
+const JOURNEY_BASE = `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}`;
+
+/** Path of the progress read. */
+const PROGRESS_PATH = `${JOURNEY_BASE}/progress`;
+
+/** Path of the pack preparation. */
+const PREPARE_PATH = `${JOURNEY_BASE}/activities/${encodeURIComponent(ACTIVITY_ID)}/prepare`;
+
+/** Path of the lesson materialisation. */
+const LESSONS_PATH = `${JOURNEY_BASE}/activities/${encodeURIComponent(ACTIVITY_ID)}/lessons`;
+
+/** Path of the session start or resume route. */
+const SESSIONS_PATH = `${JOURNEY_BASE}/sessions`;
+
+/** Path of the shared notebook read. */
+const NOTEBOOK_PATH = `${JOURNEY_BASE}/notebook`;
+
+/** Path of the scoped passage read for the synthetic citation. */
+const PASSAGE_PATH = `${JOURNEY_BASE}/passages/${encodeURIComponent(SPAN_ID)}`;
+
+/** Path of the session's turn collection. */
+const TURNS_PATH = `/api/v1/sessions/${encodeURIComponent(SESSION_ID)}/turns`;
+
+/** Path of the session's exposure collection. */
+const EXPOSURES_PATH = `/api/v1/sessions/${encodeURIComponent(SESSION_ID)}/exposures`;
+
+/** Path of the accepted turn's operation status read. */
+const OPERATION_PATH = `/api/v1/operations/${encodeURIComponent(RUN_ID)}`;
+
+/** Path of the accepted turn's event stream. */
+const EVENTS_PATH = `${OPERATION_PATH}/events`;
+
+/** The bootstrap requests whose order the first test proves. */
+const BOOTSTRAP_LABELS = ["progress", "prepare", "lessons", "sessions"] as const;
+
+/** One request a stub matched, with the label the sequence records. */
+type Label = (typeof BOOTSTRAP_LABELS)[number] | "notebook" | "passage" | "turn" | "events" | "operation" | "exposure";
+
+/** Every request the page sent, so a test can prove what it asked for and in which order. */
+type Recorder = {
+  /** Bootstrap and follow-up labels in the order the requests were issued. */
+  readonly sequence: Label[];
+  /** Next-action reads. */
+  readonly progress: StubbedRequest[];
+  /** Pack preparations. */
+  readonly preparations: StubbedRequest[];
+  /** Lesson materialisations. */
+  readonly lessons: StubbedRequest[];
+  /** Session starts and resumes. */
+  readonly sessions: StubbedRequest[];
+  /** Shared notebook reads. */
+  readonly notebookReads: StubbedRequest[];
+  /** Scoped passage reads. */
+  readonly passages: StubbedRequest[];
+  /** Accepted tutor turns. */
+  readonly turns: StubbedRequest[];
+  /** Event streams. */
+  readonly streams: StubbedRequest[];
+  /** Operation status reads. */
+  readonly operations: StubbedRequest[];
+  /** Recorded exposures. */
+  readonly exposures: StubbedRequest[];
+};
+
+/** Answers a test replaces, one per stubbed route; the happy path is used when omitted. */
+type Answers = {
+  /** Response for the progress read. */
+  readonly progress?: ApiStub["respond"];
+  /** Response for the pack preparation. */
+  readonly prepare?: ApiStub["respond"];
+  /** Response for the lesson materialisation. */
+  readonly lessons?: ApiStub["respond"];
+  /** Response for the session start. */
+  readonly sessions?: ApiStub["respond"];
+  /** Response for the shared notebook read. */
+  readonly notebook?: ApiStub["respond"];
+  /** Response for the scoped passage read. */
+  readonly passage?: ApiStub["respond"];
+  /** Response for the accepted turn. */
+  readonly turn?: ApiStub["respond"];
+  /** Response for the event stream. */
+  readonly events?: ApiStub["respond"];
+  /** Response for the operation status read. */
+  readonly operation?: ApiStub["respond"];
+  /** Response for the exposure write. */
+  readonly exposure?: ApiStub["respond"];
+  /** Response for the session read the shell performs on mount. */
+  readonly auth?: ApiStub["respond"];
+};
+
+/**
+ * Builds one synthetic snapshot with every member the page reads.
+ * @param overrides Members to replace in the default snapshot.
+ * @returns The snapshot document.
+ */
+function snapshot(overrides: Partial<SourceSnapshot> = {}): SourceSnapshot {
+  return {
+    schema_version: 1,
+    id: SOURCE_ID,
+    version: 2,
+    kind: "documentation",
+    title: SOURCE_TITLE,
+    publisher: PUBLISHER,
+    locator: "https://example.test/docs/synthetic",
+    access_state: "available",
+    reuse_policy: "metadata_only",
+    extraction_status: "extracted",
+    content_hash: "a".repeat(64),
+    fetched_at: "2026-12-01T09:00:00Z",
+    applicability: "synthetic-web-front-end",
+    visibility: "journey_private",
+    ...overrides,
+  };
+}
+
+/**
+ * Builds one validated citation.
+ * @param overrides Members to replace in the default citation.
+ * @returns The citation document.
+ */
+function citation(overrides: Partial<LessonCitation> = {}): LessonCitation {
+  return {
+    schema_version: 1,
+    pack_id: PACK_ID,
+    pack_version: PACK_VERSION,
+    snapshot_id: SOURCE_ID,
+    span_id: SPAN_ID,
+    claim_start: 0,
+    claim_end: 24,
+    display_locator: "Section 3",
+    validation: "validated",
+    support: "supported",
+    ...overrides,
+  };
+}
+
+/**
+ * Builds one frozen lesson.
+ * @param overrides Members to replace in the default lesson.
+ * @returns The lesson document.
+ */
+function lesson(overrides: Partial<ActivityLesson> = {}): ActivityLesson {
+  return {
+    schema_version: 1,
+    activity_id: ACTIVITY_ID,
+    body:
+      "## Recording the outcome\n\nThe synthetic lesson body explains how a record is kept.\n\n" +
+      "<script>window.syntheticInjected = true;</script>\n\nIt cites one stored passage.",
+    exercise:
+      "Write one paragraph that records a synthetic outcome and names the evidence it rests on.",
+    citations: [citation()],
+    objective_id: OBJECTIVE_ID,
+    objective_version: 2,
+    pack: { schema_version: 1, pack_id: PACK_ID, version: PACK_VERSION },
+    rubric_version: "rubric:v1",
+    version: LESSON_VERSION,
+    ...overrides,
+  };
+}
+
+/** The rubric the session started on, with both criteria the page must show. */
+const RUBRIC: TutorRubric = {
+  schema_version: 1,
+  id: "rubric:synthetic-recording",
+  version: "rubric:v1",
+  activity_id: ACTIVITY_ID,
+  criteria: [
+    {
+      schema_version: 1,
+      id: "rubric:criterion-evidence",
+      statement: "The paragraph records the outcome and the evidence it rests on.",
+      observable_evidence: "The paragraph names the outcome and the passage that supports it.",
+      required: true,
+      critical: false,
+    },
+    {
+      schema_version: 1,
+      id: "rubric:criterion-limit",
+      statement: "The paragraph states one limit of the recorded approach.",
+      observable_evidence: "The paragraph names a limit that the evidence itself establishes.",
+      required: false,
+      critical: false,
+    },
+  ],
+};
+
+/** The activity the recommendation names, with the members the session start publishes. */
+const ACTIVITY: components["schemas"]["Activity"] = {
+  schema_version: 1,
+  id: ACTIVITY_ID,
+  title: "Synthetic recording activity",
+  activity_type: "reading",
+  deliverable: "One paragraph.",
+  depends_on: [],
+  minutes: 45,
+  objective_ids: [OBJECTIVE_ID],
+  rationale: "It is the next schedulable activity for this objective.",
+  resource_ids: [],
+};
+
+/** The recommendation the progress route publishes. */
+function nextActionReport(nextAction: NextAction | null = null): NextActionReport {
+  return {
+    schema_version: 1,
+    plan_id: PLAN_ID,
+    plan_version: 2,
+    watermark: 11,
+    next_action:
+      nextAction === null
+        ? {
+            schema_version: 1,
+            activity_id: ACTIVITY_ID,
+            title: "Synthetic recording activity",
+            minutes: 45,
+            reason: "It is the next schedulable activity for this objective.",
+            objective_ids: [OBJECTIVE_ID],
+            evidence_ids: [],
+          }
+        : nextAction,
+  };
+}
+
+/** A report whose `next_action` is explicitly absent. */
+const EMPTY_REPORT: NextActionReport = {
+  schema_version: 1,
+  plan_id: PLAN_ID,
+  plan_version: 2,
+  watermark: 11,
+  next_action: null,
+};
+
+/**
+ * Builds one immutable pack.
+ * @param status Status the runtime reported.
+ * @returns The pack document.
+ */
+function sourcePack(status: LessonPackStatus = "ready"): LessonSourcePack {
+  return {
+    schema_version: 1,
+    id: PACK_ID,
+    version: PACK_VERSION,
+    activity_id: ACTIVITY_ID,
+    objective_id: OBJECTIVE_ID,
+    objective_version: 2,
+    selected_snapshot_ids: [SOURCE_ID],
+    coverage: {
+      schema_version: 1,
+      facets: [
+        {
+          schema_version: 1,
+          facet: "records the outcome",
+          status: "covered",
+          passage_ids: ["passage:synthetic-01"],
+        },
+      ],
+      unresolved_questions: [],
+      version_conflicts: [],
+    },
+    policy_version: "synthetic-policy-v1",
+    reasons:
+      status === "blocked" ? [BLOCKED_REASON] : status === "limited" ? [LIMITED_REASON] : [],
+    research_run_ids: [],
+    status,
+    unresolved_facets: status === "limited" ? ["states one limit"] : [],
+    user_exclusions: [],
+    explanation: null,
+  };
+}
+
+/**
+ * Builds one pack preparation the route publishes.
+ * @param status Status of the pack it prepared.
+ * @returns The preparation document.
+ */
+function preparation(status: LessonPackStatus = "ready"): PackPreparation {
+  return {
+    schema_version: 1,
+    activity_id: ACTIVITY_ID,
+    library_source_count: 1,
+    pack: sourcePack(status),
+    research_run: null,
+    researched: false,
+    reused: true,
+    search_mode: "fixture",
+    sources: [
+      {
+        schema_version: 1,
+        card: "selected",
+        coverage_passage_ids: ["passage:synthetic-01"],
+        evaluation: {
+          schema_version: 1,
+          snapshot_id: SOURCE_ID,
+          authority: "primary",
+          relevance: "It documents the synthetic front end the objective teaches.",
+          licence_review_evidence: "The synthetic fixture records a permission for reuse.",
+          reasons: ["It is the source the synthetic fixture records."],
+          applicable_technology_ids: ["technology:synthetic-web-front-end"],
+          decision: "accepted",
+        },
+        excerpt_available: true,
+        snapshot: snapshot(),
+        stored: true,
+      },
+    ],
+  };
+}
+
+/**
+ * Builds one lesson materialisation the route publishes.
+ * @param options Pack status, limited objectives and the acceptance flag.
+ * @returns The materialisation document.
+ */
+function materialisation(
+  options: {
+    readonly packStatus?: LessonPackStatus;
+    readonly limited?: readonly string[];
+    readonly acceptedLimited?: boolean;
+  } = {},
+): LessonMaterialisation {
+  return {
+    schema_version: 1,
+    accepted_limited_pack: options.acceptedLimited ?? false,
+    lesson: lesson(),
+    limited_objective_ids: [...(options.limited ?? [])],
+    model_version: null,
+    pack_status: options.packStatus ?? "ready",
+    prompt_version: null,
+    replayed: true,
+    rubric_id: RUBRIC.id,
+    usage: { schema_version: 1, unknown: true, cost: null, input_tokens: null, output_tokens: null },
+  };
+}
+
+/**
+ * Builds one committed tutor turn.
+ * @param text The answer text the server committed.
+ * @param options Index, assistance and citations the turn carries.
+ * @returns The committed turn document.
+ */
+function tutorTurn(
+  text: string,
+  options: {
+    readonly index?: number;
+    readonly assistance?: AssistanceLevel;
+    readonly citations?: readonly LessonCitation[];
+  } = {},
+): TutorTurn {
+  return {
+    schema_version: 1,
+    session_id: SESSION_ID,
+    index: options.index ?? 2,
+    role: "tutor",
+    text,
+    assistance: options.assistance ?? "unassisted",
+    citations: [...(options.citations ?? [citation()])],
+    manifest: {
+      schema_version: 1,
+      query: "synthetic retrieval query",
+      retrieval_policy_version: "synthetic-policy-v1",
+      passages: [],
+      omissions: [],
+    },
+  };
+}
+
+/**
+ * Builds one study session record.
+ * @param options The restored draft and last-turn index.
+ * @returns The session document.
+ */
+function studySession(
+  options: {
+    readonly draft?: SessionDraft | null;
+    readonly lastTurnIndex?: number | null;
+  } = {},
+): StudySession {
+  return {
+    schema_version: 1,
+    id: SESSION_ID,
+    activity_id: ACTIVITY_ID,
+    lesson_version: LESSON_VERSION,
+    pack: { schema_version: 1, pack_id: PACK_ID, version: PACK_VERSION },
+    status: "active",
+    draft: options.draft ?? null,
+    last_turn:
+      options.lastTurnIndex === undefined || options.lastTurnIndex === null
+        ? null
+        : {
+            schema_version: 1,
+            event_id: "event:0190f3a0-9000-7000-8000-abcdefabcdef",
+            index: options.lastTurnIndex,
+          },
+  };
+}
+
+/**
+ * Builds one session start response.
+ * @param options The restored last turn and draft, the resume flags and the rubric.
+ * @returns The session start document.
+ */
+function sessionStart(
+  options: {
+    readonly lastTurn?: TutorTurn | null;
+    readonly draft?: SessionDraft | null;
+    readonly resumed?: boolean;
+    readonly resumption?: SessionStart["resumption"];
+  } = {},
+): SessionStart {
+  const lastTurn = options.lastTurn ?? null;
+  return {
+    schema_version: 1,
+    activity: ACTIVITY,
+    last_turn: lastTurn,
+    latest_lesson_version: LESSON_VERSION,
+    lesson: lesson(),
+    lesson_state: "current",
+    resumed: options.resumed ?? false,
+    resumption: options.resumption ?? "new",
+    rubric: RUBRIC,
+    session: studySession({
+      draft: options.draft ?? null,
+      lastTurnIndex: lastTurn === null ? null : lastTurn.index,
+    }),
+    version: 2,
+  };
+}
+
+/** The accepted-turn handle the turn route returns. */
+const ACCEPTED: TutorTurnAccepted = {
+  schema_version: 1,
+  run_id: RUN_ID,
+  session_id: SESSION_ID,
+  state: "running",
+  events_path: EVENTS_PATH,
+  status_path: OPERATION_PATH,
+};
+
+/** The stored passage the citation read publishes. */
+const PASSAGE: PassageExcerpt = {
+  schema_version: 1,
+  span_id: SPAN_ID,
+  snapshot_id: SOURCE_ID,
+  source_version: 2,
+  locator: PASSAGE_LOCATOR,
+  text: PASSAGE_TEXT,
+  content_hash: "c".repeat(64),
+  created_at: "2026-12-03T10:00:00Z",
+};
+
+/**
+ * Builds one exposure receipt.
+ * @param kind The exposure kind the write recorded.
+ * @returns The receipt document.
+ */
+function exposureReceipt(kind: ExposureReceipt["kind"]): ExposureReceipt {
+  return {
+    schema_version: 1,
+    event_id: "event:0190f3a0-9100-7000-8000-abcdefabcdef",
+    session_id: SESSION_ID,
+    activity_id: ACTIVITY_ID,
+    lesson_version: LESSON_VERSION,
+    objective_id: OBJECTIVE_ID,
+    objective_version: 2,
+    kind,
+    assistance: kind === "solution_viewed" ? "direct_solution" : "hints",
+    next_attempt_assistance: kind === "solution_viewed" ? "direct_solution" : "hints",
+    observed_at: "2026-12-03T10:01:00Z",
+    replayed: false,
+    resource_ids: [],
+    source_ids: [],
+  };
+}
+
+/**
+ * Builds one operation document.
+ * @param state The closed state the operation reports.
+ * @param options The turn, draft or typed code that branch publishes.
+ * @returns The operation document.
+ */
+function operation(
+  state: TutorOperation["state"],
+  options: {
+    readonly turn?: TutorTurn | null;
+    readonly draft?: SessionDraft | null;
+    readonly errorCode?: TutorOperation["error_code"];
+  } = {},
+): TutorOperation {
+  return {
+    schema_version: 1,
+    run_id: RUN_ID,
+    session_id: SESSION_ID,
+    state,
+    replayed: false,
+    turn: options.turn ?? null,
+    draft: options.draft ?? null,
+    error_code: options.errorCode ?? null,
+  };
+}
+
+/** The notebook read the panel and the page share. */
+function notebookDocument(): NotebookDocument {
+  return {
+    schema_version: 1,
+    version: 3,
+    notebook: {
+      schema_version: 1,
+      journey_id: JOURNEY_ID,
+      plan_id: PLAN_ID,
+      plan_version: 2,
+      selected_snapshot_ids: [SOURCE_ID],
+      excluded_snapshot_ids: [],
+      active_packs: [],
+      note_ids: [],
+    },
+    sources: [
+      { schema_version: 1, available: true, selected: true, excluded: false, snapshot: snapshot() },
+    ],
+  };
+}
+
+/**
+ * Wraps one payload in the success envelope the routes answer with.
+ * @param result Payload the route publishes.
+ * @returns A 200 response carrying that payload.
+ */
+function ok(result: unknown): Response {
+  return jsonResponse(200, successBody(result));
+}
+
+/** A controllable SSE response, so a test can drive provisional frames one at a time. */
+type StreamHandle = {
+  /** Response the stream route answers with. */
+  readonly response: Response;
+  /** Appends one frame and flushes it to the reader. */
+  push(frame: unknown): void;
+  /** Ends the stream without a terminal frame. */
+  close(): void;
+};
+
+/**
+ * Builds a controllable `text/event-stream` response.
+ *
+ * The frames are written with CRLF line endings and an `event:` line beside the `data:` line, so a
+ * test exercises the reader's line-ending normalisation and proves the frame's own `event` member
+ * decides what is rendered.
+ * @returns The stream and its two controls.
+ */
+function streamHandle(): StreamHandle {
+  let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+  const stream = new ReadableStream<Uint8Array>({
+    start(streamController) {
+      controller = streamController;
+    },
+  });
+  return {
+    response: new Response(stream, {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream" },
+    }),
+    push: (frame): void => {
+      if (controller === null) {
+        throw new Error("the stream was never opened");
+      }
+      const document = frame as { event?: string };
+      controller.enqueue(
+        new TextEncoder().encode(
+          `event: ${String(document.event)}\r\ndata: ${JSON.stringify(frame)}\n\n`,
+        ),
+      );
+    },
+    close: (): void => {
+      controller?.close();
+      controller = null;
+    },
+  };
+}
+
+/**
+ * Builds a whole SSE response from a fixed frame list.
+ * @param frames The frames the stream emits, in order.
+ * @returns A response whose body closes after the last frame.
+ */
+function streamResponse(frames: readonly unknown[]): Response {
+  const body = frames
+    .map((frame) => {
+      const document = frame as { event?: string };
+      return `event: ${String(document.event)}\ndata: ${JSON.stringify(frame)}\n\n`;
+    })
+    .join("");
+  return new Response(body, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
+/** One delta frame the stream may emit. */
+function deltaFrame(text: string): unknown {
+  return { schema_version: 1, event: "text_delta", ordinal: 1, text };
+}
+
+/** The terminal completed frame one turn publishes. */
+function completedFrame(turn: TutorTurn): unknown {
+  return { schema_version: 1, event: "completed", replayed: false, turn };
+}
+
+/** One typed terminal error frame. */
+function errorFrame(code: string, message: string): unknown {
+  return { schema_version: 1, event: "error", code, message };
+}
+
+/**
+ * Installs one in-memory API as the page's fetch implementation.
+ *
+ * An unmatched request rejects like a dropped connection, so a page that asks for a route the test
+ * did not describe shows its failure state instead of silently receiving an answer meant for
+ * another route.
+ * @param answers Responses to use instead of the happy-path ones.
+ * @returns Every request the page sent, with the order the bootstrap issued them in.
+ */
+function serve(answers: Answers = {}): Recorder {
+  const recorder: Recorder = {
+    sequence: [],
+    progress: [],
+    preparations: [],
+    lessons: [],
+    sessions: [],
+    notebookReads: [],
+    passages: [],
+    turns: [],
+    streams: [],
+    operations: [],
+    exposures: [],
+  };
+  const stubs: ApiStub[] = [
+    {
+      path: "/api/v1/auth/session",
+      respond: answers.auth ?? (() => sessionResponse()),
+    },
+    {
+      path: PROGRESS_PATH,
+      respond: (request) => {
+        recorder.sequence.push("progress");
+        recorder.progress.push(request);
+        return (answers.progress ?? (() => ok(nextActionReport())))(request);
+      },
+    },
+    {
+      path: PREPARE_PATH,
+      method: "POST",
+      respond: (request) => {
+        recorder.sequence.push("prepare");
+        recorder.preparations.push(request);
+        return (answers.prepare ?? (() => ok(preparation())))(request);
+      },
+    },
+    {
+      path: LESSONS_PATH,
+      method: "POST",
+      respond: (request) => {
+        recorder.sequence.push("lessons");
+        recorder.lessons.push(request);
+        return (answers.lessons ?? (() => jsonResponse(201, successBody(materialisation()))))(request);
+      },
+    },
+    {
+      path: SESSIONS_PATH,
+      method: "POST",
+      respond: (request) => {
+        recorder.sequence.push("sessions");
+        recorder.sessions.push(request);
+        return (answers.sessions ?? (() => ok(sessionStart())))(request);
+      },
+    },
+    {
+      path: NOTEBOOK_PATH,
+      respond: (request) => {
+        recorder.sequence.push("notebook");
+        recorder.notebookReads.push(request);
+        return (answers.notebook ?? (() => ok(notebookDocument())))(request);
+      },
+    },
+    {
+      path: PASSAGE_PATH,
+      respond: (request) => {
+        recorder.sequence.push("passage");
+        recorder.passages.push(request);
+        return (answers.passage ?? (() => ok(PASSAGE)))(request);
+      },
+    },
+    {
+      path: TURNS_PATH,
+      method: "POST",
+      respond: (request) => {
+        recorder.sequence.push("turn");
+        recorder.turns.push(request);
+        return (answers.turn ?? (() => jsonResponse(202, successBody(ACCEPTED))))(request);
+      },
+    },
+    {
+      path: EVENTS_PATH,
+      respond: (request) => {
+        recorder.sequence.push("events");
+        recorder.streams.push(request);
+        return (
+          answers.events ??
+          (() => streamResponse([completedFrame(tutorTurn(COMMITTED_TEXT))]))
+        )(request);
+      },
+    },
+    {
+      path: OPERATION_PATH,
+      respond: (request) => {
+        recorder.sequence.push("operation");
+        recorder.operations.push(request);
+        return (answers.operation ?? (() => ok(operation("running"))))(request);
+      },
+    },
+    {
+      path: EXPOSURES_PATH,
+      method: "POST",
+      respond: (request) => {
+        recorder.sequence.push("exposure");
+        recorder.exposures.push(request);
+        return (answers.exposure ??
+          (() => jsonResponse(201, successBody(exposureReceipt("hint_viewed")))))(request);
+      },
+    },
+  ];
+  vi.stubGlobal("fetch", stubFetch(stubs));
+  return recorder;
+}
+
+/**
+ * Mounts the page inside the shell's providers, as the route table does.
+ * @returns The render result, so a test can inspect the tree or unmount the page.
+ */
+function renderPage(): RenderResult {
+  return render(
+    <AppProviders>
+      <SessionProvider>
+        <NotebookPage journeyId={JOURNEY_ID} />
+      </SessionProvider>
+    </AppProviders>,
+  );
+}
+
+/**
+ * Normalises whitespace so an assertion about a sentence is not about its wrapping.
+ * @param text Text to normalise, possibly absent.
+ * @returns The text with runs of whitespace collapsed and the ends trimmed.
+ */
+function normalised(text: string | null | undefined): string {
+  return (text ?? "").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Reads one labelled region as normalised text.
+ * @param name Accessible name of the region.
+ * @returns The region's text.
+ */
+function regionText(name: string): string {
+  return normalised(screen.getByRole("region", { name }).textContent);
+}
+
+/**
+ * Waits for the bootstrap to render the lesson and the conversation.
+ * @returns A promise that resolves when the page is ready.
+ */
+async function waitForReady(): Promise<void> {
+  await screen.findByRole("region", { name: "Lesson" });
+  await screen.findByRole("region", { name: "Tutor conversation" });
+}
+
+/**
+ * Types a message and sends it, then waits for the turn to be accepted.
+ * @param recorder The request recorder, so the test can wait for the turn request.
+ * @param message The message to send.
+ */
+async function sendMessage(recorder: Recorder, message: string): Promise<void> {
+  fireEvent.change(screen.getByLabelText("Your message"), { target: { value: message } });
+  fireEvent.click(screen.getByRole("button", { name: "Send your message" }));
+  await waitFor(() => expect(recorder.turns).toHaveLength(1));
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  window.localStorage.clear();
+});
+
+describe("NotebookPage bootstrap", () => {
+  it("issues the four steps in order and shows the lesson, exercise and rubric before help", async () => {
+    const recorder = serve();
+    const { container } = renderPage();
+    await waitForReady();
+
+    // The progress read, the pack, the lesson and the session, in that order, with the server's own
+    // plan pin and objective and the exact pack and lesson versions the next request needs.
+    expect(
+      recorder.sequence.filter((label) => (BOOTSTRAP_LABELS as readonly string[]).includes(label)),
+    ).toEqual([
+        "progress",
+        "prepare",
+        "lessons",
+        "sessions",
+      ],
+    );
+    expect(recorder.preparations[0]?.body).toMatchObject({
+      plan_id: PLAN_ID,
+      plan_version: 2,
+      objective_id: OBJECTIVE_ID,
+    });
+    expect(recorder.lessons[0]?.body).toMatchObject({
+      pack: { pack_id: PACK_ID, version: PACK_VERSION },
+    });
+    expect(recorder.lessons[0]?.body).not.toHaveProperty("accept_limited_pack");
+    expect(recorder.sessions[0]?.body).toMatchObject({
+      activity_id: ACTIVITY_ID,
+      lesson_version: LESSON_VERSION,
+      pack: { pack_id: PACK_ID, version: PACK_VERSION },
+    });
+    expect(recorder.sessions[0]?.headers.get("X-CSRF-Token")).toBe(SESSION_VIEW.csrf_token);
+
+    // One page-level heading, and the lesson and chat as separate labelled regions.
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Notebook and tutor");
+    expect(screen.getByRole("region", { name: "Tutor conversation" })).not.toBeNull();
+
+    // The exercise and the whole rubric are visible before the learner asks for anything.
+    expect(regionText("Lesson")).toContain("Write one paragraph that records a synthetic outcome");
+    expect(regionText("Lesson")).toContain("The paragraph records the outcome and the evidence it rests on.");
+    expect(regionText("Lesson")).toContain("required");
+    expect(regionText("Lesson")).toContain("The paragraph names the outcome and the passage that supports it.");
+    expect(regionText("Lesson")).toContain("How the work will be judged");
+
+    // Markdown renders, raw HTML does not: the synthetic script never becomes an element.
+    expect(regionText("Lesson")).toContain("Recording the outcome");
+    expect(container.querySelector("script")).toBeNull();
+
+    // No claim about mastery, a score or a hiring outcome appears anywhere on the page.
+    expect(normalised(container.textContent)).not.toMatch(/mastery|hiring|probability|score\b|percentage/i);
+  });
+
+  it("restores the last turn and the interrupted draft from the session's own records", async () => {
+    const draft: SessionDraft = {
+      schema_version: 1,
+      role: "tutor",
+      text: INTERRUPTED_DRAFT,
+      interrupted: true,
+    };
+    const lastTurn = tutorTurn("The synthetic answer that was committed before the reload.", {
+      index: RESTORED_TURN_INDEX,
+      citations: [],
+    });
+    const recorder = serve({
+      sessions: () => ok(sessionStart({ lastTurn, draft, resumed: true, resumption: "unrendered_turn" })),
+    });
+    renderPage();
+    await waitForReady();
+
+    const conversation = regionText("Tutor conversation");
+    expect(conversation).toContain(lastTurn.text);
+    expect(conversation).toContain("restored from your session");
+    expect(conversation).toContain("Interrupted draft");
+    expect(conversation).toContain(INTERRUPTED_DRAFT);
+    expect(conversation).toContain("never validated");
+    expect(conversation).toContain("Your previous session was resumed");
+    // A resume repeats the same session route; nothing was written into browser storage.
+    expect(recorder.sessions).toHaveLength(1);
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it("announces a null recommendation without preparing a pack", async () => {
+    const recorder = serve({ progress: () => ok(EMPTY_REPORT) });
+    renderPage();
+
+    await screen.findByText("No activity is recommended");
+    expect(recorder.progress).toHaveLength(1);
+    expect(recorder.preparations).toHaveLength(0);
+    expect(recorder.lessons).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "Lesson" })).toBeNull();
+  });
+
+  it("stops a blocked pack with an announced refusal and materialises nothing", async () => {
+    const recorder = serve({ prepare: () => ok(preparation("blocked")) });
+    renderPage();
+
+    const alert = await screen.findByRole("alert");
+    const text = normalised(alert.textContent);
+    expect(text).toContain("The source pack is blocked");
+    expect(text).toContain(BLOCKED_REASON);
+    expect(recorder.lessons).toHaveLength(0);
+    expect(recorder.sessions).toHaveLength(0);
+  });
+
+  it("announces the step that failed with its typed code and retries the sequence", async () => {
+    let attempts = 0;
+    const recorder = serve({
+      progress: () => {
+        attempts += 1;
+        return attempts === 1
+          ? jsonResponse(404, failureBody("NOT_FOUND", "No approved plan version is reportable."))
+          : ok(nextActionReport());
+      },
+    });
+    renderPage();
+
+    const alert = await screen.findByRole("alert");
+    expect(normalised(alert.textContent)).toContain("NOT_FOUND");
+    expect(screen.queryByRole("region", { name: "Lesson" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Try the four steps again" }));
+    await waitForReady();
+    expect(recorder.progress).toHaveLength(2);
+  });
+
+  it("reads nothing when no session is presented", async () => {
+    const recorder = serve({
+      auth: () =>
+        jsonResponse(401, failureBody("UNAUTHENTICATED", "No valid session was presented.")),
+    });
+    renderPage();
+
+    await screen.findByText(/No session is presented/);
+    expect(recorder.progress).toHaveLength(0);
+    expect(recorder.preparations).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "Lesson" })).toBeNull();
+  });
+});
+
+describe("NotebookPage limited mode", () => {
+  it("stops at a limited pack and materialises nothing before the learner accepts", async () => {
+    const recorder = serve({ prepare: () => ok(preparation("limited")) });
+    renderPage();
+
+    const state = await screen.findByRole("status", { name: "A limited pack is ready" });
+    const text = normalised(state.textContent);
+    expect(text).toContain("limited");
+    expect(text).toContain(LIMITED_REASON);
+    expect(text).toContain("states one limit");
+    expect(text).toContain("No lesson has been materialised");
+    expect(
+      within(state).getByRole("button", { name: "Continue with a limited pack" }),
+    ).not.toBeNull();
+
+    // No lesson route call, no session and no exposure happened before the explicit action.
+    expect(recorder.lessons).toHaveLength(0);
+    expect(recorder.sessions).toHaveLength(0);
+    expect(recorder.exposures).toHaveLength(0);
+    expect(recorder.turns).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "Lesson" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Tutor conversation" })).toBeNull();
+  });
+
+  it("materialises with the confirmed acceptance exactly once and shows the accepted state", async () => {
+    const recorder = serve({
+      prepare: () => ok(preparation("limited")),
+      lessons: () =>
+        jsonResponse(
+          201,
+          successBody(
+            materialisation({
+              packStatus: "limited",
+              limited: [OBJECTIVE_ID],
+              acceptedLimited: true,
+            }),
+          ),
+        ),
+    });
+    renderPage();
+
+    const state = await screen.findByRole("status", { name: "A limited pack is ready" });
+    fireEvent.click(within(state).getByRole("button", { name: "Continue with a limited pack" }));
+    await waitForReady();
+
+    // One confirmation, one materialisation, and that one request carries the acceptance.
+    expect(recorder.lessons).toHaveLength(1);
+    expect(recorder.lessons[0]?.body).toHaveProperty("accept_limited_pack", true);
+    expect(recorder.sessions).toHaveLength(1);
+    expect(recorder.exposures).toHaveLength(0);
+    expect(recorder.sessions[0]?.body).toMatchObject({
+      activity_id: ACTIVITY_ID,
+      lesson_version: LESSON_VERSION,
+      pack: { pack_id: PACK_ID, version: PACK_VERSION },
+    });
+
+    // The accepted lesson states its own acceptance and the objectives it is limited for.
+    const banner = screen.getByRole("status", { name: "Limited mode" });
+    const text = normalised(banner.textContent);
+    expect(text).toContain("limited");
+    expect(text).toContain("accepted_limited_pack: true");
+    expect(text).toContain("limited_objective_ids");
+    expect(text).toContain(OBJECTIVE_ID);
+    expect(recorder.lessons).toHaveLength(1);
+  });
+
+  it("sends no lesson request when the limited state is left or reloaded", async () => {
+    const recorder = serve({ prepare: () => ok(preparation("limited")) });
+    const first = renderPage();
+    await screen.findByRole("status", { name: "A limited pack is ready" });
+
+    // Leaving the page without confirming sends nothing beyond the reads that found the pack.
+    first.unmount();
+    const progressBeforeReload = recorder.progress.length;
+    const preparationsBeforeReload = recorder.preparations.length;
+    expect(recorder.lessons).toHaveLength(0);
+    expect(recorder.sessions).toHaveLength(0);
+    expect(recorder.exposures).toHaveLength(0);
+    await waitFor(() => expect(recorder.progress).toHaveLength(progressBeforeReload));
+    expect(recorder.preparations).toHaveLength(preparationsBeforeReload);
+
+    // A reload is a fresh mount: it re-reads the recommendation and the pack, stops at the same
+    // limited state again, and still materialises nothing.
+    renderPage();
+    await screen.findByRole("status", { name: "A limited pack is ready" });
+    expect(recorder.progress).toHaveLength(progressBeforeReload + 1);
+    expect(recorder.lessons).toHaveLength(0);
+    expect(recorder.sessions).toHaveLength(0);
+  });
+});
+
+describe("NotebookPage conversation", () => {
+  it("shows a provisional delta as provisional and commits only the terminal frame's turn", async () => {
+    const stream = streamHandle();
+    const recorder = serve({ events: () => stream.response });
+    renderPage();
+    await waitForReady();
+
+    await sendMessage(recorder, LEARNER_MESSAGE);
+    expect(recorder.turns[0]?.body).toMatchObject({
+      expected_turn_index: 1,
+      message: LEARNER_MESSAGE,
+      requested_assistance: "unassisted",
+    });
+    expect(recorder.turns[0]?.headers.get("Idempotency-Key")).not.toBeNull();
+
+    // The learner's message appears once, with the turn index the session expected.
+    const conversation = screen.getByRole("region", { name: "Tutor conversation" });
+    expect(normalised(conversation.textContent)).toContain(`Turn 1`);
+    expect(within(conversation).getAllByText(LEARNER_MESSAGE)).toHaveLength(1);
+
+    stream.push(deltaFrame(DELTA_TEXT));
+    await waitFor(() => {
+      expect(regionText("Tutor conversation")).toContain(DELTA_TEXT);
+    });
+    // The delta is labelled provisional and sits outside the live region that announces state.
+    expect(regionText("Tutor conversation")).toContain("Provisional text · not a committed answer");
+    expect(regionText("Tutor conversation")).not.toContain(COMMITTED_TEXT);
+    expect(screen.getAllByRole("status").some((entry) => entry.textContent?.includes(DELTA_TEXT))).toBe(
+      false,
+    );
+
+    stream.push(completedFrame(tutorTurn(COMMITTED_TEXT, { assistance: "unassisted" })));
+    stream.close();
+    await waitFor(() => {
+      expect(regionText("Tutor conversation")).toContain(COMMITTED_TEXT);
+    });
+    // The provisional block is gone and the committed answer is the frame's own turn text.
+    expect(regionText("Tutor conversation")).not.toContain(DELTA_TEXT);
+    expect(regionText("Tutor conversation")).not.toContain("Provisional text");
+    expect(regionText("Tutor conversation")).toContain("The tutor's answer is committed");
+    // The committed turn's own citations are markers, not pasted excerpts.
+    expect(
+      within(conversation).getByRole("button", { name: /Source 1: Synthetic documentation page/ }),
+    ).not.toBeNull();
+  });
+
+  it("falls back to the operation status when the stream ends without a terminal frame", async () => {
+    const recorder = serve({
+      events: () => streamResponse([deltaFrame(DELTA_TEXT)]),
+      operation: () => ok(operation("complete", { turn: tutorTurn(POLLED_TEXT) })),
+    });
+    renderPage();
+    await waitForReady();
+    await sendMessage(recorder, LEARNER_MESSAGE);
+
+    await waitFor(() => {
+      expect(regionText("Tutor conversation")).toContain(POLLED_TEXT);
+    });
+    expect(recorder.operations.length).toBeGreaterThanOrEqual(1);
+    expect(regionText("Tutor conversation")).not.toContain(DELTA_TEXT);
+  });
+
+  it("shows the retained draft as a draft when the operation is interrupted", async () => {
+    const recorder = serve({
+      events: () => streamResponse([deltaFrame(DELTA_TEXT)]),
+      operation: () =>
+        ok(
+          operation("interrupted", {
+            draft: {
+              schema_version: 1,
+              role: "tutor",
+              text: INTERRUPTED_DRAFT,
+              interrupted: true,
+            },
+          }),
+        ),
+    });
+    renderPage();
+    await waitForReady();
+    await sendMessage(recorder, LEARNER_MESSAGE);
+
+    await waitFor(() => {
+      expect(regionText("Tutor conversation")).toContain("Interrupted draft");
+    });
+    const conversation = regionText("Tutor conversation");
+    expect(conversation).toContain(INTERRUPTED_DRAFT);
+    expect(conversation).toContain(LEARNER_MESSAGE);
+    // The provisional stream text is never promoted: the committed draft replaces it.
+    expect(conversation).not.toContain(DELTA_TEXT);
+    expect(conversation).not.toContain("The tutor's answer is committed");
+  });
+
+  it("shows a typed error frame and keeps the learner's message", async () => {
+    const recorder = serve({
+      events: () => streamResponse([errorFrame("PROVIDER_UNAVAILABLE", "The model gateway did not answer.")]),
+    });
+    renderPage();
+    await waitForReady();
+    await sendMessage(recorder, LEARNER_MESSAGE);
+
+    await waitFor(() => {
+      expect(regionText("Tutor conversation")).toContain("PROVIDER_UNAVAILABLE");
+    });
+    const conversation = screen.getByRole("region", { name: "Tutor conversation" });
+    expect(normalised(conversation.textContent)).toContain("The model gateway did not answer.");
+    expect(normalised(conversation.textContent)).toContain(LEARNER_MESSAGE);
+    expect(normalised(conversation.textContent)).toContain("not committed");
+
+    // The refused message can be put back into the composer without being retyped.
+    fireEvent.click(
+      within(conversation).getByRole("button", { name: "Put this message back in the composer" }),
+    );
+    expect((screen.getByLabelText("Your message") as HTMLTextAreaElement).value).toBe(LEARNER_MESSAGE);
+  });
+
+  it("ignores an unrecognised frame and never renders it", async () => {
+    const recorder = serve({
+      events: () =>
+        streamResponse([
+          deltaFrame(DELTA_TEXT),
+          { schema_version: 1, event: "future_frame", text: "A frame from a later contract." },
+          completedFrame(tutorTurn(COMMITTED_TEXT)),
+        ]),
+    });
+    renderPage();
+    await waitForReady();
+    await sendMessage(recorder, LEARNER_MESSAGE);
+
+    await waitFor(() => {
+      expect(regionText("Tutor conversation")).toContain(COMMITTED_TEXT);
+    });
+    expect(regionText("Tutor conversation")).not.toContain("A frame from a later contract.");
+  });
+});
+
+describe("NotebookPage assistance", () => {
+  it("requests a hint and records the hint exposure with the lesson version and objective", async () => {
+    const recorder = serve({
+      events: () =>
+        streamResponse([completedFrame(tutorTurn("A synthetic hint.", { assistance: "hints" }))]),
+      exposure: () => jsonResponse(201, successBody(exposureReceipt("hint_viewed"))),
+    });
+    renderPage();
+    await waitForReady();
+
+    fireEvent.click(screen.getByRole("button", { name: "Ask for a hint" }));
+    expect(screen.getByRole("button", { name: "Ask for a hint" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(regionText("Tutor conversation")).toContain("A hint is requested with your next message.");
+
+    await sendMessage(recorder, LEARNER_MESSAGE);
+    expect(recorder.turns[0]?.body).toMatchObject({ requested_assistance: "hints" });
+    await waitFor(() => expect(recorder.exposures).toHaveLength(1));
+    expect(recorder.exposures[0]?.body).toMatchObject({
+      kind: "hint_viewed",
+      lesson_version: LESSON_VERSION,
+      objective_id: OBJECTIVE_ID,
+    });
+    expect(recorder.exposures[0]?.headers.get("Idempotency-Key")).not.toBeNull();
+    expect(regionText("Tutor conversation")).toContain("Assistance:");
+    expect(regionText("Tutor conversation")).toContain("hints");
+    expect(regionText("Tutor conversation")).toContain("The hint view was recorded");
+  });
+
+  it("requests the direct solution and records the solution exposure", async () => {
+    const recorder = serve({
+      events: () =>
+        streamResponse([
+          completedFrame(tutorTurn("The synthetic direct solution.", { assistance: "direct_solution" })),
+        ]),
+      exposure: () => jsonResponse(201, successBody(exposureReceipt("solution_viewed"))),
+    });
+    renderPage();
+    await waitForReady();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show the direct solution" }));
+    expect(
+      screen.getByRole("button", { name: "Show the direct solution" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(regionText("Tutor conversation")).toContain(
+      "The direct solution is requested with your next message.",
+    );
+
+    await sendMessage(recorder, LEARNER_MESSAGE);
+    expect(recorder.turns[0]?.body).toMatchObject({ requested_assistance: "direct_solution" });
+    await waitFor(() => expect(recorder.exposures).toHaveLength(1));
+    expect(recorder.exposures[0]?.body).toMatchObject({ kind: "solution_viewed" });
+    expect(regionText("Tutor conversation")).toContain("direct_solution");
+    expect(regionText("Tutor conversation")).toContain("The direct-solution view was recorded");
+
+    // The request is spent with the turn it armed, so the next message is unassisted.
+    expect(
+      screen.getByRole("button", { name: "Show the direct solution" }).getAttribute("aria-pressed"),
+    ).toBe("false");
+  });
+});
+
+describe("NotebookPage citations", () => {
+  it("opens the exact stored excerpt in the inspector and never quotes it in the chat", async () => {
+    const recorder = serve();
+    renderPage();
+    await waitForReady();
+    // The notebook listing supplies the source's selection state the inspector names.
+    await screen.findByRole("region", { name: "Notebook sources" });
+    await waitFor(() => expect(recorder.notebookReads.length).toBeGreaterThanOrEqual(1));
+
+    const lessonRegion = screen.getByRole("region", { name: "Lesson" });
+    const marker = within(lessonRegion).getByRole("button", {
+      name: /Source 1: Synthetic documentation page/,
+    });
+    fireEvent.click(marker);
+    await waitFor(() => {
+      expect(regionText("Source inspector")).toContain(PASSAGE_TEXT);
+    });
+    expect(recorder.passages).toHaveLength(1);
+    expect(recorder.passages[0]?.url).toBe(PASSAGE_PATH);
+
+    const inspector = regionText("Source inspector");
+    expect(inspector).toContain(PASSAGE_LOCATOR);
+    expect(inspector).toContain(SPAN_ID);
+    expect(inspector).toContain(SOURCE_ID);
+    expect(inspector).toContain("version 2");
+    expect(inspector).toContain(PUBLISHER);
+    expect(inspector).toContain("2026-12-01T09:00:00Z");
+    expect(inspector).toContain("available");
+    expect(inspector).toContain("metadata_only");
+    expect(inspector).toContain("selected");
+    expect(inspector).toContain(PASSAGE.created_at);
+
+    // The excerpt is the inspector's only copy: the transcript never quotes it.
+    expect(regionText("Tutor conversation")).not.toContain(PASSAGE_TEXT);
+    expect(regionText("Lesson")).not.toContain(PASSAGE_TEXT);
+  });
+
+  it("shows the citation's own state and span when the passage read is refused", async () => {
+    const recorder = serve({
+      passage: () =>
+        jsonResponse(
+          404,
+          failureBody("NOT_FOUND", "No passage with that identifier is stored for this journey."),
+        ),
+    });
+    renderPage();
+    await waitForReady();
+
+    const lessonRegion = screen.getByRole("region", { name: "Lesson" });
+    fireEvent.click(
+      within(lessonRegion).getByRole("button", {
+        name: /Source 1: Synthetic documentation page/,
+      }),
+    );
+    const alert = await within(screen.getByRole("region", { name: "Source inspector" })).findByRole(
+      "alert",
+    );
+    const text = normalised(alert.textContent);
+    expect(text).toContain("NOT_FOUND");
+    expect(text).toContain(SPAN_ID);
+    expect(text).toContain("validated");
+    expect(text).toContain("no other passage is shown in its place");
+    expect(text).not.toContain(PASSAGE_TEXT);
+    expect(recorder.passages).toHaveLength(1);
+  });
+});

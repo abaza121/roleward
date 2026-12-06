@@ -7,33 +7,33 @@ import styles from "./SourceUpload.module.css";
 export type SourceKindPickerProps = {
   /** The entry point currently on screen. */
   readonly mode: SourceUploadMode;
-  /** True while a request is in flight, which disables both entry points. */
+  /** True while a request is in flight, which disables every entry point. */
   readonly busy: boolean;
   /** Switches to the chosen implemented entry point. */
   readonly onMode: (mode: SourceUploadMode) => void;
 };
 
 /**
- * Renders the three private-source entry points, two implemented and one honestly blocked.
+ * Renders the three private-source entry points the contract publishes.
  *
- * The pasted-note and public-page options are native radios in one labelled fieldset, so a
- * keyboard user reaches them with Tab and changes them with the arrow keys. The PDF control is an
- * announced unavailable action rather than a hidden feature: it stays focusable, names the recorded
- * contract defect that blocks it (F-CONTRACT-01), and sits beside an enabled paste fallback. The
- * PDF route is never called from here — the exported OpenAPI declares none of the metadata query
- * parameters it requires, so a typed client cannot build the request.
+ * All three are native radios in one labelled fieldset, so a keyboard user reaches them with Tab
+ * and changes them with the arrow keys. The PDF option sends the document as `application/pdf` and
+ * its descriptive metadata in the route's published query string; nothing is uploaded until the
+ * learner asks for a preview, and the preview route stores nothing either. The note states what each
+ * entry point sends so the choice is made before a file leaves the browser.
  * @param props The current mode, the busy flag and the switch callback.
- * @returns The picker and the disabled PDF control with its reason.
+ * @returns The picker with the three labelled options.
  */
 export function SourceKindPicker({ mode, busy, onMode }: SourceKindPickerProps): JSX.Element {
   const prefix = useId();
   const noteId = `${prefix}-note`;
   const urlId = `${prefix}-url`;
-  const pdfReasonId = `${prefix}-pdf-reason`;
+  const pdfId = `${prefix}-pdf`;
+  const reasonId = `${prefix}-reason`;
 
   return (
     <>
-      <fieldset className={styles.fieldset} disabled={busy}>
+      <fieldset aria-describedby={reasonId} className={styles.fieldset} disabled={busy}>
         <legend className={styles.legend}>Where does the source come from?</legend>
         <div className={styles.control}>
           <input
@@ -57,32 +57,24 @@ export function SourceKindPicker({ mode, busy, onMode }: SourceKindPickerProps):
           />
           <label htmlFor={urlId}>A public page address</label>
         </div>
+        <div className={styles.control}>
+          <input
+            checked={mode === "pdf"}
+            id={pdfId}
+            name={`${prefix}-kind`}
+            onChange={() => onMode("pdf")}
+            type="radio"
+            value="pdf"
+          />
+          <label htmlFor={pdfId}>A PDF I upload</label>
+        </div>
       </fieldset>
-      {/* The PDF route exists in the contract, but its required metadata query members do not. */}
-      <div className={styles.blocked}>
-        <h4 className={styles.subtitle}>PDF upload</h4>
-        <button
-          aria-describedby={pdfReasonId}
-          aria-disabled="true"
-          className={styles.button}
-          type="button"
-        >
-          Upload a PDF
-        </button>
-        <p className={styles.notice} id={pdfReasonId}>
-          PDF upload is unavailable: the exported OpenAPI does not declare the preview route&rsquo;s
-          required metadata query parameters, so a typed client cannot call it without hand-writing
-          names the contract does not publish (F-CONTRACT-01).
-        </p>
-        <button
-          className={styles.button}
-          disabled={busy}
-          onClick={() => onMode("note")}
-          type="button"
-        >
-          Paste a note instead
-        </button>
-      </div>
+      <p className={styles.notice} id={reasonId}>
+        A note is sent as text; a public page is resolved by the acquisition port; a PDF is sent as
+        `application/pdf` with its title, locator and applicability in the preview query. No path
+        stores anything before you confirm the parsed preview, and a scanned, encrypted or malformed
+        PDF is refused with its typed code and the paste fallback.
+      </p>
     </>
   );
 }

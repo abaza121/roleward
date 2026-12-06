@@ -19,10 +19,11 @@
  * **Preview stores nothing; confirmation names only a handle.** The preview routes return the text
  * the learner edits, its hash and a process-local handle, and write no record. A confirmation
  * names the handle, echoes the previewed hash and carries one replay key, so the stored content is
- * always the content the learner reviewed. The PDF preview is deliberately absent from this module:
- * the exported OpenAPI declares none of the metadata query parameters the route requires
- * (F-CONTRACT-01), so a typed client cannot call it without hand-writing names the contract does
- * not publish.
+ * always the content the learner reviewed. Three preview paths are published: a pasted note, a
+ * public page, and an uploaded PDF whose descriptive metadata travels in the typed query string
+ * (X.12 published all four query members) while the document bytes are the body. The PDF route's
+ * metadata lives in the query, which the route documents as deliberately absent from the access
+ * log, so a private locator and title are not recorded there.
  *
  * **Session authority.** An unsafe call carries the session's `X-CSRF-Token`. It is an argument on
  * every call and is copied from the caller's in-memory session view: this module reads no storage,
@@ -122,9 +123,13 @@ export type NotebookSelectionBody =
 export type PackPrepareBody =
   operations["prepareActivitySourcePack"]["requestBody"]["content"]["application/json"];
 
-/** The editable private-source preview both preview routes publish, with its handle and hash. */
+/** The editable private-source preview every preview route publishes, with its handle and hash. */
 export type NotebookPreview =
   operations["previewNotebookTextSource"]["responses"][200]["content"]["application/json"]["result"];
+
+/** Query members the PDF preview route publishes; three are required and the publisher is optional. */
+export type NotebookPdfPreviewQuery =
+  operations["previewNotebookPdfSource"]["parameters"]["query"];
 
 /** Which intake path produced one preview: pasted text, an extracted PDF or a fetched page. */
 export type NotebookMaterial = components["schemas"]["NotebookMaterial"];
@@ -200,6 +205,12 @@ const URL_PREVIEW_PATH: Extract<
   keyof paths,
   `/api/v1/journeys/${string}/notebook/sources/preview/url`
 > = "/api/v1/journeys/{journey_id}/notebook/sources/preview/url";
+
+/** Path template of the PDF preview route. */
+const PDF_PREVIEW_PATH: Extract<
+  keyof paths,
+  `/api/v1/journeys/${string}/notebook/sources/preview/pdf`
+> = "/api/v1/journeys/{journey_id}/notebook/sources/preview/pdf";
 
 /** Path template of the confirmation route for one journey's private sources. */
 const CONFIRM_PATH: Extract<
@@ -341,6 +352,29 @@ function textPreviewPath(journeyId: string): string {
  */
 function urlPreviewPath(journeyId: string): string {
   return URL_PREVIEW_PATH.replace(JOURNEY_PARAM, encodeURIComponent(journeyId));
+}
+
+/**
+ * Builds the versioned path of one journey's PDF preview, with its published metadata query.
+ *
+ * The four members are copied from the caller's typed query and encoded by `URLSearchParams`, so a
+ * title with a space or an ampersand reaches the route exactly as it was typed. The optional
+ * publisher is appended only when the caller has one: sending an empty value is not a value the
+ * route documents.
+ * @param journeyId Journey the preview is issued inside.
+ * @param query Locator, title, applicability and the optional publisher.
+ * @returns The concrete path and query the request is sent to.
+ */
+function pdfPreviewPath(journeyId: string, query: NotebookPdfPreviewQuery): string {
+  const base = PDF_PREVIEW_PATH.replace(JOURNEY_PARAM, encodeURIComponent(journeyId));
+  const parameters = new URLSearchParams();
+  parameters.set("locator", query.locator);
+  parameters.set("title", query.title);
+  parameters.set("applicability", query.applicability);
+  if (query.publisher !== undefined) {
+    parameters.set("publisher", query.publisher);
+  }
+  return `${base}?${parameters.toString()}`;
 }
 
 /**
@@ -507,6 +541,42 @@ export async function previewNotebookTextSource(options: {
       "X-CSRF-Token": options.csrfToken,
     },
     body: JSON.stringify(options.body),
+  });
+  // The envelope check proves the discriminant; the payload is the generated preview document.
+  return result as NotebookPreview;
+}
+
+/**
+ * Previews one uploaded PDF document, storing nothing.
+ *
+ * The bytes travel as `application/pdf` and the descriptive metadata in the published query
+ * string, which the route documents as deliberately absent from the access log. The response is
+ * the parsed, editable text with its page locators, parser identity and hash, so a scanned,
+ * encrypted or malformed document is refused here with its typed code and nothing is stored; the
+ * caller keeps its paste fallback. Nothing in this module decides whether a PDF is acceptable.
+ * @param options Journey the preview is issued inside, the uploaded bytes, the published metadata
+ * query and the session token the route requires in `X-CSRF-Token`.
+ * @returns The editable preview of the extracted text, with its handle and hash.
+ * @throws ApiError With `SOURCE_UNAVAILABLE` (503) for a document the PDF extraction port refused,
+ * `NOT_FOUND` for a journey this session cannot see, `UNAUTHENTICATED` for an expired session,
+ * `ACCESS_DENIED` for a rejected CSRF token, `PAYLOAD_TOO_LARGE` for an over-long body,
+ * `UNSUPPORTED_MEDIA_TYPE` for a body that is not a PDF, `INVALID_DOCUMENT` for metadata or a document
+ * the contract refuses, or `INTERNAL` for an unreadable response.
+ */
+export async function previewNotebookPdfSource(options: {
+  readonly journeyId: string;
+  readonly file: Blob;
+  readonly query: NotebookPdfPreviewQuery;
+  readonly csrfToken: string;
+}): Promise<NotebookPreview> {
+  const result = await request(pdfPreviewPath(options.journeyId, options.query), {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/pdf",
+      "X-CSRF-Token": options.csrfToken,
+    },
+    body: options.file,
   });
   // The envelope check proves the discriminant; the payload is the generated preview document.
   return result as NotebookPreview;

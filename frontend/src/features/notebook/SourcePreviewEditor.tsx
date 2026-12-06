@@ -81,6 +81,14 @@ export function SourcePreviewEditor({
           <dd className={styles.factValue}>{preview.applicability}</dd>
         </div>
         <div className={styles.fact}>
+          <dt className={styles.factTerm}>Page count</dt>
+          <dd className={styles.factValue}>
+            {preview.material === "pdf" && preview.page_count !== null && preview.page_count !== undefined
+              ? `${String(preview.page_count)} pages were parsed`
+              : "the parser published no page count"}
+          </dd>
+        </div>
+        <div className={styles.fact}>
           <dt className={styles.factTerm}>Page locators</dt>
           <dd className={styles.factValue}>
             {preview.pages.length === 0
