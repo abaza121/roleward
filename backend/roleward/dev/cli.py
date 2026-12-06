@@ -10,6 +10,9 @@ Usage:
     uv run python -m roleward.dev verify-passages [--db PATH] [--owner ID] [--journey ID]
     uv run python -m roleward.dev verify [--db PATH]
     uv run python -m roleward.dev live-smoke [--budget-usd AMOUNT] [--db PATH] [--report PATH]
+    uv run python -m roleward.dev optimize-prompts --report PATH --decision TEXT
+        [--budget-usd AMOUNT] [--cases-root PATH] [--db PATH] [--baseline LABEL]
+        [--candidate LABEL] [--promote LABEL] [--live]
 
 `export-schemas` regenerates `roleward/engine/contracts/schema/v1/` and
 `roleward/engine/contracts/schema/v2/` from the authoritative manifest; `--check` writes nothing and
@@ -67,8 +70,26 @@ record as its report. It reads `ROLEWARD_LLM_*` and `ROLEWARD_LIVE_BUDGET_USD` f
 environment, never echoes the credential and writes no prompt text; a `--report` path turns the same
 record into a file. Offline commands never consult the ledger.
 
+`optimize-prompts` runs the prompt-optimisation harness LIVE.03 built: it loads the labelled
+case set under `evaluations/live`, scores every selected variant with the six deterministic scorers
+and writes one `PromptOptimizationReport`. `--budget-usd` is optional and defaults to the owner's
+**$5.00** optimization cap (ADR-013 amendment, 2026-12-06; LIVE.04 is the run that spends it): the
+amount is exact decimal dollars converted once to integer micro-USD, never a float. The shared
+milestone ledger cap stays $30 and is unchanged, so this default is narrower than the ledger and
+never wider. The run stops at whichever is lower, the admitted amount or the shared ledger's
+remaining balance; an explicit amount above the balance is refused rather than clamped, and a pass
+whose worst-case envelope does not fit refuses with `BUDGET_EXCEEDED` before any call and writes no
+report. Without `--live` the command replays the set's recorded responses through the same gateway
+seam and uses an in-process ledger, so it opens no socket, reads no key and touches no database.
+With `--live` it refuses to start unless the server settings are in live mode with a credential,
+then probes the provider and reads the shared ledger before every call. `--baseline` and
+`--candidate` select variants from the set's manifest, `--promote` names the variant the run
+promotes and `--decision` is the paragraph recording why a variant was or was not promoted. The
+command prints one content-free JSON summary line and writes no key, prompt text or response text.
+
 This is developer tooling only: it is not a learner interface. Only `verify`, the two passage
-commands and `live-smoke` open a database; the export and hash commands read files.
+commands, `live-smoke` and a live `optimize-prompts` open a database; the export and hash commands
+read files.
 """
 
 from __future__ import annotations
@@ -95,6 +116,9 @@ from pydantic import SecretStr
 from sqlalchemy import Engine, func, insert, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from roleward.adapters.llm.live import LiveGateway
+from roleward.adapters.llm.scripted import PROMPTS_ROOT
+from roleward.adapters.persistence.spend import SqliteSpendLedger, ensure_ledger_run
 from roleward.adapters.persistence.sqlite.commit import (
     ChangeSet,
     CommitReceipt,
@@ -132,21 +156,47 @@ from roleward.api.settings import (
     SettingsError,
     load_settings,
 )
-from roleward.dev import packs
+from roleward.dev import optimize, packs
 from roleward.dev.fixtures import check_fixtures
 from roleward.dev.live import (
+    SMOKE_PROBE_CALLS,
     LiveSmokeConfig,
     SmokeOutcome,
     run_live_smoke,
     write_report,
 )
+from roleward.dev.optimize import (
+    EVALUATION_MODEL,
+    EVALUATION_OWNER,
+    OPTIMIZATION_BUDGET_DEFAULT_MICRO_USD,
+    EvaluationSetError,
+    MemorySpendLedger,
+    OptimizationRequest,
+    OptimizationRun,
+    PromotionDecision,
+    ReplayGateway,
+    admitted_budget_micro_usd,
+    load_case_set,
+    micro_usd_from_usd,
+    run_optimization,
+)
 from roleward.dev.passages import reindex_passages, verify_passages
 from roleward.engine.contracts import schema_manifest
 from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.contracts.ids import RunId
+from roleward.engine.contracts.live import PromptOptimizationReport, PromptVariant
 from roleward.engine.contracts.profile import CandidateProfileVersion
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import ConflictFailure, InvalidDocumentFailure, NotFoundFailure
 from roleward.engine.runtime.errors import RolewardError
+from roleward.engine.runtime.live_budget import (
+    LIVE_BUDGET_CAP_MICRO_USD,
+    OPENING_BALANCE,
+    BudgetRefusedFailure,
+    CallCeiling,
+    LiveBudgetGuard,
+    utc_now,
+)
 from roleward.engine.runtime.projection import JourneyMilestone
 
 #: Exit code a `--check`-style command returns when a committed artefact is stale.
@@ -154,6 +204,9 @@ EXIT_STALE = 1
 
 #: Exit code `live-smoke` returns when the live run failed or was refused rather than completing.
 EXIT_LIVE_UNSUCCESSFUL = 1
+
+#: Operation name a live `optimize-prompts` pass records on its run row.
+OPTIMIZE_OPERATION: Final[str] = "prompt_optimization"
 
 #: Logger the developer CLI writes its structured report records to.
 DEV_LOGGER = "roleward.dev"
@@ -921,6 +974,93 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="optional file to write the JSON report to; the report is always logged as well",
     )
+    optimize_parser = subcommands.add_parser(
+        "optimize-prompts",
+        help="score labelled prompt variants deterministically and report their cost",
+        description=(
+            "Load the labelled case set under evaluations/live, score every selected variant with "
+            "every deterministic scorer and write one PromptOptimizationReport. --budget-usd "
+            "defaults to the owner's $5.00 optimization cap and the run stops at whichever is "
+            "lower, that amount or the shared ledger's remaining balance. An explicit amount "
+            "above the balance, or a pass whose envelope cannot fit, refuses with BUDGET_EXCEEDED "
+            "before any call and writes no report. Without --live it replays the set's recorded "
+            "responses and never opens a socket or a database."
+        ),
+    )
+    optimize_parser.add_argument(
+        "--budget-usd",
+        metavar="AMOUNT",
+        type=_decimal_amount,
+        default=None,
+        help=(
+            "spend ceiling of this pass as an exact decimal dollar amount; defaults to the owner's "
+            "$5.00 optimization cap (ADR-013 amendment, 2026-12-06) that LIVE.04 spends. It is "
+            "converted once to integer micro-USD and is lowered by the shared ledger's remaining "
+            "balance; the $30 milestone ledger cap is unchanged, and an explicit amount above the "
+            "balance is refused with BUDGET_EXCEEDED"
+        ),
+    )
+    optimize_parser.add_argument(
+        "--report",
+        metavar="PATH",
+        type=Path,
+        required=True,
+        help="file to write the PromptOptimizationReport to; a refused pass writes no report",
+    )
+    optimize_parser.add_argument(
+        "--decision",
+        metavar="TEXT",
+        default=None,
+        required=True,
+        help=(
+            "one paragraph recording why a variant was or was not promoted; the harness never "
+            "infers a promotion from a pass count"
+        ),
+    )
+    optimize_parser.add_argument(
+        "--cases-root",
+        metavar="PATH",
+        type=Path,
+        default=None,
+        help="evaluations root to read; defaults to this checkout's evaluations directory",
+    )
+    optimize_parser.add_argument(
+        "--baseline",
+        metavar="LABEL",
+        default=None,
+        help="variant label to compare against; defaults to the first variant of the set manifest",
+    )
+    optimize_parser.add_argument(
+        "--candidate",
+        metavar="LABEL",
+        action="append",
+        default=None,
+        help=(
+            "variant label to evaluate; repeatable, defaulting to every other variant of the set "
+            "manifest"
+        ),
+    )
+    optimize_parser.add_argument(
+        "--promote",
+        metavar="LABEL",
+        default=None,
+        help="candidate label the run promotes, or omitted when the run promotes nothing",
+    )
+    optimize_parser.add_argument(
+        "--live",
+        action="store_true",
+        help=(
+            "run against the configured provider and the shared spend ledger; without it the set's "
+            "recorded responses are replayed and no database or socket is used"
+        ),
+    )
+    optimize_parser.add_argument(
+        "--db",
+        metavar="PATH",
+        type=Path,
+        default=None,
+        help="database file holding the spend ledger for a live run; defaults to ROLEWARD_DB_PATH",
+    )
     return parser
 
 
@@ -1346,6 +1486,549 @@ def _live_smoke(budget_usd: Decimal | None, database: Path | None, report_path: 
     return 0 if report.outcome is SmokeOutcome.COMPLETE else EXIT_LIVE_UNSUCCESSFUL
 
 
+@dataclass(frozen=True, slots=True)
+class _OptimizePromptsOptions:
+    """The flags one `optimize-prompts` invocation carries.
+
+    Attributes:
+        budget_usd: Spend ceiling the command line gave as an exact decimal, or `None` when it
+            omitted the flag and the owner's default applies.
+        report_path: File the report is written to.
+        decision: One paragraph recording the promotion decision.
+        cases_root: Evaluations root to read, or `None` for this checkout's.
+        database: Database holding the shared ledger for a live run, or `None` for the configured
+            `ROLEWARD_DB_PATH`.
+        baseline_label: Variant label to compare against, or `None` for the manifest's first.
+        candidate_labels: Variant labels to evaluate, empty for every other manifest variant.
+        promote_label: Candidate label the run promotes, or `None` to promote nothing.
+        live: Whether the run calls the configured provider and reads the shared ledger.
+    """
+
+    budget_usd: Decimal | None
+    report_path: Path
+    decision: str
+    cases_root: Path | None
+    database: Path | None
+    baseline_label: str | None
+    candidate_labels: tuple[str, ...]
+    promote_label: str | None
+    live: bool
+
+
+def _optimize_prompts(options: _OptimizePromptsOptions) -> int:
+    """Run the `optimize-prompts` subcommand, write its report and print one summary line.
+
+    Args:
+        options: The command's flags.
+
+    Returns:
+        `0` when the pass scored and wrote its report, `EXIT_LIVE_UNSUCCESSFUL` when a budget, a
+        configuration or an argument refusal stopped it before writing one, and `EXIT_STALE` when a
+        live run finds the database at a revision this code is not at.
+
+    Notes:
+        Nothing this command prints carries a key, a prompt, a response or a case input text: the
+        summary holds variant labels, integer case counts and integer micro-USD, and the report is
+        the contract model's own fields.
+    """
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
+    logger = logging.getLogger(DEV_LOGGER)
+    try:
+        requested_micro_usd = _requested_budget_micro_usd(options.budget_usd)
+        case_set = load_case_set(options.cases_root)
+        baseline, candidates = _selected_variants(
+            case_set, options.baseline_label, options.candidate_labels
+        )
+        decision = _promotion_decision(case_set, options.promote_label, options.decision)
+        logger.info(
+            "optimize_prompts.start mode=%s variants=%d cases=%d requested_micro_usd=%d",
+            "live" if options.live else "scripted",
+            len(candidates) + 1,
+            len(case_set.cases),
+            requested_micro_usd,
+        )
+        if options.live:
+            return _live_optimization(
+                options, case_set, baseline, candidates, decision, requested_micro_usd
+            )
+        return _scripted_optimization(
+            options, case_set, baseline, candidates, decision, requested_micro_usd
+        )
+    except BudgetRefusedFailure as refusal:
+        logger.error("optimize_prompts.refused code=%s", refusal.code.value)
+        return EXIT_LIVE_UNSUCCESSFUL
+    except RolewardError as failure:
+        # A provider or policy failure mid-pass stops the run: the closed code is reported and the
+        # safety message carries no content, so no report is written from an incomplete comparison.
+        logger.error("optimize_prompts.failed code=%s", failure.code.value)
+        return EXIT_LIVE_UNSUCCESSFUL
+    except (EvaluationSetError, ValueError) as error:
+        # A malformed set or an impossible flag is a safe refusal: it names the rule, never content.
+        logger.error(
+            "optimize_prompts.refused code=%s reason=%s",
+            ErrorCode.POLICY_REJECTED.value,
+            str(error),
+        )
+        return EXIT_LIVE_UNSUCCESSFUL
+
+
+def _selected_variants(
+    case_set: optimize.CaseSet, baseline_label: str | None, candidate_labels: Sequence[str]
+) -> tuple[PromptVariant, tuple[PromptVariant, ...]]:
+    """Resolve the baseline and candidate variants the pass evaluates.
+
+    Args:
+        case_set: Loaded labelled set whose manifest lists the variants.
+        baseline_label: Variant label to compare against, or `None` for the manifest's first.
+        candidate_labels: Variant labels to evaluate, empty for every other manifest variant.
+
+    Returns:
+        The baseline variant and the candidate variants, at least one.
+
+    Raises:
+        EvaluationSetError: If a label names no manifest variant, a candidate repeats the baseline,
+            or the selection leaves no candidate to compare.
+    """
+    baseline = case_set.variants[0] if baseline_label is None else case_set.variant(baseline_label)
+    if candidate_labels:
+        candidates = tuple(case_set.variant(label) for label in candidate_labels)
+    else:
+        candidates = tuple(
+            variant for variant in case_set.variants if variant.version != baseline.version
+        )
+    if not candidates:
+        raise EvaluationSetError(
+            "the selection leaves no candidate variant, so the pass has nothing to compare"
+        )
+    if any(candidate.version == baseline.version for candidate in candidates):
+        raise EvaluationSetError(
+            "a prompt-optimisation report evaluates each prompt version once, so no candidate may "
+            "repeat the baseline version"
+        )
+    return baseline, candidates
+
+
+def _promotion_decision(
+    case_set: optimize.CaseSet, promote_label: str | None, decision: str
+) -> PromotionDecision:
+    """Build the recorded promotion decision from the command-line flags.
+
+    Args:
+        case_set: Loaded labelled set the promoted label resolves against.
+        promote_label: Candidate label the run promotes, or `None` for no promotion.
+        decision: The paragraph recording why a variant was or was not promoted.
+
+    Returns:
+        The decision the report carries.
+
+    Raises:
+        EvaluationSetError: If a promoted label names no manifest variant.
+    """
+    promoted = None if promote_label is None else case_set.variant(promote_label)
+    return PromotionDecision(promoted=promoted, decision=decision)
+
+
+def _scripted_optimization(
+    options: _OptimizePromptsOptions,
+    case_set: optimize.CaseSet,
+    baseline: PromptVariant,
+    candidates: tuple[PromptVariant, ...],
+    decision: PromotionDecision,
+    requested_micro_usd: int,
+) -> int:
+    """Score the variants against the set's recorded responses with an in-process ledger.
+
+    Args:
+        options: The command's flags.
+        case_set: Loaded labelled set.
+        baseline: Variant the run compares against.
+        candidates: Variants the run evaluates.
+        decision: The promotion decision the report records.
+        requested_micro_usd: The amount the command line asked for, or the owner's default.
+
+    Returns:
+        `0` when the report was written; a budget refusal propagates to the caller's handler.
+
+    Raises:
+        BudgetRefusedFailure: With `BUDGET_EXCEEDED` when the pass's envelope exceeds the admitted
+            amount.
+    """
+    # An offline pass has no shared balance to respect: a recorded response costs nothing, so the
+    # in-process ledger's delta is the conservative per-call ceiling the guard charges, and the
+    # owner's default is admitted whole.
+    admitted = admitted_budget_micro_usd(
+        requested_micro_usd=requested_micro_usd,
+        remaining_micro_usd=None,
+        explicit=options.budget_usd is not None,
+    )
+    request = OptimizationRequest(
+        cases=case_set,
+        baseline=baseline,
+        candidates=candidates,
+        decision=decision,
+        cap_micro_usd=admitted,
+    )
+    run = run_optimization(
+        request,
+        gateway_for=lambda variant, _guard: ReplayGateway(case_set, prompt_version=variant.version),
+        ledger=MemorySpendLedger(),
+        scope=Scope(owner_id=EVALUATION_OWNER, journey_id=None),
+        model=EVALUATION_MODEL,
+    )
+    return _finish_optimization(
+        run, options.report_path, mode="scripted", admitted_micro_usd=admitted
+    )
+
+
+def _live_optimization(
+    options: _OptimizePromptsOptions,
+    case_set: optimize.CaseSet,
+    baseline: PromptVariant,
+    candidates: tuple[PromptVariant, ...],
+    decision: PromotionDecision,
+    requested_micro_usd: int,
+) -> int:
+    """Score the variants against the configured provider under the shared spend ledger.
+
+    Args:
+        options: The command's flags.
+        case_set: Loaded labelled set.
+        baseline: Variant the run compares against.
+        candidates: Variants the run evaluates.
+        decision: The promotion decision the report records.
+        requested_micro_usd: The amount the command line asked for, or the owner's default.
+
+    Returns:
+        `0` when the report was written, `EXIT_STALE` when the database is at another revision, and
+        `EXIT_LIVE_UNSUCCESSFUL` when the configuration refuses the pass.
+
+    Raises:
+        BudgetRefusedFailure: With `BUDGET_EXCEEDED` when an explicit amount exceeds the ledger's
+            remaining balance, or when the pass cannot fit what remains.
+
+    Notes:
+        The command refuses to start without a live credential, so a live pass can never silently
+        fall back to fixture responses or to another endpoint.
+    """
+    try:
+        settings = load_settings()
+    except SettingsError as error:
+        # The settings message names settings, never a configured value, so it is safe to log.
+        logging.getLogger(DEV_LOGGER).error("optimize_prompts.configuration problem=%s", str(error))
+        return EXIT_LIVE_UNSUCCESSFUL
+    logger = logging.getLogger(DEV_LOGGER)
+    if settings.llm_mode is not LlmMode.LIVE:
+        logger.error(
+            "optimize_prompts.refused code=%s reason=fixture_mode", ErrorCode.POLICY_REJECTED.value
+        )
+        return EXIT_LIVE_UNSUCCESSFUL
+    if not settings.llm_api_key.get_secret_value().strip():
+        logger.error(
+            "optimize_prompts.refused code=%s reason=no_credential",
+            ErrorCode.POLICY_REJECTED.value,
+        )
+        return EXIT_LIVE_UNSUCCESSFUL
+    database_path = database_path_from_env() if options.database is None else options.database
+    check, _ = _migration_check(database_path)
+    if check.problems:
+        logger.error("optimize_prompts.migration problems=%s", "; ".join(check.problems))
+        return EXIT_STALE
+    variants = (baseline, *candidates)
+    engine = create_sqlite_engine(database_path)
+    try:
+        ledger = SqliteSpendLedger(engine)
+        scope = Scope(owner_id=EVALUATION_OWNER, journey_id=None)
+        cap_micro_usd, admitted, remaining = _live_cap(
+            ledger,
+            scope,
+            settings.llm_model,
+            requested_micro_usd,
+            explicit=options.budget_usd is not None,
+        )
+        logger.info(
+            "optimize_prompts.budget requested_micro_usd=%d admitted_micro_usd=%d "
+            "remaining_micro_usd=%d cap_micro_usd=%d",
+            requested_micro_usd,
+            admitted,
+            remaining,
+            cap_micro_usd,
+        )
+        request = OptimizationRequest(
+            cases=case_set,
+            baseline=baseline,
+            candidates=candidates,
+            decision=decision,
+            cap_micro_usd=cap_micro_usd,
+            # A probe is real spend the adapter returns in aggregate, so the reservation must cover
+            # one probe per variant on top of every scored case.
+            reserve_calls=SMOKE_PROBE_CALLS * len(variants),
+        )
+        gateways = _LiveGatewayFactory(settings)
+        try:
+            run = run_optimization(
+                request,
+                gateway_for=gateways.__call__,
+                ledger=ledger,
+                scope=scope,
+                model=settings.llm_model,
+                opening=OPENING_BALANCE,
+                prepare_run=lambda: _prepare_optimization_run(engine, scope, request.run_id),
+            )
+        finally:
+            gateways.close()
+    finally:
+        engine.dispose()
+    return _finish_optimization(run, options.report_path, mode="live", admitted_micro_usd=admitted)
+
+
+def _prepare_optimization_run(engine: Engine, scope: Scope, run_id: RunId) -> None:
+    """Seed the owner and operation-run rows a live pass's spend rows reference.
+
+    Args:
+        engine: Migrated SQLite engine holding the ledger.
+        scope: Owner the pass is scoped to.
+        run_id: Operation run the spend rows name.
+
+    Returns:
+        None. The rows are seeded only after the reservation succeeded, so a refused pass writes
+        nothing at all (LIVE.02's rule).
+    """
+    ensure_ledger_run(
+        engine,
+        scope=scope,
+        run_id=run_id,
+        operation=OPTIMIZE_OPERATION,
+        started_at=utc_now(),
+    )
+
+
+def _requested_budget_micro_usd(budget_usd: Decimal | None) -> int:
+    """Return the amount the command line asked for, or the owner's $5 default.
+
+    Args:
+        budget_usd: Exact decimal the command line gave, or `None` when the flag was omitted.
+
+    Returns:
+        The requested amount in integer micro-USD: the owner's default
+        `OPTIMIZATION_BUDGET_DEFAULT_MICRO_USD` when no flag was given, otherwise the flag's value
+        converted once.
+
+    Raises:
+        ValueError: If the explicit amount is not a positive finite decimal that fits six decimal
+            places.
+    """
+    if budget_usd is None:
+        return OPTIMIZATION_BUDGET_DEFAULT_MICRO_USD
+    return micro_usd_from_usd(budget_usd)
+
+
+def _live_cap(
+    ledger: SqliteSpendLedger, scope: Scope, model: str, requested_micro_usd: int, *, explicit: bool
+) -> tuple[int, int, int]:
+    """Compute a live pass's cumulative spend ceiling, admitted amount and remaining balance.
+
+    Args:
+        ledger: The shared spend ledger.
+        scope: Owner the ledger is read for.
+        model: Provider model identifier the guard records.
+        requested_micro_usd: The amount the command line asked for, or the owner's default.
+        explicit: Whether the command line stated the amount.
+
+    Returns:
+        The cumulative ceiling (`ledger spend at start + admitted amount`), the admitted amount and
+        the ledger's remaining balance, all in integer micro-USD.
+
+    Raises:
+        BudgetRefusedFailure: With `BUDGET_EXCEEDED` when the ledger's recorded spend already
+            exceeds the owner's cap, or when an explicit amount exceeds the remaining balance.
+    """
+    ceiling = CallCeiling(
+        context_tokens=optimize.EVALUATION_LIMITS.max_context_tokens,
+        output_tokens=optimize.EVALUATION_LIMITS.max_output_tokens,
+        calls=1,
+    )
+    # One read of the ledger decides the admitted amount; the guard the pass builds re-reads the
+    # balance before every call, so this figure is a ceiling rather than a cached balance.
+    probe = LiveBudgetGuard(
+        ledger=ledger,
+        scope=scope,
+        model=model,
+        cap_micro_usd=LIVE_BUDGET_CAP_MICRO_USD,
+        ceiling=ceiling,
+        opening=OPENING_BALANCE,
+    )
+    account = probe.account()
+    if account.over_cap:
+        raise BudgetRefusedFailure(
+            limit_micro_usd=account.cap_micro_usd,
+            spent_micro_usd=account.spent_micro_usd,
+            estimate_micro_usd=ceiling.per_call_micro_usd,
+        )
+    admitted = admitted_budget_micro_usd(
+        requested_micro_usd=requested_micro_usd,
+        remaining_micro_usd=account.remaining_micro_usd,
+        explicit=explicit,
+    )
+    return account.spent_micro_usd + admitted, admitted, account.remaining_micro_usd
+
+
+class _LiveGatewayFactory:
+    """Build one LIVE.01 gateway per variant and record the capability probe's own spend.
+
+    The harness records the usage of every scored generation, so a gateway built here must not
+    notify a listener of its own. The probe is different: it is real spend the adapter returns in
+    aggregate and never notifies, so this factory records it once, exactly as `live-smoke` does.
+
+    Attributes:
+        The validated live settings and the gateways built so far are constructor and instance
+        facts; the credential is only ever handed to the adapter.
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        """Bind the factory to the validated live settings.
+
+        Args:
+            settings: Server settings already proven to be in live mode with a credential.
+        """
+        self._settings = settings
+        self._gateways: list[LiveGateway] = []
+
+    def __call__(self, variant: PromptVariant, guard: LiveBudgetGuard) -> LiveGateway:
+        """Build one live gateway for a variant, probe once and record the probe's usage.
+
+        Args:
+            variant: Variant whose prompt version the gateway pins.
+            guard: The pass's reserved guard, which checks the ledger before the probe.
+
+        Returns:
+            A probed gateway that answers every case of this variant.
+
+        Raises:
+            LiveProviderError: When the provider cannot be probed, so the pass stops before scoring
+                a case against a mismatch (ADR-013 decision 1).
+            RolewardError: A budget refusal from the guard before the probe.
+        """
+        gateway = LiveGateway(
+            base_url=self._settings.llm_base_url,
+            model=self._settings.llm_model,
+            api_key=self._settings.llm_api_key,
+            timeout_seconds=self._settings.llm_timeout_seconds,
+            max_retries=self._settings.llm_max_retries,
+            prompts_root=PROMPTS_ROOT,
+            prompt_version=variant.version,
+            before_call=guard.before_call,
+        )
+        self._gateways.append(gateway)
+        # The probe is real spend: the ledger is checked first and the aggregate recorded once.
+        guard.before_call()
+        probe = gateway.probe()
+        guard.record_usage(
+            input_tokens=probe.usage.input_tokens,
+            output_tokens=probe.usage.output_tokens,
+            reported_cost=probe.usage.cost,
+        )
+        return gateway
+
+    def close(self) -> None:
+        """Close every gateway this factory built, releasing each provider connection."""
+        for gateway in self._gateways:
+            gateway.close()
+        self._gateways.clear()
+
+
+def _finish_optimization(
+    run: OptimizationRun, report_path: Path, *, mode: str, admitted_micro_usd: int
+) -> int:
+    """Write the contract report and print the command's one content-free summary line.
+
+    Args:
+        run: The scored pass.
+        report_path: File the report is written to.
+        mode: `scripted` or `live`, so the summary says how the responses were obtained.
+        admitted_micro_usd: The amount the pass was admitted to spend, in integer micro-USD.
+
+    Returns:
+        `0`; the caller owns the process's success code.
+    """
+    _write_optimization_report(run.report, report_path)
+    print(
+        json.dumps(
+            _optimization_summary(
+                run, report_path, mode=mode, admitted_micro_usd=admitted_micro_usd
+            ),
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _write_optimization_report(report: PromptOptimizationReport, path: Path) -> None:
+    """Write one `PromptOptimizationReport` as canonical JSON evidence.
+
+    Args:
+        report: The validated contract report.
+        path: Destination file; its parent directory is created.
+
+    Returns:
+        None. The file is UTF-8 with sorted keys and exactly one trailing newline, so two runs with
+        the same figures produce the same bytes.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(report.model_dump(mode="json"), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _optimization_summary(
+    run: OptimizationRun, report_path: Path, *, mode: str, admitted_micro_usd: int
+) -> dict[str, object]:
+    """Render the command's summary as the JSON object it prints.
+
+    Args:
+        run: The scored pass.
+        report_path: File the report was written to.
+        mode: `scripted` or `live`.
+        admitted_micro_usd: The amount the pass was admitted to spend, in integer micro-USD.
+
+    Returns:
+        Variant labels, integer case counts, per-scorer counts and integer micro-USD figures. No
+        prompt text, response text, case input, credential or endpoint is present.
+    """
+    scorers: dict[str, dict[str, int]] = {}
+    for outcome in run.outcomes:
+        for score in outcome.scores:
+            counts = scorers.setdefault(score.scorer.value, {"cases": 0, "passed": 0})
+            counts["cases"] += 1
+            counts["passed"] += 1 if score.passed else 0
+    budget = run.report.budget
+    return {
+        "budget": {
+            "admitted_micro_usd": admitted_micro_usd,
+            "cap_micro_usd": budget.cap_micro_usd,
+            "remaining_micro_usd": budget.remaining_micro_usd,
+            "spent_micro_usd": budget.spent_micro_usd,
+        },
+        "case_counts": dict(run.case_counts),
+        "command": "optimize-prompts",
+        "mode": mode,
+        "promoted": None if run.report.promoted is None else run.report.promoted.label,
+        "report": str(report_path),
+        "scorers": scorers,
+        "status": "scored",
+        "variants": [
+            {
+                "cases": outcome.result.cases,
+                "label": outcome.variant.label,
+                "passed": outcome.result.passed,
+                "spend_micro_usd": outcome.result.spend_micro_usd,
+                "version": outcome.variant.version,
+            }
+            for outcome in run.outcomes
+        ],
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one developer command and return its process exit code.
 
@@ -1389,6 +2072,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             cast("Decimal | None", arguments.budget_usd),
             cast("Path | None", arguments.db),
             cast("Path | None", arguments.report),
+        )
+    if arguments.command == "optimize-prompts":
+        return _optimize_prompts(
+            _OptimizePromptsOptions(
+                budget_usd=cast("Decimal | None", arguments.budget_usd),
+                report_path=cast("Path", arguments.report),
+                decision=cast("str", arguments.decision),
+                cases_root=cast("Path | None", arguments.cases_root),
+                database=cast("Path | None", arguments.db),
+                baseline_label=cast("str | None", arguments.baseline),
+                candidate_labels=tuple(cast("list[str] | None", arguments.candidate) or ()),
+                promote_label=cast("str | None", arguments.promote),
+                live=bool(arguments.live),
+            )
         )
     # `required=True` on the subparsers means no other command can reach this branch.
     raise AssertionError(f"unhandled developer command {arguments.command!r}")

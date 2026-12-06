@@ -1,0 +1,26 @@
+{
+  "activity_id": "activity:0192c0de-3000-7000-8000-000000000bba",
+  "version": 1,
+  "pack": {
+    "pack_id": "pack:0192c0de-0000-7000-8000-000000000002",
+    "version": 1
+  },
+  "objective_id": "objective:request-idempotency",
+  "objective_version": 1,
+  "rubric_version": "1",
+  "body": "# Request keys and the stored outcome\n\nA write endpoint needs a key the client chooses, so that a retry is recognised as the same intent rather than as a new request.\n\n## What the selected note states\n\nThe service stores the request key with the status code and body the handler produced, and writes that record in the same transaction as the effect itself.\n\n## What the note leaves open\n\nThe note keeps the retention window as a product decision and places cross-instance coordination in the storage layer, so this lesson answers neither question.\n",
+  "exercise": "Exercise: design the idempotent write path for one endpoint.\n\nState the request key, the store that holds it, the transaction boundary that writes the key and the effect together, and what a duplicate request receives.\n\nVisible rubric (rubric:idempotency-written-answer version 1):\n1. A durable, shared request key that survives a process restart and is visible to more than one instance.\n2. The stored outcome is replayed for a duplicate instead of repeating the effect.\n\nThe rubric is shown before you submit, and each criterion is judged on its own with the exact sentence of your answer it rests on.",
+  "citations": [
+    {
+      "pack_id": "pack:0192c0de-0000-7000-8000-000000000002",
+      "pack_version": 1,
+      "snapshot_id": "source:0192c0de-1000-7000-8000-0000000003ed",
+      "span_id": "span:0192c0de-2000-7000-8000-0000000007d5",
+      "claim_start": 202,
+      "claim_end": 287,
+      "display_locator": "IDM-02 section 2, Guidance",
+      "support": null,
+      "validation": "validated"
+    }
+  ]
+}

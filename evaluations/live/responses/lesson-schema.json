@@ -1,0 +1,14 @@
+{
+  "activity_id": "activity:0192c0de-3000-7000-8000-000000000bbc",
+  "version": 1,
+  "pack": {
+    "pack_id": "pack:0192c0de-0000-7000-8000-000000000004",
+    "version": 1
+  },
+  "objective_id": "objective:distributed-lease-safety",
+  "objective_version": 1,
+  "rubric_version": "1",
+  "body": "# Leases, fencing and the gap the pack leaves\n\nA lease holder that is paused can wake up believing it still owns the lease. The selected notes answer that with a fencing token the storage layer checks, so a stale holder's write fails at the layer that matters, and they measure lease duration with a monotonic clock rather than the host wall clock.\n\nThe pack's coverage records that no selected passage states how many replicas must acknowledge a write before it is reported durable, and that two notes disagree about where at-least-once duplicates are removed. This lesson therefore does not answer either question; the exercise asks you to reason about them and to say which parts are your own judgement.\n",
+  "exercise": "Exercise: design a lease-based writer for one shared record.\n\nState the fencing token, the clock you measure the lease with, and what a paused holder receives when it resumes. Then state, in your own words, which durability and deduplication questions the selected notes leave open and how you would decide them.\n\nVisible rubric (rubric:lease-safety-written-answer version 1):\n1. Names the fencing token and what the storage layer does with a stale holder's write.\n2. Measures the lease with a monotonic clock rather than the host wall clock.\n3. Separates what the notes state from your own judgement about durability and deduplication.\n\nThe rubric is shown before you submit, and each criterion is judged on its own with the exact sentence of your answer it rests on.",
+  "citations": []
+}

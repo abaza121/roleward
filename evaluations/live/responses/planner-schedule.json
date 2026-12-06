@@ -1,0 +1,104 @@
+{
+  "objectives": [
+    {
+      "key": "api-idempotency",
+      "target_id": "skill:api-idempotency",
+      "observable_action": "Design a write path in which a repeated request key leaves one stored outcome, and state what a duplicate request receives instead of running the handler twice.",
+      "depth": "explain and apply",
+      "essential": true,
+      "criteria": [
+        "The design names where the request key is stored and who can read it.",
+        "The design states the transaction boundary that writes the key and the effect together.",
+        "The design states what a duplicate request receives."
+      ]
+    },
+    {
+      "key": "distributed-coordination",
+      "target_id": "skill:distributed-systems",
+      "observable_action": "State what a coordination primitive promises when two instances race for one request key, and which failure it leaves for the application to handle.",
+      "depth": "explain",
+      "essential": false,
+      "criteria": [
+        "The answer names the primitive and what it guarantees to the loser of the race.",
+        "The answer names one failure the primitive leaves to the application."
+      ]
+    }
+  ],
+  "activities": [
+    {
+      "key": "read-stored-outcome-note",
+      "title": "Read the selected note on stored outcomes",
+      "activity_type": "reading",
+      "objective_keys": [
+        "api-idempotency"
+      ],
+      "minutes": 40,
+      "deliverable": "Three quoted lines: the replay rule, the transaction rule and the gap.",
+      "rationale": "The note is the only permitted passage set for this objective, so its replay rule is read before any design work builds on it.",
+      "depends_on_keys": []
+    },
+    {
+      "key": "design-idempotent-write",
+      "title": "Design the idempotent write path",
+      "activity_type": "project",
+      "objective_keys": [
+        "api-idempotency"
+      ],
+      "minutes": 80,
+      "deliverable": "A table sketch, the transaction boundary and the duplicate behaviour.",
+      "rationale": "The frozen analysis records the durable shared key as the confirmed gap.",
+      "depends_on_keys": [
+        "read-stored-outcome-note"
+      ],
+      "rubric": {
+        "id": "rubric:idempotency-written-answer",
+        "version": "1",
+        "criteria": [
+          {
+            "id": "rubric:idempotency-durable-key",
+            "statement": "Names a durable, shared request key that survives a process restart and is visible to more than one instance.",
+            "observable_evidence": "The answer names the store the key lives in and states that another instance can read it.",
+            "required": true,
+            "critical": false
+          },
+          {
+            "id": "rubric:idempotency-stored-outcome",
+            "statement": "Replays the stored outcome for a duplicate key instead of repeating the effect.",
+            "observable_evidence": "The answer states that the duplicate receives the stored status code and body and that the handler does not run again.",
+            "required": true,
+            "critical": false
+          }
+        ]
+      }
+    },
+    {
+      "key": "compare-coordination-primitives",
+      "title": "Compare two coordination primitives for one request key",
+      "activity_type": "exercise",
+      "objective_keys": [
+        "distributed-coordination",
+        "api-idempotency"
+      ],
+      "minutes": 60,
+      "deliverable": "A comparison of a unique constraint and a serialised transaction.",
+      "rationale": "Cross-instance coordination is the uncovered facet, so it is named and compared after the write path exists.",
+      "depends_on_keys": [
+        "design-idempotent-write"
+      ]
+    }
+  ],
+  "narratives": [
+    {
+      "section": "weekly_roadmap",
+      "text": "The three activities total 180 minutes inside the declared 300 minutes, and the order follows the dependency chain the proposal states."
+    },
+    {
+      "section": "essential_resources",
+      "text": "The only permitted resource is the frozen synthetic note on stored outcomes; the distributed-coordination objective stays a written exercise."
+    }
+  ],
+  "assumptions": [
+    "The advert asks for reliable APIs, and the reviewed catalogue maps that to conditional requests and idempotent writes.",
+    "The journey allows eight weeks at 600 minutes; the proposal asks for 180 minutes and leaves placement to the runtime."
+  ]
+}

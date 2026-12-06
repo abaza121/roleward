@@ -1,0 +1,11 @@
+{
+  "answer_text": "An idempotent write stores one request key per client intent, so a retry of the same intent is recognised as the same request rather than as a new one, and a genuinely new intent uses a new key.\n\nThe service stores the request key with the status code and body the handler produced, and writes that record in the same transaction as the effect itself. A later request that presents an existing key receives the stored status code and body, and the handler does not run again.\n\nWhat the selected note does not settle is retention and cross-instance coordination: it keeps the window as a product decision and places the coordination question in the storage layer, so I can state the replay rule but not the window or the primitive.",
+  "claim_citations": [
+    {
+      "span_id": "span:0192c0de-2000-7000-8000-0000000007d5",
+      "claim_start": 196,
+      "claim_end": 281,
+      "display_locator": "IDM-02 section 2, Guidance"
+    }
+  ]
+}
