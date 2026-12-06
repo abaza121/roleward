@@ -721,7 +721,7 @@ and its evidence is recorded in the ledger.
   `backend/tests/invariants/test_i4_export.py`.
   Backlog: I4-04 · L4-01 · T26/LK-11.
 
-- [ ] **I4.07 · Delete a journey and its derived data** · lane D · est 1.0 · deps: X.04, I4.03
+- [x] **I4.07 · Delete a journey and its derived data** · lane D · est 1.0 · deps: X.04, I4.03
   Implement `delete_journey`: expected journey version, scope check, one transaction deleting records,
   events, runs, idempotency keys, plan documents, notebook, lessons, passages/FTS rows, projections
   and export artifacts; write a hashed receipt; leave the shared catalog and public sources untouched.
@@ -732,6 +732,15 @@ and its evidence is recorded in the ledger.
   `backend/roleward/adapters/persistence/deletion.py` (new),
   `backend/tests/invariants/test_i4_deletion.py`.
   Backlog: I4-04 · S6-03 core · T27.
+  **Done 2026-12-05:** `187c24e` (merge `ab497f9`). 10 tests. One `BEGIN IMMEDIATE` transaction removes
+  every journey-owned record version, event, run and checkpoint, replay guard, plan document, notebook,
+  lesson, passage and FTS row, projection/export cache, spend row and the journey row, then writes an
+  owner-scoped hashed receipt; the shared catalog and public/owner-scoped rows stay byte-identical. The
+  proofs: a stale version writes nothing; an injected mid-transaction failure rolls the whole inventory
+  back; no retrieval or FTS row survives; readiness and the export's approved-plan read return the
+  identical missing response; a stored citation becomes unavailable without repointing; a second actor
+  is denied identically before and after deletion. **Notes for I4.09/X.10:** export persistence lives in
+  `projections` kind `export` (there is no exports table), and idempotency keys are linked only by run id.
 
 - [ ] **I4.09 · Delete an account and its retained data** · lane D · est 0.9 · deps: I4.07
   Implement `delete_account`: owner scope, expected account version, one transaction deleting every
