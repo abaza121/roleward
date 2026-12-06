@@ -641,12 +641,14 @@ def _request(
     *,
     budget: ResearchBudget | None = None,
     objective: LearningObjective | None = None,
+    research_again: bool = False,
 ) -> pack.PackPreparationRequest:
     """Build one preparation request for the synthetic objective.
 
     Args:
         budget: Research budget, or the contract default.
         objective: Objective to prepare, or the synthetic one.
+        research_again: Whether the request asks for research instead of a reuse.
 
     Returns:
         The request the runtime operation accepts.
@@ -658,6 +660,7 @@ def _request(
         objective=_objective() if objective is None else objective,
         domain_hints=("backend",),
         budget=ResearchBudget() if budget is None else budget,
+        research_again=research_again,
     )
 
 
@@ -1275,9 +1278,11 @@ def test_a_quota_refusal_is_limited_and_keeps_the_previous_pack(
             )
         }
     )
+    # The learner asked to research again, so this second preparation spends a run and its own
+    # quota refusal is the outcome under test rather than a reuse of the first limited pack.
     second = _prepare(
         scope,
-        _request(),
+        _request(research_again=True),
         library=library,
         index=index,
         live_research=_live_research(provider, _ScriptedExtractor({})),

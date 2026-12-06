@@ -49,14 +49,20 @@ facet is only a hint. A source that matched no indexed passage covers nothing.
 
 Reuse, refresh and exclusions
 -----------------------------
-A current `ready` pack is reused without research only when it still describes the selection this
-call would make: the same policy, the same notebook exclusions, the same derived facet labels, every
-facet covered, the same set of selected snapshots and every cited passage still readable.
-Otherwise a refresh writes a new version of the same `pack:<uuid7>` identifier and keeps the
-previous version readable, so an old citation still resolves against the version it was validated
-for (LKRES §3; Engine Spec §3.1). A learner exclusion is recorded on the pack, passed to every
-index search and never deleted from the library, so a historical citation stays addressable while
-`citation_availability` reports the honest unavailable state for teaching.
+A current pack is reused without research whenever this request's own inputs are unchanged,
+whatever the pack's status: the same policy, the same activity, the same objective identifier and
+version, the same notebook exclusions, the same derived facet labels and every passage the pack
+cites still readable. `limited` and `blocked` are normal outcomes of a narrow objective, so they are
+returned exactly as stored, with the coverage as currently assessed reported beside them; a status
+or a coverage that moved is a report, not a different request. Reuse decides *this is the same
+request*, never *this pack is good enough*, so the selected snapshots and the current coverage are
+deliberately not compared here: re-researching them belongs to the learner's explicit
+`research_again`, which skips reuse and spends one bounded run. Otherwise a refresh writes a new
+version of the same `pack:<uuid7>` identifier and keeps the previous version readable, so an old
+citation still resolves against the version it was validated for (LKRES §3; Engine Spec §3.1). A
+learner exclusion is recorded on the pack, passed to every index search and never deleted from the
+library, so a historical citation stays addressable while `citation_availability` reports the honest
+unavailable state for teaching.
 
 The notebook selection revision
 -------------------------------
@@ -1410,6 +1416,9 @@ class PackPreparationRequest:
         domain_hints: Public domain hints passed to research, for example `backend`. They narrow the
             public search scope and never carry private text.
         budget: Bounds of the one research run this preparation may spend.
+        research_again: The learner's explicit request to research again. False reuses a current
+            pack whose inputs match and starts no research; True skips reuse, so the preparation
+            researches the facets the current coverage leaves unresolved and commits a new version.
     """
 
     plan_id: PlanId
@@ -1419,6 +1428,7 @@ class PackPreparationRequest:
     rubric: Rubric | None = None
     domain_hints: tuple[str, ...] = ()
     budget: ResearchBudget = field(default_factory=ResearchBudget)
+    research_again: bool = False
 
     def __post_init__(self) -> None:
         """Prove the request names one activity and one objective version consistently.
@@ -1426,11 +1436,14 @@ class PackPreparationRequest:
         Raises:
             ValueError: If the plan version is not positive, the rubric judges another activity than
                 the request's, a rubric is given without a frozen version, the objective is not a
-                `LearningObjective`, a domain hint is not public-safe, or the budget is not a
-                `ResearchBudget`. Each is a caller defect rather than a learner outcome.
+                `LearningObjective`, a domain hint is not public-safe, the budget is not a
+                `ResearchBudget`, or the reuse override is not a boolean. Each is a caller defect
+                rather than a learner outcome.
         """
         if type(self.plan_version) is not int or self.plan_version < 1:
             raise ValueError("a plan version is a positive integer")
+        if type(self.research_again) is not bool:
+            raise ValueError("a pack request states whether to research again as a boolean")
         if type(self.objective) is not LearningObjective:
             raise ValueError("a pack request carries one LearningObjective")
         if self.rubric is not None:
@@ -1832,9 +1845,11 @@ class SourcePackPreparation:
         pack: The committed or reused `LessonSourcePack` version, with its coverage and status.
         facets: Facets the objective and rubric derived, in derivation order.
         sources: Every source the preparation assessed or selected, in identifier order.
-        research_run: The one bounded research run this call made, or `None` when the library was
-            already adequate. It is the record that proves no research happened on a reuse.
-        reused: True when the current pack still described this selection and no version was
+        research_run: The one bounded research run this call made, or `None` when it reused a pack
+            or the library was already adequate. It is the record that proves no research happened
+            on a reuse; a reused pack keeps the run identifiers of the version it was committed
+            with, which record the history of that version rather than this call.
+        reused: True when the current pack was written for this exact request and no version was
             written.
         library_source_count: Captured sources the scope held before the preparation captured any
             researched source.
@@ -1892,7 +1907,9 @@ class SourcePackPreparation:
         if self.reused and self.research_run is not None:
             raise ValueError("a reused pack ran no research, so it carries no research run")
         if self.research_run is None:
-            if self.pack.research_run_ids:
+            # A reused pack is returned as it was stored, so the run identifiers it was committed
+            # with stay on the payload; this call made no run, which the report states separately.
+            if self.pack.research_run_ids and not self.reused:
                 raise ValueError("a pack with no research run names no research-run identifier")
             return
         if self.pack.research_run_ids != (self.research_run.id,):
@@ -2070,12 +2087,14 @@ def prepare_source_pack(
     index.rebuild(scope)
     before = _assess_coverage(facets, index, scope, exclusions, sources)
 
-    # Reuse is checked before research so an adequate pack never spends a search budget, and only
-    # a pack that still describes this exact selection is reused.
+    # Reuse is checked before research so a current pack never spends a search budget, and only a
+    # pack that still describes this exact request is reused, whatever its status. `research_again`
+    # is the one way to skip reuse: the learner asked for fresh research, so the run below decides
+    # the new version from the coverage the current library leaves unresolved.
     if (
-        _adequate(before)
+        not request.research_again
         and existing is not None
-        and _reusable(existing, request, exclusions, facets, before, index, scope)
+        and _reusable(existing, request, exclusions, facets, index, scope)
     ):
         return _report(
             pack=existing,
@@ -3231,32 +3250,35 @@ def _reusable(
     request: PackPreparationRequest,
     exclusions: tuple[SourceId, ...],
     facets: Sequence[DerivedFacet],
-    evidences: Sequence[_FacetEvidence],
     index: PassageIndex,
     scope: Scope,
 ) -> bool:
-    """Report whether the current pack still describes this exact, adequate selection.
+    """Report whether the current pack was written for this exact request.
+
+    The comparison is over the request's own inputs only. A pack's status, its coverage and the
+    snapshots it selected describe what research found for a previous identical request, so a
+    `limited` or `blocked` pack is the same answer for the same request and is reused rather than
+    researched again; re-researching is `research_again`, which the caller states explicitly.
 
     Args:
         existing: Current pack for the activity, or `None`.
         request: Preparation request the current coverage was checked against.
         exclusions: Current notebook exclusions.
         facets: Derived facets of the request.
-        evidences: Coverage of those facets by the current library.
         index: Derived passage index, read to prove every cited passage still resolves.
         scope: Journey-scoped authorisation.
 
     Returns:
-        True only when the pack is ready, was written under this policy, records the same objective
-        version and exclusions, derives the same facet labels, selects exactly the snapshots this
-        assessment selects, and every passage it cites is still readable. Any difference is a
-        refresh rather than a silent reinterpretation of an old version.
+        True only when the pack was written under this policy, records the same activity, objective
+        identifier and version, the same exclusions and the same derived facet labels, and every
+        passage it cites is still readable. Any difference is a refresh rather than a silent
+        reinterpretation of an old version, because the pack would then answer another request.
     """
-    # Every stored fact is compared rather than assumed: a changed policy, exclusion, rubric or
-    # source set refreshes the pack instead of reinterpreting the old version.
+    # Every stored fact of the request is compared rather than assumed: a changed policy, activity,
+    # objective version, exclusion or facet set refreshes the pack instead of reinterpreting it. The
+    # pack's own status, coverage and selected snapshots are not compared, because they record what
+    # research found for this request rather than which request it was.
     if existing is None:
-        return False
-    if existing.status is not LessonSourcePackStatus.READY:
         return False
     if existing.policy_version != PACK_SELECTION_POLICY_VERSION:
         return False
@@ -3271,10 +3293,6 @@ def _reusable(
     if tuple(entry.facet for entry in existing.coverage.facets) != tuple(
         facet.label for facet in facets
     ):
-        return False
-    if tuple(existing.selected_snapshot_ids) != _selected_snapshot_ids(evidences):
-        return False
-    if not all(evidence.status is CoverageState.COVERED for evidence in evidences):
         return False
     for entry in existing.coverage.facets:
         for passage_id in entry.passage_ids:

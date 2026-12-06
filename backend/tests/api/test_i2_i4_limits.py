@@ -1078,8 +1078,12 @@ def test_a_mounted_research_run_spends_one_slot_then_refuses_the_next(
         assert _family_usage(harness, scope, OperationFamily.RESEARCH_RUN) == 1
 
         packs_before = len(SqliteRecordStore(harness.engine).list(scope, RecordType.PACK))
+        # The owner asks for research again, so this second preparation needs a run, and the spent
+        # ceiling is what refuses it: an unchanged request alone would be a reuse that spends none.
         second = harness.client.post(
-            path, json=body, headers=_write_headers(session, SECOND_REQUEST_KEY)
+            path,
+            json={**body, "research_again": True},
+            headers=_write_headers(session, SECOND_REQUEST_KEY),
         )
         _assert_budget_refused(second, operation=PREPARE_SOURCE_PACK, limit=1)
         assert len(SqliteRecordStore(harness.engine).list(scope, RecordType.PACK)) == packs_before

@@ -343,8 +343,9 @@ class PassageExcerptEnvelope(StrictModel):
 PACK_REQUEST_BODY: Final[dict[str, object]] = {
     "required": True,
     "description": (
-        "The approved plan version and objective the pack serves, plus at most three public domain "
-        "hints. No member names an owner, a journey, an activity, a budget or a model instruction."
+        "The approved plan version and objective the pack serves, at most three public domain "
+        "hints, and the learner's explicit research-again request. No member names an owner, a "
+        "journey, an activity, a budget or a model instruction."
     ),
     "content": {JSON_MEDIA_TYPE: {"schema": PackPrepareBody.model_json_schema()}},
 }
@@ -923,9 +924,12 @@ def _previewed(outcome: NotebookMaterialOutcome) -> NotebookPreviewDocument:
     summary="Prepare or reuse one immutable source pack",
     description=(
         "Prepare the activity's source pack from the approved plan version and objective the body "
-        "names. An adequate current pack whose policy, activity, objective version, exclusions and "
-        "facet labels still match is reused without research. A prepared pack publishes its closed "
-        "ready, limited or blocked status with the coverage and the sources it assessed; no "
+        "names. A current pack whose policy, activity, objective version, exclusions and facet "
+        "labels still match is reused without research, whatever its status, so preparing the same "
+        "request twice answers the same pack version and spends no research budget; the body's "
+        "`research_again` is the learner's explicit request to skip reuse and research again. A "
+        "prepared pack publishes its closed ready, limited or blocked status with the coverage and "
+        "the sources it assessed, and a reused pack reports the coverage as currently assessed; no "
         "private query, candidate detail or answer text reaches research. The response is "
         "uncacheable."
     ),
