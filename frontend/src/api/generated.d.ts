@@ -728,6 +728,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/journeys/{journey_id}/plans/{plan_version}/activities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the activities one plan version schedules
+         * @description Read every activity the exact plan version schedules, in plan order: the one-based week that schedules it, its identifier, title, stored activity type, objectives, minutes, deliverable, rationale and dependencies, with the rubric the plan generation froze for it as an identifier and a version. An activity with no frozen rubric — a reading activity, for example — carries null for both rubric members rather than an invented rubric, and the rubric's criteria are never published here: they are read from the rubric record by the lesson and assessment paths. A version of another account or journey and a version that never existed are answered identically.
+         */
+        get: operations["readJourneyPlanActivities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/journeys/{journey_id}/plans/{plan_version}/approve": {
         parameters: {
             query?: never;
@@ -4992,6 +5012,119 @@ export interface components {
          * @enum {string}
          */
         PassageOrigin: "pack" | "library" | "research";
+        /**
+         * PlanActivitiesDocument
+         * @description One plan version's scheduled activities, in plan order, with their rubric references.
+         *
+         *     The document names the exact version it was read from, so a client can tell a draft's activities
+         *     from the approved version's and never has to guess which version it holds. It is an allowlist:
+         *     identity, versions and the stored activity fields — no plan Markdown, no narrative, no rubric
+         *     criteria, no prompt and no model output.
+         *
+         *     Attributes:
+         *         plan_id: `plan:<uuid7>` identifier of the plan the version belongs to.
+         *         plan_version: Exact record version whose activities these are.
+         *         schema_version: Wire contract version inherited from `StrictModel`; always `1`.
+         *         activities: One entry per scheduled activity, weeks in plan order and activities in the
+         *             order each week schedules them.
+         */
+        PlanActivitiesDocument: {
+            /**
+             * Activities
+             * @default []
+             */
+            activities: components["schemas"]["PlanActivityEntry"][];
+            /** Plan Id */
+            plan_id: string;
+            plan_version: components["schemas"]["RecordVersion"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+        };
+        /**
+         * PlanActivitiesEnvelope
+         * @description Success envelope of one plan version's activities read.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The plan identity and version with one entry per scheduled activity in plan order,
+         *             each carrying the rubric frozen for it when one exists.
+         */
+        PlanActivitiesEnvelope: {
+            result: components["schemas"]["PlanActivitiesDocument"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
+         * PlanActivityEntry
+         * @description One scheduled activity as the activities read publishes it.
+         *
+         *     Every member is the stored activity field exactly as the plan carries it, plus the week that
+         *     schedules it and the rubric the plan generation froze for it. The rubric travels as its
+         *     identifier and version only: the criteria stay in the rubric record, which is what the lesson
+         *     and assessment paths read, so this document cannot become a second copy of the judging rules.
+         *
+         *     Attributes:
+         *         activity_id: `activity:<uuid7>` identifier of the scheduled activity.
+         *         week: One-based week of the plan that schedules it, as the plan orders weeks.
+         *         title: The stored activity title.
+         *         activity_type: The stored, unenumerated activity type string, for example `reading` or
+         *             `project`. It is never narrowed here, because a client decides what it can assess.
+         *         objective_ids: Objectives the activity advances, as the plan recorded them.
+         *         minutes: Exact estimated effort the plan schedules.
+         *         deliverable: The stored deliverable the learner produces.
+         *         rationale: The stored reason the activity is scheduled.
+         *         depends_on: Activities that must be done first, as the plan recorded them.
+         *         rubric_id: `rubric:<slug>` identifier of the rubric frozen for this activity, or `None`
+         *             when the plan generation froze none, which is the case for a reading activity.
+         *         rubric_version: Version of that rubric record, or `None` beside a `None` identifier.
+         */
+        PlanActivityEntry: {
+            /** Activity Id */
+            activity_id: string;
+            /** Activity Type */
+            activity_type: string;
+            /** Deliverable */
+            deliverable: string;
+            /**
+             * Depends On
+             * @default []
+             */
+            depends_on: string[];
+            /** Minutes */
+            minutes: number;
+            /** Objective Ids */
+            objective_ids: string[];
+            /** Rationale */
+            rationale: string;
+            /** Rubric Id */
+            rubric_id?: string | null;
+            /** Rubric Version */
+            rubric_version?: string | null;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Title */
+            title: string;
+            /** Week */
+            week: number;
+        };
         /**
          * PlanAppendix
          * @description The three appendices every plan document and export carries (IDD §7.1; Engine Spec §12).
@@ -10574,6 +10707,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlanReadEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, plan version or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The path does not satisfy the identifier grammar, or a stored plan, document or run no longer decodes; no content is returned. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readJourneyPlanActivities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_version: number;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanActivitiesEnvelope"];
                 };
             };
             /** @description No valid session was presented, in the standard failure envelope. */

@@ -1,10 +1,10 @@
 """The plan surface's wire documents and the one seam X.10 binds.
 
 This module owns everything a plan route says on the wire and nothing about how a plan is stored.
-Five transport paths reach it — generate, list, read one version, approve, read one run's status —
-and the response and request models here are the contract `routes/plans.py` publishes, so the mount
-card's `export-openapi` regeneration is mechanical: no route builds a document of its own and no
-schema is declared in two places.
+Six transport paths reach it — generate, list, read one version, read one version's activities,
+approve, read one run's status — and the response and request models here are the contract
+`routes/plans.py` publishes, so the mount card's `export-openapi` regeneration is mechanical: no
+route builds a document of its own and no schema is declared in two places.
 
 **The seam, and why it is a protocol.** Plan generation and approval already exist in
 `roleward.engine.runtime.planning` (I2.03, I2.04) and the eight-section projection in
@@ -32,7 +32,18 @@ instants, checkpoint count, last stage and two booleans. Neither carries a promp
 message, a narrative the learner did not store, or the lease holder the runner records internally —
 a status read answers "where is this run", never "what did the model say" or "which process holds
 it". The plan's own Markdown is read from the version route because that is the document the learner
-reviews, and it is the one text-bearing member this module exposes.
+reviews, and it is the one rendered document this module exposes.
+
+**A plan's activities are published, not invented.** The plan generation freezes one rubric per
+assessable activity and the lesson route refuses an activity that has none (`422 INVALID_DOCUMENT`),
+so a client that cannot see which activities exist and which carry a rubric cannot offer an
+assessable one. The activities read answers that: every scheduled activity of the exact version,
+in plan order, with the stored fields unchanged and the rubric frozen for it as an identifier and a
+version — a reference, never the criteria, which are read from the rubric record by the lesson and
+assessment paths. The read joins the journey's current `RUBRIC` records by `activity_id` and
+creates nothing, so an activity without a rubric answers `null` for both members rather than a
+rubric invented for it, and an activity judged by two current rubrics is `INVALID_DOCUMENT` because
+the version a client would name is ambiguous (plan §7.1 keys one rubric per activity).
 
 **Identifiers are never inferred by the transport.** A plan version is read through the surface,
 which resolves it inside the caller's owner and journey, so a version of another account, of another
@@ -52,13 +63,22 @@ from pydantic import AwareDatetime, Field, StringConstraints
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.contracts.envelope import RecordVersion
-from roleward.engine.contracts.ids import PlanId, RunId
+from roleward.engine.contracts.evidence import RubricVersion
+from roleward.engine.contracts.ids import ActivityId, ObjectiveId, PlanId, RubricId, RunId
 from roleward.engine.contracts.planning import (
+    Activity,
+    ActivityDeliverable,
+    ActivityMinutes,
+    ActivityRationale,
+    ActivityTitle,
+    ActivityType,
     PlanApprovalState,
     PlanDocument,
     PlanInputVersion,
     PlanVersion,
+    Rubric,
     UncoveredObjective,
+    WeekNumber,
 )
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.runtime.planning import PlanApproval, PlanDraft
@@ -173,6 +193,64 @@ class PlanVersionRead(StrictModel):
     document: PlanDocument | None = None
 
 
+class PlanActivityEntry(StrictModel):
+    """One scheduled activity as the activities read publishes it.
+
+    Every member is the stored activity field exactly as the plan carries it, plus the week that
+    schedules it and the rubric the plan generation froze for it. The rubric travels as its
+    identifier and version only: the criteria stay in the rubric record, which is what the lesson
+    and assessment paths read, so this document cannot become a second copy of the judging rules.
+
+    Attributes:
+        activity_id: `activity:<uuid7>` identifier of the scheduled activity.
+        week: One-based week of the plan that schedules it, as the plan orders weeks.
+        title: The stored activity title.
+        activity_type: The stored, unenumerated activity type string, for example `reading` or
+            `project`. It is never narrowed here, because a client decides what it can assess.
+        objective_ids: Objectives the activity advances, as the plan recorded them.
+        minutes: Exact estimated effort the plan schedules.
+        deliverable: The stored deliverable the learner produces.
+        rationale: The stored reason the activity is scheduled.
+        depends_on: Activities that must be done first, as the plan recorded them.
+        rubric_id: `rubric:<slug>` identifier of the rubric frozen for this activity, or `None`
+            when the plan generation froze none, which is the case for a reading activity.
+        rubric_version: Version of that rubric record, or `None` beside a `None` identifier.
+    """
+
+    activity_id: ActivityId
+    week: WeekNumber
+    title: ActivityTitle
+    activity_type: ActivityType
+    objective_ids: tuple[ObjectiveId, ...]
+    minutes: ActivityMinutes
+    deliverable: ActivityDeliverable
+    rationale: ActivityRationale
+    depends_on: tuple[ActivityId, ...] = ()
+    rubric_id: RubricId | None = None
+    rubric_version: RubricVersion | None = None
+
+
+class PlanActivitiesDocument(StrictModel):
+    """One plan version's scheduled activities, in plan order, with their rubric references.
+
+    The document names the exact version it was read from, so a client can tell a draft's activities
+    from the approved version's and never has to guess which version it holds. It is an allowlist:
+    identity, versions and the stored activity fields — no plan Markdown, no narrative, no rubric
+    criteria, no prompt and no model output.
+
+    Attributes:
+        plan_id: `plan:<uuid7>` identifier of the plan the version belongs to.
+        plan_version: Exact record version whose activities these are.
+        schema_version: Wire contract version inherited from `StrictModel`; always `1`.
+        activities: One entry per scheduled activity, weeks in plan order and activities in the
+            order each week schedules them.
+    """
+
+    plan_id: PlanId
+    plan_version: RecordVersion
+    activities: tuple[PlanActivityEntry, ...] = ()
+
+
 class PlanCollection(StrictModel):
     """The plan versions visible in the caller's journey, in identifier order.
 
@@ -274,6 +352,36 @@ class PlanRunStatusDocument(StrictModel):
 
 
 @dataclass(frozen=True, slots=True)
+class ScheduledPlanActivity:
+    """One activity the plan schedules, with the rubric frozen for it.
+
+    Attributes:
+        week: One-based week that schedules the activity.
+        activity: The stored activity, at the version the plan record carries.
+        rubric: The current rubric the plan generation froze for this activity, or `None` when none
+            exists. A read never creates one.
+    """
+
+    week: int
+    activity: Activity
+    rubric: Rubric | None
+
+
+@dataclass(frozen=True, slots=True)
+class StoredPlanActivities:
+    """One plan version read as its scheduled activities in plan order.
+
+    Attributes:
+        plan: The stored plan version at the exact version requested.
+        activities: One entry per scheduled activity, weeks in plan order and activities in the
+            order each week schedules them.
+    """
+
+    plan: PlanVersion
+    activities: tuple[ScheduledPlanActivity, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class StoredPlanVersion:
     """One plan version with the document filed for it, if any.
 
@@ -365,6 +473,32 @@ class PlanSurface(Protocol):
                 plan a learner did not open must never be shown in its place.
             InvalidDocumentFailure: If a stored plan or document no longer decodes, or a document's
                 content hash disagrees with the Markdown it carries.
+        """
+        ...
+
+    def read_activities(self, scope: Scope, version: RecordVersion) -> StoredPlanActivities:
+        """Read one exact plan version's scheduled activities with their rubric references.
+
+        The rubrics are joined from the journey's current `RecordType.RUBRIC` records by
+        `activity_id`, which is the key plan §7.1 gives them. Nothing is written or frozen here: an
+        activity with no rubric answers `None` rather than a rubric this read would have invented.
+
+        Args:
+            scope: Owner and journey the plan and its rubrics belong to; a foreign plan is not
+                found.
+            version: Exact version to read, never "the current version".
+
+        Returns:
+            The stored plan version with one entry per scheduled activity in plan order, each
+            carrying the rubric the generation froze for it or `None` when none exists.
+
+        Raises:
+            NotFoundFailure: If the version is not visible in the scope, identical to an absent one.
+            RolewardError: `AMBIGUOUS_ENTITY` if more than one plan in the journey holds that
+                version; the read names the ambiguity instead of choosing a lineage.
+            InvalidDocumentFailure: If a stored plan or rubric row no longer decodes, or one
+                activity is judged by two current rubrics: plan §7.1 keys one rubric per activity,
+                so the version a client would name would be ambiguous.
         """
         ...
 
@@ -485,6 +619,40 @@ def plan_read(stored: StoredPlanVersion) -> PlanVersionRead:
     return PlanVersionRead(plan=summarise_plan(stored.plan), document=stored.document)
 
 
+def plan_activities(stored: StoredPlanActivities) -> PlanActivitiesDocument:
+    """Render one stored plan's activities as the document the activities route returns.
+
+    Args:
+        stored: Plan version and its scheduled activities, already read inside the caller's scope.
+            Every member is copied from it; nothing is looked up beside it and no field is defaulted
+            in, so the document cannot describe a plan the caller did not read.
+
+    Returns:
+        The document: the plan identity and version, then one entry per scheduled activity in plan
+        order, with the stored fields unchanged and the rubric reference frozen for it, if any.
+    """
+    return PlanActivitiesDocument(
+        plan_id=stored.plan.id,
+        plan_version=stored.plan.version,
+        activities=tuple(
+            PlanActivityEntry(
+                activity_id=scheduled.activity.id,
+                week=scheduled.week,
+                title=scheduled.activity.title,
+                activity_type=scheduled.activity.activity_type,
+                objective_ids=scheduled.activity.objective_ids,
+                minutes=scheduled.activity.minutes,
+                deliverable=scheduled.activity.deliverable,
+                rationale=scheduled.activity.rationale,
+                depends_on=scheduled.activity.depends_on,
+                rubric_id=None if scheduled.rubric is None else scheduled.rubric.id,
+                rubric_version=None if scheduled.rubric is None else scheduled.rubric.version,
+            )
+            for scheduled in stored.activities
+        ),
+    )
+
+
 def generation_receipt(draft: PlanDraft) -> PlanGenerationReceipt:
     """Render one committed draft as the receipt the start route returns.
 
@@ -555,6 +723,8 @@ def run_status_document(snapshot: RunSnapshot) -> PlanRunStatusDocument:
 
 __all__ = [
     "PLAN_SURFACE_ATTRIBUTE",
+    "PlanActivitiesDocument",
+    "PlanActivityEntry",
     "PlanApprovalDecision",
     "PlanApprovalReceipt",
     "PlanCollection",
@@ -564,10 +734,13 @@ __all__ = [
     "PlanSurface",
     "PlanVersionRead",
     "PlanVersionSummary",
+    "ScheduledPlanActivity",
+    "StoredPlanActivities",
     "StoredPlanVersion",
     "application_plan_surface",
     "approval_receipt",
     "generation_receipt",
+    "plan_activities",
     "plan_read",
     "run_status_document",
     "summarise_plan",

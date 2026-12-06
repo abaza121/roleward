@@ -5574,6 +5574,168 @@
         "title": "PassageOrigin",
         "type": "string"
       },
+      "PlanActivitiesDocument": {
+        "additionalProperties": false,
+        "description": "One plan version's scheduled activities, in plan order, with their rubric references.\n\nThe document names the exact version it was read from, so a client can tell a draft's activities\nfrom the approved version's and never has to guess which version it holds. It is an allowlist:\nidentity, versions and the stored activity fields — no plan Markdown, no narrative, no rubric\ncriteria, no prompt and no model output.\n\nAttributes:\n    plan_id: `plan:<uuid7>` identifier of the plan the version belongs to.\n    plan_version: Exact record version whose activities these are.\n    schema_version: Wire contract version inherited from `StrictModel`; always `1`.\n    activities: One entry per scheduled activity, weeks in plan order and activities in the\n        order each week schedules them.",
+        "properties": {
+          "activities": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PlanActivityEntry"
+            },
+            "title": "Activities",
+            "type": "array"
+          },
+          "plan_id": {
+            "pattern": "^plan:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "plan_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan_id",
+          "plan_version"
+        ],
+        "title": "PlanActivitiesDocument",
+        "type": "object"
+      },
+      "PlanActivitiesEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of one plan version's activities read.\n\nAttributes:\n    status: Always `complete`.\n    result: The plan identity and version with one entry per scheduled activity in plan order,\n        each carrying the rubric frozen for it when one exists.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/PlanActivitiesDocument"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "PlanActivitiesEnvelope",
+        "type": "object"
+      },
+      "PlanActivityEntry": {
+        "additionalProperties": false,
+        "description": "One scheduled activity as the activities read publishes it.\n\nEvery member is the stored activity field exactly as the plan carries it, plus the week that\nschedules it and the rubric the plan generation froze for it. The rubric travels as its\nidentifier and version only: the criteria stay in the rubric record, which is what the lesson\nand assessment paths read, so this document cannot become a second copy of the judging rules.\n\nAttributes:\n    activity_id: `activity:<uuid7>` identifier of the scheduled activity.\n    week: One-based week of the plan that schedules it, as the plan orders weeks.\n    title: The stored activity title.\n    activity_type: The stored, unenumerated activity type string, for example `reading` or\n        `project`. It is never narrowed here, because a client decides what it can assess.\n    objective_ids: Objectives the activity advances, as the plan recorded them.\n    minutes: Exact estimated effort the plan schedules.\n    deliverable: The stored deliverable the learner produces.\n    rationale: The stored reason the activity is scheduled.\n    depends_on: Activities that must be done first, as the plan recorded them.\n    rubric_id: `rubric:<slug>` identifier of the rubric frozen for this activity, or `None`\n        when the plan generation froze none, which is the case for a reading activity.\n    rubric_version: Version of that rubric record, or `None` beside a `None` identifier.",
+        "properties": {
+          "activity_id": {
+            "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Activity Id",
+            "type": "string"
+          },
+          "activity_type": {
+            "minLength": 1,
+            "title": "Activity Type",
+            "type": "string"
+          },
+          "deliverable": {
+            "minLength": 1,
+            "title": "Deliverable",
+            "type": "string"
+          },
+          "depends_on": {
+            "default": [],
+            "items": {
+              "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Depends On",
+            "type": "array"
+          },
+          "minutes": {
+            "minimum": 1.0,
+            "title": "Minutes",
+            "type": "integer"
+          },
+          "objective_ids": {
+            "items": {
+              "maxLength": 64,
+              "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            "title": "Objective Ids",
+            "type": "array"
+          },
+          "rationale": {
+            "minLength": 1,
+            "title": "Rationale",
+            "type": "string"
+          },
+          "rubric_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^rubric:[a-z0-9]+(?:-[a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rubric Id"
+          },
+          "rubric_version": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rubric Version"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "week": {
+            "minimum": 1.0,
+            "title": "Week",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "activity_id",
+          "week",
+          "title",
+          "activity_type",
+          "objective_ids",
+          "minutes",
+          "deliverable",
+          "rationale"
+        ],
+        "title": "PlanActivityEntry",
+        "type": "object"
+      },
       "PlanAppendix": {
         "description": "The three appendices every plan document and export carries (IDD §7.1; Engine Spec §12).\n\nIDD §7.1 names them: \"Appendix A is the book companion, B the self-contained AI tutor master\nprompt, C sources and assumptions\". Engine Spec §12 repeats the same three for the export, so\nboth projections share this vocabulary and neither can ship a document with an unnamed\nappendix.\n\nAttributes:\n    BOOK_COMPANION: Appendix A, the book companion with verification state (IDD §7.1).\n    MASTER_PROMPT: Appendix B, the copy-ready anonymised tutor prompt (IDD §7.1; Engine Spec\n        §12).\n    SOURCES_AND_ASSUMPTIONS: Appendix C, evidence, assumptions and provenance (IDD §7.1;\n        Engine Spec §12).",
         "enum": [
@@ -13272,6 +13434,80 @@
           }
         },
         "summary": "Read one plan version with its document",
+        "tags": [
+          "plans"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/plans/{plan_version}/activities": {
+      "get": {
+        "description": "Read every activity the exact plan version schedules, in plan order: the one-based week that schedules it, its identifier, title, stored activity type, objectives, minutes, deliverable, rationale and dependencies, with the rubric the plan generation froze for it as an identifier and a version. An activity with no frozen rubric — a reading activity, for example — carries null for both rubric members rather than an invented rubric, and the rubric's criteria are never published here: they are read from the rubric record by the lesson and assessment paths. A version of another account or journey and a version that never existed are answered identically.",
+        "operationId": "readJourneyPlanActivities",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_version",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Plan Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanActivitiesEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey, plan version or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The path does not satisfy the identifier grammar, or a stored plan, document or run no longer decodes; no content is returned."
+          }
+        },
+        "summary": "Read the activities one plan version schedules",
         "tags": [
           "plans"
         ]

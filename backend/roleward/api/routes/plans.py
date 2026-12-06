@@ -1,6 +1,6 @@
-"""Unmounted plan routes: generate, list, read one version, approve and read a run's status.
+"""Unmounted plan routes: generate, list, read one version, read its activities, approve, status.
 
-Five paths under `/api/v1/journeys`, the transport mapping plan §4 and the technical design propose
+Six paths under `/api/v1/journeys`, the transport mapping plan §4 and the technical design propose
 for the plan operation (`POST /api/v1/journeys/{id}/plans`, `/{id}/plans/{version}`,
 `/{id}/plans/{version}/approve`):
 
@@ -11,6 +11,10 @@ for the plan operation (`POST /api/v1/journeys/{id}/plans`, `/{id}/plans/{versio
 * **`GET /{journey_id}/plans`** lists the current plan versions the journey holds.
 * **`GET /{journey_id}/plans/{plan_version}`** reads one version with the eight-section document
   filed for it. A superseded version is read exactly as it was stored.
+* **`GET /{journey_id}/plans/{plan_version}/activities`** reads the version's scheduled activities
+  in plan order with the rubric frozen for each, which is what lets a client offer an activity the
+  lesson route will accept: an activity with no frozen rubric carries `null` for both rubric
+  members and is unassessable by design, never given an invented one.
 * **`POST /{journey_id}/plans/{plan_version}/approve`** activates one reviewed draft version and
   requires an `Idempotency-Key`. The version is stated in the path and in the body, and the two
   must agree, so an approval cannot land on a version the learner did not open.
@@ -71,7 +75,10 @@ Success is never cached
 -----------------------
 A plan is private preparation state, so every success carries `Cache-Control: no-store`. The status
 document is written from an allowlist — identifiers, versions, counts, closed states and instants —
-so a run's state is readable without its pinned payloads, the plan's text or the lease holder.
+so a run's state is readable without its pinned payloads, the plan's text or the lease holder. The
+activities document is written from the same kind of allowlist: the stored activity fields, the
+week that schedules each one and the identifier and version of the rubric frozen for it — never the
+rubric's criteria, the plan's Markdown, a prompt or a model answer.
 """
 
 from __future__ import annotations
@@ -89,6 +96,7 @@ from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
 from roleward.api.auth import application_engine
 from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope
 from roleward.api.plans import (
+    PlanActivitiesDocument,
     PlanApprovalDecision,
     PlanApprovalReceipt,
     PlanCollection,
@@ -100,6 +108,7 @@ from roleward.api.plans import (
     application_plan_surface,
     approval_receipt,
     generation_receipt,
+    plan_activities,
     plan_read,
     run_status_document,
     summarise_plan,
@@ -286,6 +295,19 @@ class PlanReadEnvelope(StrictModel):
 
     status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
     result: PlanVersionRead
+
+
+class PlanActivitiesEnvelope(StrictModel):
+    """Success envelope of one plan version's activities read.
+
+    Attributes:
+        status: Always `complete`.
+        result: The plan identity and version with one entry per scheduled activity in plan order,
+            each carrying the rubric frozen for it when one exists.
+    """
+
+    status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
+    result: PlanActivitiesDocument
 
 
 class PlanApprovalEnvelope(StrictModel):
@@ -852,6 +874,65 @@ def read_journey_plan_version(
     stored = surface.read_plan(scope, plan_version)
     response.headers[CACHE_CONTROL_HEADER] = NO_STORE
     return PlanReadEnvelope(result=plan_read(stored))
+
+
+@router.get(
+    "/{journey_id}/plans/{plan_version}/activities",
+    response_model=PlanActivitiesEnvelope,
+    operation_id="readJourneyPlanActivities",
+    summary="Read the activities one plan version schedules",
+    description=(
+        "Read every activity the exact plan version schedules, in plan order: the one-based week "
+        "that schedules it, its identifier, title, stored activity type, objectives, minutes, "
+        "deliverable, rationale and dependencies, with the rubric the plan generation froze for it "
+        "as an identifier and a version. An activity with no frozen rubric — a reading activity, "
+        "for example — carries null for both rubric members rather than an invented rubric, and "
+        "the rubric's criteria are never published here: they are read from the rubric record by "
+        "the lesson and assessment paths. A version of another account or journey and a version "
+        "that never existed are answered identically."
+    ),
+    responses={
+        401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
+        404: {"model": FailureEnvelope, "description": NOT_FOUND_RESPONSE_DESCRIPTION},
+        422: {"model": FailureEnvelope, "description": REJECTED_READ_RESPONSE_DESCRIPTION},
+    },
+)
+def read_journey_plan_activities(
+    plan_version: Annotated[int, Path(ge=1)],
+    response: Response,
+    scope: Annotated[Scope, Depends(journey_scope)],
+    store: Annotated[RecordStore, Depends(plan_record_store)],
+    surface: Annotated[PlanSurface, Depends(application_plan_surface)],
+) -> PlanActivitiesEnvelope:
+    """Read one plan version's scheduled activities inside the caller's scope.
+
+    The route resolves the scope and the journey first, then asks the same surface the version
+    read asks for the exact version, so a foreign journey, a foreign version and a version that
+    never existed are the one not-found failure. The rubric join happens inside the surface's
+    scoped read, never here: the transport only renders the document it was handed.
+
+    Args:
+        plan_version: Exact version to read, from the path, a positive integer.
+        response: Response the no-store header is attached to.
+        scope: Owner and journey the session and the path prove.
+        store: Scope-filtered record store the journey guard reads.
+        surface: The composed plan surface this application serves.
+
+    Returns:
+        The success envelope with the version's activities and their rubric references,
+        uncacheable.
+
+    Raises:
+        NotFoundFailure: `NOT_FOUND` (404) if the journey or the version is not visible in this
+            owner and journey, identical to an unknown identifier.
+        InvalidDocumentFailure: `INVALID_DOCUMENT` (422) if a stored plan or rubric row no longer
+            decodes, or one activity is judged by two current rubrics.
+        PermissionFailure: `UNAUTHENTICATED` (401) without a session, raised before this handler.
+    """
+    _require_journey(store, scope)
+    stored = surface.read_activities(scope, plan_version)
+    response.headers[CACHE_CONTROL_HEADER] = NO_STORE
+    return PlanActivitiesEnvelope(result=plan_activities(stored))
 
 
 @router.post(
