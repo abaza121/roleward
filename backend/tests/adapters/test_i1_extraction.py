@@ -1083,11 +1083,16 @@ def test_a_request_beyond_the_model_window_asks_for_smaller_input() -> None:
     assert committer.requests == []
 
 
-def test_a_request_above_the_engine_spec_ceiling_is_refused() -> None:
-    """A limit above the documented ceiling is a new decision, so the budget type refuses it."""
+def test_a_request_above_the_ceiling_is_refused() -> None:
+    """A limit above the decided ceiling is a new decision, so the budget type refuses it.
+
+    The completion ceiling is the owner-decided 32,768 of ADR-013's 2026-12-06 amendment rather than
+    Engine Spec section 4.4's 2,000, so the bound is read from the constant: the rule under test is
+    that anything above the ceiling is refused, not the number the ceiling happens to have.
+    """
     with pytest.raises(ValueError, match="between 1 and 8000"):
         ExtractionLimits(max_context_tokens=MAX_EXTRACTION_CONTEXT_TOKENS + 1)
-    with pytest.raises(ValueError, match="between 1 and 2000"):
+    with pytest.raises(ValueError, match=f"between 1 and {MAX_EXTRACTION_OUTPUT_TOKENS}"):
         ExtractionLimits(max_output_tokens=MAX_EXTRACTION_OUTPUT_TOKENS + 1)
     with pytest.raises(ValueError, match="between 1 and 12"):
         ExtractionLimits(max_calls=MAX_ANALYSIS_CALLS + 1)
