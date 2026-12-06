@@ -871,6 +871,17 @@ and its evidence is recorded in the ledger.
   an uncovered objective's priority (F-WEB-04), so the page states the former generically and renders
   the latter's reason only.
 
+- [x] **W.01b · Generate the plan from the plan page** · lane A · deps: W.01, X.10b
+  The mounted generate route passed the golden journey but no frontend module called it, so the browser
+  core path stopped at the review step: notebook and progress answer `NOT_FOUND` until a plan version is
+  approved. Adds `generateJourneyPlan` with typed `STALE_VERSION`/`IDEMPOTENCY_CONFLICT` outcomes and a
+  generate action in the plan page's empty state that sends the journey version the page read.
+  Acceptance: `npm run test -- --run src/features/plan/PlanPage.test.tsx && npm run typecheck && npm run lint`.
+  Allowlist: `frontend/src/features/plan/**`, `frontend/src/api/plans.ts`.
+  **Done:** `5b9a714` (merge `61e2d11`). Verified in the integration tree: 21 plan tests passed, typecheck
+  and lint clean. The committed receipt renders and the collection re-reads so the draft appears without
+  a browser reload; a stale refusal shows both versions with an explicit journey reload (F-WEB-07).
+
 - [x] **W.02 · Build the sources panel** · lane B · est 1.2 · deps: X.10
   Objective, selected/available sources, coverage facets, `ready`/`limited`/`blocked` states with
   reasons, include/exclude controls with expected version, selected-only mode, research retry and an
