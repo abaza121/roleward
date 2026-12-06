@@ -1158,12 +1158,19 @@ backend proof. G.03–G.06 follow the web cards.
   lint clean, 507 Vitest. The retry body carries the flag and the bootstrap body omits it, each asserted
   exactly.
 
-- [ ] **G.04 · Run the full regression and drift gates** · lane D · est 0.8 · deps: G.01, G.02, G.03
+- [x] **G.04 · Run the full regression and drift gates** · lane D · est 0.8 · deps: G.01, G.02, G.03
   Run every backend and frontend command in plan §10 from a clean shell and a temporary database;
   record the exact counts, skips, advisories and exit codes; re-run the bundle secret scan against the
   build. Repair only regressions introduced by this milestone; record pre-existing issues.
   Acceptance: the full plan §10 receipt is committed under `docs/evidence/i2/cp13/`.
   Allowlist: `docs/evidence/i2/cp13/**`.
+  **Done:** `b24cc37` (merge `e67b769`). 27 commands run from their own shells against `be824dc`, every
+  gate exit 0: **3043 backend** (1 Windows symlink skip, 1 live test deselected), **507 Vitest** in 30
+  files, **36 Playwright** including the journey's 10, build 920.57 kB JS / 265.33 kB gzip with the
+  pre-existing chunk advisory, migration head 0005 with schema/OpenAPI/fixture gates clean and all three
+  `verify` probes passing, **Pyright 0/0**, ruff and mypy clean, and **8/8** secret-handling tests with 0
+  offenders in the built bundle. `npm ci` and the scoped e2e command are recorded as **not run** (install
+  already matched the lockfile; the full suite contains the scoped ten) rather than claimed.
 
 - [ ] **G.05 · Reconcile the ledger, decisions and handoff** · orchestrator · est 0.8 · deps: G.04
   Update `docs/backlog-status.md` with every card's commit and evidence, the I2–I4 rows and the
