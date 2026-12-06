@@ -28,10 +28,10 @@ prove the field set rather than trust a comment.
 
 A research source is a candidate, not a fact
 --------------------------------------------
-`PackResearch` is the replaceable acquisition seam: the offline fixture adapter is injected here,
-and SEARCH.03 will inject the live adapter without changing this module. A candidate carries a
-`SourceSnapshot` and, when the source may be read and stored, its exact text. The runtime evaluates
-it before use:
+`PackResearch` is the replaceable acquisition seam: the committed fixture adapter and the live one
+implement the same one-call protocol, so this module never learns which one ran. A candidate
+carries a `SourceSnapshot` and, when the source may be read and stored, its exact text. The runtime
+evaluates it before use:
 
 * a `METADATA_ONLY` or `UNAVAILABLE` source is recorded with its metadata and no excerpt, and it is
   never stored or indexed, however much text the adapter supplied (IDD §4.3; LKRES §4 step 7);
@@ -145,6 +145,34 @@ and the candidate set as arguments, reads no store, reads no clock and calls no 
 `retrieve_passages` is the thin seam that performs the searches and hands the candidates over. Token
 costs are a documented lexical estimate rather than a provider tokenizer (no tokenizer is a
 dependency), so an allocation is reproducible on every machine and deliberately errs high for prose.
+
+Live search: one mode switch, one seam, an honest limited outcome
+-----------------------------------------------------------------
+`LivePackResearch` is the live `PackResearch`: it turns the request's public facet labels into
+`PublicSearchQuery` values, asks the configured `SearchProvider` for hits, and hands the highest
+ranked permitted locators to the `ContentExtractor`, which pins a snapshot, exact text and exact
+spans. It imports two engine ports and nothing else, so `prepare_source_pack` stays transport-free
+while a composition root supplies the concrete free composite, the optional Brave adapter and the
+HTML extractor.
+
+* **The mode is explicit and closed.** `prepare_source_pack` takes `search_mode` and refuses an
+  unknown value with `POLICY_REJECTED`; `fixture` uses the injected fixture adapter and never
+  consults the live one, and `live` uses only the live adapter. There is no fallback in either
+  direction, because a silent fallback would make a fixture-only run look like a live one.
+* **A query contains only public curriculum text.** The query text and its topic label are the
+  request's own facet labels, which are already the public allowlist; the request has no field for a
+  CV, an employer, a note or an answer, so no private value can reach a provider (LKRES §4 step 3).
+* **Provenance is recorded per discovery.** `DiscoveredHit` keeps the concrete provider, the
+  provider family, the public query, the provider's own rank, the discovery title, the canonical
+  locator and the authority hint, so a reviewer can see what was looked for and what came back.
+  `DiscoveryRefusal` records a rate limit, a quota, a malformed body or a refused fetch with the
+  closed reason that caused it.
+* **Only permitted passages are indexed.** The rights and hash rules below decide which extracted
+  text becomes a captured source; a metadata-only or refused source keeps its card and no excerpt,
+  and nothing is indexed from text the runtime did not accept.
+* **Every evaluated source is a card with a state.** `SourceCard` says whether a card is `live`
+  (discovered by this run and selected), `selected` (an existing library source the pack selects),
+  `discovered` (found but not evidence) or `limited` (metadata kept because no excerpt may exist).
 """
 
 from __future__ import annotations
@@ -155,7 +183,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
-from typing import Final, Protocol, runtime_checkable
+from typing import Final, Protocol, cast, runtime_checkable
 
 from roleward.engine.contracts.enums import CoverageState, ErrorCode
 from roleward.engine.contracts.envelope import Usage
@@ -167,6 +195,7 @@ from roleward.engine.contracts.ids import (
     SourceId,
     SpanId,
     is_canonical_id,
+    is_instance_id,
     normalise_canonical_id,
 )
 from roleward.engine.contracts.notebook import (
@@ -214,6 +243,11 @@ from roleward.engine.contracts.sources import (
     normalise_source_text,
 )
 from roleward.engine.library.citations import validate_citation
+from roleward.engine.ports.extract import (
+    ContentExtractor,
+    ExtractionError,
+    ExtractionRequest,
+)
 from roleward.engine.ports.model_gateway import (
     MAX_EXTRACTION_CONTEXT_TOKENS,
     MAX_EXTRACTION_OUTPUT_TOKENS,
@@ -229,13 +263,24 @@ from roleward.engine.ports.passages import (
     is_passage_id,
     query_terms,
 )
+from roleward.engine.ports.search import (
+    MAX_QUERY_CHARS,
+    MAX_RESULTS_PER_QUERY,
+    MAX_TOPICS_PER_RUN,
+    PublicSearchQuery,
+    SearchProvider,
+    SearchProviderName,
+    SearchRequest,
+    canonicalise_search_url,
+    provider_priority,
+)
 from roleward.engine.ports.store import (
     CapturedSourceRecord,
     ConflictFailure,
     InvalidDocumentFailure,
     NotFoundFailure,
 )
-from roleward.engine.runtime.errors import ProviderFailure, RolewardError
+from roleward.engine.runtime.errors import PermissionFailure, ProviderFailure, RolewardError
 from roleward.engine.runtime.input_text import NormalisedText
 
 #: Selection policy version this implementation records on every pack it writes.
@@ -501,6 +546,96 @@ MIN_MANIFEST_TOKENS: Final[int] = OMISSION_RESERVE_TOKENS + 100
 #: One version number, for example `3`, `3.11` or `3.11.2`.
 _VERSION_NUMBER: Final[re.Pattern[str]] = re.compile(r"\d+(?:\.\d+)*")
 
+#: Longest safe sentence one `DiscoveryRefusal` detail may carry, in characters.
+MAX_REFUSAL_DETAIL_CHARS: Final[int] = 320
+
+#: Applicability a live extraction states when the request names no target version.
+#:
+#: `PackResearchRequest` carries no technology version in policy `pack-research:v1`, and inventing
+#: one from a page's own text would let the extractor claim a version the curriculum never approved.
+#: A live source therefore states that it applies independently of a version, which LKRES §4.1
+#: teaches with that caveat (D-15).
+LIVE_SOURCE_APPLICABILITY: Final[str] = "version-independent"
+
+#: Safe text every unknown search-mode refusal carries; it names the rule, never the supplied value.
+UNKNOWN_SEARCH_MODE_MESSAGE: Final[str] = (
+    "a pack search mode is 'fixture' or 'live'; any other value is not a documented mode, so the "
+    "preparation is refused instead of guessing which adapter to call"
+)
+
+#: Safe text a live preparation without a live research adapter carries.
+MISSING_LIVE_RESEARCH_MESSAGE: Final[str] = (
+    "a live pack preparation needs the configured live research adapter; without one the run would "
+    "have to fall back to fixtures, which would report a live pack nothing fetched"
+)
+
+
+class PackSearchMode(StrEnum):
+    """How one `prepare_source_pack` call reaches public sources (D-23; card SEARCH.03).
+
+    It is closed on purpose. `fixture` reads the committed corpus and no socket; `live` asks the
+    configured `SearchProvider` and fetches through the `ContentExtractor`. The two never substitute
+    for each other, because a silent fallback would present a fixture pack as a live one.
+
+    Attributes:
+        FIXTURE: The injected fixture research adapter only; it makes no network call.
+        LIVE: The injected live research adapter only; it is bounded by the request's budget.
+    """
+
+    FIXTURE = "fixture"
+    LIVE = "live"
+
+
+def resolve_pack_search_mode(mode: str | PackSearchMode) -> PackSearchMode:
+    """Resolve one configured search mode, refusing anything outside the closed pair.
+
+    Args:
+        mode: `ROLEWARD_SEARCH_MODE` as the composition root read it, or a member of
+            `PackSearchMode` when the caller already resolved it.
+
+    Returns:
+        The matching member. `fixture` is the default the settings model provides, so a process that
+        configured nothing never reaches a provider.
+
+    Raises:
+        PermissionFailure: With `POLICY_REJECTED` when the value is not a documented mode. The
+            refusal carries the field name and never the supplied text, which is operator input and
+            therefore not something an error may echo.
+    """
+    if type(mode) is PackSearchMode:
+        return mode
+    try:
+        return PackSearchMode(mode.strip())
+    except ValueError as error:
+        raise PermissionFailure(
+            ErrorCode.POLICY_REJECTED,
+            UNKNOWN_SEARCH_MODE_MESSAGE,
+            details={"field": "search_mode"},
+        ) from error
+
+
+class SourceCard(StrEnum):
+    """What one evaluated source is on the pack's source panel (LKRES §3 `SourceEvaluation`).
+
+    The four states are the card vocabulary the card's UI reads. They are derived from facts the
+    preparation proved, never chosen for presentation: a card is `live` only because this run
+    discovered, fetched and selected it, and `limited` only because no excerpt may exist.
+
+    Attributes:
+        LIVE: Discovered by this preparation's live run and selected into the pack from indexed
+            evidence.
+        SELECTED: A captured library source the pack selects; the preparation did not discover it.
+        DISCOVERED: Discovered by search but contributing no coverage, so the card is offered and
+            not selected.
+        LIMITED: Discovered and evaluated, but metadata only: its rights, access state or content
+            hash refused an excerpt, so the card states the reason and cites nothing.
+    """
+
+    LIVE = "live"
+    SELECTED = "selected"
+    DISCOVERED = "discovered"
+    LIMITED = "limited"
+
 
 class NotebookLibrary(Protocol):
     """The scoped storage a source-pack preparation needs.
@@ -645,8 +780,10 @@ class NotebookLibrary(Protocol):
 class PackResearch(Protocol):
     """The replaceable public research adapter a pack preparation calls.
 
-    The fixture adapter this card ships with answers from the synthetic seed corpus. SEARCH.03 wires
-    the live search adapter behind the same protocol, so this module never learns which one ran.
+    Two implementations exist: the committed fixture adapter, which answers from the synthetic seed
+    corpus and opens no socket, and `LivePackResearch`, which asks the configured search provider
+    and the safe extractor. Both implement this one method, so `prepare_source_pack` never learns
+    which one ran and the mode is the composition root's decision.
     """
 
     def research(self, request: PackResearchRequest, /) -> PackResearchResult:
@@ -663,6 +800,302 @@ class PackResearch(Protocol):
                 becomes an honest, non-ready pack with a recorded error state; nothing is invented.
         """
         ...
+
+
+@dataclass(frozen=True, slots=True)
+class LivePackResearch:
+    """The live `PackResearch`: public facet queries in, pinned permitted sources out (D-23).
+
+    The run is bounded by the request's own `ResearchBudget`, and every bound is a hard stop: at
+    most `max_queries` public queries (never more than the port's per-run topic cap), at most
+    `max_results_per_query` results each, and at most `max_fetched_sources` extractions. A search
+    failure, a rate limit or a refused fetch is recorded as a `DiscoveryRefusal` plus the `limited`
+    error state and never retried here, so a 429 cannot become a retry loop.
+
+    The query plan is the request's own facet labels. That is deliberate: the labels are public
+    curriculum text, the request has no field for private content, and a plan derived from them
+    cannot carry a CV excerpt, an employer, a note or an answer (LKRES §4 step 3; LK-06).
+
+    Attributes:
+        provider: Configured search family: the keyless free composite or the optional Brave
+            adapter. The credential, when there is one, lives inside that adapter and never here.
+        extractor: Safe content extractor that fetches one approved locator and pins its text and
+            exact spans.
+        new_source_id: Authority that mints the `source:<uuid7>` identifier of each extraction, so
+            identity stays application-owned and this adapter creates no authoritative record.
+        applicability: Version statement recorded on every snapshot this adapter extracts.
+    """
+
+    provider: SearchProvider
+    extractor: ContentExtractor
+    new_source_id: Callable[[], SourceId]
+    applicability: str = LIVE_SOURCE_APPLICABILITY
+
+    def __post_init__(self) -> None:
+        """Prove the adapter was given one provider, one extractor and a source authority.
+
+        Raises:
+            ValueError: If the provider or extractor does not satisfy its port, the identifier
+                authority is not callable, or the applicability statement is blank.
+        """
+        if not isinstance(cast(object, self.provider), SearchProvider):
+            raise ValueError("a live research adapter reads one SearchProvider")
+        if not isinstance(cast(object, self.extractor), ContentExtractor):
+            raise ValueError("a live research adapter reads one ContentExtractor")
+        if not callable(self.new_source_id):
+            raise ValueError(
+                "a live research adapter mints snapshot identifiers through a callable"
+            )
+        if not self.applicability.strip():
+            raise ValueError("a live research adapter states the applicability it records")
+
+    @property
+    def family(self) -> str:
+        """Return the provider family name this adapter was configured with.
+
+        Returns:
+            The family value, for example `free_composite`, which every provenance record names.
+        """
+        return self.provider.name.value
+
+    @property
+    def provider_label(self) -> str:
+        """Return the run-level provider label recorded on the research run.
+
+        Returns:
+            `live:<family>`, so a run record distinguishes a live run from a fixture one without a
+            second flag on the frozen `ResearchRun` contract.
+        """
+        return f"live:{self.family}"
+
+    def research(self, request: PackResearchRequest, /) -> PackResearchResult:
+        """Search the public queries, fetch the best hits and return what may be indexed.
+
+        Args:
+            request: Public-safe request whose facet labels become the query plan and whose budget
+                bounds every query, result and fetch.
+
+        Returns:
+            The extracted candidates with their discovery provenance, every hit the search saw and
+            every refusal, with unknown usage because a search response reports no token or cost
+            figure (T30).
+
+        Raises:
+            ValueError: If the request is not a `PackResearchRequest`, a provider answers a query it
+                was not asked, or an extractor returns a source for another snapshot identifier.
+        """
+        if type(request) is not PackResearchRequest:
+            raise ValueError("a live research run reads one PackResearchRequest")
+        budget = request.budget
+        hits, refusals, error_states = self._search(request)
+        ranked = _ranked_hits(hits)
+        selected = ranked[: budget.max_fetched_sources]
+        # Every ranked hit is a discovery; only the first `max_fetched_sources` were fetched, so a
+        # card can say what was found and what was actually read.
+        discoveries = tuple(
+            replace(hit, fetched=position < len(selected))
+            for position, (hit, _facets) in enumerate(ranked)
+        )
+        candidates: list[ResearchCandidate] = []
+        for hit, facets in selected:
+            snapshot_id = self.new_source_id()
+            if not is_instance_id(snapshot_id) or not snapshot_id.startswith("source:"):
+                raise ValueError(
+                    "the source identifier authority must mint source:<uuid7> identifiers"
+                )
+            try:
+                extracted = self.extractor.extract(
+                    ExtractionRequest(
+                        locator=hit.canonical_url,
+                        snapshot_id=snapshot_id,
+                        applicability=self.applicability,
+                    )
+                )
+            except ExtractionError as error:
+                # A refused fetch is a limited outcome, not a failed operation: the other hits and
+                # the facets they cover are still offered, and the reason stays recorded.
+                refusals.append(
+                    DiscoveryRefusal(
+                        provider=hit.provider,
+                        family=self.family,
+                        query=hit.query,
+                        canonical_url=hit.canonical_url,
+                        reason=error.kind.value,
+                        detail=error.message,
+                    )
+                )
+                error_states.append(ResearchErrorState.LIMITED)
+                continue
+            if extracted.snapshot.id != snapshot_id:
+                raise ValueError("the extractor returned a snapshot for another identifier")
+            if extracted.text is not None and (
+                len(extracted.text.encode("utf-8")) > budget.max_extracted_bytes_per_source
+            ):
+                # The run's own byte budget is narrower than the extractor's D-24 ceiling, so text
+                # over it is refused here rather than stored past what the request allowed.
+                refusals.append(
+                    DiscoveryRefusal(
+                        provider=hit.provider,
+                        family=self.family,
+                        query=hit.query,
+                        canonical_url=hit.canonical_url,
+                        reason="extracted_bytes_over_budget",
+                        detail=(
+                            "the extracted text exceeds the run's per-source byte budget, so no "
+                            "part of it is stored or indexed"
+                        ),
+                    )
+                )
+                error_states.append(ResearchErrorState.BUDGET_EXHAUSTED)
+                continue
+            candidates.append(
+                ResearchCandidate(
+                    snapshot=extracted.snapshot,
+                    text=extracted.text,
+                    authority=hit.authority,
+                    matched_facets=facets,
+                    provenance=replace(hit, fetched=True),
+                )
+            )
+        return PackResearchResult(
+            provider=self.provider_label,
+            sources=tuple(candidates),
+            usage=unknown_usage(),
+            error_states=tuple(dict.fromkeys(error_states)),
+            discoveries=discoveries,
+            refusals=tuple(refusals),
+        )
+
+    def _search(
+        self, request: PackResearchRequest
+    ) -> tuple[
+        list[tuple[DiscoveredHit, tuple[str, ...]]],
+        list[DiscoveryRefusal],
+        list[ResearchErrorState],
+    ]:
+        """Run one bounded public search per researched facet and collect what came back.
+
+        Args:
+            request: Request whose facet labels are the query plan and whose budget bounds it.
+
+        Returns:
+            Every hit paired with the facet labels that found it, the refusals of the search, and
+            the recoverable error states the search ended in. A hit found by two facets is one
+            entry whose label tuple names both, so coverage cannot be credited twice.
+        """
+        refusals: list[DiscoveryRefusal] = []
+        error_states: list[ResearchErrorState] = []
+        by_locator: dict[str, tuple[DiscoveredHit, tuple[str, ...]]] = {}
+        for query in self._queries(request):
+            outcome = self.provider.search(query)
+            if outcome.query != query.text:
+                raise ValueError("a search provider answered a query it was not asked")
+            for hit in outcome.results:
+                recorded = DiscoveredHit(
+                    provider=hit.provider.value,
+                    family=self.family,
+                    query=hit.query,
+                    rank=hit.rank,
+                    title=hit.title,
+                    canonical_url=hit.url,
+                    authority=hit.authority,
+                )
+                existing = by_locator.get(hit.url)
+                facets = (query.topic,) if existing is None else (*existing[1], query.topic)
+                by_locator[hit.url] = (recorded, tuple(dict.fromkeys(facets)))
+            for limit in outcome.limits:
+                refusals.append(
+                    DiscoveryRefusal(
+                        provider=limit.provider.value,
+                        family=self.family,
+                        query=outcome.query,
+                        reason=limit.reason.value,
+                        detail=(
+                            "the provider returned no usable result for this public query "
+                            f"({limit.reason.value}), so the facets it would have covered stay "
+                            "unresolved"
+                        ),
+                    )
+                )
+                error_states.append(ResearchErrorState.LIMITED)
+        return list(by_locator.values()), refusals, error_states
+
+    def _queries(self, request: PackResearchRequest) -> tuple[PublicSearchQuery, ...]:
+        """Turn the request's public facet labels into the bounded public query plan.
+
+        Args:
+            request: Public request whose labels and budget bound the plan.
+
+        Returns:
+            At most `max_queries` queries, each with the facet label as both topic and text, and
+            each asking for at most the per-query result cap. The batch is validated through
+            `SearchRequest` before a provider sees it, so an impossible plan is a typed refusal
+            rather than a quietly narrowed run.
+
+        Raises:
+            SearchRequestError: If the batch would exceed the port's topic or per-topic caps, which
+                cannot happen for a validated request and budget.
+        """
+        budget = request.budget
+        limit = min(budget.max_results_per_query, MAX_RESULTS_PER_QUERY)
+        cap = min(len(request.facet_labels), budget.max_queries, MAX_TOPICS_PER_RUN)
+        queries = tuple(
+            PublicSearchQuery(topic=label, text=label, limit=limit)
+            for label in request.facet_labels[:cap]
+        )
+        SearchRequest(queries=queries)
+        return queries
+
+
+def _ranked_hits(
+    hits: Sequence[tuple[DiscoveredHit, tuple[str, ...]]],
+) -> list[tuple[DiscoveredHit, tuple[str, ...]]]:
+    """Order the hits a run may fetch, best first, deterministically.
+
+    Args:
+        hits: Hits in search order, each with the facet labels that found it.
+
+    Returns:
+        One entry per canonical locator ordered by authority tier, then the documented provider
+        priority, then the provider's own rank and finally the locator, so two runs that saw the
+        same hits fetch the same pages in the same order.
+    """
+    by_locator: dict[str, tuple[DiscoveredHit, tuple[str, ...]]] = {}
+    for hit, facets in hits:
+        existing = by_locator.get(hit.canonical_url)
+        if existing is None:
+            by_locator[hit.canonical_url] = (hit, facets)
+            continue
+        merged = tuple(dict.fromkeys((*existing[1], *facets)))
+        by_locator[hit.canonical_url] = (existing[0], merged)
+    return sorted(
+        by_locator.values(),
+        key=lambda entry: (
+            0 if entry[0].authority is SourceAuthority.PRIMARY else 1,
+            provider_priority(_provider_name(entry[0].provider)),
+            entry[0].rank,
+            entry[0].canonical_url,
+        ),
+    )
+
+
+def _provider_name(value: str) -> SearchProviderName:
+    """Resolve one recorded provider value back to its closed member for ordering.
+
+    Args:
+        value: `DiscoveredHit.provider` value, already validated as non-empty text.
+
+    Returns:
+        The matching `SearchProviderName` member.
+
+    Raises:
+        ValueError: If the value is not a documented source provider, which an adapter may only
+            produce by building a hit this module never accepted.
+    """
+    try:
+        return SearchProviderName(value)
+    except ValueError as error:
+        raise ValueError("a discovered hit names a documented source provider") from error
 
 
 @dataclass(frozen=True, slots=True)
@@ -790,6 +1223,122 @@ class PackResearchRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class DiscoveredHit:
+    """One public search hit, with the provenance a reviewer needs to check where it came from.
+
+    It is discovery evidence and never a quotation: the title and the snippet stay in the search
+    response, and only the extractor's pinned text may be cited (LKRES §4 step 2). Every field is a
+    normalised provider value, so two runs over one provider answer describe a hit identically.
+
+    Attributes:
+        provider: Concrete allowlisted provider that found the page, for example `mdn`; never the
+            composite, because a composite relays hits and does not claim one.
+        family: Provider family the run was configured with, for example `free_composite`.
+        query: Public query text the hit answered. It is one of the request's own facet labels.
+        rank: The provider's own 1-based position of this hit for that query.
+        title: Discovery title as the provider published it.
+        canonical_url: Canonical locator of the page, which equals its own canonical form.
+        authority: Authority hint the provider gave, used for ranking and never as a truth claim.
+        fetched: True when this preparation handed the locator to the extractor.
+    """
+
+    provider: str
+    family: str
+    query: str
+    rank: int
+    title: str
+    canonical_url: str
+    authority: SourceAuthority
+    fetched: bool = False
+
+    def __post_init__(self) -> None:
+        """Prove the hit names real providers, a public query and a canonical locator.
+
+        Raises:
+            ValueError: If a provider or family name is blank, the query is not public-safe single-
+                line text inside its ceiling, the rank is outside 1..`MAX_RESULTS_PER_QUERY`, the
+                title is blank, the authority is not a member, the locator is not canonical, or
+                `fetched` is not a boolean. Each case is an adapter defect rather than an outcome.
+        """
+        for value, field_name in (
+            (self.provider, "provider"),
+            (self.family, "family"),
+            (self.title, "title"),
+        ):
+            if not value.strip():
+                raise ValueError(f"a discovered hit names a non-empty {field_name}")
+        if self.title != " ".join(self.title.split()):
+            raise ValueError("a discovered hit title is single-spaced provider text")
+        _require_public_text(self.query, "query")
+        if len(self.query) > MAX_QUERY_CHARS:
+            raise ValueError(
+                f"a discovered hit records a public query of at most {MAX_QUERY_CHARS} characters"
+            )
+        if type(self.rank) is not int or not 1 <= self.rank <= MAX_RESULTS_PER_QUERY:
+            raise ValueError(
+                "a discovered hit records the provider's 1-based rank inside the per-query cap"
+            )
+        if type(self.authority) is not SourceAuthority:
+            raise ValueError("a discovered hit records one SourceAuthority hint")
+        if canonicalise_search_url(self.canonical_url) != self.canonical_url:
+            raise ValueError("a discovered hit records a canonical search locator")
+        if type(self.fetched) is not bool:
+            raise ValueError("a discovered hit states whether it was fetched as a boolean")
+
+
+@dataclass(frozen=True, slots=True)
+class DiscoveryRefusal:
+    """One hit or query the run could not turn into a source, with its closed reason.
+
+    A limited run is reported through these records rather than through a silent gap: a rate
+    limit, an exhausted quota, a malformed body or a refused fetch each stays visible with the
+    provider and public query it belongs to, so a pack can say what was not reached.
+
+    Attributes:
+        provider: Provider that refused, or the concrete provider of a hit whose fetch was refused.
+        family: Provider family the run was configured with.
+        query: Public query the refusal belongs to.
+        canonical_url: Canonical locator of the refused page, or `None` when the refusal happened
+            before any hit existed (a rate limit or quota answer).
+        reason: Closed reason: a `SearchLimitReason` or `ExtractionRefusal` value.
+        detail: Safe sentence naming the rule that refused; it never quotes a locator, header or
+            document, and never carries provider text.
+    """
+
+    provider: str
+    family: str
+    query: str
+    reason: str
+    detail: str
+    canonical_url: str | None = None
+
+    def __post_init__(self) -> None:
+        """Prove the refusal names its providers, a public query and a non-empty reason.
+
+        Raises:
+            ValueError: If a name, the reason or the detail is blank, the query is not public-safe,
+                the locator is not canonical, or the detail runs past a readable sentence ceiling.
+        """
+        for value, field_name in (
+            (self.provider, "provider"),
+            (self.family, "family"),
+            (self.reason, "reason"),
+            (self.detail, "detail"),
+        ):
+            if not value.strip():
+                raise ValueError(f"a discovery refusal names a non-empty {field_name}")
+        _require_public_text(self.query, "query")
+        if len(self.detail) > MAX_REFUSAL_DETAIL_CHARS:
+            raise ValueError(
+                f"a discovery refusal detail is at most {MAX_REFUSAL_DETAIL_CHARS} characters"
+            )
+        if self.canonical_url is not None and (
+            self.canonical_url != canonicalise_search_url(self.canonical_url)
+        ):
+            raise ValueError("a discovery refusal records a canonical locator, or none at all")
+
+
+@dataclass(frozen=True, slots=True)
 class ResearchCandidate:
     """One source a research adapter offers for the facets it was asked about.
 
@@ -807,6 +1356,9 @@ class ResearchCandidate:
             the requested labels; coverage itself is re-proved from the index.
         applicable_technology_ids: Canonical technologies the source applies to, or empty when the
             adapter states none.
+        provenance: Where a live adapter's discovery came from: provider, family, public query,
+            provider rank, discovery title and canonical locator. `None` for a fixture candidate,
+            which has no search response behind it.
     """
 
     snapshot: SourceSnapshot
@@ -814,15 +1366,17 @@ class ResearchCandidate:
     authority: SourceAuthority
     matched_facets: tuple[str, ...]
     applicable_technology_ids: tuple[str, ...] = ()
+    provenance: DiscoveredHit | None = None
 
     def __post_init__(self) -> None:
         """Prove the candidate is a typed, non-empty offering.
 
         Raises:
             ValueError: If the snapshot is not a `SourceSnapshot`, the authority is not its
-                declared member, the text is empty, or a facet label or technology identifier is
-                blank. Text that contradicts the rights is accepted here and dropped by the
-                runtime, because dropping is the rule this seam must prove.
+                declared member, the text is empty, a facet label or technology identifier is
+                blank, or the provenance is not a `DiscoveredHit`. Text that contradicts the rights
+                is accepted here and dropped by the runtime, because dropping is the rule this seam
+                must prove.
         """
         if type(self.snapshot) is not SourceSnapshot:
             raise ValueError("a research candidate carries one SourceSnapshot")
@@ -830,6 +1384,8 @@ class ResearchCandidate:
             raise ValueError("a research candidate names one SourceAuthority")
         if self.text is not None and not self.text:
             raise ValueError("a research candidate carries its exact text, or no text at all")
+        if self.provenance is not None and type(self.provenance) is not DiscoveredHit:
+            raise ValueError("a research candidate records a DiscoveredHit, or no provenance")
         object.__setattr__(
             self, "matched_facets", _public_labels(self.matched_facets, "matched_facets")
         )
@@ -849,20 +1405,26 @@ class PackResearchResult:
         sources: Candidate sources, each once by snapshot identifier.
         usage: Measured provider usage, or the unknown record when nothing was measured (T30).
         error_states: Recoverable states the run ended in, each once (LKRES §9).
+        discoveries: Every hit the run saw, fetched or not, each once per provider, query and
+            locator, so a reviewer can see what was found as well as what was kept.
+        refusals: Every query or fetch the run could not turn into a source, with its closed reason.
     """
 
     provider: str
     sources: tuple[ResearchCandidate, ...] = ()
     usage: Usage = field(default_factory=unknown_usage)
     error_states: tuple[ResearchErrorState, ...] = ()
+    discoveries: tuple[DiscoveredHit, ...] = ()
+    refusals: tuple[DiscoveryRefusal, ...] = ()
 
     def __post_init__(self) -> None:
         """Prove the result is typed, distinct and honest about its usage.
 
         Raises:
             ValueError: If a source is not a candidate, two sources share a snapshot identifier, the
-                provider is blank, the usage is not a `Usage`, or an error state repeats or is not
-                its declared member.
+                provider is blank, the usage is not a `Usage`, an error state repeats or is not its
+                declared member, a discovery repeats or is not a `DiscoveredHit`, or a refusal is
+                not a `DiscoveryRefusal`.
         """
         identities: set[str] = set()
         for source in self.sources:
@@ -880,6 +1442,17 @@ class PackResearchResult:
                 raise ValueError("a research error state is a ResearchErrorState member")
         if len(set(self.error_states)) != len(self.error_states):
             raise ValueError("a research result records each error state once")
+        seen_hits: set[tuple[str, str, str]] = set()
+        for hit in self.discoveries:
+            if type(hit) is not DiscoveredHit:
+                raise ValueError("a research result holds DiscoveredHit values")
+            key = (hit.provider, hit.query, hit.canonical_url)
+            if key in seen_hits:
+                raise ValueError("a research result records each discovered hit once")
+            seen_hits.add(key)
+        for refusal in self.refusals:
+            if type(refusal) is not DiscoveryRefusal:
+                raise ValueError("a research result holds DiscoveryRefusal values")
 
 
 @dataclass(frozen=True, slots=True)
@@ -909,6 +1482,9 @@ class EvaluatedSource:
         excerpt_available: Whether an indexed passage of this source may be shown. It is False for a
             `METADATA_ONLY` or `UNAVAILABLE` source and for text refused by its hash.
         coverage_passage_ids: Indexed passages of this source that evidence a facet, each once.
+        card: Which source-panel state this card is in (LKRES §3; card SEARCH.03).
+        provenance: Where a live discovery came from, or `None` for a library source the preparation
+            did not discover.
     """
 
     snapshot: SourceSnapshot
@@ -916,13 +1492,17 @@ class EvaluatedSource:
     stored: bool
     excerpt_available: bool
     coverage_passage_ids: tuple[SpanId, ...] = ()
+    card: SourceCard = SourceCard.SELECTED
+    provenance: DiscoveredHit | None = None
 
     def __post_init__(self) -> None:
         """Prove the evaluation reviews the snapshot beside it and its flags are coherent.
 
         Raises:
-            ValueError: If the evaluation names another snapshot, a passage repeats, or an excerpt
-                is claimed for a source that is not stored. Metadata-only sources legitimately stay
+            ValueError: If the evaluation names another snapshot, a passage repeats, an excerpt is
+                claimed for a source that is not stored, the card is not a `SourceCard`, a selected
+                card claims a discovery, a live card carries no discovery or cannot show its
+                excerpt, or a limited card claims one. Metadata-only sources legitimately stay
                 unstored and excerpt-free.
         """
         if self.evaluation.snapshot_id != self.snapshot.id:
@@ -931,6 +1511,23 @@ class EvaluatedSource:
             raise ValueError("an evaluated source lists each coverage passage once")
         if self.excerpt_available and not self.stored:
             raise ValueError("an excerpt is only available for a stored source")
+        if type(self.card) is not SourceCard:
+            raise ValueError("an evaluated source names one SourceCard state")
+        if self.provenance is not None and type(self.provenance) is not DiscoveredHit:
+            raise ValueError("an evaluated source records a DiscoveredHit, or no provenance")
+        if self.card is SourceCard.SELECTED and self.provenance is not None:
+            raise ValueError(
+                "a selected card is a source in the pack's own selection, so it carries no "
+                "discovery provenance"
+            )
+        if self.card is SourceCard.LIVE and self.provenance is None:
+            raise ValueError("a live card names the live discovery it came from")
+        if self.card is SourceCard.LIVE and not (self.stored and self.excerpt_available):
+            raise ValueError("a live card is a captured source whose permitted excerpt is indexed")
+        if self.card is SourceCard.LIMITED and self.excerpt_available:
+            raise ValueError(
+                "a limited card keeps metadata only, so it never claims an available excerpt"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -947,6 +1544,9 @@ class SourcePackPreparation:
             written.
         library_source_count: Captured sources the scope held before the preparation captured any
             researched source.
+        search_mode: Which research seam this preparation used; `fixture` contacted nothing.
+        discoveries: Every hit this preparation's research run saw, fetched or not, each once.
+        refusals: Every query or fetch the run could not turn into a source, with its closed reason.
     """
 
     pack: LessonSourcePack
@@ -955,6 +1555,9 @@ class SourcePackPreparation:
     research_run: ResearchRun | None
     reused: bool
     library_source_count: int
+    search_mode: PackSearchMode = PackSearchMode.FIXTURE
+    discoveries: tuple[DiscoveredHit, ...] = ()
+    refusals: tuple[DiscoveryRefusal, ...] = ()
 
     def __post_init__(self) -> None:
         """Prove the report agrees with the pack it publishes.
@@ -962,13 +1565,17 @@ class SourcePackPreparation:
         Raises:
             ValueError: If no facet was derived, a facet or source repeats, the pack's coverage does
                 not name exactly the derived facets in order, a reused preparation claims a research
-                run, or the pack's research-run references disagree with the run beside it.
+                run, the pack's research-run references disagree with the run beside it, the search
+                mode is not a `PackSearchMode`, a discovery repeats, or a refusal is not a
+                `DiscoveryRefusal`.
         """
         if not self.facets:
             raise ValueError("a prepared pack names the facets it was checked against")
         labels = tuple(facet.label for facet in self.facets)
         if len(set(labels)) != len(labels):
             raise ValueError("a prepared pack derives each facet label once")
+        if type(self.search_mode) is not PackSearchMode:
+            raise ValueError("a prepared pack records the search mode it was prepared under")
         if tuple(entry.facet for entry in self.pack.coverage.facets) != labels:
             raise ValueError(
                 "a prepared pack reports one coverage entry per derived facet, in order"
@@ -976,6 +1583,18 @@ class SourcePackPreparation:
         identities = [source.snapshot.id for source in self.sources]
         if len(set(identities)) != len(identities):
             raise ValueError("a prepared pack evaluates each source once")
+        for hit in self.discoveries:
+            if type(hit) is not DiscoveredHit:
+                raise ValueError("a prepared pack reports DiscoveredHit discoveries")
+        if len({(hit.provider, hit.query, hit.canonical_url) for hit in self.discoveries}) != len(
+            self.discoveries
+        ):
+            raise ValueError("a prepared pack reports each discovered hit once")
+        for refusal in self.refusals:
+            if type(refusal) is not DiscoveryRefusal:
+                raise ValueError("a prepared pack reports DiscoveryRefusal refusals")
+        if self.reused and (self.discoveries or self.refusals):
+            raise ValueError("a reused pack ran no research, so it discovered nothing")
         if self.reused and self.research_run is not None:
             raise ValueError("a reused pack ran no research, so it carries no research run")
         if self.research_run is None:
@@ -1084,10 +1703,12 @@ def prepare_source_pack(
     *,
     library: NotebookLibrary,
     index: PassageIndex,
-    research: PackResearch,
+    research: PackResearch | None = None,
     clock: Callable[[], datetime],
     new_pack_id: Callable[[], PackId],
     new_run_id: Callable[[], RunId],
+    search_mode: str | PackSearchMode = PackSearchMode.FIXTURE,
+    live_research: PackResearch | None = None,
 ) -> SourcePackPreparation:
     """Prepare one immutable source-pack version for one activity.
 
@@ -1100,20 +1721,31 @@ def prepare_source_pack(
         request: The resolved plan version, activity, objective, rubric, hints and budget.
         library: Scoped storage for captured sources, current packs and notebook exclusions.
         index: The derived passage index this pack reads and indexes through.
-        research: The configured public research adapter. It is called only when the library leaves
-            a facet unresolved.
+        research: The committed fixture research adapter. It is required in `fixture` mode, where
+            it is called only when the library leaves a facet unresolved, and it is never consulted
+            in `live` mode.
         clock: Operation clock, read once for this preparation's writes.
         new_pack_id: Authority that mints the `pack:<uuid7>` identifier of a first pack version.
         new_run_id: Authority that mints the `run:<uuid7>` identifier of a research run.
+        search_mode: `ROLEWARD_SEARCH_MODE` as configured: `fixture` calls only the fixture adapter
+            and reaches no provider, `live` calls only the live adapter. Any other value is refused,
+            and neither mode falls back to the other.
+        live_research: The configured live research adapter, for example a `LivePackResearch` over
+            the free search composite and the safe extractor. Required in `live` mode and ignored in
+            `fixture` mode, so an offline process cannot reach a provider by accident.
 
     Returns:
         The preparation: the committed or reused pack, its derived facets, the sources assessed, the
-        research run (or `None`) and whether an existing version was reused.
+        research run (or `None`), whether an existing version was reused, and the discoveries and
+        refusals of the run this call made.
 
     Raises:
         ValueError: If the scope is not journey-scoped, the request is not a
-            `PackPreparationRequest`, or the notebook excludes more sources than one search may
-            exclude.
+            `PackPreparationRequest`, the adapter of the selected mode was not supplied, or the
+            notebook excludes more sources than one search may exclude.
+        PermissionFailure: With `POLICY_REJECTED` when `search_mode` is not a documented mode. A
+            typo must not silently choose an adapter, because a fixture pack reported as live would
+            misrepresent what was fetched.
         InvalidDocumentFailure: If two current packs claim the same activity and objective, or a
             stored source or pack cannot be decoded by the adapter.
         ConflictFailure: If the pack changed between the read and the commit.
@@ -1123,6 +1755,16 @@ def prepare_source_pack(
         raise ValueError("prepare_source_pack needs a journey-scoped Scope")
     if type(request) is not PackPreparationRequest:
         raise ValueError("prepare_source_pack needs one PackPreparationRequest")
+    mode = resolve_pack_search_mode(search_mode)
+    adapter = research if mode is PackSearchMode.FIXTURE else live_research
+    if adapter is None:
+        if mode is PackSearchMode.LIVE:
+            raise PermissionFailure(
+                ErrorCode.POLICY_REJECTED,
+                MISSING_LIVE_RESEARCH_MESSAGE,
+                details={"field": "search_mode"},
+            )
+        raise ValueError("a fixture pack preparation needs the fixture research adapter")
     created_at = clock()
     exclusions = _require_exclusion_budget(library.notebook_exclusions(scope))
     existing = _current_pack(library.packs(scope), request)
@@ -1150,24 +1792,27 @@ def prepare_source_pack(
             research_run=None,
             reused=True,
             library_source_count=initial_source_count,
+            search_mode=mode,
         )
 
     research_run: ResearchRun | None = None
     candidates: dict[str, _CandidateOutcome] = {}
     research_note: str | None = None
+    discoveries: tuple[DiscoveredHit, ...] = ()
+    refusals: tuple[DiscoveryRefusal, ...] = ()
     evidences = before
     if not _adequate(before):
         # A non-ready coverage leaves at least one unresolved facet, and the budget's missing-topic
         # count is at least one, so a bounded run always has a facet to ask about.
         researched, deferred = _facets_to_research(facets, before, request.budget)
-        research_run, candidates, research_note = _run_research(
+        research_run, candidates, research_note, discoveries, refusals = _run_research(
             scope=scope,
             request=request,
             researched=researched,
             deferred=deferred,
             before=before,
             library=library,
-            research=research,
+            research=adapter,
             created_at=created_at,
             new_run_id=new_run_id,
         )
@@ -1215,6 +1860,9 @@ def prepare_source_pack(
         research_run=research_run,
         reused=False,
         library_source_count=initial_source_count,
+        search_mode=mode,
+        discoveries=discoveries,
+        refusals=refusals,
     )
 
 
@@ -1537,7 +2185,13 @@ def _run_research(
     research: PackResearch,
     created_at: datetime,
     new_run_id: Callable[[], RunId],
-) -> tuple[ResearchRun, dict[str, _CandidateOutcome], str | None]:
+) -> tuple[
+    ResearchRun,
+    dict[str, _CandidateOutcome],
+    str | None,
+    tuple[DiscoveredHit, ...],
+    tuple[DiscoveryRefusal, ...],
+]:
     """Run one bounded public research request and capture what it is allowed to offer.
 
     Args:
@@ -1547,13 +2201,14 @@ def _run_research(
         deferred: Unresolved facets the budget left un-researched.
         before: Coverage before the run, recorded on the run.
         library: Scoped storage the eligible candidates are captured through.
-        research: The configured adapter.
+        research: The adapter of the selected search mode, and never the other one.
         created_at: Commit timestamp for any captured source.
         new_run_id: Authority minting the run identifier.
 
     Returns:
-        The run record, the candidate outcomes keyed by snapshot identifier, and a reason to record
-        on the pack when the run could not complete or the budget deferred facets.
+        The run record, the candidate outcomes keyed by snapshot identifier, a reason to record on
+        the pack when the run reported a recoverable state or the budget deferred facets, and the
+        discoveries and refusals the adapter reported so the preparation can expose them.
     """
     public_request = _research_request(request, researched)
     failure_state: ResearchErrorState | None = None
@@ -1599,9 +2254,17 @@ def _run_research(
             "the bounded research run ended in the "
             f"{failure_state.value} state, so the unresolved facets stay unresolved"
         )
+    elif result.error_states:
+        # A limited outcome is not an exception: the adapter still returned what it could read, so
+        # the pack names the recoverable state instead of looking complete.
+        states = ", ".join(state.value for state in result.error_states)
+        note = (
+            f"the bounded research run reported the {states} state, so the unresolved facets stay "
+            "unresolved"
+        )
     elif deferred:
         note = _deferred_reason(deferred)
-    return run, outcomes, note
+    return run, outcomes, note, result.discoveries, result.refusals
 
 
 def _capture_candidate(
@@ -1870,7 +2533,9 @@ def _build_pack(
         evidences: Their final coverage, in the same order.
         exclusions: Notebook exclusions the pack records.
         research_run: The run this preparation made, or `None`.
-        research_note: A reason to record when research failed or the budget deferred facets.
+        research_note: A reason to record when research failed, ended limited or the budget
+            deferred facets. It is kept only on a non-ready pack, because the frozen contract states
+            that a ready pack carries no reason: coverage, not the run's history, decides readiness.
         new_pack_id: Authority minting the identifier of a first version.
 
     Returns:
@@ -1883,10 +2548,17 @@ def _build_pack(
         for evidence in evidences
         if evidence.status is not CoverageState.COVERED
     )
-    reasons = list(_coverage_reasons(evidences))
-    if research_note is not None and research_note not in reasons:
-        reasons.append(research_note)
     status = _pack_status(evidences, selected)
+    reasons = list(_coverage_reasons(evidences))
+    # A ready pack must not carry a reason (LKRES §4 step 8), so a recoverable state the run
+    # reported is recorded on the run and the preparation's refusals rather than on a pack whose
+    # coverage is complete anyway.
+    if (
+        research_note is not None
+        and status is not LessonSourcePackStatus.READY
+        and research_note not in reasons
+    ):
+        reasons.append(research_note)
     version = 1 if existing is None else existing.version + 1
     return LessonSourcePack(
         id=new_pack_id() if existing is None else existing.id,
@@ -1916,6 +2588,9 @@ def _report(
     research_run: ResearchRun | None,
     reused: bool,
     library_source_count: int,
+    search_mode: PackSearchMode,
+    discoveries: Sequence[DiscoveredHit] = (),
+    refusals: Sequence[DiscoveryRefusal] = (),
 ) -> SourcePackPreparation:
     """Build the in-memory preparation report for the pack that was returned.
 
@@ -1928,9 +2603,13 @@ def _report(
         research_run: The run this preparation made, or `None`.
         reused: Whether the pack version was reused.
         library_source_count: Sources the scope held before the preparation.
+        search_mode: Which research seam this preparation used.
+        discoveries: Every hit the run saw, fetched or not.
+        refusals: Every query or fetch the run could not turn into a source.
 
     Returns:
-        The report with one evaluated source for every selected source and every research candidate.
+        The report with one evaluated source card, with its state, for every selected source and
+        every research candidate, together with the discoveries and refusals of the run.
     """
     selected = set(pack.selected_snapshot_ids)
     passage_sources = _passage_sources(evidences)
@@ -1953,12 +2632,20 @@ def _report(
                     record.snapshot.access_state is SourceAccessState.AVAILABLE
                     and record.snapshot.reuse_policy is SourceReusePolicy.PERMITTED
                 ),
+                card=(
+                    SourceCard.LIVE
+                    if outcome is not None and outcome.candidate.provenance is not None
+                    else SourceCard.SELECTED
+                ),
             )
         )
     for source_id in sorted(candidates):
         if source_id in selected:
             continue
         outcome = candidates[source_id]
+        # A candidate that may not show text is a limited card with its reason; one that simply
+        # matched no indexed passage is a discovery the pack offers and does not select.
+        limited = outcome.rejection is not None or not outcome.excerpt_available
         evaluated.append(
             _evaluated_source(
                 snapshot=outcome.candidate.snapshot,
@@ -1967,6 +2654,7 @@ def _report(
                 outcome=outcome,
                 stored=outcome.stored,
                 excerpt_available=outcome.excerpt_available,
+                card=SourceCard.LIMITED if limited else SourceCard.DISCOVERED,
             )
         )
     return SourcePackPreparation(
@@ -1976,6 +2664,9 @@ def _report(
         research_run=research_run,
         reused=reused,
         library_source_count=library_source_count,
+        search_mode=search_mode,
+        discoveries=tuple(discoveries),
+        refusals=tuple(refusals),
     )
 
 
@@ -1987,8 +2678,9 @@ def _evaluated_source(
     outcome: _CandidateOutcome | None,
     stored: bool,
     excerpt_available: bool,
+    card: SourceCard,
 ) -> EvaluatedSource:
-    """Assemble one source's evaluation from its indexed evidence and adapter facts.
+    """Assemble one source's evaluation and card from its indexed evidence and adapter facts.
 
     Args:
         snapshot: Snapshot the source was captured under.
@@ -1997,9 +2689,11 @@ def _evaluated_source(
         outcome: Research outcome when the source came from this run, else `None`.
         stored: Whether the source is in the library.
         excerpt_available: Whether its text may be shown.
+        card: Card state the report already derived from the selection and the rights.
 
     Returns:
-        The evaluated source with its authority, relevance, licence review, decision and reasons.
+        The evaluated source with its authority, relevance, licence review, decision and reasons,
+        its card state and the discovery provenance of a live card (or `None`).
     """
     passage_ids = tuple(passage.passage_id for passage in evidence)
     covered, partial = _coverage_labels(passage_ids, facets)
@@ -2053,6 +2747,8 @@ def _evaluated_source(
         stored=stored,
         excerpt_available=excerpt_available,
         coverage_passage_ids=tuple(passage.passage_id for passage in evidence),
+        card=card,
+        provenance=None if outcome is None else outcome.candidate.provenance,
     )
 
 
