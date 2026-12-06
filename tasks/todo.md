@@ -1010,3 +1010,9 @@ deferred to its own post-CP13 card; it is never smuggled into an I2 allowlist.
   allowlisted but `stackoverflow.com` was not, although the plan names its `.js-post-body` selector.
   Adds the page host with the existing selector, proves no other host became reachable, and keeps
   reuse citation-only. Acceptance: `uv run pytest tests/adapters/test_html_extractor.py -q`.
+  **Done 2026-12-05:** `e19b440` (merge `5a3a0ea`). Exactly two hosts added
+  (`stackoverflow.com`, `www.stackoverflow.com`) with citation-only rights (CC BY-SA 4.0) and the
+  `.js-post-body`/`.s-prose`/`article` selectors; a page without them uses the generic list and is
+  marked heuristic rather than fabricating a passage. The pinned refused-locator set is unchanged, all
+  13 unsafe addresses still refuse the new host before any request, and exact spans/hash still hold.
+  133 tests (95 baseline). No live fetch.
