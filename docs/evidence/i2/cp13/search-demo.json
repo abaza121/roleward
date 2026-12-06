@@ -1,0 +1,404 @@
+{
+  "citation": {
+    "exact": true,
+    "excerpt": "PUT methods are applied to resources that are individual items, such as a specific customer, instead of collections. A server might support updates but not creation via PUT. Whether to support creation via PUT depends on whether the client can meaningfully and reliably assign a URI to a resource before it exists. If it can't, then use POST to create resources and have the server assign the URI. Then use PUT or PATCH to update the URI.\n\nImportant\n\nPUT requests must be idempotent, which means that submitting the same request multiple times always results in the same resource being modified with the same values. If a client resends a PUT request, the results should remain unchanged. In contrast, POST and PATCH requests aren't guaranteed to be idempotent.\n\nA PUT request should return one of the following HTTP status codes:\n\nHTTP status code\n\nReason\n\n200 (OK)\n\nThe resource was updated successfully.\n\n201 (Created)\n\nThe resource was created successfully. The response body might contain a representation of the resource.\n\n204 (No Content)\n\nThe resource was updated successfully, but the response body doesn't contain any content.\n\n409 (Conflict)",
+    "locator": "https://learn.microsoft.com/en-us/azure/architecture/best-practices/api-design#chars=14151-15303",
+    "passage_id": "span:01a248c0-7da4-7433-96fc-e46ad0899c13",
+    "snapshot_id": "source:01a248c0-746a-7415-bb0a-b3aa3592e56e",
+    "span_end": 15303,
+    "span_start": 14151
+  },
+  "counts": {
+    "captured": 5,
+    "citation_exact": true,
+    "discovered": 18,
+    "fetched": 5,
+    "queries": 2,
+    "refusals": 0,
+    "selected": 3
+  },
+  "discoveries": [
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/azure/architecture/best-practices/api-design",
+      "family": "free",
+      "fetched": true,
+      "provider": "microsoft_learn",
+      "query": "a client retries only idempotent requests",
+      "rank": 1,
+      "title": "Web API Design Best Practices - Azure Architecture Center"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/flex-processing",
+      "family": "free",
+      "fetched": true,
+      "provider": "microsoft_learn",
+      "query": "exponential backoff with jitter for retry delays",
+      "rank": 1,
+      "title": "Use Flex processing with Azure OpenAI in Foundry Models (preview) - Microsoft Foundry"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/azure/architecture/patterns",
+      "family": "free",
+      "fetched": true,
+      "provider": "microsoft_learn",
+      "query": "a client retries only idempotent requests",
+      "rank": 2,
+      "title": "Cloud Design Patterns - Azure Architecture Center"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/dotnet/architecture/microservices/implement-resilient-applications/implement-http-call-retries-exponential-backoff-polly",
+      "family": "free",
+      "fetched": true,
+      "provider": "microsoft_learn",
+      "query": "exponential backoff with jitter for retry delays",
+      "rank": 3,
+      "title": "Implement HTTP call retries with exponential backoff with Polly -.NET"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow",
+      "family": "free",
+      "fetched": true,
+      "provider": "microsoft_learn",
+      "query": "a client retries only idempotent requests",
+      "rank": 3,
+      "title": "OAuth 2.0 client credentials flow on the Microsoft identity platform - Microsoft identity platform"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/microsoft-edge/devtools/network/reference",
+      "family": "free",
+      "fetched": false,
+      "provider": "microsoft_learn",
+      "query": "a client retries only idempotent requests",
+      "rank": 4,
+      "title": "Network features reference - Microsoft Edge Developer documentation"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/rate-limit",
+      "family": "free",
+      "fetched": false,
+      "provider": "microsoft_learn",
+      "query": "exponential backoff with jitter for retry delays",
+      "rank": 4,
+      "title": "Rate limiting for agents - Teams"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/sharepoint/dev/general-development/how-to-avoid-getting-throttled-or-blocked-in-sharepoint-online",
+      "family": "free",
+      "fetched": false,
+      "provider": "microsoft_learn",
+      "query": "a client retries only idempotent requests",
+      "rank": 5,
+      "title": "Avoid getting throttled or blocked in SharePoint Online"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/javascript/api/azure-iot-common/exponentialbackoffwithjitter",
+      "family": "free",
+      "fetched": false,
+      "provider": "microsoft_learn",
+      "query": "exponential backoff with jitter for retry delays",
+      "rank": 6,
+      "title": "ExponentialBackOffWithJitter class"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/power-platform/admin/api-request-limits-allocations",
+      "family": "free",
+      "fetched": false,
+      "provider": "microsoft_learn",
+      "query": "a client retries only idempotent requests",
+      "rank": 6,
+      "title": "Requests limits and allocations - Power Platform"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/quota",
+      "family": "free",
+      "fetched": false,
+      "provider": "microsoft_learn",
+      "query": "a client retries only idempotent requests",
+      "rank": 7,
+      "title": "Manage Azure OpenAI in Microsoft Foundry Models quota - Microsoft Foundry"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/dotnet/api/microsoft.azure.devices.iothubserviceexponentialbackoffretrypolicy",
+      "family": "free",
+      "fetched": false,
+      "provider": "microsoft_learn",
+      "query": "exponential backoff with jitter for retry delays",
+      "rank": 7,
+      "title": "IotHubServiceExponentialBackoffRetryPolicy Class (Microsoft.Azure.Devices) - Azure for.NET Developers"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/azure/architecture/patterns/retry",
+      "family": "free",
+      "fetched": false,
+      "provider": "microsoft_learn",
+      "query": "a client retries only idempotent requests",
+      "rank": 8,
+      "title": "Retry Pattern - Azure Architecture Center"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-error-pages",
+      "family": "free",
+      "fetched": false,
+      "provider": "microsoft_learn",
+      "query": "exponential backoff with jitter for retry delays",
+      "rank": 8,
+      "title": "Azure Functions Error Handling and Retry Guidance"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/dotnet/api/microsoft.azure.devices.provisioning.service.provisioningserviceexponentialbackoffretrypolicy",
+      "family": "free",
+      "fetched": false,
+      "provider": "microsoft_learn",
+      "query": "exponential backoff with jitter for retry delays",
+      "rank": 9,
+      "title": "ProvisioningServiceExponentialBackoffRetryPolicy Class (Microsoft.Azure.Devices.Provisioning.Service) - Azure for.NET Developers"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/power-apps/developer/data-platform/api-limits",
+      "family": "free",
+      "fetched": false,
+      "provider": "microsoft_learn",
+      "query": "a client retries only idempotent requests",
+      "rank": 9,
+      "title": "Service protection API limits (Microsoft Dataverse) - Power Apps"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/dotnet/api/microsoft.azure.devices.client.iothubclientexponentialbackoffretrypolicy",
+      "family": "free",
+      "fetched": false,
+      "provider": "microsoft_learn",
+      "query": "exponential backoff with jitter for retry delays",
+      "rank": 10,
+      "title": "IotHubClientExponentialBackoffRetryPolicy Class (Microsoft.Azure.Devices.Client) - Azure for.NET Developers"
+    },
+    {
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/graph/throttling",
+      "family": "free",
+      "fetched": false,
+      "provider": "microsoft_learn",
+      "query": "a client retries only idempotent requests",
+      "rank": 10,
+      "title": "Microsoft Graph throttling guidance - Microsoft Graph"
+    }
+  ],
+  "facets": [
+    {
+      "label": "exponential backoff with jitter for retry delays",
+      "status": "covered"
+    },
+    {
+      "label": "a client retries only idempotent requests",
+      "status": "covered"
+    }
+  ],
+  "limits": {
+    "fetch_seconds": 30,
+    "fetched_sources": 5,
+    "queries": 3,
+    "results_per_query": 10,
+    "source_bytes": 2097152,
+    "transient_retries": 1
+  },
+  "objective": {
+    "id": "objective:http-retry-resilience",
+    "version": 1
+  },
+  "outcome": "ready",
+  "pack": {
+    "id": "pack:01a248c0-7db8-74f0-802f-b7ce520f9c69",
+    "reasons": [],
+    "status": "ready",
+    "version": 1
+  },
+  "provider_family": "free",
+  "reason": null,
+  "refusals": [],
+  "research_run": {
+    "error_states": [],
+    "id": "run:01a248c0-7da3-7087-8abd-2feb1fe7c3a1",
+    "objective_id": "objective:http-retry-resilience",
+    "objective_version": 1,
+    "provider": "live:free",
+    "public_scope": "public curriculum research for objective:http-retry-resilience, narrowed to the unresolved facet labels",
+    "queries": [
+      "exponential backoff with jitter for retry delays",
+      "a client retries only idempotent requests"
+    ],
+    "usage_unknown": true
+  },
+  "schema": "search-demo:v1",
+  "search_mode": "live",
+  "sources": [
+    {
+      "access_state": "available",
+      "applicability": "version-independent",
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/azure/architecture/best-practices/api-design",
+      "card": "live",
+      "coverage_passage_ids": [
+        "span:01a248c0-7da4-7433-96fc-e46ad0899c13"
+      ],
+      "decision": "accepted",
+      "excerpt_available": true,
+      "extraction_status": "extracted",
+      "family": "free",
+      "licence_review": "reuse policy permitted; access state available; snapshot version 1",
+      "locator": "https://learn.microsoft.com/en-us/azure/architecture/best-practices/api-design",
+      "provider": "microsoft_learn",
+      "publisher": "Microsoft Learn",
+      "query": "a client retries only idempotent requests",
+      "rank": 1,
+      "reasons": [
+        "a permitted indexed passage of this source evidences a derived facet"
+      ],
+      "relevance": "indexed passages of this source cover the derived facet 'a client retries only idempotent requests'",
+      "retrieved_at": "2026-12-06T00:28:22.423619+00:00",
+      "reuse_policy": "permitted",
+      "snapshot_id": "source:01a248c0-746a-7415-bb0a-b3aa3592e56e",
+      "stored": true,
+      "title": "Best practices for RESTful web API design",
+      "version": 1
+    },
+    {
+      "access_state": "available",
+      "applicability": "version-independent",
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/flex-processing",
+      "card": "live",
+      "coverage_passage_ids": [
+        "span:01a248c0-7da4-7433-96fc-e493ac3fb1d1",
+        "span:01a248c0-7da4-7433-96fc-e492523cac22",
+        "span:01a248c0-7da4-7433-96fc-e496a60f8a0c",
+        "span:01a248c0-7da4-7433-96fc-e491e8c6d9a7",
+        "span:01a248c0-7da4-7433-96fc-e48f0251fd28"
+      ],
+      "decision": "accepted",
+      "excerpt_available": true,
+      "extraction_status": "extracted",
+      "family": "free",
+      "licence_review": "reuse policy permitted; access state available; snapshot version 1",
+      "locator": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/flex-processing",
+      "provider": "microsoft_learn",
+      "publisher": "Microsoft Learn",
+      "query": "exponential backoff with jitter for retry delays",
+      "rank": 1,
+      "reasons": [
+        "a permitted indexed passage of this source evidences a derived facet"
+      ],
+      "relevance": "indexed passages of this source cover the derived facets 'exponential backoff with jitter for retry delays', 'a client retries only idempotent requests'",
+      "retrieved_at": "2026-12-06T00:28:22.922910+00:00",
+      "reuse_policy": "permitted",
+      "snapshot_id": "source:01a248c0-7678-75b0-ae96-81d32e5c4b6b",
+      "stored": true,
+      "title": "Use Flex processing with Azure OpenAI in Microsoft Foundry Models (preview)",
+      "version": 1
+    },
+    {
+      "access_state": "available",
+      "applicability": "version-independent",
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/dotnet/architecture/microservices/implement-resilient-applications/implement-http-call-retries-exponential-backoff-polly",
+      "card": "live",
+      "coverage_passage_ids": [
+        "span:01a248c0-7da4-7433-96fc-e4a88380763a",
+        "span:01a248c0-7da4-7433-96fc-e4a747200275",
+        "span:01a248c0-7da4-7433-96fc-e4a55f7e3ac6",
+        "span:01a248c0-7da4-7433-96fc-e4a6d95f43bd"
+      ],
+      "decision": "accepted",
+      "excerpt_available": true,
+      "extraction_status": "extracted",
+      "family": "free",
+      "licence_review": "reuse policy permitted; access state available; snapshot version 1",
+      "locator": "https://learn.microsoft.com/en-us/dotnet/architecture/microservices/implement-resilient-applications/implement-http-call-retries-exponential-backoff-polly",
+      "provider": "microsoft_learn",
+      "publisher": "Microsoft Learn",
+      "query": "exponential backoff with jitter for retry delays",
+      "rank": 3,
+      "reasons": [
+        "a permitted indexed passage of this source evidences a derived facet"
+      ],
+      "relevance": "indexed passages of this source cover the derived facet 'exponential backoff with jitter for retry delays'",
+      "retrieved_at": "2026-12-06T00:28:23.907569+00:00",
+      "reuse_policy": "permitted",
+      "snapshot_id": "source:01a248c0-7a66-74d8-99c7-3b2c4f0ebee6",
+      "stored": true,
+      "title": "Implement HTTP call retries with exponential backoff with IHttpClientFactory and Polly policies",
+      "version": 1
+    },
+    {
+      "access_state": "available",
+      "applicability": "version-independent",
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/azure/architecture/patterns",
+      "card": "discovered",
+      "coverage_passage_ids": [],
+      "decision": "limited",
+      "excerpt_available": true,
+      "extraction_status": "extracted",
+      "family": "free",
+      "licence_review": "reuse policy permitted; access state available; snapshot version 1",
+      "locator": "https://learn.microsoft.com/en-us/azure/architecture/patterns/",
+      "provider": "microsoft_learn",
+      "publisher": "Microsoft Learn",
+      "query": "a client retries only idempotent requests",
+      "rank": 2,
+      "reasons": [
+        "no indexed passage of this source covers a derived facet"
+      ],
+      "relevance": "no indexed passage of this source matched a derived facet",
+      "retrieved_at": "2026-12-06T00:28:23.509105+00:00",
+      "reuse_policy": "permitted",
+      "snapshot_id": "source:01a248c0-781c-77d6-9da3-32ea24889f16",
+      "stored": true,
+      "title": "Cloud design patterns",
+      "version": 1
+    },
+    {
+      "access_state": "available",
+      "applicability": "version-independent",
+      "authority": "primary",
+      "canonical_url": "https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow",
+      "card": "discovered",
+      "coverage_passage_ids": [],
+      "decision": "limited",
+      "excerpt_available": true,
+      "extraction_status": "extracted",
+      "family": "free",
+      "licence_review": "reuse policy permitted; access state available; snapshot version 1",
+      "locator": "https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow",
+      "provider": "microsoft_learn",
+      "publisher": "Microsoft Learn",
+      "query": "a client retries only idempotent requests",
+      "rank": 3,
+      "reasons": [
+        "no indexed passage of this source covers a derived facet"
+      ],
+      "relevance": "no indexed passage of this source matched a derived facet",
+      "retrieved_at": "2026-12-06T00:28:24.331156+00:00",
+      "reuse_policy": "permitted",
+      "snapshot_id": "source:01a248c0-7bed-73c2-b566-b36620f93907",
+      "stored": true,
+      "title": "Microsoft identity platform and the OAuth 2.0 client credentials flow",
+      "version": 1
+    }
+  ]
+}
