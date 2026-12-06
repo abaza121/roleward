@@ -549,7 +549,7 @@ and its evidence is recorded in the ledger.
   **Fixed forward separately:** three files from SEARCH.02 were not formatter-clean, so the repo-wide
   format gate was red; `0653393` applies the formatter (layout only).
 
-- [ ] **I4.03 · Mint evidence and project skill state** · lane D · est 1.0 · deps: I4.02
+- [x] **I4.03 · Mint evidence and project skill state** · lane D · est 1.0 · deps: I4.02
   Mint one scoped `Evidence` record per accepted evaluation with method, assistance, rubric version,
   attempt and scope; mint suspected observations only. Implement the pure projection:
   `not_assessed`/`familiar`/`practising`/`demonstrated`/`needs_review`, no averaging, no
@@ -560,6 +560,17 @@ and its evidence is recorded in the ledger.
   `backend/roleward/adapters/persistence/projections.py` (new),
   `backend/tests/invariants/test_i4_evidence.py`.
   Backlog: I4-02 · T19–T21.
+  **Done 2026-12-05:** `1d2bc7d` (merge `5691349`). 37 tests, one per truth-table row. Evidence is
+  minted once per accepted evaluation per scoped objective; an evaluation that decided nothing mints
+  nothing and consumes no identifier; observations are minted suspected only. The fold proves
+  `not_assessed` (no evidence, or an attempt with no materialised lesson), `familiar` from CV and
+  completion exposure even with a met aggregate, `practising` from assisted success or a partial
+  result, `demonstrated` only when every required objective is met independently at scope with the
+  missing ones named, and `needs_review` when a `not_met` evaluation or a live suspected misconception
+  contradicts a demonstration. Rebuild equality is proved by re-folding the authoritative records and
+  by deleting the projection row to reproduce the same payload, hash and watermark; replay writes no
+  second evidence row and leaves `updated_at` untouched; no-averaging is proved by adding a weaker later
+  attempt and observing an unchanged state with order-reversed inputs hashing equal.
 
 - [ ] **I4.04 · Review or dispute an evaluation** · lane D · est 0.7 · deps: I4.03
   Implement `review_evaluation`: a learner dispute or correction creates a superseding review, keeps
