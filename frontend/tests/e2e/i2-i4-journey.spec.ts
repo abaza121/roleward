@@ -26,14 +26,17 @@ import type { ApiServer } from "./fixtures/api-server";
  * 3   commit the gap decision and reload the saved review to prove the decision persisted;
  * 4   generate the plan, read the committed receipt and the draft render without a browser reload,
  *     read the weekly table and the uncovered objectives, then approve the draft;
- * 5   open the notebook, prepare the pack, materialise the lesson and start the session, and read
- *     the lesson, its exercise and its rubric;
- * 6   open a citation marker and prove the source inspector renders the exact stored passage;
- * 7   submit the initial, assisted and independent attempts and read each per-criterion judgement;
- * 8   see the evidence change on the progress and readiness pages;
- * 9   reload the notebook and confirm the session resumes with its last exchange;
- * 10  download the export and prove the capture carries the eight curriculum sections;
- * 11  delete the account and prove no retrieval.
+ * 6   open the notebook, read the plan's activities, and let the page prepare the pack, materialise
+ *     the lesson and start the session for the assessable activity it chose; it names the reading
+ *     activity the runtime recommended without offering it a lesson, and the lesson, exercise and
+ *     rubric of the chosen activity are read;
+ * 7   open a citation marker and prove the source inspector renders the exact stored passage;
+ * 8   submit the initial, assisted and independent attempts and read each per-criterion judgement;
+ * 9   see the evidence change on the progress and readiness pages;
+ * 10  reload the notebook and confirm the session resumes with its last exchange;
+ * 11  download the export and prove the capture is the obsidian.md note carrying the eight sections.
+ *
+ * The account deletion and its no-retrieval proof run as the file's last test, after the journey.
  *
  * Axe audits all seven new routes and the keyboard pass walks them without a pointer; both are
  * separate, fast tests above the journey.
@@ -695,11 +698,26 @@ async function readJourneyId(page: Page): Promise<string> {
 async function openNotebook(page: Page): Promise<void> {
   await page.goto("/journey/notebook");
   await expect(page.getByRole("heading", { level: 1, name: "Notebook and tutor" })).toBeVisible();
+  await reachLesson(page);
+}
+
+/**
+ * Waits for the notebook's lesson, accepting the limited pack when the page offers it.
+ *
+ * The bootstrap prepares the pack, materialises the lesson and starts the session; a limited pack
+ * is the learner's decision, so the page waits at its explicit acceptance. A state that stops short
+ * of a lesson is reported in the page's own words instead of timing out blind.
+ * @param page Page under test, on the notebook route.
+ * @throws Error When the page stops at a refusal or an announced state instead of its lesson.
+ */
+async function reachLesson(page: Page): Promise<void> {
   const lesson = page.getByRole("region", { name: "Lesson" });
   const limited = page.getByRole("button", { name: "Continue with a limited pack" });
   const stopped = page
     .getByRole("heading", { name: "The source pack is blocked" })
-    .or(page.getByRole("heading", { name: "The notebook could not be built" }));
+    .or(page.getByRole("heading", { name: "The notebook could not be built" }))
+    .or(page.getByRole("heading", { name: "No assessed activity in this plan" }))
+    .or(page.getByRole("heading", { name: "No activity is recommended" }));
   await expect(lesson.or(limited).or(stopped)).toBeVisible({ timeout: 180_000 });
   if (await limited.isVisible()) {
     await limited.click();
@@ -708,9 +726,21 @@ async function openNotebook(page: Page): Promise<void> {
     await expect(lesson).toBeVisible({ timeout: 60_000 });
   } catch {
     // The page's own refusal is the finding: it is reported verbatim instead of timing out blind.
-    const refusal = page.getByRole("region", { name: "The notebook could not be built" });
-    const observed = await refusal.isVisible() ? (await refusal.innerText()).trim() : "no lesson";
-    throw new Error(`The notebook did not reach its lesson. The page rendered: ${observed}`);
+    const panels = [
+      page.getByRole("region", { name: "The notebook could not be built" }),
+      page.getByRole("heading", { name: "The source pack is blocked" }),
+      page.getByRole("heading", { name: "No assessed activity in this plan" }),
+      page.getByRole("heading", { name: "No activity is recommended" }),
+    ];
+    const observed: string[] = [];
+    for (const panel of panels) {
+      if (await panel.isVisible()) {
+        observed.push((await panel.innerText()).trim());
+      }
+    }
+    throw new Error(
+      `The notebook did not reach its lesson. The page rendered: ${observed.join(" | ") || "no lesson"}`,
+    );
   }
 }
 
@@ -879,7 +909,7 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
     timeout: 180_000,
   });
 
-  // Step 8 (before): the evidence reads on this journey cite nothing yet.
+  // Step 9 (before): the evidence reads on this journey cite nothing yet.
   await page.goto("/journey/progress");
   await expect(page.getByRole("heading", { level: 1, name: "Progress" })).toBeVisible();
   const progressRegister = page.getByRole("region", {
@@ -907,8 +937,28 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
       .first(),
   ).toBeVisible();
 
-  // Step 5: prepare the pack, materialise the lesson and start the session.
+  // Step 6: the notebook read the plan's activities, named the runtime recommendation and left the
+  // reading activity without a lesson, then prepared the pack, materialised the lesson and started
+  // the session for the assessable activity it chose.
   await openNotebook(page);
+  const activities = page.getByRole("region", { name: "Plan activities" });
+  await expect(activities).toBeVisible();
+  const recommended = activities
+    .locator("li")
+    .filter({ has: page.getByText("The runtime recommended this activity next.", { exact: true }) });
+  await expect(recommended, "the page names the activity the runtime recommended").toHaveCount(1);
+  await expect(recommended.getByText("Reading", { exact: true })).toBeVisible();
+  await expect(recommended.getByText("Not assessable", { exact: true })).toBeVisible();
+  await expect(recommended.getByText(/This is a reading activity/u)).toBeVisible();
+  await expect(
+    recommended.getByRole("button"),
+    "the reading activity is offered no lesson control",
+  ).toHaveCount(0);
+  const taught = activities
+    .locator("li")
+    .filter({ has: page.getByText("This page teaches it", { exact: true }) });
+  await expect(taught, "exactly one activity is taught").toHaveCount(1);
+  await expect(taught.getByText("Assessable", { exact: true })).toBeVisible();
   const lesson = page.getByRole("region", { name: "Lesson" });
   await expect(lesson.getByRole("region", { name: "Reading" })).toBeVisible();
   await expect(lesson.getByRole("region", { name: "Exercise" })).toBeVisible();
@@ -916,7 +966,7 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   await expect(lesson.getByRole("heading", { name: /Criterion 1:/ })).toBeVisible();
   await expect(page.getByRole("region", { name: "Tutor conversation" })).toBeVisible();
 
-  // Step 6: open a citation marker and read the stored passage it quotes.
+  // Step 7: open a citation marker and read the stored passage it quotes.
   const reading = lesson.getByRole("region", { name: "Reading" });
   await reading.getByRole("button", { name: /Source [0-9]+:/ }).first().click();
   const inspector = page.getByRole("region", { name: "Source inspector" });
@@ -949,11 +999,12 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   const tutorAnswer = chat.getByRole("article", { name: /tutor answer/u });
   await expect(tutorAnswer).toBeVisible({ timeout: 180_000 });
   await expect(tutorAnswer).toContainText(TUTOR_ANSWER_OPENING);
-  await expect(chat.getByRole("status")).toContainText("The conversation is idle", {
-    timeout: 180_000,
-  });
+  await expect(chat.getByRole("status")).toContainText(
+    /The tutor's answer is committed at turn [0-9]+ with assistance/u,
+    { timeout: 180_000 },
+  );
 
-  // Step 7: the assessment step opens with the lesson's frozen target, and three attempts are
+  // Step 8: the assessment step opens with the lesson's frozen target, and three attempts are
   // judged against the rubric each one pinned.
   await page.getByRole("link", { name: "Write an answer for this lesson" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Assess your work" })).toBeVisible();
@@ -975,19 +1026,27 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
     },
   ];
   for (const attempt of attempts) {
-    await page.getByLabel("Your response").fill(attempt.answer);
-    await page.getByLabel("Assistance you received").selectOption({ label: attempt.assistance });
+    await page.getByRole("textbox", { name: "Your response" }).fill(attempt.answer);
+    await page
+      .getByRole("combobox", { name: "Assistance you received" })
+      .selectOption({ label: attempt.assistance });
     await page.getByRole("button", { name: "Submit this attempt" }).click();
     const judgement = page.getByRole("region", { name: "The judgement of this attempt" });
-    // The outcome that differs from the previous judgement is what proves this one replaced it.
-    await expect(judgement).toBeVisible({ timeout: 180_000 });
+    const refusal = page.getByRole("alert");
+    await expect(judgement.or(refusal)).toBeVisible({ timeout: 180_000 });
+    if (await refusal.isVisible()) {
+      // The page's own refusal is the finding: it is reported verbatim, not routed around.
+      throw new Error(
+        `The assessment of this attempt was refused. The page rendered: ${(await refusal.innerText()).trim()}`,
+      );
+    }
     await expectOutcomes(judgement, attempt.outcomes);
     await expect(
       judgement.getByRole("heading", { name: "What the assessment says" }),
     ).toBeVisible();
   }
 
-  // Step 8 (after): the same two pages cite the evidence the attempts created.
+  // Step 9 (after): the same two pages cite the evidence the attempts created.
   await page.goto("/journey/progress");
   await expect(page.getByRole("heading", { level: 1, name: "Progress" })).toBeVisible();
   await expect(
@@ -1011,14 +1070,14 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
       .first(),
   ).toContainText("evidence:");
 
-  // Step 9: the notebook reloads and the session resumes with its last committed exchange.
+  // Step 10: the notebook reloads and the session resumes with its last committed exchange.
   await openNotebook(page);
   await expect(page.getByText(/restored from your session/u).first()).toBeVisible({
     timeout: 180_000,
   });
   await expect(page.getByText(TUTOR_ANSWER_OPENING)).toBeVisible();
 
-  // Step 10: the export page renders the note and the download is the file it filed.
+  // Step 11: the export page renders the note and the download is the file it filed.
   await page.goto("/journey/export");
   await expect(page.getByRole("heading", { level: 1, name: "Export" })).toBeVisible();
   await expect(
@@ -1085,7 +1144,7 @@ test("the account deletion removes the journey and leaves no retrieval", async (
   await createJourney(page);
   const journeyId = await readJourneyId(page);
 
-  // Step 11: read the account's journey list, then delete the account through the data page.
+  // The account deletion and its no-retrieval proof run in the file's last test.
   await page.goto("/settings/data");
   await expect(page.getByRole("heading", { level: 1, name: "Data and privacy" })).toBeVisible();
   await page.getByRole("button", { name: "Open the deletion confirmation" }).click();
