@@ -13,8 +13,10 @@ historical. Read it with [plan](plan.md), [task list](todo.md), [orchestration b
 - Orca run: `run_b885cf08e710` — "Implement the approved Roleward I2–I4 plan". **Run binding is per
   shell invocation**: every `orca orchestration` command must be preceded by
   `orca orchestration run-use --id run_b885cf08e710` in the same shell line.
-- Four lanes, one worker each, model `opencode-go/deepseek-v4.1-flash`, effort `max`:
-  A `oystercatcher` (planning), B `terrapin` (sources/search), C `skate` (teaching), D `comber`
+- Four lanes, one worker each, agent `pi`, effort `max`. **Owner changed the worker model on 2026-12-05
+  to `modelark-savings/deepseek-v4-1-flash-economy-261017`** (ModelArk economy route; 1.0M context,
+  thinking supported). Workers dispatched before that change ran on `opencode-go/deepseek-v4.1-flash`.
+  Lanes: A `oystercatcher` (planning), B `terrapin` (sources/search), C `skate` (teaching), D `comber`
   (evidence/live). Never a fifth worktree.
 - `check` consumes mail. If a body is lost, `orca orchestration inbox --terminal run:run_b885cf08e710
   --limit 10 --full` re-reads handled mail.
@@ -91,8 +93,8 @@ still need the owner.
 4. `orca orchestration run-use --id run_b885cf08e710 --json >/dev/null && orca orchestration
    task-create --environment local --spec-file .orca/specs/<card>.md --task-title "<card> <title>"
    --deps '<json ids>' --json`
-5. `worker-start` with `--worktree "path:<lane>" --agent pi --model opencode-go/deepseek-v4.1-flash
-   --effort max`, then **end the turn**. Never poll.
+5. `worker-start` with `--worktree "path:<lane>" --agent pi --model
+   "modelark-savings/deepseek-v4-1-flash-economy-261017" --effort max`, then **end the turn**. Never poll.
 6. On `worker_done`: verify the diff is inside the allowlist, the acceptance runs in the integration
    tree, then `git merge --no-ff <sha>`. Record the card in `tasks/todo.md` and `.orca/state.json` and
    commit the docs change.
