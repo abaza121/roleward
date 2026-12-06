@@ -1,8 +1,8 @@
-"""Unmounted plan routes: generate, list, read one version, read its activities, approve, status.
+"""Unmounted plan routes: generate, list, read, read activities, approve, revise, status.
 
-Six paths under `/api/v1/journeys`, the transport mapping plan §4 and the technical design propose
+Seven paths under `/api/v1/journeys`, the transport mapping plan §4 and the technical design propose
 for the plan operation (`POST /api/v1/journeys/{id}/plans`, `/{id}/plans/{version}`,
-`/{id}/plans/{version}/approve`):
+`/{id}/plans/{version}/approve`, `/{id}/plans/{version}/revisions`):
 
 * **`POST /{journey_id}/plans`** starts one curriculum generation and requires an
   `Idempotency-Key`, so a retried start replays the draft the first attempt committed instead of
@@ -18,16 +18,20 @@ for the plan operation (`POST /api/v1/journeys/{id}/plans`, `/{id}/plans/{versio
 * **`POST /{journey_id}/plans/{plan_version}/approve`** activates one reviewed draft version and
   requires an `Idempotency-Key`. The version is stated in the path and in the body, and the two
   must agree, so an approval cannot land on a version the learner did not open.
+* **`POST /{journey_id}/plans/{plan_version}/revisions`** proposes one revision of an approved
+  version and requires an `Idempotency-Key`. The body carries the revised content and the learner's
+  reason and nothing else: the plan identifier, the version the revision writes, the approval state
+  and the frozen input pin all come from the base version the path names. The response is the
+  committed proposal, the engine's own diff and the version the journey still works through, so a
+  client can prove the proposal activated nothing. Approving the revision is the approval route's
+  job, on a version that is still `PROPOSED`.
 * **`GET /{journey_id}/plans/runs/{run_id}/status`** reads one run's persisted state, which is what
   a client polls after a start or a restart.
 
-This router is **unmounted**. `create_app` does not include it and `api/routes/__init__.py` does not
-name it, so importing the application exposes no plan path and the committed `openapi.json` is
-unchanged by this module. Mounting is one decision the mount card (X.10) makes, together with the
-composition that binds `PlanSurface` onto the application, the regeneration of `openapi.json` and of
-the browser client, and the operator's evidence that the surface serves real storage. The acceptance
-suite includes this router on a minimal authenticated application, which is how the card is proven
-without that decision.
+This router is mounted by `create_app` (X.10), which binds a `PlanSurface` onto the application and
+regenerates `openapi.json` and the browser client from the routes below. Its acceptance suite also
+drives it on a minimal authenticated application, so a transport property can be proven without the
+whole composition.
 
 Scope and CSRF are resolved before a byte of the body is read
 -------------------------------------------------------------
@@ -102,6 +106,8 @@ from roleward.api.plans import (
     PlanCollection,
     PlanGenerationReceipt,
     PlanGenerationRequest,
+    PlanRevisionRequest,
+    PlanRevisionResult,
     PlanRunStatusDocument,
     PlanSurface,
     PlanVersionRead,
@@ -110,6 +116,7 @@ from roleward.api.plans import (
     generation_receipt,
     plan_activities,
     plan_read,
+    revision_result,
     run_status_document,
     summarise_plan,
 )
@@ -123,7 +130,11 @@ from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import JourneyRecord, RecordStore
 from roleward.engine.runtime.errors import ConflictFailure, ErrorDetails, ValidationFailure
 from roleward.engine.runtime.facade import SAFE_FIELD_PATTERN
-from roleward.engine.runtime.planning import APPROVE_PLAN_OPERATION, PLAN_GENERATION_OPERATION
+from roleward.engine.runtime.planning import (
+    APPROVE_PLAN_OPERATION,
+    PLAN_GENERATION_OPERATION,
+    PROPOSE_PLAN_REVISION_OPERATION,
+)
 
 #: Prefix every plan route carries. The plan paths are a sub-resource of the journey rather than a
 #: second `/api/v1` root, so the published document keeps one spelling of the journey resource.
@@ -132,7 +143,7 @@ ROUTER_PREFIX: Final[str] = "/api/v1/journeys"
 #: Tag every plan route shares in the OpenAPI document.
 ROUTER_TAG: Final[str] = "plans"
 
-#: Media type the two unsafe plan routes must declare.
+#: Media type the unsafe plan routes must declare.
 JSON_MEDIA_TYPE: Final[str] = "application/json"
 
 #: Name of the request header carrying the declared media type, read only to refuse early.
@@ -146,16 +157,29 @@ IDEMPOTENCY_KEY_HEADER: Final[str] = "Idempotency-Key"
 
 #: Largest plan body the transport reads.
 #:
-#: Both bodies are one version and, for an approval, one boolean — under 80 bytes before
-#: formatting — so 4 KiB covers the JSON envelope, escaping and whitespace with room to spare while
-#: keeping the read bounded. Neither body can carry a goal, a note or a model instruction.
+#: A generation states one journey version and an approval one plan version plus a boolean, so 4 KiB
+#: covers both envelopes with room to spare. A revision states the revised plan itself — every week
+#: and every scheduled activity — which is a document rather than a single value, so it carries its
+#: own cap below and the two are never conflated: a revision body would be truncated by the small
+#: gate and a generation body has no reason to reach the large one.
 MAX_PLAN_BODY_BYTES: Final[int] = 4 * 1024
+
+#: Largest revision body the transport reads.
+#:
+#: A revision carries the whole proposed content: up to twelve weeks of activities, each with a
+#: title, objectives, minutes, deliverable and rationale. 256 KiB is generous for that document
+#: and still a hard bound, so an oversized submission is refused before a byte of it reaches the
+#: surface.
+MAX_REVISION_BODY_BYTES: Final[int] = 256 * 1024
 
 #: Status a generation start answers with, because it committed (or replayed) a durable draft.
 GENERATED_STATUS: Final[int] = status.HTTP_201_CREATED
 
 #: Status an approval answers with, because it committed or replayed an activation.
 APPROVED_STATUS: Final[int] = status.HTTP_200_OK
+
+#: Status a revision answers with, because it committed (or replayed) a proposed version.
+REVISION_STATUS: Final[int] = status.HTTP_201_CREATED
 
 #: Safe message the unsafe routes carry when the request declared another media type.
 MEDIA_TYPE_MESSAGE: Final[str] = (
@@ -166,6 +190,12 @@ MEDIA_TYPE_MESSAGE: Final[str] = (
 OVERSIZE_MESSAGE: Final[str] = (
     f"the plan request is larger than the {MAX_PLAN_BODY_BYTES}-byte body limit; shorten it and "
     "submit again"
+)
+
+#: Safe message a revision carries when its body is over the revision cap.
+REVISION_OVERSIZE_MESSAGE: Final[str] = (
+    f"the revision is larger than the {MAX_REVISION_BODY_BYTES}-byte body limit; a revision states "
+    "the plan it proposes, so shorten it and submit again"
 )
 
 #: Safe message an approval carries when its path and body disagree about the version.
@@ -229,6 +259,22 @@ REJECTED_WRITE_RESPONSE_DESCRIPTION: Final[str] = (
 REJECTED_READ_RESPONSE_DESCRIPTION: Final[str] = (
     "The path does not satisfy the identifier grammar, or a stored plan, document or run no longer "
     "decodes; no content is returned."
+)
+
+#: Description of the 422 the revision route documents.
+REJECTED_REVISION_RESPONSE_DESCRIPTION: Final[str] = (
+    "The body does not satisfy the revision contract, or the revision cannot be proposed as it "
+    "stands: an unknown member, a reason that is blank or too long, a version that is not the "
+    "base's successor, a revision that changes nothing, a dropped objective with no stated reason, "
+    "content that exceeds the budget it declares, or a base version that is not approved. Nothing "
+    "is written and the rejected value is never echoed."
+)
+
+#: Description of the 201 the revision route documents.
+REVISION_RESPONSE_DESCRIPTION: Final[str] = (
+    "The proposed plan version, the recorded diff of the two versions, the revision receipt and "
+    "the version the journey still works through. A revision is a proposal: the active plan does "
+    "not move until the learner approves the new version."
 )
 
 #: Description of the 429 a generation documents.
@@ -327,6 +373,21 @@ class PlanApprovalEnvelope(StrictModel):
     result: PlanApprovalReceipt
 
 
+class PlanRevisionEnvelope(StrictModel):
+    """Success envelope of one proposed revision.
+
+    Attributes:
+        operation: Always `propose_plan_revision`, the operation the route serves.
+        status: Always `complete`; a client reads the failure envelope instead on a failure.
+        result: The committed proposal, the engine's recorded diff, the receipt and the version the
+            journey still works through.
+    """
+
+    operation: NonBlankText
+    status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
+    result: PlanRevisionResult
+
+
 class PlanStatusEnvelope(StrictModel):
     """Success envelope of one run status read.
 
@@ -362,6 +423,21 @@ APPROVAL_REQUEST_BODY: Final[dict[str, object]] = {
         "`Idempotency-Key` header, and no member names an owner or a journey."
     ),
     "content": {JSON_MEDIA_TYPE: {"schema": PlanApprovalDecision.model_json_schema()}},
+}
+
+#: Request body the revision route publishes.
+#:
+#: The route reads its body by hand so scope resolves first, which means no body parameter exists
+#: for FastAPI to describe. Declaring the same model's schema here keeps the published document
+#: truthful and lets the client regenerate mechanically.
+REVISION_REQUEST_BODY: Final[dict[str, object]] = {
+    "required": True,
+    "description": (
+        "The revised plan content and the learner's reason for changing it. The base version is "
+        "the path segment and the replay key travels in the `Idempotency-Key` header, so no member "
+        "names an owner, a journey, a plan, a version, an approval state or a frozen input."
+    ),
+    "content": {JSON_MEDIA_TYPE: {"schema": PlanRevisionRequest.model_json_schema()}},
 }
 
 
@@ -534,16 +610,21 @@ async def _bounded_body(request: Request, limit: int) -> bytes | None:
     return b"".join(chunks)
 
 
-async def _read_json_body(request: Request) -> bytes:
+async def _read_json_body(
+    request: Request, *, limit: int = MAX_PLAN_BODY_BYTES, oversize_message: str = OVERSIZE_MESSAGE
+) -> bytes:
     """Read one bounded JSON body, refusing another declared type or an oversize one.
 
-    Both unsafe routes state this gate once: the media type is checked before a byte is read, the
+    Every unsafe route states this gate once: the media type is checked before a byte is read, the
     stream is capped while it is read, and neither refusal parses anything. It runs only after the
     session, the CSRF check and the journey's ownership resolved, which is what keeps a foreign
     journey from learning anything about its body.
 
     Args:
         request: Request whose body is read once and never logged or echoed.
+        limit: Largest body this route accepts, in bytes. A revision states a whole plan and carries
+            a larger cap than the single-version bodies the other unsafe routes accept.
+        oversize_message: Safe text the `PAYLOAD_TOO_LARGE` refusal carries, naming its own ceiling.
 
     Returns:
         The body bytes, still untrusted; the caller validates them against its own model.
@@ -559,12 +640,12 @@ async def _read_json_body(request: Request) -> bytes:
             MEDIA_TYPE_MESSAGE,
             details={"field": "content_type"},
         )
-    body = await _bounded_body(request, MAX_PLAN_BODY_BYTES)
+    body = await _bounded_body(request, limit)
     if body is None:
         raise ValidationFailure(
             ErrorCode.PAYLOAD_TOO_LARGE,
-            OVERSIZE_MESSAGE,
-            details={"field": "body", "limit": MAX_PLAN_BODY_BYTES},
+            oversize_message,
+            details={"field": "body", "limit": limit},
         )
     return body
 
@@ -608,6 +689,30 @@ def _approval_decision(body: bytes) -> PlanApprovalDecision:
     """
     try:
         return PlanApprovalDecision.model_validate_json(body)
+    except ValidationError as error:
+        raise ValidationFailure(
+            ErrorCode.INVALID_DOCUMENT,
+            INVALID_REQUEST_MESSAGE,
+            details=_rejected_field(error),
+        ) from error
+
+
+def _revision_request(body: bytes) -> PlanRevisionRequest:
+    """Validate one bounded revision body into its request document.
+
+    Args:
+        body: Body already read and bounded; untrusted and decoded only by pydantic.
+
+    Returns:
+        The validated revision request.
+
+    Raises:
+        ValidationFailure: `INVALID_DOCUMENT` when the body is not a JSON document or does not match
+            the model, with the same identifier-shaped field detail every other body refusal
+            carries. Nothing is read from storage and nothing is written.
+    """
+    try:
+        return PlanRevisionRequest.model_validate_json(body)
     except ValidationError as error:
         raise ValidationFailure(
             ErrorCode.INVALID_DOCUMENT,
@@ -1018,8 +1123,103 @@ async def approve_journey_plan(
     )
 
 
+@router.post(
+    "/{journey_id}/plans/{plan_version}/revisions",
+    response_model=PlanRevisionEnvelope,
+    status_code=REVISION_STATUS,
+    operation_id="proposeJourneyPlanRevision",
+    summary="Propose a revision of one approved plan version",
+    description=(
+        "Propose one revision of the approved plan version the path names: the revised content is "
+        "validated as a schedule, written as the base version's next version in the `proposed` "
+        "state, and returned with the recorded diff of the two versions and the learner's stated "
+        "reason. The body states the revised content and the reason and nothing else, so the plan "
+        "identifier, the version written, the approval state and the frozen input pin all come "
+        "from the version the learner read. Proposing never activates: the journey's active plan "
+        "stays where it was until the learner approves the new version through the approval route. "
+        "A base version that moved on is refused as stale with both versions and nothing written, "
+        "and a repeated request with the same Idempotency-Key returns the stored receipt."
+    ),
+    openapi_extra={"requestBody": REVISION_REQUEST_BODY},
+    responses={
+        201: {"model": PlanRevisionEnvelope, "description": REVISION_RESPONSE_DESCRIPTION},
+        401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
+        403: {"model": FailureEnvelope, "description": CSRF_RESPONSE_DESCRIPTION},
+        404: {"model": FailureEnvelope, "description": NOT_FOUND_RESPONSE_DESCRIPTION},
+        409: {"model": FailureEnvelope, "description": CONFLICT_RESPONSE_DESCRIPTION},
+        413: {"model": FailureEnvelope, "description": CONTENT_TOO_LARGE_RESPONSE_DESCRIPTION},
+        415: {"model": FailureEnvelope, "description": UNSUPPORTED_MEDIA_TYPE_RESPONSE_DESCRIPTION},
+        422: {"model": FailureEnvelope, "description": REJECTED_REVISION_RESPONSE_DESCRIPTION},
+    },
+)
+async def propose_journey_plan_revision(
+    request: Request,
+    response: Response,
+    scope: Annotated[Scope, Depends(journey_scope)],
+    idempotency_key: IdempotencyKeyHeader,
+    store: Annotated[RecordStore, Depends(plan_record_store)],
+    surface: Annotated[PlanSurface, Depends(application_plan_surface)],
+    plan_version: Annotated[int, Path(ge=1)],
+) -> PlanRevisionEnvelope:
+    """Propose one revision of an approved version of the journey's plan.
+
+    Args:
+        request: Request whose body is read once, bounded, and never logged or echoed.
+        response: Response the no-store header is attached to.
+        scope: Owner and journey the session and the path prove.
+        idempotency_key: `Idempotency-Key` value that makes the proposal replayable. It is taken
+            only from the header, so the body cannot choose the key a retry is compared with.
+        store: Scope-filtered record store the journey guard reads.
+        surface: The composed plan surface this application serves.
+        plan_version: Approved version the learner is revising, a positive integer. A version that
+            is unknown, foreign or not approved is refused by the surface and by the engine's own
+            `POLICY_REJECTED` check rather than converted into anything here.
+
+    Returns:
+        The success envelope with the committed proposal, its diff and the version the journey
+        still works through, uncacheable.
+
+    Raises:
+        NotFoundFailure: `NOT_FOUND` (404) if the journey or the version is not visible in the
+            caller's scope, identical to an unknown identifier.
+        ValidationFailure: `UNSUPPORTED_MEDIA_TYPE` (415), `PAYLOAD_TOO_LARGE` (413) or
+            `INVALID_DOCUMENT` (422) for a body that fails its contract, or `INVALID_DOCUMENT` when
+            the revision changes nothing or drops an objective without a reason; nothing is
+            written.
+        ConflictFailure: `STALE_VERSION` (409) with both versions when the base moved on, or
+            `IDEMPOTENCY_CONFLICT` (409) when the key already recorded another revision; nothing is
+            written.
+        PermissionFailure: `UNAUTHENTICATED` (401) without a session, `ACCESS_DENIED` (403)
+            without the session's `X-CSRF-Token`, or `POLICY_REJECTED` (422) when the base is not
+            approved or the revised content is not schedulable.
+    """
+    _require_journey(store, scope)
+    revision = _revision_request(
+        await _read_json_body(
+            request, limit=MAX_REVISION_BODY_BYTES, oversize_message=REVISION_OVERSIZE_MESSAGE
+        )
+    )
+    # A revision validates a schedule and commits one version; it runs off the event loop so a
+    # concurrent read is still served while the commit path works.
+    stored = await run_in_threadpool(
+        surface.propose_revision,
+        scope,
+        version=plan_version,
+        revised=revision.revised,
+        reason=revision.reason,
+        replay_key=idempotency_key,
+    )
+    response.headers[CACHE_CONTROL_HEADER] = NO_STORE
+    return PlanRevisionEnvelope(
+        operation=PROPOSE_PLAN_REVISION_OPERATION,
+        result=revision_result(stored),
+    )
+
+
 __all__ = [
     "APPROVAL_REQUEST_BODY",
     "GENERATION_REQUEST_BODY",
+    "MAX_REVISION_BODY_BYTES",
+    "REVISION_REQUEST_BODY",
     "router",
 ]

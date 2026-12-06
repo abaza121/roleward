@@ -68,7 +68,7 @@
             "type": "string"
           },
           "minutes": {
-            "minimum": 1.0,
+            "minimum": 1,
             "title": "Minutes",
             "type": "integer"
           },
@@ -120,6 +120,17 @@
         ],
         "title": "Activity",
         "type": "object"
+      },
+      "ActivityChangeKind": {
+        "description": "The one way one activity differs between a plan version and its revision (IDD §7.2).\n\nIDD §7.2 requires \"stable objective IDs across plan revisions\" and PRD US-09 makes a revision a\nnew version rather than an edit, so a learner reviewing a revision needs to see what moved. Each\nmember is one kind of change and nothing here judges whether the change is good: an `ADDED`\nactivity is described, not recommended.\n\nAttributes:\n    ADDED: The revised version schedules an activity the base did not.\n    REMOVED: The base scheduled an activity the revised version does not; its title is the one\n        the base carried, because the activity no longer appears anywhere in the revision.\n    MOVED: The same activity is scheduled in a different week, at the same minutes.\n    RESIZED: The same activity keeps its week and changes its estimated minutes.",
+        "enum": [
+          "added",
+          "removed",
+          "moved",
+          "resized"
+        ],
+        "title": "ActivityChangeKind",
+        "type": "string"
       },
       "AnalyseGapsResult": {
         "additionalProperties": false,
@@ -5634,6 +5645,92 @@
         "title": "PlanActivitiesEnvelope",
         "type": "object"
       },
+      "PlanActivityChange": {
+        "additionalProperties": false,
+        "description": "One difference in one activity between a base plan version and its revision.\n\nA change is deliberately one record per change rather than one record per activity: an activity\nthat both moves and is resized produces two records, so a reader never has to interpret a\npair of optional fields to learn what happened. Every field that does not apply to the\nrecord's `kind` is `None` rather than a sentinel value, which is why the validator states the\nexact shape each kind allows.\n\nAttributes:\n    kind: Which kind of change this record describes.\n    activity_id: `activity:<uuid7>` identifier of the activity that changed; it is the same\n        identifier on both sides, because IDD §7.2 keeps identifiers stable across revisions.\n    title: Title of the activity — the revised one for `ADDED`, `MOVED` and `RESIZED`, and the\n        base one for `REMOVED`, where no revised title exists.\n    from_week: Week the activity was scheduled in the base version, or `None` when it was absent\n        from it.\n    to_week: Week the activity is scheduled in the revised version, or `None` when the revision\n        drops it.\n    from_minutes: Exact minutes the activity carried in the base version, or `None` when it was\n        absent from it.\n    to_minutes: Exact minutes the activity carries in the revised version, or `None` when the\n        revision drops it.\n    reason: Why the learner moved, resized, added or dropped this activity. It is the learner's\n        stated reason, recorded with the change so the revision stays reviewable later.",
+        "properties": {
+          "activity_id": {
+            "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Activity Id",
+            "type": "string"
+          },
+          "from_minutes": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Minutes"
+          },
+          "from_week": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Week"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ActivityChangeKind"
+          },
+          "reason": {
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "to_minutes": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Minutes"
+          },
+          "to_week": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Week"
+          }
+        },
+        "required": [
+          "kind",
+          "activity_id",
+          "title",
+          "reason"
+        ],
+        "title": "PlanActivityChange",
+        "type": "object"
+      },
       "PlanActivityEntry": {
         "additionalProperties": false,
         "description": "One scheduled activity as the activities read publishes it.\n\nEvery member is the stored activity field exactly as the plan carries it, plus the week that\nschedules it and the rubric the plan generation froze for it. The rubric travels as its\nidentifier and version only: the criteria stay in the rubric record, which is what the lesson\nand assessment paths read, so this document cannot become a second copy of the judging rules.\n\nAttributes:\n    activity_id: `activity:<uuid7>` identifier of the scheduled activity.\n    week: One-based week of the plan that schedules it, as the plan orders weeks.\n    title: The stored activity title.\n    activity_type: The stored, unenumerated activity type string, for example `reading` or\n        `project`. It is never narrowed here, because a client decides what it can assess.\n    objective_ids: Objectives the activity advances, as the plan recorded them.\n    minutes: Exact estimated effort the plan schedules.\n    deliverable: The stored deliverable the learner produces.\n    rationale: The stored reason the activity is scheduled.\n    depends_on: Activities that must be done first, as the plan recorded them.\n    rubric_id: `rubric:<slug>` identifier of the rubric frozen for this activity, or `None`\n        when the plan generation froze none, which is the case for a reading activity.\n    rubric_version: Version of that rubric record, or `None` beside a `None` identifier.",
@@ -6088,6 +6185,247 @@
         "title": "PlanReadEnvelope",
         "type": "object"
       },
+      "PlanRevisionDiff": {
+        "additionalProperties": false,
+        "description": "The recorded difference between one approved plan version and its revision.\n\nA revision is the learner's, not the engine's (IDD §7.2; PRD US-09), so the diff is stored\nbeside the version the commit writes: it names every activity that changed, every objective\nthat moved later or disappeared, and the exact per-week minute totals before and after. The\ntwo totals are\nwhat makes the diff self-checking — the net change in scheduled minutes must equal the sum\nof the per-activity changes — so a diff that does not add up is refused rather than shown.\n\nAttributes:\n    base_version: Version the revision was made from, which must be the approved one the learner\n        reviewed.\n    revised_version: Version the revision writes: always `base_version + 1`, because a revision\n        never overwrites the version it revises.\n    changes: Every activity change, one record per kind and activity.\n    before_minutes: Exact scheduled minutes of each week of the base version, in week order from\n        1, so the numbers are comparable position by position with `after_minutes`.\n    after_minutes: Exact scheduled minutes of each week of the revised version, in week order\n        from 1, one entry per week of `before_minutes`.\n    postponed_objectives: Every objective whose first scheduled week moved later, or which the\n        revision covers nowhere.",
+        "properties": {
+          "after_minutes": {
+            "items": {
+              "type": "integer"
+            },
+            "minItems": 1,
+            "title": "After Minutes",
+            "type": "array"
+          },
+          "base_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "before_minutes": {
+            "items": {
+              "type": "integer"
+            },
+            "minItems": 1,
+            "title": "Before Minutes",
+            "type": "array"
+          },
+          "changes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PlanActivityChange"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "postponed_objectives": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PostponedObjective"
+            },
+            "title": "Postponed Objectives",
+            "type": "array"
+          },
+          "revised_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "base_version",
+          "revised_version",
+          "before_minutes",
+          "after_minutes"
+        ],
+        "title": "PlanRevisionDiff",
+        "type": "object"
+      },
+      "PlanRevisionEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of one proposed revision.\n\nAttributes:\n    operation: Always `propose_plan_revision`, the operation the route serves.\n    status: Always `complete`; a client reads the failure envelope instead on a failure.\n    result: The committed proposal, the engine's recorded diff, the receipt and the version the\n        journey still works through.",
+        "properties": {
+          "operation": {
+            "minLength": 1,
+            "title": "Operation",
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/PlanRevisionResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation",
+          "result"
+        ],
+        "title": "PlanRevisionEnvelope",
+        "type": "object"
+      },
+      "PlanRevisionProposal": {
+        "additionalProperties": false,
+        "description": "The proposed content of one plan revision: everything the learner decides, and nothing more.\n\nThe body carries no plan identifier, no version number, no approval state and no input pin. The\nroute resolves the plan from the path and the base version it revises, the engine writes exactly\nthat base's successor, the state is always `PROPOSED`, and the pin is the base version's own: a\nlearner who could state any of them could revise a plan they did not read, or claim an approval\nthey never gave. `StrictModel` refuses every unknown key, so a body cannot smuggle a scope, a\nreason for the engine or a model instruction past these fields either.\n\nAttributes:\n    objective_ids: Objectives the revision targets, in the plan's own order. A revision keeps\n        identifiers stable (IDD §7.2), so this is the set the base version declares.\n    weeks: The revised study weeks, numbered 1..n in order. A week may be empty when its\n        approved capacity is spent elsewhere.\n    week_capacity_minutes: Effective capacity of each revised week, one entry per week.\n    total_cap_minutes: Hard total ceiling for the plan, when it declares one.\n    uncovered_objectives: Objectives the revision deliberately does not cover, each with the\n        reason the learner is shown. A dropped essential objective must appear here, which is\n        what keeps an omission from being silent (Engine Spec §5.2 step 9).",
+        "properties": {
+          "objective_ids": {
+            "items": {
+              "maxLength": 64,
+              "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Objective Ids",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "total_cap_minutes": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Cap Minutes"
+          },
+          "uncovered_objectives": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/UncoveredObjective"
+            },
+            "title": "Uncovered Objectives",
+            "type": "array"
+          },
+          "week_capacity_minutes": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "minItems": 1,
+            "title": "Week Capacity Minutes",
+            "type": "array"
+          },
+          "weeks": {
+            "items": {
+              "$ref": "#/components/schemas/PlanWeek"
+            },
+            "minItems": 1,
+            "title": "Weeks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "objective_ids",
+          "weeks",
+          "week_capacity_minutes"
+        ],
+        "title": "PlanRevisionProposal",
+        "type": "object"
+      },
+      "PlanRevisionReceipt": {
+        "additionalProperties": false,
+        "description": "What one revision commit recorded: which version it revised, and why.\n\nEvery member is an identifier, a version or the learner's own stated reason. There is no\n`run_id` because a revision makes no model call, and no second copy of the diff: the diff\ntravels once, under the result.\n\nAttributes:\n    receipt_id: Identifier the commit filed its receipt under, stable across a replay.\n    plan_id: `plan:<uuid7>` identifier the revision wrote a version of.\n    base_version: Approved version the learner revised.\n    revised_version: Proposed version the commit wrote, always `base_version + 1`.\n    reason: The learner's stated reason, exactly as it was recorded.",
+        "properties": {
+          "base_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "plan_id": {
+            "pattern": "^plan:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "reason": {
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "receipt_id": {
+            "minLength": 1,
+            "title": "Receipt Id",
+            "type": "string"
+          },
+          "revised_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "receipt_id",
+          "plan_id",
+          "base_version",
+          "revised_version",
+          "reason"
+        ],
+        "title": "PlanRevisionReceipt",
+        "type": "object"
+      },
+      "PlanRevisionResult": {
+        "additionalProperties": false,
+        "description": "One proposed revision: the committed version, its recorded diff and the active plan version.\n\nThe diff is the engine's own `PlanRevisionDiff`, published unchanged rather than re-shaped here,\nso the plan revision and the I5 path change read one vocabulary of added, removed, moved and\nresized activities with exact minutes (D-40). `active_plan_version` is read after the commit and\nis what proves the proposal did not activate anything: it stays the version the learner is\nworking through until they approve the revision.\n\nAttributes:\n    plan: The committed version's summary, whose `approval_state` is always `proposed`.\n    diff: The recorded difference between the base version and this revision.\n    receipt: The revision receipt naming both versions and the learner's reason.\n    active_plan_version: Version the journey works through after the commit, or `None` while it\n        has no approved plan.\n    replayed: True when this call returned a stored receipt instead of writing a revision.",
+        "properties": {
+          "active_plan_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordVersion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "diff": {
+            "$ref": "#/components/schemas/PlanRevisionDiff"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/PlanVersionSummary"
+          },
+          "receipt": {
+            "$ref": "#/components/schemas/PlanRevisionReceipt"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plan",
+          "diff",
+          "receipt",
+          "replayed"
+        ],
+        "title": "PlanRevisionResult",
+        "type": "object"
+      },
       "PlanRunStatusDocument": {
         "additionalProperties": false,
         "description": "One plan operation run as a status read reports it: identity, state and counts only.\n\nIt is what a client polls after a generation start, after a restart or while another request is\nstill working. The document is an allowlist: a run identifier, the registered operation, a\nclosed status, the attempt and checkpoint counts, the last committed stage, a closed error code,\ntwo instants and two booleans. It never carries the plan document, a proposal, a pin payload, a\nprompt, a provider message or the process that holds the lease, so a status read cannot leak\nprivate preparation content or operational detail.\n\nAttributes:\n    run_id: Durable run identifier.\n    operation: Registered operation name the run belongs to.\n    status: `needs_input`, `complete`, `partial` or `failed`.\n    attempt_count: Claims the run has taken.\n    stage: Last committed checkpoint stage, or `None` before the first step finished.\n    checkpoints: How many checkpoints the run holds.\n    error_code: Closed code a failed run ended with, or `None`.\n    started_at: Instant the run was pinned.\n    finished_at: Instant the run reached a terminal state, or `None` while it is in progress.\n    resumable: True while the run can still be claimed for another attempt.\n    result_available: True when the run committed its result, so a retry replays instead of\n        running again; the result itself is read from the plan routes.",
@@ -6415,6 +6753,36 @@
         "title": "PlanVersionSummary",
         "type": "object"
       },
+      "PlanWeek": {
+        "additionalProperties": false,
+        "description": "One study week of a plan.\n\nAttributes:\n    week: One-based week index; a plan's weeks are numbered 1..n in order (Engine Spec §5.2\n        \"exact week coverage\").\n    activities: Activities in the order the learner works through them. A week may be empty\n        when its approved capacity is spent elsewhere.",
+        "properties": {
+          "activities": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Activity"
+            },
+            "title": "Activities",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "week": {
+            "minimum": 1,
+            "title": "Week",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "week"
+        ],
+        "title": "PlanWeek",
+        "type": "object"
+      },
       "PolicySection": {
         "additionalProperties": false,
         "description": "Independent policy versions the engine's contracts were written against (plan section 5).\n\nAttributes:\n    evidence_policy_version: Evidence policy version recorded on projections. Enforcement is\n        I4 work; the placeholder version is reported now so the UI cannot imply it is final.\n    source_policy_version: Source selection policy version recorded on a lesson source pack.",
@@ -6439,6 +6807,65 @@
           "source_policy_version"
         ],
         "title": "PolicySection",
+        "type": "object"
+      },
+      "PostponedObjective": {
+        "additionalProperties": false,
+        "description": "One objective whose first scheduled week moved later, or which the revision drops.\n\nIDD §7.2 keeps objective identifiers stable across revisions, so an objective is comparable by\nidentifier alone. Comparing the *first* week that carries an activity for the objective is what\nmakes a postponement visible: moving an activity later inside the same objective's work is not a\npostponement, while a later first week means the learner reaches the objective later.\n\nAttributes:\n    objective_id: `objective:<slug>` identifier both versions target.\n    from_week: First week that carried the objective in the base version, or `None` when\n        the base scheduled nothing for it.\n    to_week: First week that carries the objective in the revision, or `None` when the revision\n        covers it nowhere.\n    reason: Why the objective moved later or was dropped. Required when `to_week` is `None`,\n        because a dropped objective is an omission the learner is shown (Engine Spec §5.2), and\n        absent when it merely moved, because the revision does not omit it.",
+        "properties": {
+          "from_week": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Week"
+          },
+          "objective_id": {
+            "maxLength": 64,
+            "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "title": "Objective Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "to_week": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Week"
+          }
+        },
+        "required": [
+          "objective_id"
+        ],
+        "title": "PostponedObjective",
         "type": "object"
       },
       "PreviewEnvelope": {
@@ -13672,6 +14099,167 @@
           }
         },
         "summary": "Approve one reviewed draft plan version",
+        "tags": [
+          "plans"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/plans/{plan_version}/revisions": {
+      "post": {
+        "description": "Propose one revision of the approved plan version the path names: the revised content is validated as a schedule, written as the base version's next version in the `proposed` state, and returned with the recorded diff of the two versions and the learner's stated reason. The body states the revised content and the reason and nothing else, so the plan identifier, the version written, the approval state and the frozen input pin all come from the version the learner read. Proposing never activates: the journey's active plan stays where it was until the learner approves the new version through the approval route. A base version that moved on is refused as stale with both versions and nothing written, and a repeated request with the same Idempotency-Key returns the stored receipt.",
+        "operationId": "proposeJourneyPlanRevision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_version",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Plan Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 8,
+              "pattern": "^[A-Za-z0-9._~-]+$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "One learner request to revise an approved plan version.\n\nThe path names the journey and the base version, the header names the replay key, and this body\nstates only the revised content and the learner's reason. Nothing here can name an owner, a\njourney, a plan, a version, an approval state or a pin, which is what makes the route's own\nresolution of those facts the only source of them.\n\nAttributes:\n    revised: The proposed content, validated as a schedule by the engine before it is written.\n    reason: Why the learner asked for this revision, at most `MAX_REVISION_REASON_LENGTH`\n        characters. It is recorded with every change the diff lists, so a later reader can tell\n        what the revision was for without re-deriving it.",
+                "properties": {
+                  "reason": {
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "title": "Reason",
+                    "type": "string"
+                  },
+                  "revised": {
+                    "$ref": "#/components/schemas/PlanRevisionProposal"
+                  },
+                  "schema_version": {
+                    "const": 1,
+                    "default": 1,
+                    "title": "Schema Version",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "revised",
+                  "reason"
+                ],
+                "title": "PlanRevisionRequest",
+                "type": "object"
+              }
+            }
+          },
+          "description": "The revised plan content and the learner's reason for changing it. The base version is the path segment and the replay key travels in the `Idempotency-Key` header, so no member names an owner, a journey, a plan, a version, an approval state or a frozen input.",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanRevisionEnvelope"
+                }
+              }
+            },
+            "description": "The proposed plan version, the recorded diff of the two versions, the revision receipt and the version the journey still works through. A revision is a proposal: the active plan does not move until the learner approves the new version."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey, plan version or run with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The journey or the reviewed draft moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or the idempotency key already committed a different request; nothing was written either way."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body does not satisfy the revision contract, or the revision cannot be proposed as it stands: an unknown member, a reason that is blank or too long, a version that is not the base's successor, a revision that changes nothing, a dropped objective with no stated reason, content that exceeds the budget it declares, or a base version that is not approved. Nothing is written and the rejected value is never echoed."
+          }
+        },
+        "summary": "Propose a revision of one approved plan version",
         "tags": [
           "plans"
         ]

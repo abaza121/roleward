@@ -88,10 +88,12 @@ from roleward.api.plans import (
     PlanActivityEntry,
     PlanApprovalDecision,
     PlanGenerationRequest,
+    PlanRevisionProposal,
     PlanRunStatusDocument,
     PlanSurface,
     ScheduledPlanActivity,
     StoredPlanActivities,
+    StoredPlanRevision,
     StoredPlanVersion,
 )
 from roleward.api.routes import plans
@@ -125,19 +127,29 @@ from roleward.engine.contracts.planning import (
 from roleward.engine.contracts.requirements import GapClassification
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import RecordType
-from roleward.engine.runtime.errors import ConflictFailure, NotFoundFailure, RolewardError
+from roleward.engine.runtime.errors import (
+    ConflictFailure,
+    NotFoundFailure,
+    PermissionFailure,
+    RolewardError,
+)
 from roleward.engine.runtime.plan_projection import build_plan_document
 from roleward.engine.runtime.planning import (
     APPROVE_PLAN_OPERATION,
     PLAN_GENERATION_OPERATION,
     CommittedPlanApproval,
     CommittedPlanDraft,
+    CommittedPlanRevision,
     PlanApproval,
     PlanApprovalCommit,
     PlanApprovalRequest,
     PlanApprovalStore,
     PlanDraft,
+    PlanRevisionCommit,
+    PlanRevisionRequest,
+    PlanRevisionStore,
     approve_plan,
+    propose_revision,
 )
 from roleward.engine.runtime.runner import RunCheckpoint, RunSnapshot
 
@@ -585,19 +597,21 @@ def _objectives() -> Mapping[ObjectiveId, LearningObjective]:
 
 
 class _Approvals:
-    """An in-memory `PlanApprovalStore` that refuses exactly what storage would refuse.
+    """An in-memory `PlanApprovalStore` and `PlanRevisionStore` combined.
 
-    It exists so the approval route is proven through the real `approve_plan`: the expected-version
-    check runs inside `commit_approval`, against the version current in this store, and the writes
-    land on a working copy published only when the whole commit succeeds. That is what makes "a
-    stale approval names both versions and writes nothing" observable here while the SQLite
-    implementation stays the mount card's work.
+    It refuses exactly what storage would refuse, for both decisions. It exists so the approval and
+    revision routes are proven through the real `approve_plan` and `propose_revision`: each
+    commit's expected-version check runs inside the commit, against the version current in this
+    store, and the writes land on a working copy published only when the whole decision succeeds.
+    That is what makes "a stale decision names both versions and writes nothing" observable here
+    while the SQLite implementations stay the commit path's own code.
 
     Attributes:
         plans: Committed plan versions per identifier, oldest first.
         objectives: The objective records this store holds.
         current_version: Version storage reports as current for the synthetic plan.
         receipts: Stored approvals keyed by replay key.
+        revisions: Stored revision receipts keyed by replay key.
         writes: Writes a successful commit published.
         commits: Commits attempted, including refused ones.
     """
@@ -625,6 +639,7 @@ class _Approvals:
         self.objectives = dict(_objectives())
         self.current_version = current_version
         self.receipts: dict[str, CommittedPlanApproval] = {}
+        self.revisions: dict[str, CommittedPlanRevision] = {}
         self.writes: list[str] = []
         self.commits = 0
 
@@ -731,6 +746,76 @@ class _Approvals:
         self.receipts[request.replay_key] = receipt
         return receipt
 
+    def stored_revision(
+        self, scope: Scope, operation: str, replay_key: str
+    ) -> CommittedPlanRevision | None:
+        """Read the revision this replay key already committed, if any.
+
+        Args:
+            scope: Owner and journey the key belongs to.
+            operation: Registered operation name the key was used with.
+            replay_key: Caller-supplied replay key.
+
+        Returns:
+            The stored receipt, or `None` for a key that has not committed.
+        """
+        del scope, operation
+        return self.revisions.get(replay_key)
+
+    def commit_revision(self, scope: Scope, commit: PlanRevisionCommit) -> CommittedPlanRevision:
+        """Propose one plan version only if its base is still the current approved version.
+
+        Args:
+            scope: Owner and journey the plan belongs to.
+            commit: The proposed version, its recorded diff and the request naming both versions.
+
+        Returns:
+            The recorded receipt, or the identical stored one on a replay. The journey pointer is
+            deliberately not written, because a revision is a proposal until it is approved.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` when the base is no longer current, with both versions
+                and nothing written.
+            PermissionFailure: `POLICY_REJECTED` when the current version is not approved.
+        """
+        request = commit.request
+        stored = self.revisions.get(request.replay_key)
+        if stored is not None:
+            return stored
+        current = len(self.plans[request.plan_id])
+        if current != request.base_version:
+            raise ConflictFailure(
+                ErrorCode.STALE_VERSION,
+                "the plan moved on from the version the revision starts at; nothing was written.",
+                details={
+                    "record_id": request.plan_id,
+                    "expected_version": request.base_version,
+                    "actual_version": current,
+                },
+                retryable=True,
+            )
+        if self.plans[request.plan_id][-1].approval_state is not PlanApprovalState.APPROVED:
+            raise PermissionFailure(
+                ErrorCode.POLICY_REJECTED,
+                "the stored plan version is not approved; the active plan is unchanged.",
+                details={"record_id": request.plan_id, "field": "approval_state"},
+            )
+        journey = scope.journey_id
+        if journey is None:
+            raise ValueError("a revision commit needs a journey-scoped scope")
+        receipt = CommittedPlanRevision(
+            receipt_id=f"run:revision-{request.replay_key}",
+            journey_id=journey,
+            plan_id=request.plan_id,
+            base_version=request.base_version,
+            revised_version=request.revised.version,
+            reason=request.reason,
+        )
+        self.plans[request.plan_id].append(request.revised)
+        self.revisions[request.replay_key] = receipt
+        self.writes.append("revision_version")
+        return receipt
+
 
 class _Surface:
     """A `PlanSurface` over synthetic records that records what the transport asked for.
@@ -746,6 +831,8 @@ class _Surface:
         plans: Current plan versions per identifier.
         runs: Stored run snapshots per run identifier.
         approvals: Store the approval operation reads and commits through.
+        revisions: The same store seen through `PlanRevisionStore`, which the revision operation
+            reads and commits through.
         objectives: Objective records the synthetic plan targets.
         rubrics: Frozen rubrics per activity, joined by `read_activities` exactly as the mounted
             surface joins the stored `RUBRIC` rows.
@@ -756,6 +843,9 @@ class _Surface:
         read_error: Error `read_plan` raises instead of answering, when set.
         activities_error: Error `read_activities` raises instead of answering, when set.
         status_error: Error `run_status` raises instead of answering, when set.
+        revision: The proposed version a revision answers with, built from the seeded plan.
+        revision_replayed: True while a revision answers as a replay of a stored receipt.
+        active_plan_version: Version the journey works through, as the revision result reports it.
     """
 
     def __init__(self) -> None:
@@ -765,7 +855,11 @@ class _Surface:
         self.runs: dict[RunId, RunSnapshot] = {RUN: _snapshot(RUN)}
         self.objectives = _objectives()
         self.rubrics: dict[ActivityId, Rubric] = {ACTIVITY_ONE: _rubric(ACTIVITY_ONE)}
-        self.approvals: PlanApprovalStore = _Approvals()
+        # One store object serves both ports; the two attributes keep each port's type, so a test
+        # can still substitute a failing approval store without also breaking the revision port.
+        store: _Approvals = _Approvals()
+        self.approvals: PlanApprovalStore = store
+        self.revisions: PlanRevisionStore = store
         self.calls: list[tuple[str, Scope | None]] = []
         self.document_filed: bool = True
         self.generation_error: RolewardError | None = None
@@ -773,6 +867,9 @@ class _Surface:
         self.read_error: RolewardError | None = None
         self.activities_error: RolewardError | None = None
         self.status_error: RolewardError | None = None
+        self.revision: PlanVersion = _plan(2, state=PlanApprovalState.PROPOSED)
+        self.revision_replayed: bool = False
+        self.active_plan_version: int | None = 1
 
     def start_generation(self, scope: Scope, *, replay_key: str) -> PlanDraft:
         """Answer one generation with the seeded draft, or the scripted error.
@@ -926,6 +1023,78 @@ class _Surface:
         if snapshot is None:
             raise NotFoundFailure()
         return snapshot
+
+    def propose_revision(
+        self,
+        scope: Scope,
+        *,
+        version: int,
+        revised: PlanRevisionProposal,
+        reason: str,
+        replay_key: str,
+    ) -> StoredPlanRevision:
+        """Propose one revision through the real operation, over the seeded plan and objectives.
+
+        The route's own contract is what this double is asked to satisfy here, so the revision is
+        built the way the mounted surface builds it — the identifier, successor version, `PROPOSED`
+        state and frozen pin come from the base version, and only the content comes from the body —
+        and then handed to `propose_revision` with the seeded store. That keeps the engine's own
+        schedule, diff and replay rules the ones under test rather than a second copy of them.
+
+        Args:
+            scope: Owner and journey the plan and the revision belong to.
+            version: Exact approved version the learner is revising.
+            revised: The proposed content, which may not name a plan, version or pin.
+            reason: The learner's stated reason for the revision.
+            replay_key: Caller-supplied replay key.
+
+        Returns:
+            The proposed version with its receipt, the recorded diff and the pointer the journey
+            still works through.
+
+        Raises:
+            NotFoundFailure: If the version is not visible in the caller's scope.
+            ConflictFailure: `STALE_VERSION` or `IDEMPOTENCY_CONFLICT`, with nothing written.
+            PermissionFailure: `POLICY_REJECTED` when the base is not approved.
+            RolewardError: Any other typed failure the engine raises unchanged.
+        """
+        self.calls.append(("propose_revision", scope))
+        self._require(scope)
+        if version != 1:
+            # The synthetic journey holds one approved version, so any other is the same not-found
+            # a scoped read raises.
+            raise NotFoundFailure()
+        base = self.plans[PLAN]
+        proposal = PlanRevisionRequest(
+            replay_key=replay_key,
+            plan_id=base.id,
+            base_version=version,
+            revised=PlanVersion(
+                id=base.id,
+                version=base.version + 1,
+                approval_state=PlanApprovalState.PROPOSED,
+                input_versions=base.input_versions,
+                objective_ids=revised.objective_ids,
+                weeks=revised.weeks,
+                week_capacity_minutes=revised.week_capacity_minutes,
+                total_cap_minutes=revised.total_cap_minutes,
+                uncovered_objectives=revised.uncovered_objectives,
+            ),
+            reason=reason,
+        )
+        revision = propose_revision(
+            scope,
+            proposal,
+            revisions=self.revisions,
+            essential_objective_ids=tuple(
+                identifier
+                for identifier, objective in self.objectives.items()
+                if objective.essential
+            ),
+        )
+        self.revision = revision.plan
+        self.revision_replayed = revision.replayed
+        return StoredPlanRevision(revision=revision, active_plan_version=self.active_plan_version)
 
     def _require(self, scope: Scope) -> None:
         """Require the caller's scope to be this surface's owner and journey.
@@ -1573,7 +1742,7 @@ def test_every_plan_route_publishes_its_own_response_model() -> None:
     """Each route names a response model here, which is what makes regeneration mechanical."""
     routes = [route for route in plans.router.routes if isinstance(route, APIRoute)]
 
-    assert len(routes) == 6
+    assert len(routes) == 7
     for route in routes:
         assert route.response_model is not None, route.path
         assert route.response_model.__module__ == "roleward.api.routes.plans", route.path

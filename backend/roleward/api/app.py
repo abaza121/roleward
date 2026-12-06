@@ -111,6 +111,7 @@ from roleward.adapters.persistence.evaluations import (
     EvaluationReceiptCommit,
     evaluation_request_document,
 )
+from roleward.adapters.persistence.plans import SqlitePlanRevisionStore
 from roleward.adapters.persistence.sqlite.commit import SqliteCommitter
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
@@ -167,9 +168,11 @@ from roleward.api.notebook import (
 )
 from roleward.api.plans import (
     PLAN_SURFACE_ATTRIBUTE,
+    PlanRevisionProposal,
     PlanSurface,
     ScheduledPlanActivity,
     StoredPlanActivities,
+    StoredPlanRevision,
     StoredPlanVersion,
 )
 from roleward.api.readiness import READINESS_SURFACE_ATTRIBUTE, ReadinessSurface
@@ -226,6 +229,7 @@ from roleward.engine.contracts.ids import (
     SessionId,
     SpanId,
 )
+from roleward.engine.contracts.knowledge import ContractValidationError
 from roleward.engine.contracts.notebook import (
     LearningNotebook,
     LessonSourcePackStatus,
@@ -324,9 +328,11 @@ from roleward.engine.runtime.planning import (
     PlanApprovalRequest,
     PlanDraft,
     PlanGenerator,
+    PlanRevisionRequest,
     ReviewedCatalogue,
     approve_plan,
     mint_generated_id,
+    propose_revision,
 )
 from roleward.engine.runtime.readiness import get_next_action, get_readiness
 from roleward.engine.runtime.runner import (
@@ -910,6 +916,50 @@ def _plan_at_version(records: RecordStore, scope: Scope, version: int) -> PlanVe
     return candidates[0]
 
 
+def _proposed_revision(base: PlanVersion, revised: PlanRevisionProposal) -> PlanVersion:
+    """Build the plan version one revision proposes, from the base and the submitted content.
+
+    Four facts a revision must not choose come from the base version rather than from the body: the
+    plan identifier, the version written (always the base's successor), the frozen input pin and the
+    `PROPOSED` approval state. The content itself — objectives, weeks, capacities and declared
+    omissions — is the learner's, because that is the decision they are making. Building the value
+    here rather than accepting one from the wire is what makes those four facts unreachable from a
+    request body.
+
+    Args:
+        base: The exact approved version the learner is revising, already read in their scope.
+        revised: The submitted content, already validated as a model by the route.
+
+    Returns:
+        The proposed plan version, which the engine re-validates as a schedule and as the base's
+        single successor before anything is written.
+
+    Raises:
+        ValidationFailure: `INVALID_DOCUMENT` if the revision changes the number of study weeks. A
+            revision compares two versions week by week, so changing the plan's length is a new plan
+            rather than a revision of this one (PRD US-09).
+    """
+    if len(revised.weeks) != len(base.weeks):
+        raise ValidationFailure(
+            ErrorCode.INVALID_DOCUMENT,
+            f"the base version has {len(base.weeks)} study weeks and the revision has "
+            f"{len(revised.weeks)}; a revision compares the two week by week, so changing the "
+            "length of the plan is a new plan rather than a revision of this one (PRD US-09).",
+            details={"field": "weeks"},
+        )
+    return PlanVersion(
+        id=base.id,
+        version=base.version + 1,
+        approval_state=PlanApprovalState.PROPOSED,
+        input_versions=base.input_versions,
+        objective_ids=revised.objective_ids,
+        weeks=revised.weeks,
+        week_capacity_minutes=revised.week_capacity_minutes,
+        total_cap_minutes=revised.total_cap_minutes,
+        uncovered_objectives=revised.uncovered_objectives,
+    )
+
+
 def _approved_plan(stores: I2I4Stores, scope: Scope, version: int | None) -> PlanVersion:
     """Read the requested approved plan version, or the journey's active one.
 
@@ -1165,6 +1215,7 @@ class _PlanSurface:
         _gateway: Model gateway a generation calls outside every transaction.
         _runner: Durable runner the generation claims its attempt through.
         _clock: Injected instant source every write and receipt stamps.
+        _revisions: `PlanRevisionStore` over the same engine, the surface's only port binding.
         _catalogue: Reviewed catalogue the first generation read, cached for later generations.
     """
 
@@ -1182,12 +1233,13 @@ class _PlanSurface:
             stores: The SQLite adapters built over the application's engine.
             gateway: Model gateway the planner calls.
             runner: Durable runner the generation leases and fences its attempt through.
-            clock: Injected instant source.
+            clock: Injected instant source, which also stamps a revision's receipt.
         """
         self._stores = stores
         self._gateway = gateway
         self._runner = runner
         self._clock = clock
+        self._revisions = SqlitePlanRevisionStore(stores.engine, clock=clock)
         self._catalogue: ReviewedCatalogue | None = None
 
     def start_generation(self, scope: Scope, *, replay_key: str) -> PlanDraft:
@@ -1394,6 +1446,93 @@ class _PlanSurface:
             ),
         )
         return approval
+
+    def propose_revision(
+        self,
+        scope: Scope,
+        *,
+        version: int,
+        revised: PlanRevisionProposal,
+        reason: str,
+        replay_key: str,
+    ) -> StoredPlanRevision:
+        """Propose one revision of an approved plan version, without activating it.
+
+        The base version is resolved through `_plan_at_version`, the same scoped read an approval
+        uses, so a foreign version and a version that never existed are the one `NOT_FOUND`. The
+        proposed version is built from that base — its identifier, its successor version, the
+        `PROPOSED` state and its frozen input pin — and from the body's content only, which is what
+        stops a learner from revising a plan they did not read or claiming an approval they never
+        gave. The objectives the content declares are read at their current version, because the
+        question the scheduler asks is whether an objective is essential now.
+
+        Args:
+            scope: Owner and journey the plan and the revision belong to.
+            version: Exact approved version the learner is revising.
+            revised: The proposed content.
+            reason: The learner's stated reason for the revision.
+            replay_key: `Idempotency-Key` value that makes the proposal replayable.
+
+        Returns:
+            The proposed version read back from the record its receipt names, with the receipt, the
+            recorded diff and the version the journey still works through.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` with both versions when the base moved on, and
+                `IDEMPOTENCY_CONFLICT` when the key already recorded another revision; nothing is
+                written either way.
+            PermissionFailure: `POLICY_REJECTED` when the base is not approved or the revised
+                content is not schedulable against the objectives it declares.
+            ValidationFailure: `INVALID_DOCUMENT` when the two versions are not one revision of one
+                plan, the revision changes nothing, it drops an objective without a reason, or the
+                content declares an objective this scope does not hold.
+            NotFoundFailure: If the plan or the journey is not visible in the scope.
+            RolewardError: `AMBIGUOUS_ENTITY` if more than one body of plan records in the journey
+                holds that version; a revision never picks one of them.
+        """
+        _require_journey_scope(scope)
+        base = _plan_at_version(self._stores.records, scope, version)
+        proposed = _proposed_revision(base, revised)
+        # The objective records decide which objectives are essential, so they are read here, in the
+        # caller's scope, and the scheduler is given the set the content declares rather than one
+        # this surface would have to invent.
+        objectives = self._stores.approvals.stored_objectives(scope, proposed.objective_ids)
+        missing = sorted(set(proposed.objective_ids) - set(objectives))
+        if missing:
+            raise InvalidDocumentFailure(
+                f"the revision declares objective {missing[0]}, which this scope does not hold; a "
+                "revision cannot be validated against an objective storage cannot read.",
+                record_id=missing[0],
+                field="objective_ids",
+            )
+        try:
+            revision = propose_revision(
+                scope,
+                PlanRevisionRequest(
+                    replay_key=replay_key,
+                    plan_id=base.id,
+                    base_version=version,
+                    revised=proposed,
+                    reason=reason,
+                ),
+                revisions=self._revisions,
+                essential_objective_ids=tuple(
+                    identifier
+                    for identifier, objective in objectives.items()
+                    if objective.essential
+                ),
+            )
+        except ContractValidationError as error:
+            # A schedule or diff violation the contract validators raise is the typed
+            # `INVALID_DOCUMENT` refusal a client acts on, not an unhandled 500.
+            raise ValidationFailure(error.code, str(error)) from error
+        # The journey pointer is read after the commit, so a revision that had moved it could not
+        # hide behind a value read before. A revision never writes it (US-10).
+        active = self._stores.pointers.active_plan(scope)
+        return StoredPlanRevision(
+            revision=revision,
+            active_plan_version=None if active is None else active[1],
+        )
 
     def run_status(self, scope: Scope, run_id: RunId) -> RunSnapshot:
         """Read one plan run's persisted lifecycle state inside the caller's scope.
