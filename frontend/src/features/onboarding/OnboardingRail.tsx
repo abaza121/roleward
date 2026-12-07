@@ -4,6 +4,7 @@ import { ApiError, createJourney } from "../../api/client";
 import type { JourneyDetail } from "../../api/client";
 import { listSkills } from "../../api/skillProfile";
 import type { SkillCatalogEntry } from "../../api/skillProfile";
+import { useMediaQuery } from "../../components/useMediaQuery";
 import { useSession } from "../auth/sessionContext";
 import { AccountStep } from "./AccountStep";
 import { AvailabilityStep } from "./AvailabilityStep";
@@ -29,6 +30,15 @@ import type { ReviewStage } from "./onboardingJourney";
 import type { OnboardingStepId } from "./onboardingTypes";
 import { validateAvailabilityStep, validateGoalStep } from "./onboardingValidation";
 import styles from "./OnboardingRail.module.css";
+
+/**
+ * The viewport query the rail treats as narrow.
+ *
+ * It restates the stylesheet's `min-width: 48rem` row rule from the other side, so the viewport that
+ * renders the one-column layout is the one that gets the compact rail. Only the shape of the
+ * navigation changes; the steps, the draft and the step panel do not depend on it.
+ */
+const NARROW_RAIL_QUERY = "(max-width: 47.99rem)";
 
 /** Props of the onboarding rail. */
 export type OnboardingRailProps = {
@@ -73,6 +83,12 @@ function describeStep(step: OnboardingStepId): string {
  * and Continue. There is no Save control anywhere: the durable parts are the skill profile committed
  * when the skills step is left, and the journey created by one action on the review step.
  *
+ * **One landmark, two shapes.** Above 48rem the list sits beside the panel, unchanged. Below it the
+ * count and the current task are stated above the form and the same list waits behind one labelled
+ * disclosure, because a five-row column above the form makes a learner on a phone scroll past four
+ * future steps to answer the one they are on. Exactly one shape is in the document at a time, so a
+ * duplicate list is never announced or focused.
+ *
  * **A step validates before it advances.** A refusal shows the step's one `role="alert"` summary,
  * whose entries link to the offending controls, moves focus to it, marks each control `aria-invalid`
  * and describes it with its message, and never clears an answer. A step that fails does not advance,
@@ -103,6 +119,9 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
   const [restored] = useState<OnboardingDraft | null>(() => readOnboardingDraft());
   const [draft, setDraft] = useState<OnboardingDraft>(() => restored ?? emptyDraft());
   const [showErrors, setShowErrors] = useState(false);
+  // The narrow step list is a native disclosure. This only decides whether that list is in the
+  // document at all: while the disclosure is closed its entries are neither announced nor focusable.
+  const [stepsOpen, setStepsOpen] = useState(false);
   const [catalog, setCatalog] = useState<readonly SkillCatalogEntry[] | null>(null);
   const [catalogFailure, setCatalogFailure] = useState<string | null>(null);
   const [catalogAttempt, setCatalogAttempt] = useState(0);
@@ -128,6 +147,7 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
 
   const step = draft.step;
   const stepIndex = stepIndexOf(step);
+  const narrow = useMediaQuery(NARROW_RAIL_QUERY);
 
   // One write per change, so a reload deterministically restores what is on the screen, and no entry
   // at all while nobody is signed in: the draft belongs to one account, so it is cleared rather than
@@ -385,33 +405,64 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
   /**
    * Renders the step list: one ordered list, the current step marked with `aria-current` and in words,
    * and completed steps marked in words as well.
+   * @returns The ordered list both rail shapes show.
+   */
+  const stepItems = (): JSX.Element => (
+    <ol className={styles.stepList}>
+      {ONBOARDING_STEPS.map((entry, index) => {
+        const current = entry.id === step;
+        const done = index < stepIndex;
+        const modifier = current ? styles.stepCurrent : done ? styles.stepDone : "";
+        return (
+          <li
+            aria-current={current ? "step" : undefined}
+            className={[styles.stepItem, modifier].filter((name) => name !== "").join(" ")}
+            key={entry.id}
+          >
+            <span className={styles.stepLabel}>
+              {String(index + 1)}. {entry.label}
+            </span>
+            <span className={styles.stepState}>
+              {current ? "Current step" : done ? "Completed" : "Not reached yet"}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+
+  /**
+   * Renders the navigation in the shape the viewport calls for, under one landmark name.
+   *
+   * Above the breakpoint the list is exactly what it always was. Below it the step count and the
+   * current task stand above the panel's `h2`, and the four remaining steps wait behind a collapsed
+   * disclosure, so no future step's controls stand above the current form. Only one shape is
+   * rendered: the wide list is not hidden with CSS, because a duplicate list would be announced
+   * twice and could take focus.
    * @returns The labelled navigation region.
    */
-  const stepList = (): JSX.Element => (
-    <nav aria-label="Onboarding steps">
-      <ol className={styles.stepList}>
-        {ONBOARDING_STEPS.map((entry, index) => {
-          const current = entry.id === step;
-          const done = index < stepIndex;
-          const modifier = current ? styles.stepCurrent : done ? styles.stepDone : "";
-          return (
-            <li
-              aria-current={current ? "step" : undefined}
-              className={[styles.stepItem, modifier].filter((name) => name !== "").join(" ")}
-              key={entry.id}
-            >
-              <span className={styles.stepLabel}>
-                {String(index + 1)}. {entry.label}
-              </span>
-              <span className={styles.stepState}>
-                {current ? "Current step" : done ? "Completed" : "Not reached yet"}
-              </span>
-            </li>
-          );
-        })}
-      </ol>
-    </nav>
-  );
+  const stepList = (): JSX.Element => {
+    if (!narrow) {
+      return <nav aria-label="Onboarding steps">{stepItems()}</nav>;
+    }
+    return (
+      <nav aria-label="Onboarding steps" className={styles.compactRail}>
+        <p className={styles.compactStatus}>
+          {`Step ${String(stepIndex + 1)} of ${String(ONBOARDING_STEPS.length)} · `}
+          {stepLabelOf(step)}
+        </p>
+        <details
+          className={styles.disclosure}
+          onToggle={(event) => {
+            setStepsOpen(event.currentTarget.open);
+          }}
+        >
+          <summary className={styles.disclosureSummary}>Show all five steps</summary>
+          {stepsOpen ? stepItems() : null}
+        </details>
+      </nav>
+    );
+  };
 
   /**
    * Renders the panel of the draft's current step.
