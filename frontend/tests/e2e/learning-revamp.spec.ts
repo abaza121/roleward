@@ -1253,6 +1253,51 @@ const PROGRESS_SURFACE: Surface = {
 /** The three surfaces of the story, in the order the learner meets them. */
 const SURFACES: readonly Surface[] = [JOURNEY_SURFACE, NOTEBOOK_SURFACE, PROGRESS_SURFACE];
 
+/** One signed-in route of the full experience capture, named by its slug and path. */
+interface FullSurface {
+  readonly slug: string;
+  readonly path: string;
+}
+
+/** Every signed-in route the shared I5 fixture answers, in navigation order. */
+const FULL_SURFACES: readonly FullSurface[] = [
+  { slug: "onboarding", path: "/app/onboarding" },
+  { slug: "journey", path: "/app/journey" },
+  { slug: "goal", path: "/app/journey/goal" },
+  { slug: "inputs", path: "/app/journey/inputs" },
+  { slug: "review", path: "/app/journey/review" },
+  { slug: "plan", path: "/app/journey/plan" },
+  { slug: "path", path: "/app/journey/path" },
+  { slug: "notebook", path: "/app/journey/notebook" },
+  { slug: "assessment", path: "/app/journey/assessment" },
+  { slug: "progress", path: "/app/journey/progress" },
+  { slug: "readiness", path: "/app/journey/readiness" },
+  { slug: "export", path: "/app/journey/export" },
+  { slug: "data-privacy", path: "/app/settings/data" },
+];
+
+/** Directory the full-experience captures are written under. */
+const FULL_SCREENSHOT_PARTS: readonly string[] = [
+  "docs",
+  "evidence",
+  "learning-revamp",
+  "screens",
+  "full",
+];
+
+/** One image the full-experience capture wrote, with its page and viewport. */
+interface FullCapture {
+  readonly page: string;
+  readonly path: string;
+  readonly viewport: string;
+  readonly file: string;
+  readonly bytes: number;
+}
+
+/** Images the full-experience capture wrote in this run. */
+const fullCaptures: FullCapture[] = [];
+
+
 /** One written image, as the manifest records it. */
 type CaptureEntry = {
   /** Slug of the surface the image shows. */
@@ -1386,6 +1431,69 @@ async function openSurface(page: Page, surface: Surface): Promise<void> {
 }
 
 /**
+ * Captures one signed-in route at one viewport under `screens/full/`.
+ *
+ * The write is skipped unless `E2E_CAPTURE=1`, so an ordinary run measures the routes and writes
+ * nothing. The image is viewport-sized and the caret is hidden, matching the LR-19 captures.
+ * @param page The browser page showing the route.
+ * @param surface The route being captured.
+ * @param viewport The viewport to capture it at.
+ */
+async function captureFullSurface(
+  page: Page,
+  surface: FullSurface,
+  viewport: { readonly label: string; readonly width: number; readonly height: number },
+): Promise<void> {
+  if (!captureRequested()) {
+    return;
+  }
+  const { fs, path } = await loadNodeModules();
+  const directory = path.join(await repositoryRoot(), ...FULL_SCREENSHOT_PARTS);
+  await fs.mkdir(directory, { recursive: true });
+  const file = `${surface.slug}-${viewport.label}.png`;
+  const absolute = path.join(directory, file);
+  await page.screenshot({ path: absolute, type: "png", caret: "hide", scale: "css" });
+  const stats = await fs.stat(absolute);
+  fullCaptures.push({
+    page: surface.slug,
+    path: surface.path,
+    viewport: viewport.label,
+    file,
+    bytes: stats.size,
+  });
+}
+
+/**
+ * Writes `screens/full/manifest.json` for the full-experience captures.
+ * @returns The manifest's absolute path.
+ */
+async function writeFullManifest(): Promise<string> {
+  const { fs, path } = await loadNodeModules();
+  const directory = path.join(await repositoryRoot(), ...FULL_SCREENSHOT_PARTS);
+  const sorted = [...fullCaptures].sort((left, right) =>
+    left.page === right.page
+      ? left.viewport.localeCompare(right.viewport)
+      : left.page.localeCompare(right.page),
+  );
+  const document = {
+    schema_version: 1,
+    captured_by: "frontend/tests/e2e/learning-revamp.spec.ts",
+    capture_flag: `${CAPTURE_ENV_VAR}=1`,
+    commit: await headCommit(await repositoryRoot()),
+    viewports: [PHONE, DESKTOP].map((viewport) => ({
+      label: viewport.label,
+      width: viewport.width,
+      height: viewport.height,
+    })),
+    image_count: sorted.length,
+    screenshots: sorted,
+  };
+  const absolute = path.join(directory, "manifest.json");
+  await fs.writeFile(absolute, `${JSON.stringify(document, null, 2)}\n`, "utf8");
+  return absolute;
+}
+
+/**
  * Captures one surface at one viewport and records the entry for the manifest.
  *
  * The write is skipped unless `E2E_CAPTURE=1`, so an ordinary run measures the page and writes
@@ -1471,6 +1579,38 @@ test.afterAll(async () => {
     return;
   }
   await writeManifest(await screenshotsDirectory());
+});
+
+test("test_the_whole_signed_in_experience_is_captured_for_review", async ({
+  page,
+  consoleGate,
+}) => {
+  test.setTimeout(300_000);
+
+  // The shared fixture models a build without the additive analysis-operation routes, so its
+  // documented scoped 404 is the one refusal this capture provokes (the same rule LR-BR-04 added to
+  // the i1/i5 gates). It is one exact path prefix, never a blanket 404 tolerance.
+  consoleGate.tolerated.push({
+    status: "404",
+    path: /^\/api\/v1\/journeys\/[^/]+\/analysis-operations$/,
+  });
+
+  // Act: every signed-in route the shared fixture answers is opened at both review viewports. The
+  // page is awaited on its own h1, not a hard-coded title, so a renamed heading is captured rather
+  // than silently skipped.
+  for (const viewport of [PHONE, DESKTOP]) {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    for (const surface of FULL_SURFACES) {
+      await page.goto(surface.path);
+      await expect(page.locator("main h1").first()).toBeVisible({ timeout: 15_000 });
+      await settled(page);
+      await captureFullSurface(page, surface, viewport);
+    }
+  }
+
+  if (captureRequested() && fullCaptures.length > 0) {
+    await writeFullManifest();
+  }
 });
 
 test("test_the_three_surfaces_are_captured_at_both_viewports_and_fit_the_review_widths", async ({
