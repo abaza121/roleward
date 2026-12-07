@@ -176,7 +176,7 @@ export function SettingsDataPage(): JSX.Element {
               this account and the data derived from it, the account record and its sessions, and it
               keeps one hashed receipt that states what was removed and when. It asks you to type the
               account&rsquo;s email address, and it refuses a confirmation that is out of date.{" "}
-              <a className={styles.link} href="#account-deletion">
+              <a className={`${styles.link} ${styles.jump}`} href="#account-deletion">
                 Go to the account deletion control
               </a>
               .
@@ -186,7 +186,7 @@ export function SettingsDataPage(): JSX.Element {
               its goal, its learning path and everything derived from them, and it keeps your skill
               profile, because the profile belongs to your account rather than to one journey. It
               asks you to type the journey title and it refuses a confirmation that is out of date.{" "}
-              <a className={styles.link} href="#journey-deletion">
+              <a className={`${styles.link} ${styles.jump}`} href="#journey-deletion">
                 Go to the journey deletion control
               </a>
               .

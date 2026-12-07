@@ -79,6 +79,15 @@
   margin: 0;
 }
 
+/* The prose jump links. They are real targets, not decoration, so each carries the 44 px minimum
+   height WCAG 2.2 AA asks of a pointer target instead of the 21 px line box a bare inline anchor
+   would have (2.5.8). */
+.jump {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+}
+
 /* The one anchor on the page: the default link colour is replaced by the focus token, and the
    visible focus ring is the same one every other link in the shell uses. */
 .link {

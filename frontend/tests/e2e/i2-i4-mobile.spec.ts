@@ -413,6 +413,14 @@ async function stubApi(
       await route.fulfill({ json: envelope(PROGRESS_REPORT) });
       return;
     }
+    if (path.endsWith("/inputs") && method === "GET") {
+      // The data page's journey danger zone reads the journey's own metadata-only source list to
+      // learn each source's version; an empty list is the honest answer for this fixture journey.
+      await route.fulfill({
+        json: envelope({ schema_version: 1, inputs: [] }),
+      });
+      return;
+    }
     if (path.endsWith("/readiness")) {
       await route.fulfill({ json: envelope(READINESS_REPORT) });
       return;
