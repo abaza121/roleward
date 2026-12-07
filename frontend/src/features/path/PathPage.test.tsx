@@ -216,8 +216,8 @@ type PageAnswers = {
   readonly path?: () => Response;
   /** Replaces the first progress answer; the fixture fold and report by default. */
   readonly progress?: (call: number, request: StubbedRequest) => Response | Promise<Response>;
-  /** Replaces the skip write's answer; a committed receipt by default. */
-  readonly skip?: (request: StubbedRequest) => Response;
+  /** Replaces the skip write's answer with its own fold; the fixture's skipped fold by default. */
+  readonly skipFold?: () => Response;
 };
 
 /** One mounted page and the record of what it asked for. */
@@ -281,17 +281,29 @@ function pageStubs(answers: PageAnswers & { requests: StubbedRequest[] }): ApiSt
       method: "POST",
       respond: (request) => {
         answers.requests.push(request);
-        return (
-          answers.skip?.(request) ??
-          jsonResponse(
-            201,
-            successBody({
-              schema_version: 1,
-              event_id: "event:0190f420-9000-7000-8000-abcdefabcdef",
-              step_key: STEP_RETRY,
-              reason: "I have used retries in production and cannot show it here.",
-            }),
-          )
+        const skipped = answers.skipFold?.();
+        if (skipped !== undefined) {
+          return skipped;
+        }
+        // The route answers the refreshed fold, not a receipt of the write: the page renders the
+        // server's own answer and the fixture states the step as the fold recorded it.
+        return jsonResponse(
+          200,
+          successBody({
+            ...fixtureFold(),
+            steps: fixtureFold().steps.map((entry) =>
+              entry.step_key === STEP_RETRY
+                ? {
+                    ...entry,
+                    state: "skipped",
+                    reason: "I have used retries in production and cannot show it here.",
+                  }
+                : entry,
+            ),
+            next_step: null,
+            reason:
+              "every step of this path is either done, skipped or blocked, so nothing is actionable.",
+          }),
         );
       },
     },
@@ -662,6 +674,7 @@ describe("the path and progress page", () => {
     );
     expect(write?.body).toEqual({
       schema_version: 1,
+      path_version: 3,
       reason: "I have used retries in production and cannot show it here.",
     });
     expect(write?.headers.get("X-CSRF-Token")).toBe("csrf-synthetic-token");
@@ -699,6 +712,7 @@ describe("the path and progress page", () => {
     const [write] = page.requests.filter((request) => request.method === "POST");
     expect(write?.body).toEqual({
       schema_version: 1,
+      path_version: 3,
       reason: "The learner skipped this step without stating a reason.",
     });
   });
