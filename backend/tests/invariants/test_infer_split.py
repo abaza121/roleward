@@ -24,6 +24,14 @@ even one call fits dispatches nothing; and a sibling that failed leaves its comm
 result identifier reusable for a later request (D05's resumption). Each case is exercised over
 scripted outcomes only.
 
+**A resumed run redoes only what is missing.** D05 joins the strategy to D03's compatibility
+decision: the caller hands the pins it holds and the candidate its own scoped read returned, and a
+compatible, current, authorised committed child is adopted as `REUSED` under the identifier it
+already committed. Its callable never runs, the gap call joins on the stored identifier, and an
+ineligible candidate — stale, revoked, deleted, foreign, partial or uncommitted — is dispatched
+again with D03's closed refusal label on the outcome. Reuse lowers the dispatched work, so a two-way
+request that has one child left never asks for an overlap reservation it no longer needs.
+
 **Nothing here reaches a provider, a database or a clock.** The module binds no transport, store or
 time source, takes every effect as a callable, and the tests build their children from local
 functions, so the suite's autouse transport guard stays in force and no test needs a network, a
@@ -34,18 +42,27 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from types import ModuleType
-from typing import Final
+from typing import Final, cast, get_args
 
 import pytest
 
 import roleward.engine.runtime.analysis_split as analysis_split
+from roleward.engine.runtime.analysis_reuse import (
+    CompatibilityPins,
+    ExistingWork,
+    ReuseReason,
+    SourcePin,
+    compatibility_digest,
+)
 from roleward.engine.runtime.analysis_split import (
     MAX_CONCURRENT,
     REPORT_ORDER,
     ChildCall,
     ChildOutcome,
     ChildStatus,
+    RecoveryInputs,
     SplitLimits,
     SplitReason,
     SplitRecorder,
@@ -65,6 +82,55 @@ TWO_SLOTS: Final[SplitLimits] = SplitLimits(max_concurrent=2, single_task_fits=T
 
 #: A serial run's limits: one slot, and one call that fits.
 ONE_SLOT: Final[SplitLimits] = SplitLimits(max_concurrent=1, single_task_fits=True)
+
+#: One owner and journey, and a second of each so a foreign candidate is one field away.
+OWNER_ID: Final[str] = "owner-split-a"
+OTHER_OWNER_ID: Final[str] = "owner-split-b"
+JOURNEY_ID: Final[str] = "journey:0190f3a0-6600-7000-8000-000000000011"
+OTHER_JOURNEY_ID: Final[str] = "journey:0190f3a0-6600-7000-8000-000000000012"
+
+#: The two exact source versions a review pins, on the repository's `source:` grammar.
+ADVERT_SOURCE_ID: Final[str] = "source:0190f3a0-7100-7000-8000-000000000021"
+ADVERT_SNAPSHOT_ID: Final[str] = "source:0190f3a0-7100-7000-8000-000000000031"
+CV_SOURCE_ID: Final[str] = "source:0190f3a0-7100-7000-8000-000000000022"
+CV_SNAPSHOT_ID: Final[str] = "source:0190f3a0-7100-7000-8000-000000000032"
+
+#: The pins both children of one review share, which is what a recovery candidate is judged against.
+REVIEW_PINS: Final[CompatibilityPins] = CompatibilityPins(
+    owner_id=OWNER_ID,
+    journey_id=JOURNEY_ID,
+    kind="review",
+    input_pins=(
+        SourcePin(
+            source_id=ADVERT_SOURCE_ID,
+            snapshot_id=ADVERT_SNAPSHOT_ID,
+            version=3,
+            content_hash="41" * 32,
+        ),
+        SourcePin(
+            source_id=CV_SOURCE_ID,
+            snapshot_id=CV_SNAPSHOT_ID,
+            version=5,
+            content_hash="42" * 32,
+        ),
+    ),
+    requirement_scope_digest="5a" * 32,
+    catalog_version=7,
+    prompt_version="analyse-review-v3",
+    schema_version=3,
+    policy_version="review-policy-v2",
+    model_profile="scripted-standard",
+)
+
+#: The two runs an earlier request committed: what a resumed run may adopt instead of redoing them.
+JOB_RUN_ID: Final[str] = "run:0190f3a0-3300-7000-8000-000000000021"
+CANDIDATE_RUN_ID: Final[str] = "run:0190f3a0-3300-7000-8000-000000000022"
+JOB_WORK: Final[ExistingWork] = ExistingWork(
+    run_id=JOB_RUN_ID, pins=REVIEW_PINS, status="complete", result_committed=True
+)
+CANDIDATE_WORK: Final[ExistingWork] = ExistingWork(
+    run_id=CANDIDATE_RUN_ID, pins=REVIEW_PINS, status="complete", result_committed=True
+)
 
 
 def committed(stage: SplitStage) -> ChildOutcome:
@@ -186,11 +252,33 @@ def _quiet(stage: SplitStage, status: ChildStatus) -> None:
     """
 
 
+def resuming(
+    *,
+    job: ExistingWork | None = None,
+    candidate: ExistingWork | None = None,
+) -> RecoveryInputs:
+    """Return the recovery inputs a caller holding those two candidates would pass.
+
+    Args:
+        job: Candidate the caller read for the advert child, or `None` for none.
+        candidate: Candidate the caller read for the candidate child, or `None` for none.
+
+    Returns:
+        Recovery inputs naming the shared pins beside every candidate the caller holds.
+    """
+    return RecoveryInputs(
+        job=None if job is None else (REVIEW_PINS, job),
+        candidate=None if candidate is None else (REVIEW_PINS, candidate),
+    )
+
+
 def run_scripted(
     script: Scripted,
     *,
     strategy: Strategy,
     limits: SplitLimits,
+    pins: CompatibilityPins | None = None,
+    recovery: RecoveryInputs | None = None,
     execute: Callable[[Sequence[ChildCall]], Sequence[ChildOutcome]] | None = None,
     admit: Callable[[tuple[SplitStage, ...]], bool] | None = None,
     observe: Callable[[SplitStage, ChildStatus], None] | None = None,
@@ -202,6 +290,8 @@ def run_scripted(
         script: Scripted provider stand-in whose children and admission are used.
         strategy: Strategy the run requests.
         limits: Admission facts of the run.
+        pins: The shared pins a recovery candidate is judged against.
+        recovery: What the caller already holds, keyed by stage.
         execute: Executor to use instead of the scripted serial one.
         admit: Admission callback to use instead of the scripted one.
         observe: Observer to use instead of the quiet default.
@@ -213,6 +303,8 @@ def run_scripted(
     return run_split(
         strategy=strategy,
         limits=limits,
+        pins=pins,
+        recovery=recovery,
         execute_job=script.job,
         execute_candidate=script.candidate,
         execute_gaps=script.gaps,
@@ -616,6 +708,319 @@ def test_an_invalid_concurrency_is_refused(strategy: Strategy, limits: SplitLimi
     assert script.admissions == []
 
 
+def test_an_eligible_committed_child_is_reused_and_not_redone() -> None:
+    """A compatible committed child is adopted as REUSED and its callable is never handed over."""
+    script = Scripted(committed_all())
+
+    report = run_scripted(
+        script,
+        strategy=Strategy.SERIAL,
+        limits=TWO_SLOTS,
+        pins=REVIEW_PINS,
+        recovery=resuming(job=JOB_WORK),
+    )
+
+    job = report.outcome(SplitStage.JOB)
+    assert job.status is ChildStatus.REUSED
+    assert job.result_id == JOB_RUN_ID
+    assert job.reason is None
+    # The advert child's callable is absent from the log, so nothing re-derived its result.
+    assert script.latch == ["candidate", f"gaps:{JOB_RUN_ID}:{CANDIDATE_RESULT}"]
+    assert script.batches == [1, 1]
+    assert report.outcome(SplitStage.CANDIDATE).result_id == CANDIDATE_RESULT
+    assert report.outcome(SplitStage.GAPS).status is ChildStatus.COMMITTED
+    assert report.gap_started is True
+
+
+def test_a_reused_child_keeps_its_original_result_identifier() -> None:
+    """Two adopted children are joined on the identifiers they committed, not on fresh ones."""
+    script = Scripted(committed_all())
+
+    report = run_scripted(
+        script,
+        strategy=Strategy.SERIAL,
+        limits=ONE_SLOT,
+        pins=REVIEW_PINS,
+        recovery=resuming(job=JOB_WORK, candidate=CANDIDATE_WORK),
+    )
+
+    assert [outcome.result_id for outcome in report.outcomes] == [
+        JOB_RUN_ID,
+        CANDIDATE_RUN_ID,
+        GAP_RESULT,
+    ]
+    assert script.batches == [1]
+    assert script.latch == [f"gaps:{JOB_RUN_ID}:{CANDIDATE_RUN_ID}"]
+    assert JOB_RESULT not in script.latch[0]
+    assert report.outcome(SplitStage.JOB).reuse_reason == "exact_match"
+    assert report.outcome(SplitStage.CANDIDATE).reuse_reason == "exact_match"
+
+
+def test_gaps_still_run_after_two_reused_children() -> None:
+    """Two adopted children are a complete dependency set, so the gap stage still runs."""
+    script = Scripted(committed_all())
+
+    report = run_scripted(
+        script,
+        strategy=Strategy.TWO_WAY,
+        limits=TWO_SLOTS,
+        pins=REVIEW_PINS,
+        recovery=resuming(job=JOB_WORK, candidate=CANDIDATE_WORK),
+    )
+
+    assert report.gap_started is True
+    assert report.outcome(SplitStage.GAPS) == committed(SplitStage.GAPS)
+    assert script.latch == [f"gaps:{JOB_RUN_ID}:{CANDIDATE_RUN_ID}"]
+    assert script.batches == [1]
+    # No overlap was dispatched, so the two-way request reports the serial shape it applied.
+    assert report.strategy is Strategy.SERIAL
+    assert report.serial_fallback_reason == SplitReason.RECOVERED
+    assert report.peak_outstanding == 1
+
+
+@pytest.mark.parametrize(
+    ("candidate", "label"),
+    [
+        (replace(JOB_WORK, pins=replace(REVIEW_PINS, catalog_version=8)), "stale_pins"),
+        (replace(JOB_WORK, revoked_source_ids=(ADVERT_SOURCE_ID,)), "revoked_source"),
+        (replace(JOB_WORK, deleted=True), "deleted"),
+    ],
+    ids=("stale_pins", "revoked_source", "deleted"),
+)
+def test_a_stale_or_revoked_or_deleted_child_is_dispatched_anew(
+    candidate: ExistingWork, label: str
+) -> None:
+    """A refused candidate is an ordinary recovery: the child runs again and says why."""
+    script = Scripted(committed_all())
+
+    report = run_scripted(
+        script,
+        strategy=Strategy.SERIAL,
+        limits=ONE_SLOT,
+        pins=REVIEW_PINS,
+        recovery=resuming(job=candidate),
+    )
+
+    job = report.outcome(SplitStage.JOB)
+    assert job.status is ChildStatus.COMMITTED
+    assert job.result_id == JOB_RESULT
+    assert job.reuse_reason == label
+    assert script.latch == ["job", "candidate", f"gaps:{JOB_RESULT}:{CANDIDATE_RESULT}"]
+    # The refused candidate's identifier never reaches the report or the gap join.
+    assert JOB_RUN_ID not in {outcome.result_id for outcome in report.outcomes}
+
+
+@pytest.mark.parametrize(
+    ("candidate", "label"),
+    [
+        (replace(JOB_WORK, status="queued"), "incomplete"),
+        (replace(JOB_WORK, status="partial"), "incomplete"),
+        (replace(JOB_WORK, result_committed=False), "not_committed"),
+    ],
+    ids=("queued", "partial", "uncommitted"),
+)
+def test_a_partial_or_uncommitted_child_never_satisfies_recovery(
+    candidate: ExistingWork, label: str
+) -> None:
+    """An unfinished or uncommitted row never satisfies a dependency, whatever its pins say."""
+    script = Scripted(committed_all())
+
+    report = run_scripted(
+        script,
+        strategy=Strategy.SERIAL,
+        limits=ONE_SLOT,
+        pins=REVIEW_PINS,
+        recovery=resuming(job=candidate),
+    )
+
+    job = report.outcome(SplitStage.JOB)
+    assert job.status is ChildStatus.COMMITTED
+    assert job.reuse_reason == label
+    assert ChildStatus.REUSED not in outcome_statuses(report)
+    assert script.latch[0] == "job"
+    assert f"gaps:{JOB_RESULT}:{CANDIDATE_RESULT}" in script.latch
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        replace(JOB_WORK, pins=replace(REVIEW_PINS, owner_id=OTHER_OWNER_ID)),
+        replace(JOB_WORK, pins=replace(REVIEW_PINS, journey_id=OTHER_JOURNEY_ID)),
+    ],
+    ids=("other_owner", "other_journey"),
+)
+def test_a_foreign_owner_or_journey_never_satisfies_recovery(candidate: ExistingWork) -> None:
+    """Another owner's or journey's run is never adopted, and its identifier never travels."""
+    script = Scripted(committed_all())
+
+    report = run_scripted(
+        script,
+        strategy=Strategy.SERIAL,
+        limits=ONE_SLOT,
+        pins=REVIEW_PINS,
+        recovery=resuming(job=candidate),
+    )
+
+    job = report.outcome(SplitStage.JOB)
+    assert job.status is ChildStatus.COMMITTED
+    assert job.result_id == JOB_RESULT
+    assert job.reuse_reason == "foreign_scope"
+    assert JOB_RUN_ID not in {outcome.result_id for outcome in report.outcomes}
+    assert script.latch == ["job", "candidate", f"gaps:{JOB_RESULT}:{CANDIDATE_RESULT}"]
+
+
+def test_recovery_lowers_the_dispatched_work_to_only_the_missing_stages() -> None:
+    """A two-way request with one recovered child dispatches one child and asks for no overlap."""
+    script = Scripted(committed_all())
+
+    def admit(stages: tuple[SplitStage, ...]) -> bool:
+        """Fail the test when a run with one child left asks for an overlap reservation.
+
+        Args:
+            stages: Stages the module asks to overlap.
+
+        Returns:
+            Never returns.
+
+        Raises:
+            AssertionError: Always, because one child needs no overlap.
+        """
+        raise AssertionError(f"asked to admit {stages} although one child was already committed")
+
+    report = run_scripted(
+        script,
+        strategy=Strategy.TWO_WAY,
+        limits=TWO_SLOTS,
+        pins=REVIEW_PINS,
+        recovery=resuming(candidate=CANDIDATE_WORK),
+        admit=admit,
+    )
+
+    assert script.batches == [1, 1]
+    assert script.latch == ["job", f"gaps:{JOB_RESULT}:{CANDIDATE_RUN_ID}"]
+    assert outcome_statuses(report) == (
+        ChildStatus.COMMITTED,
+        ChildStatus.REUSED,
+        ChildStatus.COMMITTED,
+    )
+    assert report.strategy is Strategy.SERIAL
+    assert report.serial_fallback_reason == SplitReason.RECOVERED
+    assert report.peak_outstanding == 1
+
+
+def test_repeat_recovery_is_stable_and_order_independent() -> None:
+    """The same recovery, run twice and with the pins supplied in another order, is identical."""
+    reordered_pins = replace(REVIEW_PINS, input_pins=tuple(reversed(REVIEW_PINS.input_pins)))
+    assert reordered_pins != REVIEW_PINS
+    assert compatibility_digest(reordered_pins) == compatibility_digest(REVIEW_PINS)
+
+    def resumed_with(pins: CompatibilityPins, job: ExistingWork) -> tuple[SplitReport, list[str]]:
+        """Run one resumed review under those pins and return its report and dispatch log.
+
+        Args:
+            pins: Pins the run judges its candidates against.
+            job: Candidate the caller holds for the advert child.
+
+        Returns:
+            The published report, and the children the run actually dispatched.
+        """
+        script = Scripted(committed_all())
+        held = RecoveryInputs(job=(pins, job), candidate=(pins, replace(CANDIDATE_WORK, pins=pins)))
+        report = run_scripted(
+            script,
+            strategy=Strategy.SERIAL,
+            limits=ONE_SLOT,
+            pins=pins,
+            recovery=held,
+        )
+        return report, script.latch
+
+    first, first_dispatched = resumed_with(REVIEW_PINS, JOB_WORK)
+    again, again_dispatched = resumed_with(REVIEW_PINS, JOB_WORK)
+    reordered, reordered_dispatched = resumed_with(
+        reordered_pins, replace(JOB_WORK, pins=reordered_pins)
+    )
+
+    assert first == again
+    assert first.outcomes == reordered.outcomes
+    assert first_dispatched == again_dispatched == reordered_dispatched
+    assert first_dispatched == [f"gaps:{JOB_RUN_ID}:{CANDIDATE_RUN_ID}"]
+
+
+def test_a_reused_child_spends_no_admission_allowance() -> None:
+    """A recovered child needs no slot and no reservation, so the admission is never consulted."""
+    script = Scripted(committed_all())
+
+    report = run_scripted(
+        script,
+        strategy=Strategy.TWO_WAY,
+        limits=TWO_SLOTS,
+        pins=REVIEW_PINS,
+        recovery=resuming(job=JOB_WORK),
+    )
+
+    assert script.admissions == []
+    # The candidate and the gap call each got their own single-child dispatch: never a pair.
+    assert script.batches == [1, 1]
+    assert report.peak_outstanding == 1
+    assert report.serial_fallback_reason == SplitReason.RECOVERED
+
+
+def test_the_reuse_reason_is_a_closed_label_on_the_outcome() -> None:
+    """The recorded reason is D03's vocabulary, and free text or a bare REUSED is refused."""
+    adopted = run_scripted(
+        Scripted(committed_all()),
+        strategy=Strategy.SERIAL,
+        limits=ONE_SLOT,
+        pins=REVIEW_PINS,
+        recovery=resuming(job=JOB_WORK),
+    )
+    refused = run_scripted(
+        Scripted(committed_all()),
+        strategy=Strategy.SERIAL,
+        limits=ONE_SLOT,
+        pins=REVIEW_PINS,
+        recovery=resuming(job=replace(JOB_WORK, deleted=True)),
+    )
+    fresh = run_scripted(Scripted(committed_all()), strategy=Strategy.SERIAL, limits=ONE_SLOT)
+
+    assert adopted.outcome(SplitStage.JOB).reuse_reason == "exact_match"
+    assert refused.outcome(SplitStage.JOB).reuse_reason == "deleted"
+    assert set(get_args(ReuseReason.__value__)) >= {
+        adopted.outcome(SplitStage.JOB).reuse_reason,
+        refused.outcome(SplitStage.JOB).reuse_reason,
+    }
+    # A run that consulted nothing records no label at all, so an absent answer stays absent.
+    assert {outcome.reuse_reason for outcome in fresh.outcomes} == {None}
+
+    prose = cast(ReuseReason, "the model said no")
+    with pytest.raises(ValueError, match="closed labels"):
+        ChildOutcome(SplitStage.JOB, ChildStatus.REUSED, JOB_RUN_ID, None, prose)
+    # A reused child is the eligible decision, so it cannot arrive without that label.
+    with pytest.raises(ValueError, match="exact_match"):
+        ChildOutcome(SplitStage.JOB, ChildStatus.REUSED, JOB_RUN_ID)
+    # An eligible decision never dispatches its child, so that pair is refused too.
+    with pytest.raises(ValueError, match="refusal label"):
+        ChildOutcome(SplitStage.JOB, ChildStatus.COMMITTED, JOB_RESULT, None, "exact_match")
+
+
+def test_a_recovery_candidate_without_pins_is_refused_before_dispatch() -> None:
+    """A caller that holds work but no pins is refused rather than silently redoing it."""
+    script = Scripted(committed_all())
+
+    with pytest.raises(ValueError, match="pins"):
+        run_scripted(
+            script,
+            strategy=Strategy.SERIAL,
+            limits=ONE_SLOT,
+            recovery=resuming(job=JOB_WORK),
+        )
+
+    assert script.latch == []
+    assert script.batches == []
+    assert script.admissions == []
+
+
 def test_the_module_needs_no_provider_database_or_clock() -> None:
     """The runner binds no transport, store or clock and takes every effect as a callable."""
     forbidden = {
@@ -639,6 +1044,8 @@ def test_the_module_needs_no_provider_database_or_clock() -> None:
     assert set(signature.parameters) == {
         "strategy",
         "limits",
+        "pins",
+        "recovery",
         "execute_job",
         "execute_candidate",
         "execute_gaps",
