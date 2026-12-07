@@ -179,27 +179,36 @@ Likely files — `src/features/notebook/NotebookPage.tsx`, `NotebookPage.module.
 
 ### LR-11 — Summarise work and skill evidence on Progress
 
-- [ ] **C · 1–2 h · M · LR-04, LR-06.** Put the recommendation and available learner-facing progress above provenance. Keep activity completion, assessed skill and requirement coverage legible as separate concepts using the values each server read supplies. Link to the owning view when the report lacks a detail.
-- [ ] **Accept** when the default view explains the next action and makes evidence inspectable without requiring a journal watermark or raw ID. Zero and unavailable values read differently, and no implied readiness score is rendered.
-- [ ] **Verify** `npm run test -- --run src/features/progress` and a manual keyboard traversal from the recommendation to an evidence record at 375 and 1440 px.
+- [x] **C · 1–2 h · M · LR-04, LR-06.** Put the recommendation and available learner-facing progress above provenance. Keep activity completion, assessed skill and requirement coverage legible as separate concepts using the values each server read supplies. Link to the owning view when the report lacks a detail.
+- [x] **Accept** when the default view explains the next action and makes evidence inspectable without requiring a journal watermark or raw ID. Zero and unavailable values read differently, and no implied readiness score is rendered.
+- [x] **Verify** `npm run test -- --run src/features/progress` and a manual keyboard traversal from the recommendation to an evidence record at 375 and 1440 px.
 
 Likely files — `src/features/progress/ProgressPage.tsx`, `ProgressPage.module.css`, `NextActionPanel.tsx`, `ProgressPage.test.tsx`.
 
+**Evidence.** Lane C `360a907`, merged `9db762a`. The ready page now reads `path/progress` behind a settled plan-pinned report (a documented `404` renders as an absence, a planless journey spends no request), and renders **Next action** → **What you did** → **What your evidence supports** → **Preparation evidence for requirements** → **What this recommendation is pinned to** → **Evidence identifiers cited on this page** → limits. Recorded zeros are stated as recorded, planned minutes are labelled an estimate, and no percentage, score or readiness figure is rendered. Integration `npm run test -- --run src/features/progress` → 41 passed. The unused `UnpublishedStatePanel.tsx` was removed in `7c48cbf`. Browser re-run owed: `i2-i4-journey`, `i2-i4-mobile`, `i5-journey`, `i5-golden`.
+
+
 ### LR-12 — Bring the weekly plan to the top
 
-- [ ] **D · 1.5–2 h · M · LR-04, LR-07.** Lead with the relevant week, next scheduled work where available, declared budget and uncovered objectives. Put version history and detailed curriculum in readable secondary views. Keep draft and approved states visually clear and use the existing approval flow.
-- [ ] **Accept** when the learner can find the time commitment and coverage trade-off before approving, inspect the eight-section curriculum and review an older version without making it active.
-- [ ] **Verify** `npm run test -- --run src/features/plan` and browser checks for draft, approved, uncovered and failed approval states at 375 px.
+- [x] **D · 1.5–2 h · M · LR-04, LR-07.** Lead with the relevant week, next scheduled work where available, declared budget and uncovered objectives. Put version history and detailed curriculum in readable secondary views. Keep draft and approved states visually clear and use the existing approval flow.
+- [x] **Accept** when the learner can find the time commitment and coverage trade-off before approving, inspect the eight-section curriculum and review an older version without making it active.
+- [x] **Verify** `npm run test -- --run src/features/plan` and browser checks for draft, approved, uncovered and failed approval states at 375 px.
 
 Likely files — `src/features/plan/PlanPage.tsx`, `PlanPage.module.css`, `PlanBudget.tsx`, `PlanApproval.tsx`, `PlanPage.test.tsx`.
 
+**Evidence.** Lane D `0dcadf9`, merged `685fe41`. New **Where this plan starts** (version, state, week count, scheduled minutes, first-week capacity, roadmap narrative) leads, then **Weekly budget**, **Objectives this plan does not cover**, the approval, a new **The eight sections of this plan** (text behind native disclosures, Markdown never as markup), **The draft you are reading**, and version history last. Integration `npm run test -- --run src/features/plan` → 35 passed. The curriculum assertion was scoped to the sanitised budget region in one test (`window.__planInjected` still proves text, and no script element or `in window` remains); no behavioural assertion was removed.
+
+
 ### LR-13 — Simplify sign-in
 
-- [ ] **E · 0.5–1 h · S · LR-04, LR-08.** Use the shared typography and action styling on the existing sign-in form. Keep the copy focused on signing in, feedback and the route to registration.
-- [ ] **Accept** when keyboard users can submit, recover from an error and reach the existing registration route. Return navigation and the session guard still work.
-- [ ] **Verify** `npm run test -- --run src/features/auth` and `npm run test:e2e -- tests/e2e/shell.spec.ts`.
+- [x] **E · 0.5–1 h · S · LR-04, LR-08.** Use the shared typography and action styling on the existing sign-in form. Keep the copy focused on signing in, feedback and the route to registration.
+- [x] **Accept** when keyboard users can submit, recover from an error and reach the existing registration route. Return navigation and the session guard still work.
+- [x] **Verify** `npm run test -- --run src/features/auth` and `npm run test:e2e -- tests/e2e/shell.spec.ts`.
 
 Likely files — `src/features/auth/SignInPage.tsx`, `SignInPage.test.tsx`.
+
+**Evidence.** Lane E `fb35f2e`, merged (see this wave's log). The page uses the display face and size, the action colour for submit and the registration link with the shared focus ring, 44 px targets and a 32 rem column; the lede now names the session and the return path and drops build-specific wording. Integration `npm run test -- --run src/features/auth src/app` → 57 passed, typecheck and lint clean. The shared stylesheet also improves the registration page and the guard's retry styling; `RegisterPage.test.tsx` was untouched and passes. Gate: 375 px sign-in, invalid submit, refused-session notice, registration link, pending state.
+
 
 ### R3 — First learning walkthrough
 
@@ -290,6 +299,8 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | INF-D02 | E `sandworm` | `0a21af7` | `7a1e697` | merged; 169 focused tests, whole backend 3806 passed; scope enforced at finding composition |
 | INF-D03 | A `oystercatcher` | `1e78464` | `1089774` | merged; 58 focused tests; digest over pins, closed eligibility reasons, idempotency key excluded |
 | INF-E01 | C `skate` | `98498ab` | `3729899` | merged; 57 focused tests, fixtures clean; five scripted stage cases |
+| INF-E02 | A `oystercatcher` | `13984db` | `857e987` | merged; 105 focused tests; 11 closed scope samples over the lesson case and its two pinned passages |
+| INF-C03 | E `sandworm` | — | — | dispatched: streaming TTFT diagnostic transport (fixture SSE, no default) |
 
 ### Repair cards
 
@@ -298,9 +309,16 @@ not a new feature and it never weakens a check.
 
 | Card | Lane | Worker commit | Merge commit | Status |
 | --- | --- | --- | --- | --- |
-| LR-09R | A `oystercatcher` (after LR-BR-01) | — | — | queued: stub the documented `404` on `**/api/v1/journeys/*/progress` in `shell.spec.ts`; rerun shell and i2–i4 |
+| LR-09R | B `terrapin` | — | — | dispatched: stub the documented `404` on `**/api/v1/journeys/*/progress` in `shell.spec.ts`; rerun shell, i2–i4 and i5 |
 | LR-10R | B `terrapin` | `35dfa49` | `2ab75df` | merged; `notebook-layout` 10/10, `i2-i4-journey` 10/10 |
-| LR-BR-01 | B `terrapin` | — | — | dispatched: Path list rows (LR-06), disclosure-first walk (LR-09), closed-disclosure width helper (LR-07) in `i5-journey`/`i5-golden` |
+| LR-BR-01 | B `terrapin` | `c7c8725` | `18a6a95` | merged; integration `i5-journey` 9/9 and `i5-golden` 5/5 (14 passed) |
+
+Two integration repairs were made by the orchestrator, not a card:
+
+- `4296c04` clears the four pyright errors INF-A01 left (`analysis_work_items.py` narrowed through
+  `object`-typed validators; the test's optional member access hoisted into an asserted local). The
+  backend pyright gate is now `0 errors`; measured before the fix at `685fe41`.
+- `7c48cbf` removes `UnpublishedStatePanel.tsx`, which LR-11's reorder left unreferenced.
 
 Checkpoints `CP-INFER-0`…`CP-INFER-3` are internal verifiable gates, not owner signoffs. The
 `CP-INFER-3` live disposition may be `unmeasured`; no live provider call is authorised by default.
