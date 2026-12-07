@@ -13,6 +13,13 @@
  * list, no attempt history, no study time and no skill state on this document, so this module adds
  * none of them: a caller that needs those facts has to read a route that publishes them.
  *
+ * **The step-progress fold is a second document on the same route.** `ProgressCheck` mirrors the
+ * frozen `schema/v4/ProgressCheck.json` — pinned path and goal versions, watermark, one state per
+ * step key, the next step and the reason — and `getProgress` reads it. The route does not publish
+ * it yet: I5.08 and I5.10 extend the document, and until they do `getProgress` reports `INTERNAL`
+ * rather than inventing a fold. W5.09b reconciles the two into one document when it is published.
+ * A step state is never a skill state, so neither document promotes a skill here (D-29).
+ *
  * **Untrusted payload.** The response is parsed as `unknown` and the envelope is proved before the
  * report is read, exactly as `api/client.ts` does. The report's members are then proved one by one
  * — the plan identifier, the two pinning integers, and the optional recommendation with its own
@@ -34,8 +41,61 @@ import type { components, paths } from "./generated";
 /** The one activity the runtime recommends next, or the shape of its absent recommendation. */
 export type NextAction = components["schemas"]["NextAction"];
 
+/**
+ * The closed state of one path step; mirrors `schema/v4/StepState.json`.
+ *
+ * The five members are ADR-014 §7's list. None of them is a skill state: what `done` means depends
+ * on the step's kind, and no member here promotes the skill the step teaches (D-29).
+ */
+export type StepState = "not_started" | "in_progress" | "done" | "skipped" | "blocked";
+
+/** The recorded state of one step; mirrors `schema/v4/StepProgress.json`. */
+export type StepProgress = {
+  /** Contract version of this document, always `1`. */
+  readonly schema_version: 1;
+  /** Key of the step this state belongs to, exactly as the path spells it. */
+  readonly step_key: string;
+  /** Closed step state, which never promotes the skill (D-29). */
+  readonly state: StepState;
+  /** Why the step is in this state; required by the contract for `blocked` and `skipped`. */
+  readonly reason: string | null;
+};
+
+/**
+ * The read-only progress fold over one path version; mirrors `schema/v4/ProgressCheck.json`.
+ *
+ * It is **not** the document the progress route publishes today. That route answers
+ * `NextActionReport` (above), which carries one recommendation pinned to plan and watermark; the
+ * step-progress fold is what I5.08/I5.10 publish beside it, and W5.09b reconciles the single
+ * document when the server publishes it (see `getProgress`).
+ */
+export type ProgressCheck = {
+  /** Contract version of this document, always `1`. */
+  readonly schema_version: 1;
+  /** Path version whose steps this fold describes, pinned so a later path cannot relabel it. */
+  readonly path_version: number;
+  /** Goal version the path was derived for, kept beside the path version. */
+  readonly goal_version: number;
+  /** Event watermark the fold was rebuilt to. */
+  readonly watermark: number;
+  /** One entry per step key of the path, each once. */
+  readonly steps: readonly StepProgress[];
+  /** Key of the step the learner should open next, or null when none is actionable. */
+  readonly next_step: string | null;
+  /** Why that step is the one named, or why no step is named. */
+  readonly reason: string | null;
+};
+
 /** The whole document the progress route returns: one recommendation pinned to plan and watermark. */
 export type NextActionReport = components["schemas"]["NextActionReport"];
+
+/** Arguments of the one step-progress read. */
+export type ProgressCheckRead = {
+  /** Journey identifier the caller already read from the account's own journey list. */
+  readonly journeyId: string;
+  /** Abort signal the read is cancelled with when the caller unmounts. */
+  readonly signal?: AbortSignal;
+};
 
 /** Arguments of the one progress read. */
 export type ProgressRead = {
@@ -187,6 +247,75 @@ function isNextActionReport(value: unknown): value is NextActionReport {
   );
 }
 
+/** Every step state the contract publishes, in the fold's own order. */
+const STEP_STATES: readonly StepState[] = [
+  "not_started",
+  "in_progress",
+  "done",
+  "skipped",
+  "blocked",
+];
+
+/**
+ * Reports whether a member is one of the contract's closed step states.
+ * @param value Member of a parsed document.
+ * @returns True for `not_started`, `in_progress`, `done`, `skipped` or `blocked`.
+ */
+function isStepState(value: unknown): value is StepState {
+  return STEP_STATES.some((state) => state === value);
+}
+
+/**
+ * Reports whether a contract-nullable text member is a non-empty string or `null`.
+ *
+ * The v4 document declares these members with a `null` default, which the server always
+ * serialises, so an absent member is a shorter document than the contract publishes and is refused
+ * rather than read as `null`. Nothing is invented into text either way.
+ * @param value Member of a parsed document.
+ * @returns True when the value may be read as text-or-null.
+ */
+function isNullableText(value: unknown): value is string | null {
+  return value === null || isNonEmptyString(value);
+}
+
+/**
+ * Reports whether a parsed member carries every field of one recorded step state.
+ * @param value Member of a parsed payload, still untrusted.
+ * @returns True when the value may be rendered as one step's state.
+ */
+function isStepProgress(value: unknown): value is StepProgress {
+  return (
+    isRecord(value) &&
+    value.schema_version === 1 &&
+    isNonEmptyString(value.step_key) &&
+    isStepState(value.state) &&
+    isNullableText(value.reason)
+  );
+}
+
+/**
+ * Reports whether a parsed payload is the step-progress fold the v4 contract freezes.
+ *
+ * The steps are proved one by one because the page iterates them in the path's own order; one
+ * malformed entry would become an unreadable row. Rebuild determinism and the net-step invariant are
+ * the server's own and are not re-implemented here.
+ * @param value Parsed payload of the success envelope, still untrusted.
+ * @returns True when the value may be rendered as one progress check.
+ */
+function isProgressCheck(value: unknown): value is ProgressCheck {
+  return (
+    isRecord(value) &&
+    value.schema_version === 1 &&
+    isRecordVersion(value.path_version) &&
+    isRecordVersion(value.goal_version) &&
+    isWatermark(value.watermark) &&
+    Array.isArray(value.steps) &&
+    value.steps.every((entry: unknown) => isStepProgress(entry)) &&
+    isNullableText(value.next_step) &&
+    isNullableText(value.reason)
+  );
+}
+
 /** One parsed response: the status a failure is reported with and the payload it still has to prove. */
 type ParsedResponse = {
   /** HTTP status the response carried. */
@@ -266,6 +395,34 @@ function progressPath(read: ProgressRead): string {
 export async function readJourneyProgress(read: ProgressRead): Promise<NextActionReport> {
   const response = await requestReport(progressPath(read), read.signal);
   if (!isNextActionReport(response.payload)) {
+    throw ApiError.unreadable(response.status);
+  }
+  return response.payload;
+}
+
+/**
+ * Reads the step-progress fold for one journey's current path version.
+ *
+ * **One route, two documents, for now.** The published route answers `NextActionReport`, and this
+ * read asks that same route for the step-progress document the frozen v4 contract defines
+ * (`ProgressCheck`): the pinned path and goal versions, the watermark, one entry per step key, the
+ * next step and the reason. I5.08 and I5.10 extend the route to publish it; until they do, a caller
+ * asking for the fold receives `INTERNAL` rather than an invented one. W5.09b reconciles the two
+ * into a single document when the server publishes it, and this read then returns that document
+ * unchanged.
+ *
+ * Nothing is derived beside the fold: this module does not compute a next step, count completed
+ * steps or read a step state as a skill state (D-29). A fold whose `next_step` is null is an
+ * answer, not an empty recommendation to fill in.
+ * @param read Journey and abort signal.
+ * @returns The progress fold exactly as the route published it.
+ * @throws ApiError With `NOT_FOUND` (404) when this session cannot see the journey or it has no
+ * path, `UNAUTHENTICATED` (401) without a session, and `INTERNAL` when the response is unreadable
+ * or does not yet carry the fold.
+ */
+export async function getProgress(read: ProgressCheckRead): Promise<ProgressCheck> {
+  const response = await requestReport(progressPath(read), read.signal);
+  if (!isProgressCheck(response.payload)) {
     throw ApiError.unreadable(response.status);
   }
   return response.payload;
