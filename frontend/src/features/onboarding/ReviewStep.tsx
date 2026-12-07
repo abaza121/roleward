@@ -67,6 +67,10 @@ function describeAvailability(availability: DraftAvailability): string | null {
  * still held by the device draft — so a change made from here loses nothing that was answered later,
  * and returning forwards again replays the same answers.
  *
+ * **Every section heading is an `h3`.** The step heading the rail renders above this panel is an
+ * `h2`, and `aria-labelledby` ties each section to its own heading, so the sections are the third
+ * level of the page's outline and nothing between the two is skipped.
+ *
  * There is exactly one action that writes: `Create journey`. It is the only place the rail commits a
  * journey, it disables itself while the request is in flight so a double submission cannot create
  * two, and nothing on this step generates or activates a plan. The skill profile was already
@@ -112,9 +116,9 @@ export function ReviewStep({
         lesson and no learning path. You can change any answer before you create it.
       </p>
       <section aria-labelledby={headings.goal} className={styles.summarySection}>
-        <h4 className={styles.summaryHeading} id={headings.goal}>
+        <h3 className={styles.summaryHeading} id={headings.goal}>
           {stepLabelOf("goal")}
-        </h4>
+        </h3>
         <dl className={styles.reviewList}>
           <dt>Kind</dt>
           <dd>{goalTypeLabel(goal)}</dd>
@@ -133,9 +137,9 @@ export function ReviewStep({
         {editAction("goal", "your goal")}
       </section>
       <section aria-labelledby={headings.skills} className={styles.summarySection}>
-        <h4 className={styles.summaryHeading} id={headings.skills}>
+        <h3 className={styles.summaryHeading} id={headings.skills}>
           {stepLabelOf("skills")}
-        </h4>
+        </h3>
         <p>
           {skills.length === 1
             ? "1 target skill was chosen."
@@ -163,9 +167,9 @@ export function ReviewStep({
         {editAction("skills", "your skills")}
       </section>
       <section aria-labelledby={headings.availability} className={styles.summarySection}>
-        <h4 className={styles.summaryHeading} id={headings.availability}>
+        <h3 className={styles.summaryHeading} id={headings.availability}>
           {stepLabelOf("availability")}
-        </h4>
+        </h3>
         <p>
           {availabilitySentence ??
             "Your time budget is incomplete. Go back to answer it before you create the journey."}
@@ -173,9 +177,9 @@ export function ReviewStep({
         {editAction("availability", "your availability")}
       </section>
       <section aria-labelledby={headings.account} className={styles.summarySection}>
-        <h4 className={styles.summaryHeading} id={headings.account}>
+        <h3 className={styles.summaryHeading} id={headings.account}>
           {stepLabelOf("account")}
-        </h4>
+        </h3>
         <p>Signed in as {accountEmail}.</p>
         <p className={styles.summaryNote}>
           Changing which account reviews this journey means signing out of this one, so this section

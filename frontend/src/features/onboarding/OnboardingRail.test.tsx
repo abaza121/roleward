@@ -423,6 +423,20 @@ function storedDraft(): string {
 }
 
 /**
+ * Reads the heading level of every heading the rail currently renders, in document order.
+ *
+ * The outline is what axe's `heading-order` rule checks, so a test that asserts the levels ascending
+ * one at a time is asserting the same property the audit does, without needing a browser: a heading
+ * deeper than the one before it by more than one level is a skipped level.
+ * @returns The level of each heading, as the `1`–`6` number its tag names.
+ */
+function headingLevels(): number[] {
+  return screen
+    .getAllByRole("heading")
+    .map((heading) => Number.parseInt(heading.tagName.slice(1), 10));
+}
+
+/**
  * Finds every request the server recorded for one path and method.
  * @param server Server whose requests are read.
  * @param path Path to match, without the API base.
@@ -657,6 +671,39 @@ describe("OnboardingRail", () => {
         .getByRole("listbox", { name: "Reviewed skills to add" })
         .textContent?.includes("An unreviewed entry"),
     ).toBe(false);
+  });
+
+  it("test_every_rail_heading_follows_the_level_above_it", async () => {
+    // Arrange: the rail walked to the skills step with one skill selected, which is the state an
+    // `h4` under the step's `h2` made axe report `heading-order` on a moderate impact.
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+    await completeGoalStep();
+    await addSkill("TypeScript");
+
+    // Assert: no heading skips a level, from the page's `h1` down. The selected skill's title is an
+    // `h3` under the step's `h2`, so the level sequence of this state is 1, 2, 3 with nothing missed.
+    expect(headingLevels()).toEqual([1, 2, 3]);
+    expect(screen.getByRole("heading", { level: 3, name: "TypeScript" })).toBeDefined();
+    expect(screen.queryByRole("heading", { level: 4 })).toBeNull();
+    // The level control under that title still has its own name, unchanged.
+    expect(screen.getByRole("group", { name: "How have you used TypeScript?" })).toBeDefined();
+
+    // Act: answer the level and continue to the review step, the second state the finding named.
+    fireEvent.click(screen.getByRole("radio", { name: "Self-reported: used it in a project" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { level: 2, name: "Availability" }, STEP_WAIT);
+    await completeAvailabilityStep();
+
+    // Assert: the four review sections are `h3`s under the step's `h2`, each named by the section it
+    // labels, so the outline is 1, 2, 3 rather than the 1, 2, 4 the audit reported.
+    expect(headingLevels()).toEqual([1, 2, 3, 3, 3, 3]);
+    for (const section of ["Goal", "Skills and experience", "Availability", "Account"]) {
+      const heading = screen.getByRole("heading", { level: 3, name: section });
+      const labelledBy = heading.parentElement?.getAttribute("aria-labelledby");
+      expect(labelledBy, section).toBe(heading.id);
+    }
   });
 
   it("test_the_profile_is_committed_at_the_skills_step", async () => {

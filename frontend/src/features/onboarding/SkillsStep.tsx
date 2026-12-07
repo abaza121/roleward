@@ -717,7 +717,10 @@ export function SkillsStep({
     const noteId = `${levelNotePrefix}-${skill.skillId}`;
     return (
       <li className={styles.skillItem} key={skill.skillId}>
-        <h4 className={styles.skillTitle}>{label}</h4>
+        {/* The skill name is the third level of the rail's outline: the step's own `h2` is the
+            second, so an `h4` here would skip a level and axe reports `heading-order`. The text and
+            the position are unchanged, and the level control below keeps its own `<legend>`. */}
+        <h3 className={styles.skillTitle}>{label}</h3>
         <fieldset className={styles.fieldset}>
           <legend className={styles.legend}>How have you used {label}?</legend>
           <p className={styles.hint} id={noteId}>
