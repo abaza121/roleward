@@ -1,0 +1,825 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test as base } from "@playwright/test";
+import type { ConsoleMessage, Page } from "@playwright/test";
+import { stubI5Api } from "./fixtures/i5Mobile";
+
+/**
+ * The mobile, responsive and reduced-motion proof for the goal layer's five surfaces.
+ *
+ * **What this suite owns, and what it does not.** `i2-i4-mobile.spec.ts` already proves the plan,
+ * notebook, assessment, progress, readiness, export and data pages at a phone width, and
+ * `landing.spec.ts` proves the public page's own layout. This file adds the surfaces the goal layer
+ * introduced — the landing page as a stranger meets it on a phone, the onboarding rail, the goal and
+ * gap page, the gap editor and the path page with its change panel — and it asserts only the four
+ * things the card names: no horizontal scroll at 375 px, a 44 by 44 minimum on every focusable
+ * control, no transition or animation under `prefers-reduced-motion: reduce`, and reflow at a 200%
+ * zoom equivalent. It does not re-drive a journey, restate a page's own contract or weaken an
+ * assertion another spec owns; a page's focus behaviour, announcements and heading order stay with
+ * `*.test.tsx` and with the specs that already drive them.
+ *
+ * **Why the API is stubbed.** The I2–I4 journey spec owns port 8000 for its whole run, and this suite
+ * measures layout, which does not depend on which process answers. Every response is fulfilled at the
+ * HTTP boundary from `fixtures/i5Mobile.ts`, so the run needs no backend, no database and no provider,
+ * and the page still reaches those answers only through `src/api/*`, so the client's own contract
+ * guards — the ones that refuse a document whose counts disagree with its rows — are exercised.
+ *
+ * **The console gate.** A console error, an uncaught page error or a failed request fails the test.
+ * Nothing is allowed through: a stubbed refusal is not part of this suite's subject, and a request the
+ * fixture did not foresee is recorded by the stub table as well, so a read added later cannot be
+ * quietly proven by an empty state.
+ */
+
+/** The viewport every measurement is written against: a small phone in portrait. */
+const MOBILE_VIEWPORT = { width: 375, height: 812 };
+
+/**
+ * The viewport a 200% zoom of a 1280 px window is equivalent to.
+ *
+ * Playwright's Chromium cannot apply page zoom to a document, so this is the proxy the repository's
+ * own mobile spec already uses: a page that lays out in 640 CSS pixels without losing content or
+ * scrolling sideways is laid out the way it would be at 200% text zoom on a desktop viewport. It is a
+ * proxy and it is named as one; `NARROW_VIEWPORT` below adds WCAG 1.4.10's own 320 px floor.
+ */
+const ZOOM_PROXY_VIEWPORT = { width: 640, height: 900 };
+
+/** WCAG 2.2 AA 1.4.10's reflow width, which every page must also satisfy. */
+const NARROW_VIEWPORT = { width: 320, height: 640 };
+
+/** The smallest target any control may offer, in CSS pixels (the card's 44 px rule). */
+const MIN_TARGET_PX = 44;
+
+/** Accessible name of the shell's one navigation landmark. */
+const NAV_NAME = "Main";
+
+/** Accessible name of the drawer's opener on a narrow viewport. */
+const OPENER_NAME = "Open the main menu";
+
+/** Heading of the goal page, which hosts the gap editor. */
+const GOAL_HEADING = "Goal and gap";
+
+/** Heading of the gap editor region inside the goal page. */
+const GAP_EDITOR_HEADING = "Change what this goal asks for";
+
+/**
+ * One surface this file measures.
+ *
+ * `region` is set for the gap editor, which is a region of the goal page rather than a page of its
+ * own: its controls are measured where they sit, and the document around them is still asserted not
+ * to scroll sideways. `reveal` renders the surface's largest state before it is measured, so the
+ * target rule is applied to a page holding its editor or its reviewed diff rather than only to the
+ * state a first paint shows.
+ */
+type Surface = {
+  /** Readable name used in a test title and in a failure message. */
+  readonly name: string;
+  /** Address the surface answers at. */
+  readonly path: string;
+  /** Accessible name of the `h1` that proves the page has settled. */
+  readonly heading: string;
+  /** Accessible name of the region to scope control measurement to, when it is not the whole page. */
+  readonly region: string | null;
+  /** Interaction that opens the surface's largest control set, when it has more than one state. */
+  readonly reveal?: (page: Page) => Promise<void>;
+};
+
+/** The five surfaces the card names, in the order it names them. */
+const SURFACES: readonly Surface[] = [
+  { name: "the landing page", path: "/", heading: "Roleward", region: null },
+  {
+    name: "the onboarding rail",
+    path: "/app/onboarding",
+    heading: "Set up your preparation",
+    region: null,
+    // The skills step holds the most controls the rail ever renders: a search combobox, a level
+    // choice per selected skill and a reference field per skill.
+    reveal: async (page: Page): Promise<void> => {
+      // The rail resumes the step its device draft names, and an earlier surface in the same test may
+      // have left that draft further along. The reveal therefore starts from a clean device state, so
+      // the walk below is the same walk at every viewport rather than one that resumes midway.
+      await page.evaluate(() => {
+        window.localStorage.removeItem("roleward.onboarding.draft");
+      });
+      await page.reload();
+      await expect(
+        page.getByRole("heading", { level: 1, name: "Set up your preparation" }),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Continue" }).first().click();
+      await page.getByRole("radio", { name: "A role I am preparing for" }).check();
+      await page.getByRole("textbox", { name: "Short title" }).fill("Backend service engineer");
+      await page
+        .getByRole("textbox", { name: "What reaching it looks like" })
+        .fill("Ship one documented HTTP service.");
+      await page.getByRole("button", { name: "Continue" }).click();
+      await expect(page.getByRole("heading", { level: 2, name: "Skills and experience" })).toBeVisible();
+      await page.getByRole("combobox", { name: "Find a skill to add" }).fill("logging");
+      await page.getByRole("option", { name: /Structured logging/u }).click();
+    },
+  },
+  {
+    name: "the goal and gap page",
+    path: "/app/journey/goal",
+    heading: GOAL_HEADING,
+    region: null,
+    // The goal editor is the widest a control column gets on this page: a radio per kind, three text
+    // controls, a template picker and the advert and experience fields.
+    reveal: async (page: Page): Promise<void> => {
+      await page.getByRole("button", { name: "Edit this goal" }).click();
+      await expect(page.getByRole("heading", { level: 2, name: "Change your goal" })).toBeVisible();
+    },
+  },
+  {
+    name: "the gap editor",
+    path: "/app/journey/goal",
+    heading: GOAL_HEADING,
+    region: GAP_EDITOR_HEADING,
+  },
+  {
+    name: "the path page and its change panel",
+    path: "/app/journey/path",
+    heading: "Your path and progress",
+    region: null,
+    // The reviewed diff adds the page's approval and decline controls and its long step keys.
+    reveal: async (page: Page): Promise<void> => {
+      await page.getByRole("spinbutton", { name: "Minutes per week you now have" }).fill("180");
+      await page.getByRole("button", { name: "Preview the change" }).click();
+      await expect(page.getByRole("button", { name: "Approve this change" })).toBeVisible();
+    },
+  },
+];
+
+/** One control that measured under the minimum, with the numbers a fix needs. */
+type SmallControl = {
+  /** Element name and its visible label, enough to find it again. */
+  readonly control: string;
+  /** Rendered width in CSS pixels. */
+  readonly width: number;
+  /** Rendered height in CSS pixels. */
+  readonly height: number;
+  /** Width of the label or wrapper that may legitimately carry the target, when one exists. */
+  readonly targetWidth: number | null;
+  /** Height of that label or wrapper. */
+  readonly targetHeight: number | null;
+};
+
+/** What one surface measured. */
+type LayoutReport = {
+  /** The document's own scroll width, which must not exceed its client width. */
+  readonly scrollWidth: number;
+  /** The document's client width, the bound the scroll width is compared with. */
+  readonly clientWidth: number;
+  /** How many visible controls were measured, so a run cannot pass by measuring nothing. */
+  readonly scanned: number;
+  /** Every visible control smaller than the minimum with no equivalent label target. */
+  readonly small: readonly SmallControl[];
+  /** Every visible control that reaches outside the viewport horizontally. */
+  readonly outside: readonly string[];
+};
+
+/**
+ * Installs the console gate a test asserts against.
+ * @param page The browser page under test.
+ * @param problems Collector every disallowed console line is recorded in.
+ * @returns Nothing; the listeners are installed on the page.
+ */
+function gateConsole(page: Page, problems: string[]): void {
+  page.on("console", (message: ConsoleMessage) => {
+    if (message.type() === "error") {
+      problems.push(`console: ${message.text()}`);
+    }
+  });
+  page.on("pageerror", (error: Error) => {
+    problems.push(`page error: ${error.message}`);
+  });
+  page.on("requestfailed", (request) => {
+    const reason = request.failure()?.errorText ?? "unknown failure";
+    // An aborted request is a cancelled read, which the pages do on purpose when they unmount.
+    if (!reason.includes("NS_BINDING_ABORTED") && !reason.includes("ERR_ABORTED")) {
+      problems.push(`request failed: ${request.url()} (${reason})`);
+    }
+  });
+}
+
+/**
+ * Problems collected for the test page currently under way.
+ *
+ * Module state reset per test, which is safe because Playwright runs one test at a time in a worker.
+ * The stubs and the gate are installed in `beforeEach` rather than through an opt-in fixture, because
+ * a fixture only runs when a test destructures it: a measurement that forgot it would read whatever
+ * answers port 5173 instead, which may be the owner's own development server.
+ */
+let problems: string[] = [];
+
+/** The suite's test function: one alias, so the stubbing strategy has one place to change. */
+const test = base;
+
+test.beforeEach(async ({ page }) => {
+  problems = [];
+  gateConsole(page, problems);
+  await stubI5Api(page, problems);
+});
+
+test.afterEach(() => {
+  expect(problems, `disallowed console output: ${problems.join(" ; ")}`).toEqual([]);
+});
+
+test.use({ viewport: MOBILE_VIEWPORT });
+
+/**
+ * Opens one surface and waits until it has stopped changing shape.
+ *
+ * Waiting on the heading alone is not enough: a page renders its heading before the reads below it,
+ * so a measurement could run against a page whose table has not arrived and pass for the wrong reason.
+ * The wait is the property the measurement depends on — the document's own scroll width must be the
+ * same across two consecutive frames — so a page that never settles fails here instead of being
+ * measured mid-render.
+ * @param page The browser page under test.
+ * @param surface The surface to open.
+ * @returns The page's top-level heading.
+ */
+async function openSurface(page: Page, surface: Surface) {
+  await page.goto(surface.path);
+  const heading = page.getByRole("heading", { level: 1, name: surface.heading });
+  await expect(heading).toBeVisible();
+  if (surface.region !== null) {
+    await expect(page.getByRole("heading", { level: 2, name: surface.region })).toBeVisible();
+  }
+  await expect
+    .poll(
+      async () => {
+        const first = await widthOf(page);
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              requestAnimationFrame(() => {
+                requestAnimationFrame(() => {
+                  resolve();
+                });
+              });
+            }),
+        );
+        return first === (await widthOf(page));
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+  return heading;
+}
+
+/**
+ * Reads the document's own scroll width.
+ * @param page The browser page under test.
+ * @returns The scroll width in CSS pixels.
+ */
+async function widthOf(page: Page): Promise<number> {
+  return page.evaluate(() => document.documentElement.scrollWidth);
+}
+
+/**
+ * Measures one rendered surface inside the browser.
+ *
+ * The measurement is explicit about what counts as a target. A control whose own box is smaller than
+ * 44 px passes only when the label that names and activates it is at least that large, which is how a
+ * native radio or checkbox legitimately reaches 44 px; an invisible overlay is not accepted, because
+ * the report compares visible boxes rather than hit-test areas.
+ * @param page The browser page under test.
+ * @param region Accessible name of the region to scope the control scan to, or null for the document.
+ * @returns The document width, the undersized controls and the controls outside the viewport.
+ */
+async function measureLayout(page: Page, region: string | null): Promise<LayoutReport> {
+  return page.evaluate(
+    ({ minimum, regionName }) => {
+      /** Reports whether an ancestor scrolls this element on its own, containing its overflow. */
+      const contained = (element: Element): boolean => {
+        let parent = element.parentElement;
+        while (parent !== null) {
+          if (getComputedStyle(parent).overflowX !== "visible") {
+            return true;
+          }
+          parent = parent.parentElement;
+        }
+        return false;
+      };
+      /** Finds the region the scan is limited to, or null when no region was named. */
+      const regionOf = (): HTMLElement | null => {
+        if (regionName === null) {
+          return null;
+        }
+        const heading = [...document.querySelectorAll("h1, h2, h3")].find(
+          (candidate) => (candidate.textContent ?? "").trim() === regionName,
+        );
+        const section = heading?.closest("section") ?? null;
+        return section instanceof HTMLElement ? section : null;
+      };
+      const documentElement = document.documentElement;
+      const scope: ParentNode = regionOf() ?? document;
+      const small: {
+        control: string;
+        width: number;
+        height: number;
+        targetWidth: number | null;
+        targetHeight: number | null;
+      }[] = [];
+      const outside: string[] = [];
+      const selector =
+        "button, a[href], input, select, textarea, summary, [role='button'], [tabindex='0']";
+      let scanned = 0;
+      for (const element of scope.querySelectorAll(selector)) {
+        if (!(element instanceof HTMLElement)) {
+          continue;
+        }
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        // A hidden control has no target to measure, and a focusable scroll box is not a control here.
+        if (style.visibility === "hidden" || rect.width === 0 || rect.height === 0) {
+          continue;
+        }
+        if (rect.right < -1 || rect.left > window.innerWidth + 1) {
+          continue;
+        }
+        scanned += 1;
+        const label = (element.getAttribute("aria-label") ?? element.textContent ?? "")
+          .trim()
+          .replace(/\s+/gu, " ")
+          .slice(0, 48);
+        const name = `${element.tagName.toLowerCase()}[${element.getAttribute("type") ?? ""}] "${label}"`;
+
+        // A native control may be sized by the label that names it, which activates the same input.
+        const htmlFor =
+          element instanceof HTMLInputElement ? (element.labels?.[0] ?? null) : element.closest("label");
+        const targetRect = htmlFor === null ? null : htmlFor.getBoundingClientRect();
+
+        const widthOk = rect.width >= minimum || (targetRect !== null && targetRect.width >= minimum);
+        const heightOk =
+          rect.height >= minimum || (targetRect !== null && targetRect.height >= minimum);
+        if (!widthOk || !heightOk) {
+          small.push({
+            control: name,
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+            targetWidth: targetRect === null ? null : Math.round(targetRect.width),
+            targetHeight: targetRect === null ? null : Math.round(targetRect.height),
+          });
+        }
+        if (!contained(element) && (rect.left < -1 || rect.right > window.innerWidth + 1)) {
+          outside.push(`${name} [${Math.round(rect.left)},${Math.round(rect.right)}]`);
+        }
+      }
+      return {
+        scrollWidth: documentElement.scrollWidth,
+        clientWidth: documentElement.clientWidth,
+        scanned,
+        small,
+        outside,
+      };
+    },
+    { minimum: MIN_TARGET_PX, regionName: region },
+  );
+}
+
+/**
+ * Runs the full axe rule set and reports a violation rule by rule.
+ * @param page The browser page under test.
+ * @param subject Readable name of what was scanned, used in the failure message.
+ * @param region Accessible name of a region to limit the scan to, or null for the whole document.
+ * @returns Nothing; the assertion is inside.
+ */
+async function expectNoAxeViolations(page: Page, subject: string, region: string | null): Promise<void> {
+  const builder = new AxeBuilder({ page });
+  if (region !== null) {
+    // The region's own section is the scope, so the audit names the editor rather than the page.
+    const handle = await page.evaluateHandle((regionName: string) => {
+      const heading = [...document.querySelectorAll("h1, h2, h3")].find(
+        (candidate) => (candidate.textContent ?? "").trim() === regionName,
+      );
+      return heading?.closest("section") ?? null;
+    }, region);
+    const element = handle.asElement();
+    expect(element, `${subject}: the region ${region} is not in the document`).not.toBeNull();
+    if (element !== null) {
+      await builder.include(await element.evaluate((node) => {
+        node.setAttribute("data-axe-scope", "true");
+        return "[data-axe-scope='true']";
+      }));
+    }
+  }
+  const results = await builder.analyze();
+  const found = results.violations.map((violation) => ({
+    id: violation.id,
+    impact: violation.impact ?? "unknown",
+    nodes: violation.nodes.map((node) => node.target.join(" ")),
+  }));
+  expect(found, `${subject} has axe violations`).toEqual([]);
+}
+
+/**
+ * Reports whether an element is visible, for the content-presence check a zoom proxy needs.
+ * @param page The browser page under test.
+ * @param selector CSS selector of the element.
+ * @returns True when the first match is rendered with a box.
+ */
+async function hasVisibleBox(page: Page, selector: string): Promise<boolean> {
+  return page.evaluate((query: string) => {
+    const element = document.querySelector(query);
+    if (element === null) {
+      return false;
+    }
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }, selector);
+}
+
+test("test_the_landing_page_holds_at_375_px_without_horizontal_scroll", async ({ page }) => {
+  // Arrange and act: the public page as a stranger meets it on a phone, with no session and no read.
+  const surface = SURFACES[0];
+  expect(surface, "the landing surface is missing from the table").toBeDefined();
+  if (surface === undefined) {
+    return;
+  }
+  await openSurface(page, surface);
+  const report = await measureLayout(page, null);
+
+  // Assert: the document never scrolls sideways, so no sentence or action is pushed out of reach.
+  expect(
+    report.scrollWidth,
+    `the landing page scrolled horizontally at 375 px: ${String(report.scrollWidth)} > ${String(report.clientWidth)}`,
+  ).toBeLessThanOrEqual(report.clientWidth);
+
+  // Assert: both calls to action are inside the viewport and reachable without scrolling sideways.
+  expect(report.outside, "the landing page placed a control outside the viewport").toEqual([]);
+
+  // Assert: the public shell's own skip link and wordmark are whole targets at this width.
+  expect(report.small, "the landing page has controls under 44 by 44 CSS px").toEqual([]);
+
+  // Assert: the page's six sections are all still rendered at this width, in heading order.
+  const sectionHeadings = await page
+    .getByRole("heading", { level: 2 })
+    .evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? "").trim()));
+  expect(sectionHeadings).toEqual([
+    "What Roleward does",
+    "How it works",
+    "What evidence means here",
+    "Privacy position",
+    "Limitations",
+    "Get started",
+  ]);
+
+  // Assert: no accessibility violation at any impact, at the width the card names.
+  await expectNoAxeViolations(page, "the landing page at 375 px", null);
+});
+
+test("test_the_rail_is_usable_by_keyboard_at_375_px_and_survives_a_reload", async ({ page }) => {
+  // Arrange: the rail inside the shell, where the navigation is a drawer at this width.
+  const surface = SURFACES[1];
+  expect(surface, "the rail surface is missing from the table").toBeDefined();
+  if (surface === undefined) {
+    return;
+  }
+  await openSurface(page, surface);
+  const navigation = page.getByRole("navigation", { name: NAV_NAME });
+
+  // Assert: the skip link is the first Tab stop, so a keyboard user can leave the shell before it.
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Skip to main content" }).first()).toBeFocused();
+
+  // Assert: the next stop is the drawer's opener, which the rail puts before its own content.
+  await page.keyboard.press("Tab");
+  const opener = navigation.getByRole("button", { name: OPENER_NAME });
+  await expect(opener).toBeFocused();
+
+  // Act: open the drawer, then close it with Escape without a pointer ever touching the page.
+  await page.keyboard.press("Enter");
+  const panel = navigation.getByRole("group", { name: /main menu/iu });
+  await expect(panel).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  await expect(opener).toBeFocused();
+
+  // Act: reach the rail's own first action and advance with the keyboard alone.
+  const continueButton = page.getByRole("button", { name: "Continue" }).first();
+  await continueButton.focus();
+  await page.keyboard.press("Enter");
+
+  // Assert: the rail moved to its goal step and announced it in words.
+  const goalStepHeading = page.getByRole("heading", { level: 2, name: "Goal" });
+  await expect(goalStepHeading).toBeVisible();
+  await expect(goalStepHeading).toBeFocused();
+
+  // Act: choose the goal kind and type the two answers with the keyboard only.
+  const roleChoice = page.getByRole("radio", { name: "A role I am preparing for" });
+  await roleChoice.focus();
+  await page.keyboard.press("Space");
+  await expect(roleChoice).toBeChecked();
+  const title = page.getByRole("textbox", { name: "Short title" });
+  await title.focus();
+  await page.keyboard.type("Backend service engineer");
+  const outcome = page.getByRole("textbox", { name: "What reaching it looks like" });
+  await outcome.focus();
+  await page.keyboard.type("Ship one documented HTTP service.");
+
+  // Act: reload the document, which is the one thing a device draft exists for.
+  await page.reload();
+  const restored = page.getByRole("heading", { level: 2, name: "Goal" });
+  await expect(restored).toBeVisible();
+
+  // Assert: the step and both answers survived, so a reload does not lose the learner's place.
+  await expect(page.getByRole("radio", { name: "A role I am preparing for" })).toBeChecked();
+  await expect(page.getByRole("textbox", { name: "Short title" })).toHaveValue(
+    "Backend service engineer",
+  );
+  await expect(page.getByRole("textbox", { name: "What reaching it looks like" })).toHaveValue(
+    "Ship one documented HTTP service.",
+  );
+
+  // Assert: the rail still fits the phone after the reload, and axe finds nothing at this width.
+  const report = await measureLayout(page, null);
+  expect(
+    report.scrollWidth,
+    `the rail scrolled horizontally at 375 px: ${String(report.scrollWidth)} > ${String(report.clientWidth)}`,
+  ).toBeLessThanOrEqual(report.clientWidth);
+  await expectNoAxeViolations(page, "the onboarding rail at 375 px", null);
+});
+
+test("test_the_goal_and_gap_page_holds_at_375_px", async ({ page }) => {
+  // Arrange and act: the page reads its goal, its templates, its gap and the reviewed catalogue.
+  const surface = SURFACES[2];
+  expect(surface, "the goal surface is missing from the table").toBeDefined();
+  if (surface === undefined) {
+    return;
+  }
+  await openSurface(page, surface);
+
+  // Assert: the long identifiers the payload carries are on screen, so the width assertion is real.
+  await expect(page.getByText("skill:api-idempotency").first()).toBeVisible();
+  await expect(page.getByText("requirement:0190f3a0-6000-7000-8000-abcdefabcdef").first()).toBeVisible();
+
+  // Assert: the four coverage states are reported separately, in words, at this width.
+  for (const state of [
+    "Evidenced by accepted work",
+    "Missing",
+    "Unknown",
+    "Self-reported claim, not validated",
+  ]) {
+    await expect(page.getByText(state, { exact: true }).first()).toBeVisible();
+  }
+
+  const report = await measureLayout(page, null);
+
+  // Assert: no horizontal scroll and no control outside the viewport.
+  expect(
+    report.scrollWidth,
+    `the goal page scrolled horizontally at 375 px: ${String(report.scrollWidth)} > ${String(report.clientWidth)}`,
+  ).toBeLessThanOrEqual(report.clientWidth);
+  expect(report.outside, "the goal page placed a control outside the viewport").toEqual([]);
+  expect(report.small, "the goal page has controls under 44 by 44 CSS px").toEqual([]);
+
+  // Assert: one top-level heading and sequential levels, which the resize must not disturb.
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+
+  // Assert: axe finds nothing at any impact at this width.
+  await expectNoAxeViolations(page, "the goal and gap page at 375 px", null);
+});
+
+test("test_the_gap_editor_is_operable_at_375_px", async ({ page }) => {
+  // Arrange
+  const surface = SURFACES[3];
+  expect(surface, "the gap editor surface is missing from the table").toBeDefined();
+  if (surface === undefined) {
+    return;
+  }
+  await openSurface(page, surface);
+
+  // Act: type a query into the search combobox with the keyboard and open its result list.
+  const search = page.getByRole("combobox", { name: "Find a reviewed skill to add" });
+  await search.focus();
+  await page.keyboard.type("index");
+  const list = page.getByRole("listbox", { name: "Reviewed skills this goal may ask for" });
+  await expect(list).toBeVisible();
+
+  // Act: walk the list from the field and choose the entry with Enter, as the combobox pattern tells.
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+
+  // Assert: exactly one change is staged, and the page says nothing has been sent yet.
+  const staged = page.getByRole("heading", { level: 3, name: "The change waiting to be sent" });
+  await expect(staged).toBeVisible();
+  await expect(page.getByText("skill:sql-query-indexing").first()).toBeVisible();
+  const send = page.getByRole("button", { name: "Send this revision" });
+  await expect(send).toBeEnabled();
+  await expect(page.getByRole("status").first()).toContainText(
+    "Nothing has been sent yet",
+  );
+
+  // Act: discard the staged change with the keyboard, which must not write anything.
+  const discard = page.getByRole("button", { name: "Discard this change" });
+  await discard.focus();
+  await page.keyboard.press("Enter");
+  await expect(staged).toBeHidden();
+
+  // Assert: the editor's own controls are whole targets and none of them leaves the viewport.
+  const report = await measureLayout(page, GAP_EDITOR_HEADING);
+  expect(report.small, "the gap editor has controls under 44 by 44 CSS px").toEqual([]);
+  expect(report.outside, "the gap editor placed a control outside the viewport").toEqual([]);
+  expect(
+    report.scrollWidth,
+    `the gap editor scrolled the document horizontally at 375 px: ${String(report.scrollWidth)} > ${String(report.clientWidth)}`,
+  ).toBeLessThanOrEqual(report.clientWidth);
+
+  // Assert: axe finds nothing at any impact, scoped to the editor's own region.
+  await expectNoAxeViolations(page, "the gap editor at 375 px", GAP_EDITOR_HEADING);
+});
+
+test("test_the_path_page_and_its_change_panel_hold_at_375_px", async ({ page }) => {
+  // Arrange and act: the steps, the two columns and the change panel all read from the stubbed routes.
+  const surface = SURFACES[4];
+  expect(surface, "the path surface is missing from the table").toBeDefined();
+  if (surface === undefined) {
+    return;
+  }
+  await openSurface(page, surface);
+
+  // Act: state a new weekly availability and preview the change, which renders the diff at this width.
+  const minutes = page.getByRole("spinbutton", { name: "Minutes per week you now have" });
+  await minutes.focus();
+  await page.keyboard.type("180");
+  await page.getByRole("button", { name: "Preview the change" }).click();
+  const approve = page.getByRole("button", { name: "Approve this change" });
+  await expect(approve).toBeVisible();
+
+  // Assert: the reviewed diff is on screen with its sections, so the measurement is not of an empty box.
+  await expect(page.getByRole("heading", { level: 4, name: "Steps added" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 4, name: "The versions you are reviewing" })).toBeVisible();
+
+  const report = await measureLayout(page, null);
+
+  // Assert: the document never scrolls sideways, even with the diff and its long identifiers rendered.
+  expect(
+    report.scrollWidth,
+    `the path page scrolled horizontally at 375 px: ${String(report.scrollWidth)} > ${String(report.clientWidth)}`,
+  ).toBeLessThanOrEqual(report.clientWidth);
+
+  // Assert: the scroll boxes contain the wide tables, so no control is pushed out of the viewport.
+  expect(report.outside, "the path page placed a control outside the viewport").toEqual([]);
+  expect(report.small, "the path page has controls under 44 by 44 CSS px").toEqual([]);
+
+  // Assert: axe finds nothing at any impact at this width.
+  await expectNoAxeViolations(page, "the path page and its change panel at 375 px", null);
+});
+
+test("test_every_focusable_control_on_the_five_pages_meets_the_44_px_target", async ({
+  page,
+}) => {
+  // Arrange: one report per surface, measured at the phone width the card names.
+  const undersized: { surface: string; control: string; measured: string }[] = [];
+
+  for (const surface of SURFACES) {
+    // Act
+    await openSurface(page, surface);
+    if (surface.reveal !== undefined) {
+      await surface.reveal(page);
+    }
+    const report = await measureLayout(page, surface.region);
+
+    // Assert: nothing scrolls sideways, which would itself put a target out of reach.
+    expect(
+      report.scrollWidth,
+      `${surface.name} scrolled horizontally at 375 px before its targets were measured`,
+    ).toBeLessThanOrEqual(report.clientWidth);
+
+    // Assert: controls were actually measured, so a surface that rendered none cannot pass here.
+    expect(
+      report.scanned,
+      `${surface.name} rendered no measurable control at 375 px`,
+    ).toBeGreaterThan(0);
+
+    // Assert: collect rather than stop at the first surface, so one run names every failure at once.
+    for (const control of report.small) {
+      undersized.push({
+        surface: surface.name,
+        control: control.control,
+        measured:
+          `${String(control.width)}x${String(control.height)}` +
+          (control.targetWidth === null
+            ? " with no label to carry it"
+            : ` with a label of ${String(control.targetWidth)}x${String(control.targetHeight)}`),
+      });
+    }
+  }
+
+  // Assert: every focusable control offers at least 44 by 44 CSS pixels, itself or through its label.
+  expect(
+    undersized,
+    `controls under ${String(MIN_TARGET_PX)} by ${String(MIN_TARGET_PX)} at 375 px`,
+  ).toEqual([]);
+});
+
+test("test_reduced_motion_disables_every_transition_on_the_five_pages", async ({ page }) => {
+  // Arrange: prove the check is not vacuous first. The landing page's calls to action do declare a
+  // transition, so a run that finds none under `reduce` is a run that removed a real one.
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await openSurface(page, SURFACES[0] ?? { name: "the landing page", path: "/", heading: "Roleward", region: null });
+  const motionAllowed = await page.evaluate(() =>
+    [...document.querySelectorAll("*")].some((element) => {
+      const style = getComputedStyle(element);
+      return (
+        style.transitionDuration.split(",").some((value) => value.trim() !== "0s") ||
+        (style.animationName !== "none" && style.animationDuration !== "0s")
+      );
+    }),
+  );
+  expect(
+    motionAllowed,
+    "no element declared motion even with motion allowed, so the reduced-motion assertion proves nothing",
+  ).toBe(true);
+
+  // Act: a reader's own setting, applied before each document loads.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const surface of SURFACES) {
+    await openSurface(page, surface);
+    // The largest state is opened with motion disabled, so the scan covers the elements a first paint
+    // does not show and the same act proves the disabled motion never blocked it.
+    if (surface.reveal !== undefined) {
+      await surface.reveal(page);
+    }
+
+    // Assert: every computed transition and animation duration on the page is zero, read from the
+    // computed style so a rule that re-enables motion inside a `reduce` block would fail here.
+    const running = await page.evaluate(() => {
+      const moving: string[] = [];
+      for (const element of document.querySelectorAll("body, body *")) {
+        const style = getComputedStyle(element);
+        const transitions = style.transitionDuration.split(",").map((value) => value.trim());
+        const animations = style.animationDuration.split(",").map((value) => value.trim());
+        const animated = animations.some(
+          (value) => value !== "" && value !== "0s" && style.animationName !== "none",
+        );
+        if (transitions.some((value) => value !== "" && value !== "0s") || animated) {
+          const label = (element.getAttribute("class") ?? element.tagName).slice(0, 60);
+          moving.push(`${label} transition=${style.transitionDuration} animation=${style.animationDuration}`);
+        }
+      }
+      const media = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      return { media, moving, scanned: document.querySelectorAll("body, body *").length };
+    });
+
+    // Assert: the preference reached the page, nothing animates, and the whole document was scanned.
+    expect(running.media, `the reduced-motion preference did not reach ${surface.name}`).toBe(true);
+    expect(running.scanned, `nothing was scanned on ${surface.name}`).toBeGreaterThan(10);
+    expect(
+      running.moving,
+      `${surface.name} still runs motion under the reduced-motion preference`,
+    ).toEqual([]);
+  }
+
+  // Assert: motion never blocks an action. With the preference still in force, a keyboard action on
+  // the page that declares a transition still completes: the link navigates on one Enter press.
+  await page.goto("/");
+  const createAccount = page.getByRole("link", { name: "Create an account" });
+  await createAccount.focus();
+  await expect(createAccount).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/register$/);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+});
+
+test("test_every_page_is_zoomable_to_200_percent_without_losing_content", async ({ page }) => {
+  // Arrange: Playwright's Chromium cannot apply page zoom to a document, so this uses the proxy the
+  // repository's own mobile spec already uses — a 640 px viewport, which is what a 1280 px window
+  // lays out as at 200% text zoom — and then adds WCAG 1.4.10's 320 px reflow floor beneath it.
+  for (const viewport of [
+    { label: "a 200% zoom proxy (640 px)", size: ZOOM_PROXY_VIEWPORT },
+    { label: "WCAG 1.4.10 reflow (320 px)", size: NARROW_VIEWPORT },
+  ]) {
+    await page.setViewportSize(viewport.size);
+
+    for (const surface of SURFACES) {
+      // Act: the largest state of each surface is opened, so reflow is proved of the editor and the
+      // reviewed diff rather than only of a first paint.
+      await openSurface(page, surface);
+      if (surface.reveal !== undefined) {
+        await surface.reveal(page);
+      }
+      const report = await measureLayout(page, surface.region);
+
+      // Assert: the page reflows instead of scrolling sideways, which is what the requirement means.
+      expect(
+        report.scrollWidth,
+        `${surface.name} scrolled horizontally at ${viewport.label}: ${String(report.scrollWidth)} > ${String(report.clientWidth)}`,
+      ).toBeLessThanOrEqual(report.clientWidth);
+      expect(
+        report.outside,
+        `${surface.name} placed a control outside the viewport at ${viewport.label}`,
+      ).toEqual([]);
+
+      // Assert: nothing is lost. The top-level heading and, where the surface is a page, its first
+      // section heading are both still rendered with a box rather than clipped away.
+      expect(
+        await hasVisibleBox(page, "h1"),
+        `${surface.name} lost its top-level heading at ${viewport.label}`,
+      ).toBe(true);
+      expect(
+        await hasVisibleBox(page, "h2"),
+        `${surface.name} lost its first section heading at ${viewport.label}`,
+      ).toBe(true);
+    }
+  }
+});
