@@ -227,11 +227,19 @@ class GoalSurface:
         return self._document(DERIVE_GOAL_GAP, scope, payload, GoalGap)
 
     def read_path(self, scope: Scope, payload: DeriveLearningPathPayload) -> SkillPathVersion:
-        """Derive the journey's learning path at the versions the payload pins or the current.
+        """Read the journey's learning path at the versions the payload pins or the current ones.
 
         The path is deterministic: rebuilding at the same goal, graph, profile and policy versions
         produces identical steps and an identical `content_hash`, so a client can compare two
         derivations rather than guess whether anything moved.
+
+        **The current read files what it derives.** With every field `None` the handler runs the
+        filing read: it derives the path and, when the journey holds no stored version at those
+        pins, files the derived document as its first stored version — so the progress fold and the
+        change approval, which both pin a *stored* version, have one to pin. A repeated read at the
+        same pins answers that row unchanged, byte for byte. A read that **pins** anything reviews a
+        proposed derivation and files nothing, and a refused derivation writes nothing either. The
+        commit clock is read only when a row is about to be written.
 
         Args:
             scope: Journey-scoped authorisation; a path belongs to one journey.
@@ -239,7 +247,8 @@ class GoalSurface:
                 `None`.
 
         Returns:
-            The derived document, its steps in the deterministic topological order.
+            The stored path version: the derived document's steps and pins at the version the read
+            files, or the already stored document when the pins have not moved.
 
         Raises:
             NotFoundFailure: If the journey holds no goal, no pinned version, or no stored gap at

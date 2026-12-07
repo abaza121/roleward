@@ -3489,12 +3489,16 @@ def _compose_i5_handlers(
             clock=clock,
         ).handlers()
     )
+    # One path store for both path services: the current read files the version it derives and the
+    # change preview and approval read and write the same family, so two adapters here would be two
+    # views of one row set that could disagree about which version is current.
+    paths = SqliteSkillPathStore(stores.engine)
     bindings.update(
         LearningPathService(
             goals=goals,
             profiles=profiles,
             catalog=catalogue,
-            gaps=SqliteGoalGapStore(stores.engine),
+            paths=paths,
             clock=clock,
         ).handlers()
     )
@@ -3506,7 +3510,7 @@ def _compose_i5_handlers(
             goals=goals,
             profiles=profiles,
             catalog=catalogue,
-            paths=SqliteSkillPathStore(stores.engine),
+            paths=paths,
             clock=clock,
         ).handlers()
     )

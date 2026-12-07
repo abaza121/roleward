@@ -59,9 +59,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
-from typing import Final, Protocol
+from typing import Final
 
-from roleward.engine.contracts.assessment import EventWatermark
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import RecordVersion
 from roleward.engine.contracts.evidence import EVIDENCE_POLICY_VERSION
@@ -74,6 +73,21 @@ from roleward.engine.contracts.path import (
     SkillPathVersion,
 )
 from roleward.engine.contracts.scope import Scope
+
+# Re-exported under their own names: the port moved to `engine.ports.paths` to break a runtime
+# cycle, and every caller and test still imports these names from this module.
+from roleward.engine.ports.paths import (
+    SkillPathStore as SkillPathStore,
+)
+from roleward.engine.ports.paths import (
+    SkillPathWrite as SkillPathWrite,
+)
+from roleward.engine.ports.paths import (
+    StoredSkillPath as StoredSkillPath,
+)
+from roleward.engine.ports.paths import (
+    path_key as path_key,
+)
 from roleward.engine.ports.store import (
     ConflictFailure as StaleVersionFailure,
 )
@@ -81,11 +95,10 @@ from roleward.engine.ports.store import (
     GoalStore,
     NotFoundFailure,
     SkillProfileStore,
-    payload_content_hash,
 )
 from roleward.engine.runtime.errors import ConflictFailure
 from roleward.engine.runtime.goal_catalog import GoalCatalog
-from roleward.engine.runtime.goal_gap import GoalGapStore, gap_key
+from roleward.engine.runtime.goal_gap import gap_key
 from roleward.engine.runtime.learning_path import LearningPathService
 from roleward.engine.runtime.operation_registry import (
     APPLY_PATH_CHANGE,
@@ -114,137 +127,6 @@ STALE_PREVIEW_MESSAGE: Final[str] = (
     "The goal or skill profile no longer derives the path change the learner approved, so the "
     "preview is stale; preview the change again before approving it."
 )
-
-
-@dataclass(frozen=True, slots=True)
-class StoredSkillPath:
-    """One stored `skill_path` row, with its re-verified hash and update instant.
-
-    Attributes:
-        path: Decoded path document; its content hash was verified against the stored value.
-        content_hash: Stored SHA-256 of the document's canonical payload bytes.
-        updated_at: Instant the row was written, timezone-aware.
-    """
-
-    path: SkillPathVersion
-    content_hash: str
-    updated_at: datetime
-
-
-@dataclass(frozen=True, slots=True)
-class SkillPathWrite:
-    """Outcome of storing one path version.
-
-    Attributes:
-        stored: The row now visible for the path's own version and pins.
-        written: True when this call inserted the row; False when the stored document already held
-            this payload, which is what "a replay writes no second path version" means.
-    """
-
-    stored: StoredSkillPath
-    written: bool
-
-
-def path_key(path: SkillPathVersion) -> str:
-    """Build the page key one path version is filed under.
-
-    Args:
-        path: The path document whose row is read or written.
-
-    Returns:
-        The SHA-256 over the canonical JSON object of the version the document declares and the
-        four versions it was derived from. The path version is part of the key because prior
-        versions stay addressable after a change: one journey holds a history of paths, and each
-        must be readable at the pins it published rather than replaced by its successor. Folding
-        the version in also makes a replay address exactly the row it wrote.
-    """
-    return payload_content_hash(
-        {
-            "goal_version": path.goal_version,
-            "graph_version": path.graph_version,
-            "policy_version": path.policy_version,
-            "profile_version": path.profile_version,
-            "version": path.version,
-        }
-    )
-
-
-class SkillPathStore(GoalGapStore, Protocol):
-    """The gap reads a derivation needs, plus the versioned path cache (I5.06; SQLite at X.10).
-
-    The protocol lives in the engine so the runtime holds no SQL: `roleward.adapters.persistence.
-    paths` implements it over the frozen `projections` table beside the goal gap it already serves,
-    and a test fake can implement the same methods. The three gap methods are inherited unchanged
-    because the candidate path is derived from the stored gap I5.04 filed, not from a second read.
-
-    Every method takes the caller's `Scope` first and applies it inside its statement, and every one
-    refuses an owner-scoped `Scope`, because a path belongs to a journey.
-    """
-
-    def current_path(self, scope: Scope) -> StoredSkillPath | None:
-        """Read the highest stored path version of the scope's journey, if any.
-
-        Args:
-            scope: Journey-scoped authorisation; a foreign journey reads no row.
-
-        Returns:
-            The current path version with its verified hash and update instant, or `None` when this
-            journey holds no path version yet.
-
-        Raises:
-            ValueError: If the scope names no journey.
-            InvalidDocumentFailure: If a stored row no longer decodes, disagrees with its own hash,
-                or is filed under a key its document does not name.
-        """
-        ...
-
-    def stored_path(self, scope: Scope, version: RecordVersion) -> StoredSkillPath | None:
-        """Read one exact stored path version of the scope's journey, if any.
-
-        Args:
-            scope: Journey-scoped authorisation; a foreign journey reads no row.
-            version: Exact path version to read, so a superseded version stays readable after a
-                change was applied.
-
-        Returns:
-            That version with its verified hash and update instant, or `None` when it is not stored.
-
-        Raises:
-            ValueError: If the scope names no journey.
-            InvalidDocumentFailure: If a stored row no longer decodes, disagrees with its own hash,
-                or is filed under a key its document does not name.
-        """
-        ...
-
-    def store_path(
-        self,
-        scope: Scope,
-        path: SkillPathVersion,
-        *,
-        watermark: EventWatermark,
-        stored_at: datetime,
-    ) -> SkillPathWrite:
-        """File one path version under its own version and pins, idempotently.
-
-        Args:
-            scope: Journey-scoped authorisation the row's columns are written from.
-            path: The approved path document; its own fields supply the key and the payload.
-            watermark: Journal head the derivation's inputs were read at, which is the head the
-                stored gap beside this path carries. The projection table requires one, and a path
-                that claimed zero would not name the state it was ordered from.
-            stored_at: Commit instant supplied by the caller's clock; it must carry a timezone.
-
-        Returns:
-            The row now stored and whether this call wrote it. An existing row with the same content
-            hash is returned unchanged, so a replay writes no second row and does not touch the
-            row's instant.
-
-        Raises:
-            ValueError: If the scope names no journey or `stored_at` is naive.
-            NotFoundFailure: If the scope names a journey this owner does not have.
-            InvalidDocumentFailure: If the stored row cannot be decoded while comparing.
-        """
-        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -465,9 +347,11 @@ class PathChangeService:
             goals=self.goals,
             profiles=self.profiles,
             catalog=self.catalog,
-            gaps=self.paths,
+            paths=self.paths,
             clock=self.clock,
         )
+        # The pure derivation, never `derive_and_file`: a preview states what a change would do and
+        # writes nothing (ADR-014 §8), so the candidate is ordered without being filed.
         return service.derive(scope, payload)
 
     def _gap(self, scope: Scope, path: SkillPathVersion) -> GoalGap:

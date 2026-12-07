@@ -450,7 +450,7 @@ def _composition(engine: Engine) -> EngineComposition:
             goals=SqliteGoalStore(engine, clock=fixed),
             profiles=SqliteSkillProfileStore(engine),
             catalog=catalog,
-            gaps=SqliteGoalGapStore(engine),
+            paths=SqliteSkillPathStore(engine),
             clock=fixed,
         ).handlers()
     )
@@ -735,29 +735,25 @@ def _seed_profile(engine: Engine, skill_id: str) -> SkillProfileVersion:
 
 
 def _store_path(engine: Engine, path: SkillPathVersion) -> SkillPathVersion:
-    """File one derived path version as the derivation's commit would.
+    """File one path version through the adapter, which a route read has already done.
+
+    The path read files the version it derives, so a scenario that reached `/path` first is
+    containing a replay: `store_path` finds the same content hash under the same key and returns the
+    stored row unchanged. The helper stays because a scenario that needs a path version without
+    reading the route still has to file one, and it states the same rule the service follows.
 
     Args:
         engine: This test's engine.
         path: Derived document to file.
 
     Returns:
-        The stored document.
+        The stored document, which is the row the read already wrote when it got there first.
     """
-    stamped = SkillPathVersion(
-        version=1,
-        goal_version=path.goal_version,
-        graph_version=path.graph_version,
-        profile_version=path.profile_version,
-        policy_version=path.policy_version,
-        steps=path.steps,
-        content_hash=path.content_hash,
-    )
     return (
         SqliteSkillPathStore(engine)
         .store_path(
             Scope(owner_id=LEARNER_OWNER, journey_id=LEARNER_JOURNEY),
-            stamped,
+            path,
             watermark=0,
             stored_at=SEEDED_AT,
         )
@@ -769,7 +765,7 @@ def _store_path(engine: Engine, path: SkillPathVersion) -> SkillPathVersion:
 
 
 def test_the_path_read_answers_the_current_path_and_its_steps(harness: _Harness) -> None:
-    """The path read answers the derived document with its ordered steps and its pins."""
+    """The path read answers the derived document, which it files as the journey's version 1."""
     _seed_profile(harness.engine, _catalogued_skills()[0])
     _stated_goal(harness)
     # The gap has to exist: the path orders the gap the learner reviewed rather than re-deciding
@@ -828,6 +824,18 @@ def test_the_path_read_answers_the_current_path_and_its_steps(harness: _Harness)
         for prerequisite in cast("list[str]", step["prerequisite_step_keys"]):
             assert keys.index(prerequisite) < index
     assert response.headers["cache-control"] == "no-store"
+    # The read filed the version it derived, so a second read at the same pins answers those bytes
+    # and a stored version exists for every later operation that pins one.
+    again = harness.client.get(
+        _journey_path(LEARNER_JOURNEY, "/path"), headers=harness.learner.headers()
+    )
+    assert again.status_code == 200, again.text
+    assert again.content == response.content
+    stored = SqliteSkillPathStore(harness.engine).current_path(
+        Scope(owner_id=LEARNER_OWNER, journey_id=LEARNER_JOURNEY)
+    )
+    assert stored is not None
+    assert stored.path.version == 1
 
 
 # --- The progress read: two documents -----------------------------------------------------------

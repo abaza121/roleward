@@ -59,13 +59,31 @@ reviewed catalogue does not hold is refused with `UNKNOWN_REFERENCE` naming the 
 calls that outcome `not_covered` and asks for a review request, so the derivation refuses instead of
 inventing a step for a node nothing can teach or evidence, or quietly dropping it.
 
-Everything here is pure with respect to authoritative state. It pins the four versions it read
-(`goal_version`, `graph_version`, `profile_version`, `policy_version`) and returns version 1 of the
-document; the versioned store, the preview and the progress fold are I5.06 and I5.07. It reads no
-clock, mints no identifier, writes no row, traverses no graph database, calls no model and computes
-no schedule: `objective_ids`, `activity_id` and `minutes` stay empty because a plan does not exist
-yet (plan §7.1). The clock is a collaborator only because I5.06's store needs one; this derivation
-never reads it, which is what makes two runs byte-identical.
+The derivation is pure, and the current read files what it derived
+---------------------------------------------------------------
+`derive_learning_path` is the one operation here, and it is a read: it derives the document and,
+when the caller pinned nothing and the journey holds no stored version at those pins, files the
+derived version so every later operation that pins a *stored* version has one to pin. A repeated
+read at the same pins finds that row and returns it unchanged — byte-identical, same version — so a
+read never rewrites the path a learner already holds.
+
+Three things a read does not do. A read that **pins** versions is a review of a proposed derivation
+rather than the journey's current path, so it writes nothing; only the unpinned read materialises.
+A **refused** derivation (a gap item outside the reviewed catalogue, a cyclic prerequisite graph, an
+absent goal, profile or gap) raises before any write, so a refusal still leaves every stored row
+exactly as it was. And a read never allocates a version: the pure derivation returns version 1, the
+filing method documents the allocation rule, and `store_path` returns an existing row unchanged
+rather than renumbering it.
+
+The evidence history records nothing here; the store records the write
+--------------------------------------------------------------------
+The derivation reads no clock, mints no identifier, traverses no graph database, calls no model and
+computes no schedule: `objective_ids`, `activity_id` and `minutes` stay empty because a plan does
+not exist yet (plan §7.1). The clock is a collaborator only because the store a filing goes through
+needs a commit instant, and it is read **only when a row is about to be written** — a declined or
+pinned read and a refusal take no instant at all. The stored row's `stored_at` is that instant and
+its `watermark` is the stored gap's own journal head, so the row names the state it was ordered
+from.
 """
 
 from __future__ import annotations
@@ -76,8 +94,10 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Final
 
+from roleward.engine.contracts.assessment import EventWatermark
 from roleward.engine.contracts.base import PolicyVersion
 from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.contracts.envelope import RecordVersion
 from roleward.engine.contracts.evidence import EVIDENCE_POLICY_VERSION
 from roleward.engine.contracts.goal import Goal
 from roleward.engine.contracts.goal_gap import GoalGap, GoalGapState
@@ -91,6 +111,7 @@ from roleward.engine.contracts.path import (
 from roleward.engine.contracts.requirements import RequirementPriority
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.skill_profile import SkillProfileVersion
+from roleward.engine.ports.paths import SkillPathStore, StoredSkillPath
 from roleward.engine.ports.store import (
     ConflictFailure,
     GoalStore,
@@ -99,7 +120,7 @@ from roleward.engine.ports.store import (
 )
 from roleward.engine.runtime.errors import ValidationFailure
 from roleward.engine.runtime.goal_catalog import GoalCatalog
-from roleward.engine.runtime.goal_gap import GoalGapStore, gap_key
+from roleward.engine.runtime.goal_gap import gap_key
 from roleward.engine.runtime.operation_registry import (
     DERIVE_LEARNING_PATH,
     DeriveLearningPathPayload,
@@ -190,17 +211,19 @@ class LearningPathService:
             states, and its version is pinned so those `validate` steps stay explainable.
         catalog: The composed read-only catalogue the prerequisite edges, the graph version and the
             reviewed skill identifiers are read from. Nothing here parses a graph document.
-        gaps: The store the goal gap is read through. The path is derived from the gap I5.04 filed,
-            so this service reads that document rather than re-deriving coverage.
-        clock: Source of the commit instant a *stored* path version will be stamped by. This
-            derivation never reads it: the versioned apply/store is I5.06's, and reading no instant
-            is part of what makes two runs of one record set byte-identical.
+        paths: The journey-scoped, versioned path cache: the gap the path is ordered from is read
+            through it, the current stored version is compared with the derived one, and a first
+            version is filed through it. It is the same store the path-change service writes to, so
+            one family and one key rule serve both reads and the approval.
+        clock: Source of the commit instant a filed path version is stamped by. It is read **only**
+            when a row is about to be written, so a declined read, a pinned read and a refusal take
+            no instant and two reads of one record set stay clock-free.
     """
 
     goals: GoalStore
     profiles: SkillProfileStore
     catalog: GoalCatalog
-    gaps: GoalGapStore
+    paths: SkillPathStore
     clock: Callable[[], datetime]
 
     def derive(self, scope: Scope, payload: DeriveLearningPathPayload) -> SkillPathVersion:
@@ -209,8 +232,8 @@ class LearningPathService:
         The order of work is the contract: the scope is proven journey-scoped, the pinned goal and
         profile are read (which is where an unknown version is refused), the stored gap at those
         pins is read and its journal head compared with the payload's pin, and the steps are then
-        folded purely. Nothing is written at any point, so a refused derivation leaves every stored
-        row exactly as it was.
+        folded purely. Nothing is filed: this is the pure derivation a preview and a pinned review
+        call, and it writes no row.
 
         Args:
             scope: Journey-scoped authorisation; a path belongs to one journey.
@@ -234,18 +257,70 @@ class LearningPathService:
                 gap's skills is cyclic. Nothing is written either way.
             InvalidDocumentFailure: If a stored goal, profile or gap row no longer decodes.
         """
-        _require_journey(scope)
-        goal = self._goal(scope, payload)
-        profile = self._profile(scope, payload)
-        gap = self._gap(scope, goal=goal, profile=profile, watermark=payload.gap_watermark)
+        goal, profile, gap = self._inputs(scope, payload)
         return _derive_path(goal=goal, profile=profile, gap=gap, catalog=self.catalog)
+
+    def derive_and_file(self, scope: Scope, payload: DeriveLearningPathPayload) -> SkillPathVersion:
+        """Derive the current path and file the version the journey does not hold yet.
+
+        This is what `derive_learning_path` runs, and the filing rule is the whole difference
+        between it and `derive`:
+
+        * A payload that **pins** anything reviews a proposed derivation rather than the journey's
+          current path, so nothing is filed and the pure document is returned.
+        * A payload that pins nothing derives the current path and reads the current stored version.
+          When that version names the same four pins and the same step digest, it is returned
+          unchanged — byte-identical, same version — so a repeated read files no second row. The
+          pins are compared as well as the digest because `content_hash` covers the steps only, and
+          a document that kept naming a superseded goal version would be a stale pin, not a replay.
+        * Otherwise the document is filed at version 1 when the journey holds no stored path, and at
+          `current.version + 1` when it holds one, so a derivation at new pins never shares the
+          stored version's number. The store is idempotent under the key the document's own pins
+          and version produce, so a retry of this call finds the row the first one wrote.
+        * A **refused** derivation raises before any of this: the goal, profile and gap are read and
+          the steps folded first, so `not_covered`, a cycle and a missing row all leave every stored
+          row exactly as it was.
+
+        The clock is read once and only when a row is about to be written, and the row's watermark
+        is the stored gap's own journal head — the head the derivation just ordered.
+
+        Args:
+            scope: Journey-scoped authorisation; a path belongs to one journey.
+            payload: The facade-validated `DeriveLearningPathPayload` of the current read.
+
+        Returns:
+            The stored path version: the derived document's steps and pins at the version this
+            call filed, or the already stored document when the pins have not moved.
+
+        Raises:
+            ValueError: If the scope names no journey, or the injected clock returns a naive
+                instant. Each is a caller or composition defect (D-06).
+            NotFoundFailure: If the journey holds no goal, no stored gap at these pins, or is not
+                this owner's. Every case raises the identical argument-less failure.
+            ConflictFailure: `STALE_VERSION` if the payload pinned a gap journal head the stored gap
+                does not carry. Nothing is filed.
+            ValidationFailure: `UNKNOWN_REFERENCE` for a gap item the reviewed catalogue does not
+                hold, and `INVALID_DOCUMENT` for a cyclic prerequisite graph. Nothing is filed.
+            InvalidDocumentFailure: If a stored goal, profile, gap or path row no longer decodes.
+        """
+        goal, profile, gap = self._inputs(scope, payload)
+        derived = _derive_path(goal=goal, profile=profile, gap=gap, catalog=self.catalog)
+        if _pins_something(payload):
+            # A pinned read reviews a proposed derivation; filing it would store a document the
+            # caller asked to inspect rather than the journey's current path.
+            return derived
+        current = self.paths.current_path(scope)
+        if current is not None and _same_pins_and_steps(current.path, derived):
+            return current.path
+        return self._file(scope, _at_version(derived, _next_version(current)), gap.watermark)
 
     def handlers(self) -> Mapping[str, OperationHandler]:
         """Return the one handler this service implements, keyed by its registered name.
 
         The mapping is closed and holds exactly `derive_learning_path`, so a composition cannot bind
         a second operation to it; the path preview, the path-change apply and the progress fold
-        belong to I5.06 and I5.07.
+        belong to I5.06 and I5.07. The handler is the filing read: it materialises the current
+        version so the progress fold and the change approval have a stored version to pin.
 
         Returns:
             A read-only mapping of `derive_learning_path` to the bound method that implements it.
@@ -253,23 +328,74 @@ class LearningPathService:
         return MappingProxyType({DERIVE_LEARNING_PATH: self._derive})
 
     def _derive(self, request: OperationRequest) -> SkillPathVersion:
-        """Run `derive_learning_path` for one validated invocation.
+        """Run `derive_learning_path` for one validated invocation, filing what it derives.
 
         Args:
             request: The facade invocation, whose payload is a `DeriveLearningPathPayload`.
 
         Returns:
-            The derived path document.
+            The stored path document the read answers with.
 
         Raises:
             ValueError: If the payload is another model. The facade validated it with this
                 operation's own payload model, so a mismatch is an engine defect.
-            RolewardError: Whatever `derive` raises, unchanged.
+            RolewardError: Whatever `derive_and_file` raises, unchanged.
         """
         payload = request.payload
         if not isinstance(payload, DeriveLearningPathPayload):
             raise ValueError("derive_learning_path needs one DeriveLearningPathPayload")
-        return self.derive(request.scope, payload)
+        return self.derive_and_file(request.scope, payload)
+
+    def _inputs(
+        self, scope: Scope, payload: DeriveLearningPathPayload
+    ) -> tuple[Goal, SkillProfileVersion, GoalGap]:
+        """Read the three documents one derivation folds, refusing before anything is written.
+
+        Args:
+            scope: Journey-scoped authorisation; a path belongs to one journey.
+            payload: Facade-validated payload carrying the optional pins.
+
+        Returns:
+            The pinned goal, the pinned profile and the stored gap at exactly those pins.
+
+        Raises:
+            ValueError: If the scope names no journey.
+            NotFoundFailure: If any of the three is absent for this owner and journey.
+            ConflictFailure: `STALE_VERSION` if the pinned gap journal head is not the stored one.
+            InvalidDocumentFailure: If a stored row no longer decodes.
+        """
+        _require_journey(scope)
+        goal = self._goal(scope, payload)
+        profile = self._profile(scope, payload)
+        gap = self._gap(scope, goal=goal, profile=profile, watermark=payload.gap_watermark)
+        return goal, profile, gap
+
+    def _file(
+        self, scope: Scope, path: SkillPathVersion, watermark: EventWatermark
+    ) -> SkillPathVersion:
+        """Store one derived document at its allocated version and return the stored document.
+
+        Args:
+            scope: Journey-scoped authorisation the row's columns are written from.
+            path: The derived document re-stamped at the version this commit allocates.
+            watermark: Journal head of the stored gap the document was ordered from.
+
+        Returns:
+            The stored path version, which is the document handed in when this call wrote the row
+            and the already stored one when an identical payload was filed before.
+
+        Raises:
+            ValueError: If the injected clock returns a naive instant, which the projection's
+                timestamp column refuses.
+            NotFoundFailure: If the scope names a journey this owner does not have.
+            ConflictFailure: `STALE_VERSION` if the stored row was built at a newer journal head.
+            InvalidDocumentFailure: If the stored row cannot be decoded while comparing.
+        """
+        instant = self.clock()
+        if instant.utcoffset() is None:
+            raise ValueError("the learning-path clock must return a timezone-aware instant")
+        stored = self.paths.store_path(scope, path, watermark=watermark, stored_at=instant)
+        return stored.stored.path
 
     def _goal(self, scope: Scope, payload: DeriveLearningPathPayload) -> Goal:
         """Read the goal version the path is derived for.
@@ -349,7 +475,7 @@ class LearningPathService:
             profile.version,
             EVIDENCE_POLICY_VERSION,
         )
-        stored = self.gaps.stored_gap(scope, key)
+        stored = self.paths.stored_gap(scope, key)
         if stored is None:
             raise NotFoundFailure()
         if watermark is not None and stored.gap.watermark != watermark:
@@ -360,6 +486,87 @@ class LearningPathService:
                 actual_version=stored.gap.watermark,
             )
         return stored.gap
+
+
+def _pins_something(payload: DeriveLearningPathPayload) -> bool:
+    """Report whether a path read pinpoints versions rather than asking for the current path.
+
+    Args:
+        payload: The facade-validated read payload.
+
+    Returns:
+        True when any field is set. A pinned read reviews one proposed derivation — a goal version,
+        a profile version or a reviewed journal head — so it is a statement about a candidate rather
+        than about the journey's current path, and filing it would replace the path the learner
+        holds with a document they asked to inspect.
+    """
+    return not (
+        payload.goal_version is None
+        and payload.profile_version is None
+        and payload.gap_watermark is None
+    )
+
+
+def _same_pins_and_steps(stored: SkillPathVersion, derived: SkillPathVersion) -> bool:
+    """Report whether a stored path is the document a derivation just produced.
+
+    Args:
+        stored: The journey's current stored path version.
+        derived: The document the current read just derived.
+
+    Returns:
+        True when both name the same four pins and the same step digest. The hash alone is not
+        enough: it is over the steps only, so a goal or profile revision that leaves the order
+        unchanged would otherwise answer a document pinned to the *previous* versions, and the path
+        would silently stop naming the goal it was ordered from. The version is excluded because
+        that is exactly what makes this a comparison between a derivation and a stored row.
+    """
+    return (
+        stored.goal_version == derived.goal_version
+        and stored.graph_version == derived.graph_version
+        and stored.profile_version == derived.profile_version
+        and stored.policy_version == derived.policy_version
+        and stored.content_hash == derived.content_hash
+    )
+
+
+def _next_version(current: StoredSkillPath | None) -> RecordVersion:
+    """Return the version one derivation is filed at, given what the journey already stores.
+
+    Args:
+        current: The journey's current stored path version, or `None` when it holds none.
+
+    Returns:
+        Version 1 for a journey with no stored path — the pure derivation's own claim of a first
+        version — and `current.version + 1` otherwise. Versions are allocated here rather than
+        assumed by the derivation, so two stored rows can never both declare version 1, while the
+        document's own `content_hash` stays the digest of its steps under either number.
+    """
+    return 1 if current is None else current.path.version + 1
+
+
+def _at_version(path: SkillPathVersion, version: RecordVersion) -> SkillPathVersion:
+    """Re-stamp one derived document as the version this read is about to file.
+
+    Args:
+        path: The derived document, which always declares version 1 because a pure derivation
+            versions nothing.
+        version: The stored version the filing allocates, `1` or `current + 1`.
+
+    Returns:
+        The same steps and pins at the given version. The document is rebuilt through the contract
+        so its own validators run again — the content hash still describes exactly these steps, and
+        the prerequisite structure is still a topological order — instead of a copy bypassing them.
+    """
+    return SkillPathVersion(
+        version=version,
+        goal_version=path.goal_version,
+        graph_version=path.graph_version,
+        profile_version=path.profile_version,
+        policy_version=path.policy_version,
+        steps=path.steps,
+        content_hash=path.content_hash,
+    )
 
 
 def _derive_path(

@@ -490,7 +490,7 @@ def _composition(engine: Engine, clock: datetime = SEEDED_AT) -> EngineCompositi
             goals=SqliteGoalStore(engine, clock=fixed),
             profiles=SqliteSkillProfileStore(engine),
             catalog=catalog,
-            gaps=SqliteGoalGapStore(engine),
+            paths=SqliteSkillPathStore(engine),
             clock=fixed,
         ).handlers()
     )

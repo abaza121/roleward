@@ -28,13 +28,15 @@ session template, so WAL, foreign keys and the busy timeout behave as the demo d
 gap is derived through I5.04's own service and filed, because the path orders the gap the learner
 reviewed rather than re-deciding coverage. Skill identifiers are read from the composed reviewed
 catalogue and every scenario asserts the gap state it is built from first, so a seed or graph
-revision can only make a positive case fail rather than pass for the wrong reason. The path
-service's clock raises if it is called at all, which is what proves the derivation reads no instant.
+revision can only make a positive case fail rather than pass for the wrong reason. The current read
+files the version it derives, so its clock is fixed and stamps one instant; the tests that prove a
+pinned read and a refusal write nothing build the service with a clock that raises if it is called
+at all, which is what proves those paths read no instant.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -44,7 +46,7 @@ from pydantic import ValidationError
 from sqlalchemy import Engine, func, insert, select
 
 from roleward.adapters.persistence.goals import SqliteGoalStore
-from roleward.adapters.persistence.paths import SqliteGoalGapStore
+from roleward.adapters.persistence.paths import SqliteGoalGapStore, SqliteSkillPathStore
 from roleward.adapters.persistence.skill_profile import SqliteSkillProfileStore
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import (
@@ -526,6 +528,9 @@ def _store_gap(engine: Engine, catalog: GoalCatalog | None = None) -> GoalGap:
 def _path_service(engine: Engine, catalog: GoalCatalog | None = None) -> LearningPathService:
     """Build one frozen path service whose clock refuses to be read.
 
+    Every test that calls `derive` uses this service, so the clock raising proves the pure
+    derivation files nothing and reads no instant.
+
     Args:
         engine: This test's engine.
         catalog: Catalogue the order is read from, or `None` for the composed one.
@@ -533,13 +538,54 @@ def _path_service(engine: Engine, catalog: GoalCatalog | None = None) -> Learnin
     Returns:
         The service whose single handler the composition binds.
     """
+    return _filing_service(engine, catalog, clock=_UnreadClock())
+
+
+def _filing_service(
+    engine: Engine,
+    catalog: GoalCatalog | None = None,
+    *,
+    clock: Callable[[], datetime] | None = None,
+) -> LearningPathService:
+    """Build one frozen path service over the real stores, with a settable clock.
+
+    Args:
+        engine: This test's engine.
+        catalog: Catalogue the order is read from, or `None` for the composed one.
+        clock: Instant source the filing stamps its row with, or `None` for a fixed one. A test
+            that proves a pinned read or a refusal files nothing passes `_UnreadClock()`.
+
+    Returns:
+        The service whose single handler is `derive_learning_path`.
+    """
     return LearningPathService(
         goals=SqliteGoalStore(engine, clock=_FixedClock()),
         profiles=SqliteSkillProfileStore(engine),
         catalog=_catalog() if catalog is None else catalog,
-        gaps=SqliteGoalGapStore(engine),
-        clock=_UnreadClock(),
+        paths=SqliteSkillPathStore(engine),
+        clock=_FixedClock() if clock is None else clock,
     )
+
+
+def _stored_versions(engine: Engine) -> tuple[int, ...]:
+    """Return the version of every `skill_path` row this journey stores, in ascending order.
+
+    Args:
+        engine: This test's engine.
+
+    Returns:
+        One version per filed row, read back through the real adapter, so a test can state what a
+        read filed and what a pinned read or a refusal left alone.
+    """
+    store = SqliteSkillPathStore(engine)
+    versions: list[int] = []
+    candidate = 1
+    while True:
+        stored = store.stored_path(_scope(), candidate)
+        if stored is None:
+            return tuple(versions)
+        versions.append(stored.path.version)
+        candidate += 1
 
 
 def _path_payload(
@@ -1102,3 +1148,189 @@ def test_a_foreign_goal_or_gap_raises_the_identical_not_found(engine: Engine) ->
     accepted = service.derive(_scope(), _path_payload(goal_version=1, gap_watermark=0))
     assert accepted.goal_version == 1
     assert accepted.profile_version == 1
+
+
+# --- The current read files the version it derives -------------------------------------------
+
+
+def test_a_first_current_derivation_files_version_one_and_a_repeat_returns_it(
+    engine: Engine,
+) -> None:
+    """The unpinned read files version 1; a second read at the same pins returns that row."""
+    _seed_profile(engine, (INDEPENDENT[2], SelfReportedLevel.REGULAR_USE))
+    _seed_goal(engine, _goal(_learner_target(CHAIN[2]), _learner_target(INDEPENDENT[2])))
+    _store_gap(engine)
+    service = _filing_service(engine)
+
+    stored = service.derive_and_file(_scope(), _path_payload())
+
+    # The stored row is the derivation's own document at version 1, and it names the journal head
+    # the gap was read at rather than a zero it never observed.
+    assert stored.version == 1
+    assert stored.steps == service.derive(_scope(), _path_payload()).steps
+    assert stored.content_hash == path_content_hash(stored.steps)
+    assert _stored_versions(engine) == (1,)
+    row = SqliteSkillPathStore(engine).current_path(_scope())
+    assert row is not None
+    assert row.path == stored
+    assert row.updated_at == FIRST_INSTANT
+
+    # A repeated read at the same pins answers the stored row unchanged: same version, same bytes,
+    # and no second row. The clock refuses to be read, so no instant could have been stamped.
+    repeated = _filing_service(engine, clock=_UnreadClock()).derive_and_file(
+        _scope(), _path_payload()
+    )
+    assert repeated == stored
+    assert repeated.model_dump_json() == stored.model_dump_json()
+    assert _stored_versions(engine) == (1,)
+
+
+def test_a_pinned_read_files_nothing(engine: Engine) -> None:
+    """A read that pins versions reviews a proposed derivation, so it stores no row."""
+    _seed_profile(engine, (INDEPENDENT[2], SelfReportedLevel.BASICS))
+    _seed_goal(engine, _goal(_learner_target(INDEPENDENT[2])))
+    gap = _store_gap(engine)
+    before = _family_counts(engine)
+    service = _filing_service(engine, clock=_UnreadClock())
+
+    pinned = service.derive_and_file(
+        _scope(), _path_payload(goal_version=1, profile_version=1, gap_watermark=gap.watermark)
+    )
+
+    assert pinned.version == 1
+    assert pinned.steps
+    # No row was filed and no family moved, and the storing clock was never read at all.
+    assert _stored_versions(engine) == ()
+    assert _family_counts(engine) == before
+    # Each single pin is a pin as well, so none of the three files on its own.
+    for payload in (
+        _path_payload(goal_version=1),
+        _path_payload(profile_version=1),
+        _path_payload(gap_watermark=gap.watermark),
+    ):
+        service.derive_and_file(_scope(), payload)
+    assert _stored_versions(engine) == ()
+    assert _family_counts(engine) == before
+
+
+def test_a_refused_derivation_files_nothing(engine: Engine) -> None:
+    """A catalogued-gap and a cyclic-graph refusal both raise before anything is filed."""
+    cyclic = _cyclic_catalog()
+    _seed_profile(engine)
+    _seed_goal(engine, _goal(_learner_target(INDEPENDENT[0]), _learner_target(INDEPENDENT[1])))
+    # A gap written by another build names a skill this catalogue does not hold, so the derivation
+    # refuses it. It is filed directly because I5.04 already refuses such a target.
+    SqliteGoalGapStore(engine).store_gap(
+        _scope(),
+        GoalGap(
+            goal_version=1,
+            graph_version=_catalog().graph_version(),
+            profile_version=1,
+            policy_version=EVIDENCE_POLICY_VERSION,
+            watermark=0,
+            target_count=1,
+            evidenced_count=0,
+            missing_count=0,
+            unknown_count=1,
+            self_reported_count=0,
+            items=(
+                GoalGapItem(
+                    skill_id=UNCATALOGUED_SKILL,
+                    basis=TargetBasis.LEARNER_ADDED,
+                    state=GoalGapState.UNKNOWN,
+                    reason="the stored gap names a skill this build cannot describe.",
+                ),
+            ),
+        ),
+        stored_at=FIRST_INSTANT,
+    )
+    before = _family_counts(engine)
+    service = _filing_service(engine, clock=_UnreadClock())
+
+    with pytest.raises(ValidationFailure) as not_covered:
+        service.derive_and_file(_scope(), _path_payload())
+
+    assert not_covered.value.code is ErrorCode.UNKNOWN_REFERENCE
+    assert _stored_versions(engine) == ()
+    assert _family_counts(engine) == before
+
+    # The cycle case reaches the same conclusion: the refusal is raised by the pure derivation, so
+    # the filing step is never entered.
+    _store_gap(engine, cyclic)
+    with pytest.raises(ValidationFailure) as cyclic_refusal:
+        _filing_service(engine, cyclic, clock=_UnreadClock()).derive_and_file(
+            _scope(), _path_payload()
+        )
+
+    assert cyclic_refusal.value.code is ErrorCode.INVALID_DOCUMENT
+    assert _stored_versions(engine) == ()
+    assert _family_counts(engine) == before
+
+
+def test_a_second_derivation_at_new_pins_files_the_next_version(engine: Engine) -> None:
+    """A derivation at new pins is filed at `current + 1`, so two rows never share version 1."""
+    claimed = INDEPENDENT[2]
+    _seed_profile(engine)
+    _seed_goal(engine, _goal(_learner_target(claimed)))
+    _store_gap(engine)
+    first = _filing_service(engine).derive_and_file(_scope(), _path_payload())
+    assert first.version == 1
+
+    # The profile moves: the claimed skill becomes a self-report, so its three study steps collapse
+    # into one validation and the derivation at the new profile version is a different document.
+    _seed_profile(engine, (claimed, SelfReportedLevel.PROJECT_USE), version=2)
+    _store_gap(engine)
+    second = _filing_service(engine).derive_and_file(_scope(), _path_payload())
+
+    assert second.version == 2
+    assert second.profile_version == 2
+    assert second.content_hash == path_content_hash(second.steps)
+    assert second.content_hash != first.content_hash
+    assert _stored_versions(engine) == (1, 2)
+    # Both rows stay readable at their own version, which is what the versioned key buys.
+    store = SqliteSkillPathStore(engine)
+    assert store.stored_path(_scope(), 1) is not None
+    first_row = store.stored_path(_scope(), 1)
+    assert first_row is not None
+    assert first_row.path == first
+    current_row = store.current_path(_scope())
+    assert current_row is not None
+    assert current_row.path == second
+    # A repeat at the new pins answers the stored successor instead of allocating a third version.
+    assert (
+        _filing_service(engine, clock=_UnreadClock()).derive_and_file(_scope(), _path_payload())
+        == second
+    )
+    assert _stored_versions(engine) == (1, 2)
+
+
+def test_a_goal_revision_that_adds_no_step_still_files_the_next_version(engine: Engine) -> None:
+    """A new goal version that orders the same steps is filed again, not answered as the old pin.
+
+    `content_hash` is over the steps alone, so the identity a repeated read relies on is the pins
+    *and* the digest: a revision that leaves the order untouched must still file its successor,
+    otherwise the current path would keep naming a goal version the journey no longer holds.
+    """
+    _seed_profile(engine)
+    _seed_goal(engine, _goal(_learner_target(INDEPENDENT[0])))
+    _store_gap(engine)
+    first = _filing_service(engine).derive_and_file(_scope(), _path_payload())
+    assert first.goal_version == 1
+
+    # A second goal version that states the same single target, so the derived steps are identical.
+    _seed_goal(engine, _goal(_learner_target(INDEPENDENT[0]), version=2, title="Same target"))
+    _store_gap(engine)
+    second = _filing_service(engine).derive_and_file(_scope(), _path_payload())
+
+    # The steps are the same document, and the pins are not: the successor is filed at version 2.
+    assert second.content_hash == first.content_hash
+    assert second.steps == first.steps
+    assert second.goal_version == 2
+    assert second.version == 2
+    assert _stored_versions(engine) == (1, 2)
+    # A repeat at those pins answers the successor, and the pinned version 1 stays readable.
+    assert (
+        _filing_service(engine, clock=_UnreadClock()).derive_and_file(_scope(), _path_payload())
+        == second
+    )
+    assert _stored_versions(engine) == (1, 2)

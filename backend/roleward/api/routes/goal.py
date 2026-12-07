@@ -901,7 +901,7 @@ def read_journey_path(
     store: Annotated[RecordStore, Depends(plan_record_store)],
     surface: Annotated[GoalSurface, Depends(application_goal_surface)],
 ) -> PathEnvelope:
-    """Derive the learning path inside the caller's owner and journey.
+    """Read the learning path inside the caller's owner and journey, filing what it derives.
 
     Args:
         response: Response the no-store header is attached to.
@@ -910,7 +910,9 @@ def read_journey_path(
         surface: The composed goal surface this application serves.
 
     Returns:
-        The success envelope with the derived path, uncacheable.
+        The success envelope with the stored path version, uncacheable. The first unpinned read of
+        a journey files version 1 and answers it; a later read at the same pins answers that row
+        unchanged.
 
     Raises:
         NotFoundFailure: `NOT_FOUND` (404) if the journey holds no goal, pinned version or gap.
