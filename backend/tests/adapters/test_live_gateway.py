@@ -35,13 +35,14 @@ from roleward.adapters.llm.inference_diagnostics import (
 from roleward.adapters.llm.live import (
     MAX_LIVE_RETRIES,
     PROBE_MAX_OUTPUT_TOKENS,
-    REPAIR_INSTRUCTION,
+    REPAIR_INSTRUCTIONS,
     BudgetCheck,
     LiveFailureKind,
     LiveGateway,
     LiveProviderError,
     ProbeOnFirstCall,
     ProviderUsage,
+    RepairCategory,
 )
 from roleward.adapters.llm.scripted import MissingFixtureError
 from roleward.engine.contracts.base import StrictModel
@@ -49,6 +50,7 @@ from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import Usage
 from roleward.engine.ports.model_gateway import (
     MAX_EXTRACTION_OUTPUT_TOKENS,
+    MAX_SCHEMA_REPAIRS,
     GenerationLimits,
     ModelGatewayError,
 )
@@ -63,6 +65,9 @@ SYNTHETIC_CREDENTIAL: Final[str] = "synthetic-credential-not-a-real-key"
 
 #: Marker planted in provider error bodies and in untrusted content to prove redaction.
 REDACTION_MARKER: Final[str] = "ROLEWARD_LIVE_REDACTION_MARKER_9a3d"
+
+#: Marker planted in a refused model response to prove the repair path never echoes it.
+REPAIR_MARKER: Final[str] = "ROLEWARD_REPAIR_MARKER_6f21"
 
 #: Synthetic prompt text written into a throwaway prompt tree.
 SYNTHETIC_PROMPT: Final[str] = "Synthetic live prompt: return exactly one JSON object."
@@ -874,7 +879,10 @@ def test_invalid_json_is_repaired_once_and_both_calls_are_recorded(tmp_path: Pat
     assert _message_roles(repair_body) == ["system", "user", "assistant", "user"]
     repair_message = cast("list[object]", repair_body["messages"])[-1]
     assert isinstance(repair_message, dict)
-    assert cast("dict[str, object]", repair_message)["content"] == REPAIR_INSTRUCTION
+    assert (
+        cast("dict[str, object]", repair_message)["content"]
+        == (REPAIR_INSTRUCTIONS[RepairCategory.MALFORMED_JSON])
+    )
 
 
 def test_two_invalid_responses_raise_invalid_model_output_without_a_third_call(
@@ -1466,3 +1474,363 @@ def test_the_closed_reasoning_vocabulary_matches_the_published_constants() -> No
     """
     assert live.REASONING_EFFORT_MEMBER == inference_diagnostics.REASONING_EFFORT_MEMBER
     assert live.REASONING_EFFORTS == inference_diagnostics.REASONING_EFFORTS
+
+
+def _job_document() -> dict[str, object]:
+    """Return an editable copy of the synthetic valid job-analyst response.
+
+    Returns:
+        The decoded proposal document, ready for one test to change before it is serialised.
+    """
+    return cast("dict[str, object]", json.loads(JOB_ANALYSIS_ANSWER))
+
+
+def _only_requirement(document: dict[str, object]) -> dict[str, object]:
+    """Return the single requirement of one synthetic job-analyst document.
+
+    Args:
+        document: Decoded proposal document, shaped as `JOB_ANALYSIS_ANSWER` writes it.
+
+    Returns:
+        The requirement, as a mapping one test may edit.
+
+    Raises:
+        AssertionError: If the synthetic document is not shaped as the suite wrote it.
+    """
+    requirements = document.get("requirements")
+    if not isinstance(requirements, list) or len(cast("list[object]", requirements)) != 1:
+        raise AssertionError("the synthetic job answer carries exactly one requirement")
+    requirement = cast("list[object]", requirements)[0]
+    if not isinstance(requirement, dict):
+        raise AssertionError("a synthetic requirement is a JSON object")
+    return cast("dict[str, object]", requirement)
+
+
+def _only_span(requirement: dict[str, object]) -> dict[str, object]:
+    """Return the single source span of one synthetic job requirement.
+
+    Args:
+        requirement: Decoded requirement, shaped as `JOB_ANALYSIS_ANSWER` writes it.
+
+    Returns:
+        The span, as a mapping one test may edit.
+
+    Raises:
+        AssertionError: If the synthetic requirement is not shaped as the suite wrote it.
+    """
+    spans = requirement.get("spans")
+    if not isinstance(spans, list) or len(cast("list[object]", spans)) != 1:
+        raise AssertionError("the synthetic requirement carries exactly one span")
+    span = cast("list[object]", spans)[0]
+    if not isinstance(span, dict):
+        raise AssertionError("a synthetic span is a JSON object")
+    return cast("dict[str, object]", span)
+
+
+def _repair_instruction_of(body: Mapping[str, object]) -> str:
+    """Return the repair instruction one recorded request appended.
+
+    Args:
+        body: Decoded request body of the repair call.
+
+    Returns:
+        The content of the request's final user message.
+
+    Raises:
+        AssertionError: If the request is not shaped like a repair call.
+    """
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not messages:
+        raise AssertionError("a repair request carries messages")
+    last = cast("list[object]", messages)[-1]
+    if not isinstance(last, dict):
+        raise AssertionError("a repair message is a JSON object")
+    content = cast("dict[str, object]", last).get("content")
+    if not isinstance(content, str):
+        raise AssertionError("a repair instruction is text")
+    return content
+
+
+def _assistant_history(body: Mapping[str, object]) -> str:
+    """Return the invalid answer a repair request echoes as conversation history.
+
+    Args:
+        body: Decoded request body of the repair call.
+
+    Returns:
+        The content of the assistant message the repair appended.
+
+    Raises:
+        AssertionError: If the request carries no assistant message.
+    """
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        raise AssertionError("a repair request carries messages")
+    for message in cast("list[object]", messages):
+        if not isinstance(message, dict):
+            continue
+        decoded = cast("dict[str, object]", message)
+        if decoded.get("role") != "assistant":
+            continue
+        content = decoded.get("content")
+        if isinstance(content, str):
+            return content
+    raise AssertionError("a repair request echoes the invalid answer as assistant history")
+
+
+def _invalid_log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Return the adapter's own exhausted-attempt log lines.
+
+    Args:
+        caplog: Captured log records of the current test.
+
+    Returns:
+        The formatted messages of the gateway's `generate_invalid` records, in order.
+    """
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "roleward.adapters.llm.live"
+        and "live_gateway.generate_invalid" in record.getMessage()
+    ]
+
+
+def test_a_schema_failure_repairs_with_the_missing_field_category(tmp_path: Path) -> None:
+    """Valid JSON that omits a required field is repaired against that field, not against JSON."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble(
+        generation=[
+            _completion_response('{"unknowns": []}'),
+            _completion_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    result = gateway.generate(
+        "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+    )
+
+    assert result.repairs == 1
+    repair = _repair_instruction_of(_request_document(double.generation_requests()[1]))
+    assert repair.startswith("Your previous reply omitted the required field(s) `requirements`.")
+    assert "{fields}" not in repair
+    assert "not valid JSON" not in repair
+
+
+def test_a_span_bounds_failure_repairs_with_the_span_category(tmp_path: Path) -> None:
+    """An inverted span is repaired with the code-point rule instead of a JSON complaint."""
+    _write_prompt(tmp_path, "analyse-job")
+    document = _job_document()
+    span = _only_span(_only_requirement(document))
+    span["start"] = 5
+    span["end"] = 2
+    double = DeployDouble(
+        generation=[
+            _completion_response(json.dumps(document)),
+            _completion_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    result = gateway.generate(
+        "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+    )
+
+    assert result.repairs == 1
+    repair = _repair_instruction_of(_request_document(double.generation_requests()[1]))
+    assert repair == REPAIR_INSTRUCTIONS[RepairCategory.SPAN_BOUNDS]
+    assert "source[start:end]" in repair
+
+
+def test_a_basis_priority_failure_repairs_with_its_category(tmp_path: Path) -> None:
+    """An explicit item's priority must match the wording it quotes, and the repair says so."""
+    _write_prompt(tmp_path, "analyse-job")
+    document = _job_document()
+    _only_requirement(document)["priority"] = "essential"
+    double = DeployDouble(
+        generation=[
+            _completion_response(json.dumps(document)),
+            _completion_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    result = gateway.generate(
+        "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+    )
+
+    assert result.repairs == 1
+    repair = _repair_instruction_of(_request_document(double.generation_requests()[1]))
+    assert repair == REPAIR_INSTRUCTIONS[RepairCategory.BASIS_PRIORITY]
+    assert "priority must match the quoted wording" in repair
+
+
+def test_a_skill_identifier_failure_repairs_with_its_category(tmp_path: Path) -> None:
+    """A value without the canonical `skill:` prefix is repaired with the catalogue rule."""
+    _write_prompt(tmp_path, "analyse-job")
+    document = _job_document()
+    _only_requirement(document)["skill"] = "rest-resource-modelling"
+    double = DeployDouble(
+        generation=[
+            _completion_response(json.dumps(document)),
+            _completion_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    result = gateway.generate(
+        "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+    )
+
+    assert result.repairs == 1
+    repair = _repair_instruction_of(_request_document(double.generation_requests()[1]))
+    assert repair == REPAIR_INSTRUCTIONS[RepairCategory.SKILL_IDENTIFIER]
+    assert "skill:<slug>" in repair
+
+
+def test_malformed_json_keeps_the_json_repair(tmp_path: Path) -> None:
+    """A reply that did not decode at all still gets the one-JSON-object instruction."""
+    _write_prompt(tmp_path, "contract-probe")
+    double = DeployDouble(
+        generation=[
+            _completion_response("not-json at all"),
+            _completion_response('{"headline": "synthetic", "items": ["repaired"]}'),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    result = gateway.generate("contract-probe", SYNTHETIC_CONTEXT, LiveProbeProposal, LIMITS)
+
+    assert result.repairs == 1
+    repair = _repair_instruction_of(_request_document(double.generation_requests()[1]))
+    assert repair == REPAIR_INSTRUCTIONS[RepairCategory.MALFORMED_JSON]
+    assert "was not valid JSON" in repair
+
+
+def test_an_unclassified_field_failure_uses_the_generic_category(tmp_path: Path) -> None:
+    """A failure the classifier does not know is repaired generically and names nothing invented."""
+    _write_prompt(tmp_path, "contract-probe")
+    double = DeployDouble(
+        generation=[
+            _completion_response(
+                '{"headline": "synthetic", "items": [], "synthetic_extra": "value"}'
+            ),
+            _completion_response('{"headline": "synthetic", "items": ["repaired"]}'),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    result = gateway.generate("contract-probe", SYNTHETIC_CONTEXT, LiveProbeProposal, LIMITS)
+
+    assert result.repairs == 1
+    repair = _repair_instruction_of(_request_document(double.generation_requests()[1]))
+    assert repair == REPAIR_INSTRUCTIONS[RepairCategory.GENERIC_SCHEMA]
+    assert "synthetic_extra" not in repair
+
+
+def test_a_second_invalid_response_ends_without_a_result(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One repair, then the port's invalid-output failure: no third call and no result."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble(
+        generation=[
+            _completion_response('{"unknowns": []}'),
+            _completion_response(json.dumps({"requirements": "not-a-list"})),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    with caplog.at_level(logging.WARNING, logger="roleward.adapters.llm.live"):
+        with pytest.raises(ModelGatewayError) as caught:
+            gateway.generate(
+                "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+            )
+
+    error = caught.value
+    assert error.code is ErrorCode.INVALID_MODEL_OUTPUT
+    assert error.retryable is False
+    assert dict(error.details) == {
+        "task": "analyse-job",
+        "prompt_version": "v1",
+        "output_schema": "JobAnalystProposal",
+        "attempts": 2,
+        "failure_kind": "schema",
+    }
+    assert len(double.generation_requests()) == 2
+    lines = _invalid_log_lines(caplog)
+    assert len(lines) == 1
+    assert "failure_kinds=schema,schema" in lines[0]
+    assert "repair_categories=missing_field,generic_schema" in lines[0]
+
+
+def test_a_unique_sensitive_marker_never_reaches_the_repair_instruction_or_a_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Model text, including an invented field name, stays out of instructions, logs and errors."""
+    _write_prompt(tmp_path, "analyse-job")
+    first = _job_document()
+    _only_requirement(first)["skill"] = f"skill:{REPAIR_MARKER}"
+    first[REPAIR_MARKER] = REPAIR_MARKER
+    second = _job_document()
+    _only_requirement(second)["priority"] = "essential"
+    second[REPAIR_MARKER] = REPAIR_MARKER
+    double = DeployDouble(
+        generation=[
+            _completion_response(json.dumps(first)),
+            _completion_response(json.dumps(second)),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    with caplog.at_level(logging.DEBUG, logger="roleward.adapters.llm.live"):
+        with pytest.raises(ModelGatewayError) as caught:
+            gateway.generate(
+                "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+            )
+
+    repair_body = _request_document(double.generation_requests()[1])
+    repair = _repair_instruction_of(repair_body)
+    assert repair == REPAIR_INSTRUCTIONS[RepairCategory.SKILL_IDENTIFIER]
+    assert REPAIR_MARKER not in repair
+    # The invalid answer travels as conversation history, which is the request and not a log.
+    assert REPAIR_MARKER in _assistant_history(repair_body)
+    error = caught.value
+    assert REPAIR_MARKER not in str(error)
+    assert REPAIR_MARKER not in repr(error)
+    assert REPAIR_MARKER not in "".join(traceback.format_exception(error))
+    assert all(REPAIR_MARKER not in value for value in map(str, error.details.values()))
+    assert caplog.records
+    assert all(REPAIR_MARKER not in record.getMessage() for record in caplog.records)
+    lines = _invalid_log_lines(caplog)
+    assert len(lines) == 1
+    assert "repair_categories=skill_identifier,basis_priority" in lines[0]
+
+
+def test_the_repair_still_respects_the_one_repair_and_output_ceiling(tmp_path: Path) -> None:
+    """The classified repair is still one call at the caller's exact output ceiling."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble(
+        generation=[
+            _completion_response('{"unknowns": []}'),
+            _completion_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    result = gateway.generate(
+        "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+    )
+
+    assert MAX_SCHEMA_REPAIRS == 1
+    assert LIMITS.max_repairs == 1
+    assert result.repairs == 1
+    requests = double.generation_requests()
+    # A third call would find no scripted response and raise, so the count is the whole limit.
+    assert len(requests) == 2
+    for request in requests:
+        assert _request_document(request)["max_tokens"] == LIMITS.max_output_tokens
+    assert _message_roles(_request_document(requests[1])) == ["system", "user", "assistant", "user"]
+    assert result.output == job_analysis.JobAnalystProposal.model_validate(
+        json.loads(JOB_ANALYSIS_ANSWER)
+    )
