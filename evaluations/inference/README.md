@@ -260,3 +260,25 @@ uv run python -m roleward.dev benchmark-inference --scenario learning --mode scr
 
 Scripted output is synthetic: it is unmeasured for live latency, every row is `"scripted": true` and
 `"live_disposition": "unmeasured"`, and no configuration can be promoted from it.
+
+## Current analysis comparison disposition
+
+The analysis comparison over the six `analysis-001`…`analysis-006` cases is **`unmeasured`**, with
+the specific reason `no_live_approval_for_analysis_comparison`. The default under measurement —
+serial Review, `v3` analyst prompts, `default` reasoning and the buffered transport — is unchanged.
+The reproducible offline receipt, its case and configuration pins, its scripted figures, the live
+follow-up command and the promotion gate are at
+[docs/evidence/inference/analysis-comparison.md](../../docs/evidence/inference/analysis-comparison.md).
+
+Four rules follow from that disposition:
+
+- The only analysis figures that exist are scripted: six completed rows, a measured zero spend, a
+  p50 taken from a fixed scripted clock and a p95 withheld as `sample_too_small`. None of them is a
+  latency, cost or token result.
+- A scripted row can never promote anything, whatever its figures look like: `assess_promotion` adds
+  `scripted_only` to a comparison that is not live.
+- Scripted and live rows are never mixed in one paired claim. A pair is scored from two live arms on
+  the same transport and the same recorded temperature; a scripted replay is a separate row set that
+  states its own disposition, and no median, completion rate or delta may be computed across the
+  two.
+- No promotion, default change or CP-INFER-3 signoff is implied by this page or by that receipt.
