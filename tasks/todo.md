@@ -316,7 +316,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `backend/roleward/engine/runtime/path_change.py`,
   `backend/tests/invariants/test_i5_path_change.py`.
 
-- [ ] **I5.07 · Fold step progress and the next step** · lane B · est 1.0 · deps: I5.05, P.06 (or the existing assessment path if P1 is still open)
+- [x] **I5.07 · Fold step progress and the next step** · lane B · est 1.0 · deps: I5.05, P.06 (or the existing assessment path if P1 is still open)
+  <sub>Done at `66c4fca` (lane `dc26bb0`): `path_progress.py` folds each step by kind over one read transaction at the watermark (18 tests), `get_progress` answers through `i5_handlers`, skip/reopen are journal events, and a done step never promotes a skill. Full gate green at the merge: 3562 backend, pyright 0, drift clean.</sub>
   Implement `get_progress`: `learn`/`practise` done from activity completion, `assess` from an
   accepted evaluation, `validate` from the P.06 targeted diagnostic or an unassisted accepted
   evaluation; explicit skip/reopen events; `blocked` when a prerequisite or plan is missing;
@@ -328,7 +329,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/roleward/adapters/persistence/projections.py`,
   `backend/tests/invariants/test_i5_progress.py`.
 
-- [ ] **I5.08 · Publish the US-14 progress read** · lane B · est 0.8 · deps: I5.07
+- [x] **I5.08 · Publish the US-14 progress read** · lane B · est 0.8 · deps: I5.07
+  <sub>Done at `9e1ad32` (lane `2494ba6`): `progress.py` composes learning time (estimated minutes of completed activities), activity/attempt counts and the stored skill states with their evidence ids as three separate metrics (14 tests); `needs_review` and `not_assessed` are distinct and a self-report or assisted pass can never read as `demonstrated`. The listing is a local port rather than a widening of `evidence.py` (allowlist). Gate: 3589 backend, pyright 0.</sub>
   Add the missing progress projection: learning time, tasks completed, attempts and evidence-backed
   skill states as separate metrics, with evidence links per demonstrated skill and `needs_review`
   distinct. Rebuild at the watermark; no percentage and no mastery inference.
@@ -574,7 +576,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/tests/invariants/test_i5_deletion.py`,
   `backend/tests/invariants/test_i4_account_deletion.py` (direct count assertions only).
 
-- [ ] **B5.03 · Add the backup and restore drill** · lane D · est 0.8 · deps: B5.01
+- [x] **B5.03 · Add the backup and restore drill** · lane D · est 0.8 · deps: B5.01
+  <sub>Done at `7095e2a` (merged earlier; the row was never ticked): `dev/backup.py` copies with `VACUUM INTO`, verifies integrity, foreign keys, the Alembic revision and one row count per family, and `--restore-drill` proves the copy from a temporary path; receipt `docs/evidence/i5/cp15/backup-drill.md`.</sub>
   Add a `backup` developer command using `VACUUM INTO`, a restore drill into a temporary path, a
   `PRAGMA integrity_check`, a migration check and a row count. Document the manual drill and the
   14-day expiry relationship. No scheduler.
@@ -582,7 +585,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `backend/roleward/dev/backup.py`, `backend/roleward/dev/cli.py`,
   `backend/tests/invariants/test_i5_backup.py`, `docs/privacy/data-inventory.md` (direct statement only).
 
-- [ ] **B5.04 · Build journey deletion and source deletion** · lane D · est 1.2 · deps: X5.05
+- [x] **B5.04 · Build journey deletion and source deletion** · lane D · est 1.2 · deps: X5.05
+  <sub>Done at `f941270` (lane `bb2acf4` + `0b8e06a`): `delete_source` joins the catalogue with a v4 result document, the adapter removes one source's payload, passages and FTS rows without touching evidence, and the settings page mounts the journey danger zone with the typed confirmation, expected versions and the receipt. 8 api tests; the browser gate the lane never ran was repaired at `c747b01` (Q-I5-017).</sub>
   Add the journey danger zone to the web settings/data page (typed confirmation, expected version,
   pending/error/complete states) and the missing `DELETE /journeys/{id}/sources/{source_id}` route:
   expected version, source payload and passages/FTS removed, future retrieval excluded, historical
