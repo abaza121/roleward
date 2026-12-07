@@ -93,8 +93,9 @@ from roleward.engine.ports.store import InvalidDocumentFailure
 ALEMBIC_CONFIG_PATH: Final[Path] = Path(__file__).resolve().parents[2] / "alembic.ini"
 
 #: Application tables revision `0001_init`, revision `0002_accounts_and_sessions`, revision
-#: `0004_i1_records` and revision `0005_i2_i4_derived` must create (plan section 6.2 plus H1's two
-#: auth tables, I1's catalog and checkpoints, and the I2-I4 derived and accounting tables).
+#: `0004_i1_records`, revision `0005_i2_i4_derived` and revision `0006_goal_layer` must create (plan
+#: section 6.2 plus H1's two auth tables, I1's catalog and checkpoints, the I2-I4 derived and
+#: accounting tables, and the two I5 versioned goal-layer tables).
 EXPECTED_TABLES: Final[frozenset[str]] = frozenset(
     {
         "owners",
@@ -115,6 +116,8 @@ EXPECTED_TABLES: Final[frozenset[str]] = frozenset(
         "projections",
         "deletion_receipts",
         "spend_ledger",
+        "goals",
+        "skill_profiles",
     }
 )
 
@@ -180,8 +183,8 @@ EXPECTED_INDEXES: Final[dict[str, tuple[str, tuple[str, ...]]]] = {
     ),
 }
 
-#: Head revision the whole revision set produces; X.04 appends `0005` to `0004`.
-EXPECTED_HEAD: Final[str] = "0005"
+#: Head revision the whole revision set produces; X5.04 appends `0006` to `0005`.
+EXPECTED_HEAD: Final[str] = "0006"
 
 #: Tables owned by Alembic or SQLite rather than by a revision, so a downgrade leaves them.
 SYSTEM_TABLES: Final[frozenset[str]] = frozenset({"alembic_version", "sqlite_sequence"})
@@ -562,6 +565,8 @@ def test_upgrade_from_0001_adds_the_auth_tables_without_rebuilding_the_baseline(
         "projections",
         "deletion_receipts",
         "spend_ledger",
+        "goals",
+        "skill_profiles",
     }
     assert _application_tables(database_path) == EXPECTED_TABLES
     upgraded_ddl = _stored_ddl(database_path)
@@ -583,6 +588,8 @@ def test_upgrade_from_0001_adds_the_auth_tables_without_rebuilding_the_baseline(
         "table:projections",
         "table:deletion_receipts",
         "table:spend_ledger",
+        "table:goals",
+        "table:skill_profiles",
         "index:ix_sessions_expires_at",
         "index:uq_journeys_one_active",
         "index:uq_records_source_single_version",
@@ -616,7 +623,8 @@ def test_upgrade_from_0001_adds_the_auth_tables_without_rebuilding_the_baseline(
     assert (
         upgraded_ddl["table:journeys"].replace(
             "version INTEGER NOT NULL, active_plan_id TEXT, active_plan_version INTEGER, "
-            "profile_version INTEGER, job_snapshot_id TEXT, ",
+            "profile_version INTEGER, job_snapshot_id TEXT, goal_version INTEGER, "
+            "skill_profile_version INTEGER, ",
             "version INTEGER NOT NULL, ",
         )
         == baseline_ddl["table:journeys"]
