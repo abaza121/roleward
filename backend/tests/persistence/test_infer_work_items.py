@@ -146,6 +146,8 @@ OTHER_CHILD: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b000b"
 SECOND_JOURNEY_JOB: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b000c"
 #: A retry of a work item of the account under deletion, scoped to another owner's journey.
 CROSS_OWNER_RETRY: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b000d"
+#: One child stage of a review parent, which a workflow claims by name (INF-A06).
+PARENT_CHILD: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b000e"
 UNKNOWN: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b00ff"
 
 #: Two distinct compatibility digests, so the retry's adoption read is narrowed by the digest.
@@ -1166,3 +1168,91 @@ def test_result_ready_with_digest_returns_only_finished_work_of_one_digest(engin
     assert [row.work_item_id for row in found] == [LATEST_JOB]
     assert store.result_ready_with_digest(OTHER_SCOPE, "job", DIGEST) == ()
     assert store.result_ready_with_digest(SCOPE, "job", OTHER_DIGEST) == ()
+
+
+def test_a_child_is_claimed_by_name_and_a_poll_never_takes_it(engine: Engine) -> None:
+    """A workflow names the child it runs; a poll takes parents only, and the claim is fenced."""
+    _seed_principals(engine)
+    store = AnalysisWorkItemStore(engine)
+    _insert_run(engine)
+    store.append(_item(PARENT, created_at=FIXED_TIME), now=FIXED_TIME)
+    store.append(
+        _item(
+            PARENT_CHILD,
+            stage=WorkItemStage.JOB,
+            parent_work_item_id=PARENT,
+            run_id=None,
+            state=WorkItemState.PENDING,
+            phase=None,
+            created_at=FIXED_TIME + timedelta(seconds=1),
+        ),
+        now=FIXED_TIME,
+    )
+    # A child that a poll could see as ordinary work: the stage is what keeps it out of the queue.
+    store.append(
+        _item(
+            OTHER_CHILD,
+            stage=WorkItemStage.CANDIDATE,
+            parent_work_item_id=PARENT,
+            run_id=None,
+            created_at=FIXED_TIME + timedelta(seconds=2),
+        ),
+        now=FIXED_TIME,
+    )
+    _queued_job(store, EARLIER_JOB, created_at=FIXED_TIME + timedelta(seconds=3))
+
+    # A poll takes the queued parent and never a child, whatever state the child reports.
+    polled = store.claim_next(holder="worker:one", now=FIXED_TIME, lease_seconds=60)
+    assert polled is not None
+    assert polled.work_item_id == EARLIER_JOB
+    assert store.read(SCOPE, OTHER_CHILD).attempt_generation == 0
+
+    child = store.read(SCOPE, PARENT_CHILD)
+    claimed = store.claim_child(child, holder="worker:one", now=FIXED_TIME, lease_seconds=60)
+
+    assert claimed.state is WorkItemState.RUNNING
+    assert claimed.phase is WorkItemPhase.QUEUED
+    assert claimed.attempt_generation == child.attempt_generation + 1
+    assert claimed.lease_token is not None
+    assert claimed.lease_token.startswith("worker:one:claim:")
+    # Each stage is claimed by name, so the sibling is still the workflow's to take...
+    sibling = store.claim_child(
+        store.read(SCOPE, OTHER_CHILD), holder="worker:one", now=FIXED_TIME, lease_seconds=60
+    )
+    assert sibling.state is WorkItemState.RUNNING
+    # ...and the claim is fenced by the generation the caller read: a second claim of the same read,
+    # or a claim of a parent row, writes nothing.
+    with pytest.raises(StaleLeaseFailure):
+        store.claim_child(child, holder="worker:two", now=FIXED_TIME, lease_seconds=60)
+    parent_row = store.read(SCOPE, PARENT)
+    with pytest.raises(StaleLeaseFailure):
+        store.claim_child(parent_row, holder="worker:one", now=FIXED_TIME, lease_seconds=60)
+    assert store.read(SCOPE, PARENT).attempt_generation == parent_row.attempt_generation
+
+    # The attempt records the run it committed through and settles the stage, both under the claim.
+    attached = store.attach_run(
+        claimed,
+        holder="worker:one",
+        generation=claimed.attempt_generation,
+        now=LATER_TIME,
+        run_id=RUN,
+    )
+    assert attached.run_id == RUN
+    settled = store.publish(
+        attached,
+        holder="worker:one",
+        generation=attached.attempt_generation,
+        now=LATER_TIME,
+        state=WorkItemState.COMPLETE,
+        phase=WorkItemPhase.READY,
+    )
+    assert settled.state is WorkItemState.COMPLETE
+    assert settled.run_id == RUN
+    assert settled.lease_token is None
+    # A settled child keeps its result: publishing again, or renewing the spent claim, is refused.
+    with pytest.raises(StaleLeaseFailure):
+        store.publish(
+            settled, holder="worker:one", generation=settled.attempt_generation, now=LATER_TIME
+        )
+    with pytest.raises(StaleLeaseFailure):
+        store.renew(settled, holder="worker:one", now=LATER_TIME, lease_seconds=60)
