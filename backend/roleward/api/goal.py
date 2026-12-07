@@ -34,10 +34,11 @@ The two documents are the engine's own contracts published unchanged — neither
 — so a client reads exactly what the operations validated.
 
 **The collaborator arrives through one documented seam.** `application_goal_surface` reads the
-application's instance from `app.state` under `GOAL_SURFACE_ATTRIBUTE`. `create_app` binds no
-implementation today, so a request that reached a goal path through the real factory is a start-up
-defect reported as `INTERNAL` rather than a silent `404` — the same defect-not-permission rule
-`catalog_service` states.
+application's instance from `app.state` under `GOAL_SURFACE_ATTRIBUTE`. `create_app` composes that
+instance over the composition's one facade and publishes it before this router is included, so a
+goal path through the real factory answers the registered operation rather than a stale record. An
+application built without the binding reports a start-up defect as `INTERNAL` rather than a silent
+`404` — the same defect-not-permission rule `catalog_service` states.
 """
 
 from __future__ import annotations

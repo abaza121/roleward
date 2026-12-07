@@ -1,7 +1,7 @@
 """I5.10 acceptance tests for the unmounted skill-profile and goal routes.
 
 Two routers are proven here against the real operation surfaces the composition binds and a
-minimal authenticated application, and neither is published:
+minimal authenticated application, and both are published:
 
 * **The profile is owner-scoped and nothing else.** `GET`/`PUT /api/v1/skill-profile` carry no
   journey segment and no journey parameter, the save body refuses an owner or journey field as an
@@ -16,8 +16,9 @@ minimal authenticated application, and neither is published:
   self-reported one are reported separately, and no count merges them.
 * **A body over the bound is refused before the service sees it.** A surface that records its calls
   proves the oversize refusal happens before any dispatch.
-* **Neither router is mounted.** The ten paths are absent from `create_app`'s routes and from the
-  committed `openapi.json`, so the published contract does not move on this card.
+* **The ten paths are published.** Both routers and every goal-layer path appear in `create_app`'s
+  routes and in the committed `openapi.json`, so the published contract is the one these routes
+  answer.
 
 The engine is real: the migrated SQLite file copied from `tests/conftest.py`, the real profile,
 goal and gap adapters, and the real services composed through `EngineComposition`'s `i5_handlers`
@@ -371,8 +372,8 @@ def _settings(database_path: Path) -> Settings:
 def _build_app(engine: Engine, settings: Settings, *, surface: object, profile: object) -> FastAPI:
     """Build the minimal authenticated application these tests drive.
 
-    Both routers are included here and nowhere else: `create_app` mounts neither, which is what the
-    unmounted proof asserts. The middleware, the error handlers and the throttle are the
+    Both routers are included here as well as by `create_app`, so this harness proves the same two
+    surfaces the mounted factory serves. The middleware, the error handlers and the throttle are the
     application's own, so a refusal is rendered by the one mapper rather than by FastAPI's default.
 
     Args:
@@ -1201,8 +1202,10 @@ def test_a_body_over_the_bound_is_refused_without_reaching_the_service(
     assert scripted.calls == []
 
 
-def test_the_profile_and_goal_routes_are_not_mounted_on_create_app(tmp_path: Path) -> None:
-    """Neither router is published, so the committed contract and client cannot move."""
+def test_the_profile_and_goal_routes_are_mounted_once_on_create_app(
+    migrated_db_path: Path,
+) -> None:
+    """Both routers are published once by the factory, and each path is answered by its route."""
     from roleward.api.app import create_app
 
     committed = json.loads(cli.OPENAPI_PATH.read_text(encoding="utf-8"))
@@ -1211,13 +1214,13 @@ def test_the_profile_and_goal_routes_are_not_mounted_on_create_app(tmp_path: Pat
         _journey_path("{journey_id}", suffix) for _method, suffix in GOAL_ADDRESSES
     }
     for path in addresses:
-        assert path not in published, path
-    # No operation identifier leaked into the committed document either, however spelled.
+        assert path in published, path
+    # Every operation identifier is published beside its path, however it were spelled.
     rendered = json.dumps(committed)
     for operation_id in PROFILE_OPERATION_IDS | GOAL_OPERATION_IDS:
-        assert operation_id not in rendered, operation_id
+        assert operation_id in rendered, operation_id
 
-    # Both routers do declare their routes, so the surface exists and is merely not mounted.
+    # Both routers declare their routes, and the declared table is the published one.
     profile_routes = sorted(
         route.path for route in profile_router.routes if isinstance(route, APIRoute)
     )
@@ -1244,18 +1247,22 @@ def test_the_profile_and_goal_routes_are_not_mounted_on_create_app(tmp_path: Pat
         if isinstance(route, APIRoute):
             assert route.response_model is not None
 
-    application = create_app(_settings(tmp_path / "goal-layer-unmounted.sqlite3"))
+    application = create_app(_settings(migrated_db_path))
     try:
         with TestClient(application, base_url=BASE_URL) as client:
             typed = cast("httpx.Client", client)
-            for path in addresses:
-                response = typed.get(path, headers=LEARNER.headers())
-                # An unknown route, rendered by the one mapper as the shared failure envelope.
-                assert response.status_code == 404, (path, response.text)
-                assert _error_code(response) is ErrorCode.NOT_FOUND
+            for method, suffix in GOAL_ADDRESSES:
+                response = typed.request(
+                    method, _journey_path("{journey_id}", suffix), headers=LEARNER.headers()
+                )
+                # The route resolved for its own method: an unseeded principal is the shared 401
+                # envelope raised by the session dependency, never the framework's unknown-route
+                # `404` or a method mismatch on a path the factory did not mount.
+                assert response.status_code == 401, (method, suffix, response.text)
+                assert _error_code(response) is ErrorCode.UNAUTHENTICATED
         document = application.openapi()
         served = set(cast("dict[str, object]", document["paths"]))
         for path in addresses:
-            assert path not in served, path
+            assert path in served, path
     finally:
         application.state.engine.dispose()

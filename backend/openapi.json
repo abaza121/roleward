@@ -3158,6 +3158,524 @@
         "title": "GapReviewResult",
         "type": "object"
       },
+      "Goal": {
+        "additionalProperties": false,
+        "description": "One immutable version of the journey's goal, with its labelled targets (ADR-014 §1–§2).\n\nThe journey is the authenticated `Scope` of the invocation, never a field of this payload, and\nthe record is versioned rather than edited: a changed goal is a new version, and a plan, path or\ngap derived from version 2 keeps reading version 2 (ADR-004; plan §7.1).\n\nAttributes:\n    type: Closed goal kind (see `GoalType`).\n    title: Short title shown in the rail and the goal header.\n    outcome: What reaching the goal looks like; the statement a path is aimed at.\n    job_snapshot_ref: Identifier of the journey's saved job-text snapshot for a `role` goal. It\n        is `JobSnapshot.snapshot_id`, the `source:<uuid7>` value the posting already has, so no\n        second grammar is invented. Role goals only, and optional until an analysis has run.\n    template_slug: Slug of the reviewed goal template a `project` or `new_stack` goal was built\n        from; present exactly for those types.\n    template_version: Document version of that template, pinned so a later template revision\n        cannot silently change what the goal required; present exactly with `template_slug`.\n    graph_version: Version of the reviewed graph document the targets were resolved against.\n    version: Monotonic version of this goal for its journey, assigned by the commit that stored\n        it. A stale expected version is what `STALE_VERSION` (D-06) exists for at commit time.\n    targets: The goal's targets, each skill once (D-27). A target may be removed by a later\n        version without deleting the requirement behind it.",
+        "properties": {
+          "graph_version": {
+            "minLength": 1,
+            "title": "Graph Version",
+            "type": "string"
+          },
+          "job_snapshot_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Snapshot Ref"
+          },
+          "outcome": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Outcome",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "targets": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GoalTarget"
+            },
+            "title": "Targets",
+            "type": "array"
+          },
+          "template_slug": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "[a-z0-9]+(?:-[a-z0-9]+)*",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Slug"
+          },
+          "template_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordVersion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/GoalType"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "outcome",
+          "graph_version",
+          "version"
+        ],
+        "title": "Goal",
+        "type": "object"
+      },
+      "GoalEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of a goal read or write.\n\nAttributes:\n    status: Always `complete`; a client reads the failure envelope instead on a failure.\n    result: The stored goal version with its labelled targets.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/Goal"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "GoalEnvelope",
+        "type": "object"
+      },
+      "GoalGap": {
+        "additionalProperties": false,
+        "description": "One derived goal-gap projection over a pinned goal, graph, profile and policy (ADR-014 §4).\n\nAttributes:\n    goal_version: Goal version the gap was derived for, pinned so a later goal does not silently\n        re-aim an existing report.\n    graph_version: Reviewed graph document version the prerequisite closure was read from.\n    profile_version: Skill profile version whose self-reports produced the `self_reported`\n        states, pinned so the report stays explainable.\n    policy_version: Evidence policy version the coverage was decided under (plan §7.2).\n    watermark: Event watermark the projection was rebuilt to (Engine Spec §3.1).\n    target_count: Number of goal targets the gap covers; each target appears once in `items`.\n    evidenced_count: Number of items in the `evidenced` state.\n    missing_count: Number of items in the `missing` state.\n    unknown_count: Number of items in the `unknown` state.\n    self_reported_count: Number of items in the `self_reported` state.\n    items: The reported skills, each once.",
+        "properties": {
+          "evidenced_count": {
+            "minimum": 0.0,
+            "title": "Evidenced Count",
+            "type": "integer"
+          },
+          "goal_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "graph_version": {
+            "title": "Graph Version",
+            "type": "string"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GoalGapItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "missing_count": {
+            "minimum": 0.0,
+            "title": "Missing Count",
+            "type": "integer"
+          },
+          "policy_version": {
+            "minLength": 1,
+            "title": "Policy Version",
+            "type": "string"
+          },
+          "profile_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "self_reported_count": {
+            "minimum": 0.0,
+            "title": "Self Reported Count",
+            "type": "integer"
+          },
+          "target_count": {
+            "minimum": 0.0,
+            "title": "Target Count",
+            "type": "integer"
+          },
+          "unknown_count": {
+            "minimum": 0.0,
+            "title": "Unknown Count",
+            "type": "integer"
+          },
+          "watermark": {
+            "minimum": 0.0,
+            "title": "Watermark",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "goal_version",
+          "graph_version",
+          "profile_version",
+          "policy_version",
+          "watermark",
+          "target_count",
+          "evidenced_count",
+          "missing_count",
+          "unknown_count",
+          "self_reported_count"
+        ],
+        "title": "GoalGap",
+        "type": "object"
+      },
+      "GoalGapEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of the goal-gap read.\n\nAttributes:\n    status: Always `complete`.\n    result: The derived gap: its pins, its four state counts and one item per skill.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/GoalGap"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "GoalGapEnvelope",
+        "type": "object"
+      },
+      "GoalGapItem": {
+        "additionalProperties": false,
+        "description": "One skill of a goal gap, with its basis, its state and the evidence behind it.\n\nAttributes:\n    skill_id: Canonical skill this item reports, either a goal target or a prerequisite of one.\n    basis: Where the requirement for this skill came from (see `TargetBasis`); a prerequisite\n        that no target names is labelled with the basis of the target that pulled it in. Only\n        `job_requirement` is ever shown as an employer requirement (D-27).\n    state: Closed coverage state (see `GoalGapState`).\n    evidence_ids: Accepted evidence records covering the skill at the target's depth and scope,\n        each once. Empty for every state except `evidenced`; a `missing` item citing evidence\n        would report coverage its state denies.\n    objective_ids: Learning objectives that address the skill, each once. Empty until a plan\n        exists.\n    reason: Why this state holds, including what remains uncovered. It states the course of\n        action, never a score.",
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/TargetBasis"
+          },
+          "evidence_ids": {
+            "default": [],
+            "items": {
+              "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Evidence Ids",
+            "type": "array"
+          },
+          "objective_ids": {
+            "default": [],
+            "items": {
+              "maxLength": 64,
+              "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            "title": "Objective Ids",
+            "type": "array"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "skill_id": {
+            "maxLength": 64,
+            "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "title": "Skill Id",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/GoalGapState"
+          }
+        },
+        "required": [
+          "skill_id",
+          "basis",
+          "state",
+          "reason"
+        ],
+        "title": "GoalGapItem",
+        "type": "object"
+      },
+      "GoalGapState": {
+        "description": "The closed coverage state of one skill in a goal gap (ADR-014 §4).\n\nThe four members are ADR-014 §4's list: evidenced, missing, unknown and self-reported. They are\ndeliberately not `SkillProjection`'s states and not `GapClassification`'s classes: this is a\ngoal-coverage report, so it says whether the goal's need is met, not which of IDD §5.2's\nclassifications applies to one employer requirement.\n\nAttributes:\n    EVIDENCED: Accepted evidence covers the skill at the depth and scope the target asks for.\n        This is the only member that means the goal's need for the skill is met.\n    MISSING: The goal needs the skill and no accepted evidence covers it at that depth and\n        scope. Narrow or partial evidence leaves the skill here (ADR-014 §4).\n    UNKNOWN: Nothing establishes either way; no evidence exists and the learner made no claim.\n        An omission stays unknown rather than reading as a confirmed gap (T04).\n    SELF_REPORTED: The learner claims the skill and nothing has validated it. It is never\n        evidence, so it is reported apart from `EVIDENCED` (D-26).",
+        "enum": [
+          "evidenced",
+          "missing",
+          "unknown",
+          "self_reported"
+        ],
+        "title": "GoalGapState",
+        "type": "string"
+      },
+      "GoalTarget": {
+        "additionalProperties": false,
+        "description": "One skill a goal requires, with the provenance of that requirement (D-27).\n\nAttributes:\n    skill_id: Canonical skill the goal requires. It must exist in the reviewed catalogue: a\n        target never mints canonical knowledge (ADR-014 §9).\n    basis: Where the target came from (see `TargetBasis`); only `JOB_REQUIREMENT` is an\n        employer requirement.\n    priority: Essential, desirable or uncertain, reusing the requirement vocabulary so a goal\n        target and a requirement are counted the same way (PRD US-02).\n    depth: The depth of knowledge the target asks for, reusing the objective vocabulary so a\n        path step and an objective mean the same thing by it.\n    learner_action: What the learner does to demonstrate the target, when the template or the\n        learner states it.\n    source_ref: `requirement:<uuid7>` identifier of the employer requirement behind the target;\n        present exactly for a `JOB_REQUIREMENT` target and refused for every other basis.\n    source_version: Record version of that requirement, pinned so a later review of the posting\n        cannot silently change what the goal required; present exactly with `source_ref`.",
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/TargetBasis"
+          },
+          "depth": {
+            "minLength": 1,
+            "title": "Depth",
+            "type": "string"
+          },
+          "learner_action": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Learner Action"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/RequirementPriority"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "skill_id": {
+            "maxLength": 64,
+            "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "title": "Skill Id",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "pattern": "^requirement:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Ref"
+          },
+          "source_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordVersion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "skill_id",
+          "basis",
+          "priority",
+          "depth"
+        ],
+        "title": "GoalTarget",
+        "type": "object"
+      },
+      "GoalTemplate": {
+        "additionalProperties": false,
+        "description": "One reviewed goal template a learner can start a project or new-stack goal from.\n\nAttributes:\n    slug: Stable slug of the template, the same grammar a goal's `template_slug` carries, so a\n        goal references the template it was built from without inventing an identifier.\n    type: Which kind of goal the template builds (see `GoalType`).\n    title: Short title shown in the template picker.\n    summary: What the template prepares the learner for, in one reviewable paragraph.\n    document_version: Version of the reviewed template document this template was read from.\n    targets: The canonical skills the template asks for, each once.",
+        "properties": {
+          "document_version": {
+            "minimum": 1.0,
+            "title": "Document Version",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "slug": {
+            "maxLength": 64,
+            "pattern": "[a-z0-9]+(?:-[a-z0-9]+)*",
+            "title": "Slug",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          },
+          "targets": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GoalTemplateTarget"
+            },
+            "title": "Targets",
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/GoalType"
+          }
+        },
+        "required": [
+          "slug",
+          "type",
+          "title",
+          "summary",
+          "document_version"
+        ],
+        "title": "GoalTemplate",
+        "type": "object"
+      },
+      "GoalTemplateCatalog": {
+        "additionalProperties": false,
+        "description": "One version of the reviewed goal-template catalogue (plan §7.1).\n\nAttributes:\n    document_version: Version of the reviewed template document these templates were read from.\n    templates: The reviewed templates, each slug once, covering the three goal types as the\n        reviewed content allows.",
+        "properties": {
+          "document_version": {
+            "minimum": 1.0,
+            "title": "Document Version",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "templates": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GoalTemplate"
+            },
+            "title": "Templates",
+            "type": "array"
+          }
+        },
+        "required": [
+          "document_version"
+        ],
+        "title": "GoalTemplateCatalog",
+        "type": "object"
+      },
+      "GoalTemplateCatalogEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of the reviewed goal-template catalogue read.\n\nAttributes:\n    status: Always `complete`.\n    result: The reviewed template document: its document version and every reviewed template\n        with its goal type, title, summary and canonical targets.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/GoalTemplateCatalog"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "GoalTemplateCatalogEnvelope",
+        "type": "object"
+      },
+      "GoalTemplateTarget": {
+        "additionalProperties": false,
+        "description": "One canonical skill a reviewed goal template asks for (plan §7.4).\n\nAttributes:\n    skill_id: Canonical skill the template targets; it must be a `skill:` value the reviewed\n        catalogue carries, which the runtime resolves before a goal may use the template.\n    priority: Essential, desirable or uncertain, reusing the requirement vocabulary so a\n        template target and a goal target are counted the same way.\n    depth: Depth of knowledge the template asks for, reusing the objective vocabulary.\n    rationale: Why this skill is a target of this template, in one reviewable paragraph. It is\n        the provenance a reviewer checks, so it is required rather than optional.",
+        "properties": {
+          "depth": {
+            "minLength": 1,
+            "title": "Depth",
+            "type": "string"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/RequirementPriority"
+          },
+          "rationale": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Rationale",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "skill_id": {
+            "maxLength": 64,
+            "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "title": "Skill Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "skill_id",
+          "priority",
+          "depth",
+          "rationale"
+        ],
+        "title": "GoalTemplateTarget",
+        "type": "object"
+      },
+      "GoalType": {
+        "description": "The closed kind of goal a learner may state (ADR-014 §1; PRD US-24).\n\nThe three members are ADR-014 §1's list and plan §7.1's table. The type decides provenance, not\ndifficulty: a `role` goal may reference an employer advert, a `project` or `new_stack` goal is\nbuilt from a reviewed template and has no employer at all. Nothing here ranks the three, and no\nmember implies that one produces a readiness report — that stays a requirement-based question.\n\nAttributes:\n    ROLE: Preparing for a named role; may reference a job snapshot and its requirements.\n    PROJECT: Preparing to build a specific project, described by a reviewed project template.\n    NEW_STACK: Preparing to work with a technology stack, described by a reviewed stack\n        template.",
+        "enum": [
+          "role",
+          "project",
+          "new_stack"
+        ],
+        "title": "GoalType",
+        "type": "string"
+      },
       "HealthResponse": {
         "additionalProperties": false,
         "description": "Liveness document.\n\nAttributes:\n    status: Always `ok`; a failing process cannot return this body.",
@@ -5723,6 +6241,256 @@
         "title": "PassageOrigin",
         "type": "string"
       },
+      "PathChangePreview": {
+        "additionalProperties": false,
+        "description": "The read-only difference a requested path change would make (D-40; ADR-014 §8).\n\nIt reports the same four things the P.04 plan revision review reports — what would be added,\nremoved and reordered, and the minute delta — and adds the evidence and rubrics the change would\ntouch, so a learner can see which recorded work it affects. It is one vocabulary, not a second\ndiff shape, and it writes nothing: the path, plan and evidence stay addressable until the\nlearner approves the change.\n\nAttributes:\n    expected_path_version: Path version the preview was computed against, copied from the\n        request, so the approval can refuse a preview computed from another path.\n    added: Step keys the change would add, each once.\n    removed: Step keys the change would remove, each once.\n    reordered: Step keys whose position changes while they stay in the path, each once.\n    minutes_delta: Net change in the path's rough minute budget, or `None` when the change does\n        not alter it. A negative value removes minutes; the sign is the delta the learner\n        reviews.\n    affected_evidence_ids: Evidence records the change puts out of the path's scope, each once.\n        Nothing is deleted: the evidence stays addressable and the change states that it no\n        longer supports a step of this path (ADR-014 §8).\n    affected_rubric_ids: Rubrics whose activity the change would re-place, each once.",
+        "properties": {
+          "added": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Added",
+            "type": "array"
+          },
+          "affected_evidence_ids": {
+            "default": [],
+            "items": {
+              "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Affected Evidence Ids",
+            "type": "array"
+          },
+          "affected_rubric_ids": {
+            "default": [],
+            "items": {
+              "maxLength": 64,
+              "pattern": "^rubric:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            "title": "Affected Rubric Ids",
+            "type": "array"
+          },
+          "expected_path_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "minutes_delta": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minutes Delta"
+          },
+          "removed": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          },
+          "reordered": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Reordered",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_path_version"
+        ],
+        "title": "PathChangePreview",
+        "type": "object"
+      },
+      "PathChangePreviewEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of the path-change preview.\n\nAttributes:\n    status: Always `complete`.\n    result: The read-only difference the change would make; nothing was written.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/PathChangePreview"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "PathChangePreviewEnvelope",
+        "type": "object"
+      },
+      "PathEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of a path read or change application.\n\nAttributes:\n    status: Always `complete`.\n    result: The derived or stored path version with its ordered steps.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/SkillPathVersion"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "PathEnvelope",
+        "type": "object"
+      },
+      "PathProgressEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of the path-progress read.\n\nAttributes:\n    status: Always `complete`.\n    result: The progress document: the step fold, and no skill measure.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/PathProgressResult"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "PathProgressEnvelope",
+        "type": "object"
+      },
+      "PathProgressResult": {
+        "additionalProperties": false,
+        "description": "Result document of the path-progress read: the step fold and the US-14 report.\n\nBoth members are the engine's own contract documents, published unchanged rather than\nre-declared here, so a client reads exactly what the two operations validated.\n\nThey are deliberately not flattened into one document. `progress_check` reports what happened to\neach *step* of the path, where `done` is defined by the step's kind; `progress_report` reports\nthe learner's *skill* evidence and their separate activity, attempt and minute metrics. A step\nstate never promotes a skill (D-29), so keeping the two members apart is what makes that\nimpossible to misread: no member of this document holds a step state and a skill state together.\n\nAttributes:\n    progress_check: The `get_progress` fold over one path version: its pins, its watermark, one\n        state per step key, the next step and the reason.\n    progress_report: The US-14 read: learning minutes, planned and completed activity counts,\n        attempt and accepted-judgement counts, and one evidence-linked row per skill state with\n        its `demonstrated`, `needs_review` and `not_assessed` totals.",
+        "properties": {
+          "progress_check": {
+            "$ref": "#/components/schemas/ProgressCheck"
+          },
+          "progress_report": {
+            "$ref": "#/components/schemas/ProgressReport"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "progress_check",
+          "progress_report"
+        ],
+        "title": "PathProgressResult",
+        "type": "object"
+      },
+      "PathStep": {
+        "additionalProperties": false,
+        "description": "One step of a learning path: one skill, one kind of work, and its prerequisites.\n\nAttributes:\n    step_key: Stable key of this step inside the path, `f\"{skill_id}:{kind}\"` (see\n        `step_key_for`). Progress and plan links address the step by this value rather than by\n        position, so a reorder never re-labels a step whose state is already recorded.\n    skill_id: Canonical skill the step teaches.\n    kind: Kind of work the step asks for (see `StepKind`).\n    prerequisite_step_keys: Keys of the steps that come before this one in the path, each once.\n        They are step keys and not skill identifiers, because one skill may need a `learn` step\n        finished before its `assess` step may start.\n    objective_ids: Learning objectives the plan covers for this step, each once. Empty until an\n        approved plan exists (plan §7.1).\n    activity_id: `activity:<uuid7>` identifier of the plan activity that schedules this step, or\n        `None` until an approved plan exists.\n    minutes: Rough minute budget of the step, or `None` until an approved plan exists. It is a\n        hint, never the authoritative schedule (Engine Spec §5.2).",
+        "properties": {
+          "activity_id": {
+            "anyOf": [
+              {
+                "pattern": "^activity:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activity Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StepKind"
+          },
+          "minutes": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minutes"
+          },
+          "objective_ids": {
+            "default": [],
+            "items": {
+              "maxLength": 64,
+              "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            "title": "Objective Ids",
+            "type": "array"
+          },
+          "prerequisite_step_keys": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Prerequisite Step Keys",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "skill_id": {
+            "maxLength": 64,
+            "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "title": "Skill Id",
+            "type": "string"
+          },
+          "step_key": {
+            "title": "Step Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step_key",
+          "skill_id",
+          "kind"
+        ],
+        "title": "PathStep",
+        "type": "object"
+      },
       "PlanActivitiesDocument": {
         "additionalProperties": false,
         "description": "One plan version's scheduled activities, in plan order, with their rubric references.\n\nThe document names the exact version it was read from, so a client can tell a draft's activities\nfrom the approved version's and never has to guess which version it holds. It is an allowlist:\nidentity, versions and the stored activity fields — no plan Markdown, no narrative, no rubric\ncriteria, no prompt and no model output.\n\nAttributes:\n    plan_id: `plan:<uuid7>` identifier of the plan the version belongs to.\n    plan_version: Exact record version whose activities these are.\n    schema_version: Wire contract version inherited from `StrictModel`; always `1`.\n    activities: One entry per scheduled activity, weeks in plan order and activities in the\n        order each week schedules them.",
@@ -7241,6 +8009,147 @@
         "title": "ProfileRefDocument",
         "type": "object"
       },
+      "ProfileSkill": {
+        "additionalProperties": false,
+        "description": "One skill the learner has, with their own level and the experience claims behind it.\n\nAttributes:\n    skill_id: Canonical skill the learner is describing. It must already exist in the reviewed\n        catalogue: a self-report never mints canonical knowledge (ADR-014 §9).\n    level: Closed self-reported level (see `SelfReportedLevel`). It is a starting point, never\n        evidence and never a projected skill state.\n    experience_ids: Source-backed `Experience` records from the reviewed\n        `CandidateProfileVersion` that the learner says support this skill, each once. An\n        experience claim is still a claim (IDD §5.1), so citing one labels the self-report with\n        its support without turning it into assessment evidence.\n    note: The learner's own explanation of the level, bounded and never a credential.",
+        "properties": {
+          "experience_ids": {
+            "default": [],
+            "items": {
+              "pattern": "^experience:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Experience Ids",
+            "type": "array"
+          },
+          "level": {
+            "$ref": "#/components/schemas/SelfReportedLevel"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "skill_id": {
+            "maxLength": 64,
+            "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "title": "Skill Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "skill_id",
+          "level"
+        ],
+        "title": "ProfileSkill",
+        "type": "object"
+      },
+      "ProgressCheck": {
+        "additionalProperties": false,
+        "description": "The read-only progress fold over one path version (ADR-014 §7; plan §7.3).\n\nAttributes:\n    path_version: Path version whose steps this fold describes, pinned so a later path cannot\n        relabel a state that was recorded against the earlier one.\n    goal_version: Goal version the path was derived for, kept beside the path version so a\n        reader can see the fold describes the goal it was aimed at.\n    watermark: Event watermark the fold was rebuilt to (Engine Spec §3.1; ADR-014 §5). A\n        progress view is derived data, so it always names the watermark it reflects.\n    steps: One entry per step key of the path, each once.\n    next_step: Key of the step the learner should open next, or `None` when the path has no\n        actionable step left.\n    reason: Why `next_step` is the one named, or why no step is named.",
+        "properties": {
+          "goal_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "next_step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Step"
+          },
+          "path_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "steps": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/StepProgress"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "watermark": {
+            "minimum": 0.0,
+            "title": "Watermark",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path_version",
+          "goal_version",
+          "watermark"
+        ],
+        "title": "ProgressCheck",
+        "type": "object"
+      },
+      "ProgressCounts": {
+        "additionalProperties": false,
+        "description": "The recorded activity and attempt facts US-14's second metric counts.\n\nEvery member is a count of stored rows, never a rate or a share: a rate would divide one\nlearner's work by another quantity and is precisely the blended number US-14 keeps apart.\n\nAttributes:\n    planned_activities: Activities the approved plan version schedules.\n    completed_activities: How many of those carry a recorded completion, so a started but\n        unfinished activity is planned and not done.\n    attempts: Immutable attempts recorded in the journey, whatever became of them.\n    accepted_evaluations: Judgements that decided something about the work. An\n        `insufficient_evidence` aggregate decided nothing, so it is not counted (I4.03).",
+        "properties": {
+          "accepted_evaluations": {
+            "title": "Accepted Evaluations",
+            "type": "integer"
+          },
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "completed_activities": {
+            "title": "Completed Activities",
+            "type": "integer"
+          },
+          "planned_activities": {
+            "title": "Planned Activities",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "planned_activities",
+          "completed_activities",
+          "attempts",
+          "accepted_evaluations"
+        ],
+        "title": "ProgressCounts",
+        "type": "object"
+      },
       "ProgressEnvelope": {
         "additionalProperties": false,
         "description": "Success envelope of the next-action read.\n\nAttributes:\n    status: Always `complete`.\n    result: The recommendation report, pinned to the approved plan version and watermark it was\n        folded at. `next_action` is `None` when nothing in the plan is schedulable.",
@@ -7265,6 +8174,67 @@
           "result"
         ],
         "title": "ProgressEnvelope",
+        "type": "object"
+      },
+      "ProgressReport": {
+        "additionalProperties": false,
+        "description": "One journey's US-14 progress read: three separate metrics at one journal head.\n\nAttributes:\n    watermark: Journal head the report covers, the greater of the two stores' reads; every skill\n        row states a watermark at or below it.\n    plan_version: Version of the approved plan the minutes and activity counts come from.\n    path_version: Version of the derived path the read was resolved against.\n    counts: The activity and attempt counts of US-14's second metric.\n    learned_minutes: Estimated effort, in exact integer minutes, of the plan's activities that\n        carry a recorded completion. It is the plan's estimate, never elapsed time.\n    planned_minutes: Estimated effort of the whole approved plan, in the same exact minutes.\n    skills: One row per stored skill-state projection, ordered by skill identifier, so evidence\n        is reported row by row rather than collapsed into a total.\n    demonstrated: How many rows report `demonstrated`.\n    needs_review: How many rows report `needs_review`; counted apart, never merged upwards.\n    not_assessed: How many rows report `not_assessed`, so an unassessed skill stays visible\n        instead of absent.",
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/ProgressCounts"
+          },
+          "demonstrated": {
+            "title": "Demonstrated",
+            "type": "integer"
+          },
+          "learned_minutes": {
+            "title": "Learned Minutes",
+            "type": "integer"
+          },
+          "needs_review": {
+            "title": "Needs Review",
+            "type": "integer"
+          },
+          "not_assessed": {
+            "title": "Not Assessed",
+            "type": "integer"
+          },
+          "path_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "plan_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "planned_minutes": {
+            "title": "Planned Minutes",
+            "type": "integer"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/SkillEvidenceRow"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "watermark": {
+            "minimum": 0.0,
+            "title": "Watermark",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "watermark",
+          "plan_version",
+          "path_version",
+          "counts",
+          "learned_minutes",
+          "planned_minutes",
+          "skills",
+          "demonstrated",
+          "needs_review",
+          "not_assessed"
+        ],
+        "title": "ProgressReport",
         "type": "object"
       },
       "PromptSection": {
@@ -7489,7 +8459,7 @@
         "type": "string"
       },
       "RecordVersion": {
-        "minimum": 1.0,
+        "minimum": 1,
         "type": "integer"
       },
       "RegisterRequest": {
@@ -7992,6 +8962,17 @@
         "title": "RubricOutcome",
         "type": "string"
       },
+      "SelfReportedLevel": {
+        "description": "The closed vocabulary of a learner's own assessment of one skill (ADR-014 §3; D-26).\n\nThe four members are ADR-014 §3's list and the plan §7.1 table's: `never`, `basics`,\n`project_use`, `regular_use`. None of them is a proficiency level, a score or a grade, and none\nof them is evidence: `regular_use` does not demonstrate competency any more than `never` denies\nit. A self-report sets the starting point and the priority of a target, which is why the\nvocabulary stops at \"how have you used this\" rather than at \"how good are you\".\n\nAttributes:\n    NEVER: No exposure to the skill; the learner has not used it at all.\n    BASICS: Familiar with the concepts, without having built anything with them.\n    PROJECT_USE: Used it in at least one project, so the learner has practical exposure.\n    REGULAR_USE: Uses it routinely, for example professionally or in ongoing work.",
+        "enum": [
+          "never",
+          "basics",
+          "project_use",
+          "regular_use"
+        ],
+        "title": "SelfReportedLevel",
+        "type": "string"
+      },
       "SessionDraft": {
         "additionalProperties": false,
         "description": "An unfinished draft a session keeps across a reload or a dropped stream (S4-01; LKRES §8).\n\nLKRES §8 requires a source addition to \"preserve a saved draft\", and Engine Spec §4.4 says\nincomplete streamed tutor text must \"save it as interrupted if retained\" rather than be\ncommitted. The draft therefore records who wrote it and whether a stream was cut short, so a\nprovisional tutor answer is never mistaken for a validated one.\n\nAttributes:\n    role: Whether the draft is the learner's unsent message or provisional tutor text.\n    text: The draft exactly as it was saved.\n    interrupted: True when a tutor stream ended before its answer was validated (Engine Spec\n        §4.4). A learner draft is never interrupted, because nothing was streaming.",
@@ -8173,6 +9154,302 @@
         ],
         "title": "SessionTurnRef",
         "type": "object"
+      },
+      "SkillCatalog": {
+        "additionalProperties": false,
+        "description": "One version of the reviewed skill-and-concept catalogue (plan §7.1).\n\nAttributes:\n    document_version: Version of the reviewed catalogue document these entries were read from;\n        a goal pins it so a later content revision cannot silently change what it required.\n    entries: The reviewed entries, each identifier once.",
+        "properties": {
+          "document_version": {
+            "minimum": 1.0,
+            "title": "Document Version",
+            "type": "integer"
+          },
+          "entries": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SkillCatalogEntry"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "document_version"
+        ],
+        "title": "SkillCatalog",
+        "type": "object"
+      },
+      "SkillCatalogEntry": {
+        "additionalProperties": false,
+        "description": "One reviewed shared skill or concept, as a goal picker shows it (plan §7.1).\n\nAttributes:\n    id: `skill:<slug>` or `concept:<slug>` identifier of the shared entity, validated against\n        the canonical grammar. The field is a plain string narrowed by a validator rather than a\n        union alias, so one lookup can address both kinds.\n    label: Human-readable name shown in the picker.\n    definition: What the skill or concept is, in one reviewable paragraph.\n    domain: The seeded domain family the entry belongs to, for grouping in the picker.\n    applicability: Where the entry applies, when the reviewed content states it.\n    status: Review lifecycle of the entity, reusing the shared `KnowledgeStatus`.",
+        "properties": {
+          "applicability": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applicability"
+          },
+          "definition": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Definition",
+            "type": "string"
+          },
+          "domain": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Domain",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/KnowledgeStatus"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "definition",
+          "domain",
+          "status"
+        ],
+        "title": "SkillCatalogEntry",
+        "type": "object"
+      },
+      "SkillCatalogEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of the reviewed skill-and-concept catalogue read.\n\nAttributes:\n    status: Always `complete`.\n    result: The reviewed catalogue document: its document version and every reviewed entry with\n        its canonical identifier, label, definition, domain, applicability and review status.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/SkillCatalog"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "SkillCatalogEnvelope",
+        "type": "object"
+      },
+      "SkillEvidenceRow": {
+        "additionalProperties": false,
+        "description": "One stored skill state, as US-14's third metric reports it.\n\nA row restates one stored `SkillStateProjection`; it draws no conclusion of its own. The state,\nthe records it rests on and the objectives they demonstrated are copied from the fold I4.03\ncommitted, and `needs_review` keeps its own name rather than being rounded into another state.\n\nAttributes:\n    skill_id: Canonical skill the stored projection reports.\n    state: IDD §5.2 state the stored fold decided, verbatim.\n    evidence_ids: The records the state rests on, exactly as the stored row names them, so a\n        `demonstrated` skill links to the assessments that proved it (US-14's third acceptance\n        criterion). Empty for a state no evidence supports.\n    objective_ids: The required objectives the stored row demonstrated, so a row says which part\n        of a broad skill the evidence covers; empty while nothing is demonstrated.\n    watermark: Journal head the stored row was folded through. The row states it so the report's\n        one-watermark rule is checkable per row and a learner reading a `demonstrated` skill can\n        see how current it is.",
+        "properties": {
+          "evidence_ids": {
+            "items": {
+              "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Evidence Ids",
+            "type": "array"
+          },
+          "objective_ids": {
+            "items": {
+              "maxLength": 64,
+              "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            "title": "Objective Ids",
+            "type": "array"
+          },
+          "skill_id": {
+            "maxLength": 64,
+            "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "title": "Skill Id",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/SkillState"
+          },
+          "watermark": {
+            "minimum": 0.0,
+            "title": "Watermark",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "skill_id",
+          "state",
+          "evidence_ids",
+          "objective_ids",
+          "watermark"
+        ],
+        "title": "SkillEvidenceRow",
+        "type": "object"
+      },
+      "SkillPathVersion": {
+        "additionalProperties": false,
+        "description": "One immutable version of a derived learning path (ADR-014 §5; D-28).\n\nThe path is derived, not authored: rebuilding at the same goal, graph, profile and policy\nversions must produce identical steps and an identical `content_hash`. It carries no owner and\nno journey identifier, because it is read through the version pin instead (plan §7.2).\n\nAttributes:\n    version: Monotonic version of this path, assigned by the commit that stored it. A stale\n        expected version is what `STALE_VERSION` (D-06) exists for at commit time.\n    goal_version: Goal version the path was derived for, pinned so a later goal does not\n        silently re-aim an existing path.\n    graph_version: Reviewed graph document version the topological order was read from.\n    profile_version: Skill profile version whose self-reports shaped the steps, pinned so the\n        `validate` steps the path added stay explainable.\n    policy_version: Path policy version the derivation followed (for example\n        `path-policy/v1`), kept independent of the wire contract version (plan §5).\n    steps: The ordered steps of the path, each skill-and-kind pair once, in the deterministic\n        topological order the graph produces.\n    content_hash: SHA-256 over the canonical steps, so two derivations at the same pinned\n        versions compare equal without re-reading the graph; `path_content_hash` is the one\n        function that produces it and the validator refuses a hash of anything else.",
+        "properties": {
+          "content_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "goal_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "graph_version": {
+            "title": "Graph Version",
+            "type": "string"
+          },
+          "policy_version": {
+            "minLength": 1,
+            "title": "Policy Version",
+            "type": "string"
+          },
+          "profile_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "steps": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PathStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          }
+        },
+        "required": [
+          "version",
+          "goal_version",
+          "graph_version",
+          "profile_version",
+          "policy_version",
+          "content_hash"
+        ],
+        "title": "SkillPathVersion",
+        "type": "object"
+      },
+      "SkillProfileEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of both profile routes.\n\nAttributes:\n    status: Always `complete`; a client reads the failure envelope instead on a failure.\n    result: The stored profile version: its version, its self-reported skills, the learner's\n        corrections and the instant it was saved.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/SkillProfileVersion"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "SkillProfileEnvelope",
+        "type": "object"
+      },
+      "SkillProfileVersion": {
+        "additionalProperties": false,
+        "description": "One immutable version of the owner's self-reported skill profile (ADR-015 §3; D-26).\n\nThe owner is the authenticated `Scope` of the invocation, never a field of this payload, and the\nrecord is versioned rather than edited: a later answer writes a new version, so a plan, a path\nor a gap derived from version 2 keeps reading version 2 (ADR-004; ADR-014 §3).\n\nAttributes:\n    version: Monotonic version of this profile for its owner, assigned by the commit that stored\n        it. A stale expected version is what `STALE_VERSION` (D-06) exists for at commit time.\n    skills: The learner's skills, each listed once, in the canonical order the contract states\n        (ascending `skill_id`) so two versions of the same claims compare equal.\n    corrections: The learner's own corrections, each a bounded statement of what they changed\n        and why. It is an audit trail of intent, not a copy of the corrected payload: the\n        corrected content lives in the next version, exactly as `CandidateProfileVersion` keeps\n        its corrections.\n    updated_at: When the learner saved this version, with a timezone; supplied by the caller's\n        injected clock rather than read here.",
+        "properties": {
+          "corrections": {
+            "default": [],
+            "items": {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Corrections",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "skills": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ProfileSkill"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          }
+        },
+        "required": [
+          "version",
+          "updated_at"
+        ],
+        "title": "SkillProfileVersion",
+        "type": "object"
+      },
+      "SkillState": {
+        "description": "Public skill state shown to a learner (IDD section 5.2).",
+        "enum": [
+          "not_assessed",
+          "familiar",
+          "practising",
+          "demonstrated",
+          "needs_review"
+        ],
+        "title": "SkillState",
+        "type": "string"
       },
       "SourceAccessState": {
         "description": "Whether a source's content could be read (Engine Spec §3.2, LKRES §5, §7).\n\nBoth members are named by a specification section; no paywall, robots or login state is\ninvented.\n\nAttributes:\n    AVAILABLE: The content was retrieved and may be used within its reuse policy (Engine Spec\n        §3.2 `\"access_status\": \"available\"`).\n    UNAVAILABLE: The content could not be read, so no excerpt may be stored and no coverage\n        claimed (LKRES §5 `refresh_source` \"unavailable status\"; LKRES §7 \"access unavailable\").",
@@ -8629,6 +9906,67 @@
         "title": "SpanDocument",
         "type": "object"
       },
+      "StepKind": {
+        "description": "The closed kinds of work one path step asks for (ADR-014 §5; plan §7.1).\n\nThe four members are ADR-014 §5's list: `learn`, `practise`, `assess` and `validate`. Each names\nthe kind of work, never a difficulty, an order or a duration — the topological order over the\nprerequisite graph decides sequence, and the plan decides minutes.\n\nAttributes:\n    LEARN: Study the skill for the first time.\n    PRACTISE: Apply the skill in an exercise or a project.\n    ASSESS: Demonstrate the skill against a rubric, so an accepted evaluation can record\n        evidence.\n    VALIDATE: Confirm a self-reported skill, because a self-report is never evidence. A\n        self-reported skill gets this step rather than a silent skip (ADR-014 §5).",
+        "enum": [
+          "learn",
+          "practise",
+          "assess",
+          "validate"
+        ],
+        "title": "StepKind",
+        "type": "string"
+      },
+      "StepProgress": {
+        "additionalProperties": false,
+        "description": "The recorded state of one step, as one progress check reports it (ADR-014 §7).\n\nAttributes:\n    step_key: Key of the step this state belongs to, exactly as the path spells it.\n    state: Closed step state (see `StepState`); it never promotes the skill (D-29).\n    reason: Why the step is in this state, for example the activity that completed it or what\n        blocks it. Required for `blocked` and `skipped`, where the learner needs the\n        explanation.",
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/StepState"
+          },
+          "step_key": {
+            "title": "Step Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step_key",
+          "state"
+        ],
+        "title": "StepProgress",
+        "type": "object"
+      },
+      "StepState": {
+        "description": "The closed state of one path step, which is never the state of its skill (D-29).\n\nThe five members are ADR-014 §7's list. What \"done\" means depends on the step's kind — an\nactivity completion for `learn`/`practise`, an accepted evaluation for `assess`, a targeted\ndiagnostic or an unassisted assessment for `validate` — and no member here promotes a skill.\n\nAttributes:\n    NOT_STARTED: The learner has not opened the step.\n    IN_PROGRESS: Work on the step has begun and is not finished.\n    DONE: The step's own definition of done is met, per the step kind (D-29).\n    SKIPPED: The learner chose to skip the step; it is recorded as an explicit, unvalidated\n        skip rather than a silent omission (ADR-014 §7).\n    BLOCKED: Something prevents work on the step, for example a missing prerequisite.",
+        "enum": [
+          "not_started",
+          "in_progress",
+          "done",
+          "skipped",
+          "blocked"
+        ],
+        "title": "StepState",
+        "type": "string"
+      },
       "StoredInputResult": {
         "additionalProperties": false,
         "description": "One input with its locator, lineage and exact stored text, as the scoped read reports it.\n\nAttributes:\n    locator: The stored locator the text came from — a canonical fixture URL, `paste:<journey>`\n        or `upload:<journey>`. Derived server-side, never read from a submission.\n    lineage: The preview lineage stored beside the text, or `None` for a pasted text and for a\n        row written before lineage was persisted.\n    text: The exact stored text, re-verified against `content_hash` before it is returned.\n    authoritative: Always `True`; unlike a preview, this text is the committed snapshot.",
@@ -8848,6 +10186,18 @@
           "complete"
         ],
         "title": "StudySessionStatus",
+        "type": "string"
+      },
+      "TargetBasis": {
+        "description": "Where one goal target came from, and therefore what may be claimed about it (D-27).\n\nThe five members are ADR-014 §2's list and plan §7.1's table. Only `JOB_REQUIREMENT` is an\nemployer requirement with an exact posting passage behind it; every other member is inferred or\nlearner-supplied and must be presented that way, exactly as `RequirementBasis.INFERRED` is.\n\nAttributes:\n    JOB_REQUIREMENT: Derived from an employer requirement of the journey's job snapshot, with\n        that requirement's record version pinned. It is the only basis that may be shown as an\n        employer requirement.\n    ROLE_TEMPLATE: Taken from the reviewed role template the goal names; inferred, not\n        employer-stated.\n    PROJECT_TEMPLATE: Taken from the reviewed project template the goal names; inferred.\n    STACK_TEMPLATE: Taken from the reviewed stack template the goal names; inferred.\n    LEARNER_ADDED: Added by the learner from the reviewed catalogue (ADR-014 §4); neither\n        employer-stated nor template-derived.",
+        "enum": [
+          "job_requirement",
+          "role_template",
+          "project_template",
+          "stack_template",
+          "learner_added"
+        ],
+        "title": "TargetBasis",
         "type": "string"
       },
       "TurnAcceptedEnvelope": {
@@ -9990,6 +11340,48 @@
         "summary": "Read one frozen evaluation scenario (dev only)",
         "tags": [
           "dev"
+        ]
+      }
+    },
+    "/api/v1/goal-templates": {
+      "get": {
+        "description": "Read the reviewed goal templates a project, new-stack or not-yet-analysed role goal starts from: one template per reviewed slug, with its closed goal type, its title, its summary, the version of the reviewed template document it was read from and its canonical targets. Each target names a canonical `skill:` identifier with the priority, the depth and the rationale the reviewed document states, so a target is authored preparation advice and never an employer requirement. Templates are ordered by goal type and slug, and each template's targets by skill identifier. The answer carries no employer, posting, requirement, owner, journey or learner content, and no parameter changes it.",
+        "operationId": "listGoalTemplates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoalTemplateCatalogEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope. The catalogue is shared reviewed knowledge rather than journey data, so a session is the whole requirement and no journey or owner scope narrows it."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The application holds no composed catalogue service, or the committed document no longer satisfies its contract. Either is a start-up or data defect reported as a generic failure; no document text, value or identifier is echoed."
+          }
+        },
+        "summary": "List the reviewed goal templates",
+        "tags": [
+          "catalog"
         ]
       }
     },
@@ -12215,6 +13607,528 @@
         ]
       }
     },
+    "/api/v1/journeys/{journey_id}/goal": {
+      "get": {
+        "description": "Read the current goal version of the journey: its closed type, title, outcome, the reviewed template it pins when it was built from one, the graph version its targets were resolved against, its labels and its targets. Each target names a canonical skill with the basis that says where the requirement came from: only a job-requirement target is an employer requirement, and every template or learner-added target is labelled inferred. A journey of another account and a journey with no goal are answered identically.",
+        "operationId": "readJourneyGoal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoalEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey, goal, path or plan version with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The path does not satisfy the identifier grammar, or the derivation cannot answer: a target outside the reviewed catalogue, a cyclic prerequisite graph, a pinned version the journey does not hold, or a plan version that is not approved. Nothing was written."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The application holds no composed goal surface, or a stored row no longer decodes. Either is a start-up or data defect reported as a generic failure; no submitted value, goal text or path content is echoed."
+          }
+        },
+        "summary": "Read the journey's goal",
+        "tags": [
+          "goal"
+        ]
+      },
+      "post": {
+        "description": "State one goal and append it as an immutable version at the version the learner expects. The type decides provenance, not difficulty: a role goal may name the journey's saved job snapshot and derives employer targets from it, while a project or new-stack goal names a reviewed template and derives inferred targets, pinning that template's own document version. An unknown template slug and an invisible snapshot are typed refusals that write nothing. The request is unsafe, so it must echo the session's CSRF token; a version that is not the stored one is refused as stale with both versions and nothing written.",
+        "operationId": "setJourneyGoal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "Input of `set_goal`: the goal the learner states, with the provenance its type allows.\n\nThe type decides provenance, not difficulty: a `role` goal may name the journey's saved job\nsnapshot, and a `project` or `new_stack` goal names the reviewed template it is built from\n(ADR-014 §1). The template's document version is deliberately absent: the handler pins it from\nthe reviewed template it reads, so a caller cannot claim a goal was built from a template\nversion the catalogue does not serve.\n\nAttributes:\n    type: Closed goal kind (see `GoalType`).\n    title: Short bounded title shown in the rail and the goal header.\n    outcome: What reaching the goal looks like; the statement a path is aimed at.\n    job_snapshot_ref: `source:<uuid7>` identifier of the journey's saved job-text snapshot, for\n        a `role` goal only. It is `JobSnapshot.snapshot_id`, so no second grammar is invented.\n    template_slug: Slug of the reviewed goal template a `project` or `new_stack` goal is built\n        from; present exactly for those two types.\n    expected_version: Version the learner last saw, or `None` for the journey's first goal.",
+                "properties": {
+                  "expected_version": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/RecordVersion"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "job_snapshot_ref": {
+                    "anyOf": [
+                      {
+                        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Job Snapshot Ref"
+                  },
+                  "outcome": {
+                    "maxLength": 1000,
+                    "minLength": 1,
+                    "title": "Outcome",
+                    "type": "string"
+                  },
+                  "schema_version": {
+                    "const": 1,
+                    "default": 1,
+                    "title": "Schema Version",
+                    "type": "integer"
+                  },
+                  "template_slug": {
+                    "anyOf": [
+                      {
+                        "maxLength": 64,
+                        "pattern": "[a-z0-9]+(?:-[a-z0-9]+)*",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Template Slug"
+                  },
+                  "title": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "title": "Title",
+                    "type": "string"
+                  },
+                  "type": {
+                    "$ref": "#/components/schemas/GoalType"
+                  }
+                },
+                "required": [
+                  "type",
+                  "title",
+                  "outcome"
+                ],
+                "title": "SetGoalPayload",
+                "type": "object"
+              }
+            }
+          },
+          "description": "The goal the learner states: its closed type, its title and outcome, at most one provenance field (a saved job snapshot for a role goal, or a reviewed template slug for a project or new-stack goal) and the version they last saw. No member names an owner or a journey.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoalEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid and nothing was written."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey, goal, path or plan version with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The goal, the path or a pinned input moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details; nothing was written."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body does not satisfy the goal contract, or the goal cannot be built from reviewed material: an unknown member, a missing title or outcome, a label that is not a reviewed template slug, or a provenance the stated goal type does not allow. Nothing was written and the rejected value is never echoed."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The application holds no composed goal surface, or a stored row no longer decodes. Either is a start-up or data defect reported as a generic failure; no submitted value, goal text or path content is echoed."
+          }
+        },
+        "summary": "State the journey's goal",
+        "tags": [
+          "goal"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/goal-gap": {
+      "get": {
+        "description": "Derive and file the goal gap: the goal's targets plus their prerequisite closure, minus accepted evidence at each target's stated depth and scope. Every skill is reported in exactly one of `evidenced`, `missing`, `unknown` or `self_reported`, and the four are never merged: a self-report is a claim rather than evidence, and narrow or partial work leaves a skill missing with the reason stating what remains uncovered. The document is pinned to the goal, graph, profile and policy versions and the event watermark it was computed from, and the counts are derived from its own items. It carries no percentage, no score and no confidence figure.",
+        "operationId": "readJourneyGoalGap",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoalGapEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey, goal, path or plan version with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The goal, the path or a pinned input moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details; nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The path does not satisfy the identifier grammar, or the derivation cannot answer: a target outside the reviewed catalogue, a cyclic prerequisite graph, a pinned version the journey does not hold, or a plan version that is not approved. Nothing was written."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The application holds no composed goal surface, or a stored row no longer decodes. Either is a start-up or data defect reported as a generic failure; no submitted value, goal text or path content is echoed."
+          }
+        },
+        "summary": "Read the journey's goal gap",
+        "tags": [
+          "goal"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/goal-targets": {
+      "put": {
+        "description": "Apply one add-and-remove revision of the goal's targets and append it as a new immutable version, keeping the goal's statement and provenance unchanged. Removing a target writes a new version without it and deletes no employer requirement: the gap then reports that requirement as uncovered by the learner's choice, so one version records one decision. An uncatalogued added skill, a removal of a target the goal does not carry and a stale expected version are typed refusals that write nothing. The request is unsafe, so it must echo the session's CSRF token.",
+        "operationId": "editJourneyGoalTargets",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "Input of `edit_goal_targets`: one add-and-remove revision of the goal's targets.\n\nRemoving a target writes a new goal version without it and keeps the employer requirement the\ntarget pointed at, which the gap then reports as uncovered by the learner's choice (ADR-014 §4).\nBoth halves travel together so one revision of intent is one new version rather than two.\n\nAttributes:\n    add_skill_ids: Canonical skills to add as learner-added targets, each once.\n    remove_skill_ids: Canonical skills whose target is removed, each once and disjoint from the\n        added ones: one revision cannot both ask for a skill and drop it.\n    learner_action: What the learner does to demonstrate the added targets, when they say so.\n        It is bounded prose from `GoalTarget.learner_action`, never an identifier.\n    expected_version: Goal version the learner last saw, so a concurrent revision is a\n        `STALE_VERSION` refusal instead of a silent overwrite.",
+                "properties": {
+                  "add_skill_ids": {
+                    "default": [],
+                    "items": {
+                      "maxLength": 64,
+                      "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+                      "type": "string"
+                    },
+                    "title": "Add Skill Ids",
+                    "type": "array"
+                  },
+                  "expected_version": {
+                    "$ref": "#/components/schemas/RecordVersion"
+                  },
+                  "learner_action": {
+                    "anyOf": [
+                      {
+                        "maxLength": 300,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Learner Action"
+                  },
+                  "remove_skill_ids": {
+                    "default": [],
+                    "items": {
+                      "maxLength": 64,
+                      "pattern": "^skill:[a-z0-9]+(?:-[a-z0-9]+)*$",
+                      "type": "string"
+                    },
+                    "title": "Remove Skill Ids",
+                    "type": "array"
+                  },
+                  "schema_version": {
+                    "const": 1,
+                    "default": 1,
+                    "title": "Schema Version",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_version"
+                ],
+                "title": "EditGoalTargetsPayload",
+                "type": "object"
+              }
+            }
+          },
+          "description": "One revision of the goal's targets: the canonical skills to add and to remove, the learner's own action when they state one, and the goal version they last saw. The two identifier lists are disjoint and the revision changes at least one target. No member names an owner or a journey.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoalEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid and nothing was written."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey, goal, path or plan version with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The goal, the path or a pinned input moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details; nothing was written."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body does not satisfy the revision contract, or the revision cannot be applied: an unknown member, an empty revision, one skill both added and removed, a repeated identifier, an uncatalogued added skill, or a removal of a target the goal does not carry. Nothing was written and the rejected value is never echoed."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The application holds no composed goal surface, or a stored row no longer decodes. Either is a start-up or data defect reported as a generic failure; no submitted value, goal text or path content is echoed."
+          }
+        },
+        "summary": "Revise the journey's goal targets",
+        "tags": [
+          "goal"
+        ]
+      }
+    },
     "/api/v1/journeys/{journey_id}/inputs": {
       "get": {
         "description": "List the inputs the journey holds, ordered by input identifier, with metadata only. A foreign journey and an unknown one are answered identically, and a journey with no input returns an empty list rather than a failure.",
@@ -14025,6 +15939,533 @@
         ]
       }
     },
+    "/api/v1/journeys/{journey_id}/path": {
+      "get": {
+        "description": "Derive the deterministic learning path from the ordered goal gap. Every gap item that is not evidenced becomes at least one step and no evidenced item becomes any: missing and unknown items get study, practice and assessment steps, and a self-reported item gets a single validation step rather than a silent skip. The steps are a topological order over the reviewed prerequisite graph, with the goal's own priority and target order as the tie-break, and the document publishes the goal, graph, profile and policy versions it was derived from plus a content hash over exactly its steps, so two derivations at the same pins can be compared rather than guessed at. An unordered or cyclic graph is a typed refusal that writes nothing.",
+        "operationId": "readJourneyPath",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey, goal, path or plan version with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The goal, the path or a pinned input moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details; nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The path does not satisfy the identifier grammar, or the derivation cannot answer: a target outside the reviewed catalogue, a cyclic prerequisite graph, a pinned version the journey does not hold, or a plan version that is not approved. Nothing was written."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The application holds no composed goal surface, or a stored row no longer decodes. Either is a start-up or data defect reported as a generic failure; no submitted value, goal text or path content is echoed."
+          }
+        },
+        "summary": "Read the journey's learning path",
+        "tags": [
+          "goal"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/path/apply-change": {
+      "post": {
+        "description": "Store the path the learner approved: the frozen preview is carried whole, so what is applied is exactly the difference they reviewed and nothing about the change is retyped. The request also states the path version the approval was given against, and the engine refuses a version that is neither the stored current one nor its already applied successor, or whose recomputed difference is no longer the approved one, so a goal or profile that moved since the preview cannot be approved by an old diff. The stored document is the derivation's own at the approved version's successor, and prior paths stay readable. The request is unsafe, so it must echo the session's CSRF token.",
+        "operationId": "applyJourneyPathChange",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "Input of `apply_path_change`: the preview the learner approved, and that approval.\n\nThe preview is the frozen `PathChangePreview` a previous call returned, carried whole rather\nthan as a diff a caller could retype: what is applied is exactly what was shown. Nothing else\nabout the change travels, so a caller cannot attach a second, unapproved edit to an approval.\n\nAttributes:\n    preview: The read-only difference the learner reviewed, as `preview_path_change` returned\n        it.\n    expected_path_version: Path version the approval was given against. It must be the version\n        the preview was computed from, which is what makes the approval address one path rather\n        than whichever path is current when the call arrives.\n    approved: Always true. A declined preview writes nothing, so a declination is not\n        representable here and the transport can refuse one before it reaches this model.",
+                "properties": {
+                  "approved": {
+                    "const": true,
+                    "title": "Approved",
+                    "type": "boolean"
+                  },
+                  "expected_path_version": {
+                    "$ref": "#/components/schemas/RecordVersion"
+                  },
+                  "preview": {
+                    "$ref": "#/components/schemas/PathChangePreview"
+                  },
+                  "schema_version": {
+                    "const": 1,
+                    "default": 1,
+                    "title": "Schema Version",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "preview",
+                  "expected_path_version",
+                  "approved"
+                ],
+                "title": "ApplyPathChangePayload",
+                "type": "object"
+              }
+            }
+          },
+          "description": "The approval of one preview: the frozen preview the learner reviewed, carried whole so nothing about the change is retyped, the path version the approval was given against, and the approval itself. A declination is not representable. No member names an owner or a journey.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid and nothing was written."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey, goal, path or plan version with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The goal, the path or a pinned input moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details; nothing was written."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body does not satisfy the change contract, or the change cannot be derived: an unknown member, a version that is not a positive integer, a preview whose stated path version differs from the approval's, or a gap the derivation cannot order. Nothing was written and the rejected value is never echoed."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The application holds no composed goal surface, or a stored row no longer decodes. Either is a start-up or data defect reported as a generic failure; no submitted value, goal text or path content is echoed."
+          }
+        },
+        "summary": "Apply an approved change to the journey's path",
+        "tags": [
+          "goal"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/path/preview-change": {
+      "post": {
+        "description": "Report what a requested change to the path would do, writing nothing: the step keys it would add, remove and reorder, the net change in the path's rough minute budget when it alters one, and the evidence and rubrics the change would touch. The request names the path version the learner is looking at together with the goal and profile versions the change is aimed at, and a path version that is not the stored one is refused as stale with both versions and nothing written. Nothing is deleted by a preview: affected evidence stays addressable. The request is unsafe, so it must echo the session's CSRF token even though the preview stores nothing.",
+        "operationId": "previewJourneyPathChange",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "A learner's requested path change, stated against the versions they reviewed.\n\nA change is proposed before it is written: the request names the versions the learner read, and\nthe runtime either produces a `PathChangePreview` or refuses the request as stale. Nothing here\nmutates a path (ADR-014 §8).\n\nAttributes:\n    expected_path_version: Path version the learner is looking at; a mismatch is `STALE_VERSION`\n        at preview time, before any write.\n    goal_version: Goal version the change is aimed at, so a preview cannot be applied to a goal\n        the learner has since replaced.\n    profile_version: Skill profile version the change was reasoned from.\n    availability_minutes: Minutes per week the learner now has, when the change is about time.\n        `None` means the change leaves availability alone.\n    note: The learner's own word on why they want the change, bounded.",
+                "properties": {
+                  "availability_minutes": {
+                    "anyOf": [
+                      {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Availability Minutes"
+                  },
+                  "expected_path_version": {
+                    "$ref": "#/components/schemas/RecordVersion"
+                  },
+                  "goal_version": {
+                    "$ref": "#/components/schemas/RecordVersion"
+                  },
+                  "note": {
+                    "anyOf": [
+                      {
+                        "maxLength": 500,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Note"
+                  },
+                  "profile_version": {
+                    "$ref": "#/components/schemas/RecordVersion"
+                  },
+                  "schema_version": {
+                    "const": 1,
+                    "default": 1,
+                    "title": "Schema Version",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_path_version",
+                  "goal_version",
+                  "profile_version"
+                ],
+                "title": "PathChangeRequest",
+                "type": "object"
+              }
+            }
+          },
+          "description": "The change the learner is asking about: the path version they are looking at, the goal and profile versions it is aimed at, their new weekly availability when the change is about time, and their optional note. No member names an owner or a journey.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathChangePreviewEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid and nothing was written."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey, goal, path or plan version with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The goal, the path or a pinned input moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details; nothing was written."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body does not satisfy the change contract, or the change cannot be derived: an unknown member, a version that is not a positive integer, a preview whose stated path version differs from the approval's, or a gap the derivation cannot order. Nothing was written and the rejected value is never echoed."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The application holds no composed goal surface, or a stored row no longer decodes. Either is a start-up or data defect reported as a generic failure; no submitted value, goal text or path content is echoed."
+          }
+        },
+        "summary": "Preview a change to the journey's path",
+        "tags": [
+          "goal"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/path/progress": {
+      "get": {
+        "description": "Read the recorded step progress of one path version: one state per step key, where `done` means what the step's own kind says it means — a completed reading or session for a study or practice step, an accepted evaluation for an assessment step, and an independent accepted judgement for a validation step — plus the step the learner should open next and the reason it is that one. A blocked or skipped step states its reason, and a step whose work is recorded is reported as recorded even when the plan moved under it. The document is pinned to the path and goal versions and the event watermark it was folded at, and carries no percentage and no minutes arithmetic. A step state never promotes a skill: this read publishes no skill state, no evidence and no proficiency, so a completed step cannot be read as a demonstrated skill. A threaded path version that is not the current one, a journey of another account and an unknown journey are answered identically. The result carries two documents that are never merged: the step fold above, and the US-14 progress report — learning minutes as the approved plan's estimate rather than elapsed time, planned and completed activity counts, attempt and accepted-judgement counts, and one evidence-linked row per stored skill state with separate `demonstrated`, `needs_review` and `not_assessed` totals. A `done` step never appears as a demonstrated skill, because a step state and a skill state are different vocabularies. An optional `path_version` and `plan_version` pin exactly the fold's versions, so a step state recorded against an earlier path stays readable after a change was applied.",
+        "operationId": "readJourneyPathProgress",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "path_version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RecordVersion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Path Version"
+            }
+          },
+          {
+            "in": "query",
+            "name": "plan_version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RecordVersion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Plan Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathProgressEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey, goal, path or plan version with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The goal, the path or a pinned input moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details; nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The path does not satisfy the identifier grammar, or the derivation cannot answer: a target outside the reviewed catalogue, a cyclic prerequisite graph, a pinned version the journey does not hold, or a plan version that is not approved. Nothing was written."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The application holds no composed goal surface, or a stored row no longer decodes. Either is a start-up or data defect reported as a generic failure; no submitted value, goal text or path content is echoed."
+          }
+        },
+        "summary": "Read the journey's step progress",
+        "tags": [
+          "goal"
+        ]
+      }
+    },
     "/api/v1/journeys/{journey_id}/plans": {
       "get": {
         "description": "Read the current plan versions the journey holds, each with its approval state, frozen input versions, week and activity counts, scheduled minutes and declared uncovered objectives. The list carries no Markdown, so a client shows the versions it may open and reads one from the version route. A journey of another account and an unknown journey are answered identically.",
@@ -15615,6 +18056,242 @@
         "summary": "Accept one learner turn and address its tutor stream",
         "tags": [
           "sessions"
+        ]
+      }
+    },
+    "/api/v1/skill-profile": {
+      "get": {
+        "description": "Read the current version of the signed-in owner's self-reported skill profile: its version, one entry per skill with its canonical identifier, closed self-reported level, the experience claims behind it and the learner's optional note, plus the learner's own corrections and the instant the version was saved. A self-report is a starting point and a priority hint only: the document carries no skill state, no evidence identifier and no proficiency score, and nothing in it promotes a skill. A profile belongs to its owner and not to a journey, so there is no journey segment and no parameter to narrow it, and an owner with no saved version is refused with the same argument-less failure regardless of whose profile was asked for.",
+        "operationId": "readSkillProfile",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillProfileEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope. A profile belongs to its owner, so a session is the whole requirement and no journey narrows it."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "This owner holds no profile version. The failure is argument-less, so it states no owner, no version and no content."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The application holds no composed profile surface, or a stored version no longer decodes. Either is a start-up or data defect reported as a generic failure; no submitted value, owner or profile content is echoed."
+          }
+        },
+        "summary": "Read the caller's skill profile",
+        "tags": [
+          "profile"
+        ]
+      },
+      "put": {
+        "description": "Append one immutable version of the signed-in owner's self-reported skill profile. The body states the skills with their closed self-reported level, any corrections and the version the learner last saw (`null` for a first save); a version that is not the stored one is refused as stale with both versions and nothing written, so a concurrent save is a refusal rather than a silent overwrite. The request is an unsafe method, so it must echo the session's CSRF token in `X-CSRF-Token`. Saving writes one profile version and nothing else: no evidence record, no projection and no journal event, because a self-report is never evidence. No member names an owner or a journey, and an unknown member is refused as an unknown field rather than read.",
+        "operationId": "saveSkillProfile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "Input of `save_skill_profile`: one version of the owner's self-reported skills.\n\nThe learner states skills they already have, each with the closed self-reported level, the\nexperience claims behind it and an optional note, plus any corrections they want recorded. A\nself-report is a starting point and a priority hint: it never becomes evidence and never moves a\nprojection (D-26; ADR-014 §3), so this payload has no level vocabulary of its own and reuses\n`ProfileSkill` unchanged.\n\nAttributes:\n    skills: The learner's skills, each canonical identifier once, in ascending identifier order\n        — the order `SkillProfileVersion` itself requires, so the version this payload becomes\n        serialises identically to the one a reader compares it with.\n    corrections: The learner's own corrections, each a bounded statement of what changed and\n        why. They are an audit trail of intent, not a copy of the corrected payload.\n    expected_version: Version the learner last saw, or `None` for the first save. A stale\n        expectation is a `STALE_VERSION` refusal rather than a silent overwrite.",
+                "properties": {
+                  "corrections": {
+                    "default": [],
+                    "items": {
+                      "maxLength": 500,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "title": "Corrections",
+                    "type": "array"
+                  },
+                  "expected_version": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/RecordVersion"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "schema_version": {
+                    "const": 1,
+                    "default": 1,
+                    "title": "Schema Version",
+                    "type": "integer"
+                  },
+                  "skills": {
+                    "items": {
+                      "$ref": "#/components/schemas/ProfileSkill"
+                    },
+                    "title": "Skills",
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "skills"
+                ],
+                "title": "SaveSkillProfilePayload",
+                "type": "object"
+              }
+            }
+          },
+          "description": "The profile version the learner states: their self-reported skills with the closed level each, any corrections, and the version they last saw. No member names an owner or a journey, because the session's own owner is the whole scope of a profile.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillProfileEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope. A profile belongs to its owner, so a session is the whole requirement and no journey narrows it."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid and nothing was written."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The version the save states is not the stored one, so the code is `STALE_VERSION` with both versions in its details and nothing was written. Reload the profile and submit the version you now hold."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body does not satisfy the save contract, or it names a skill the reviewed catalogue does not hold. A body that names an owner or a journey is refused as an unknown field. Nothing was written and the rejected value is never echoed."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The application holds no composed profile surface, or a stored version no longer decodes. Either is a start-up or data defect reported as a generic failure; no submitted value, owner or profile content is echoed."
+          }
+        },
+        "summary": "Save one version of the caller's skill profile",
+        "tags": [
+          "profile"
+        ]
+      }
+    },
+    "/api/v1/skills": {
+      "get": {
+        "description": "Read the reviewed shared vocabulary a goal picker chooses targets from: one entry per reviewed skill or concept, with its canonical `skill:<slug>` or `concept:<slug>` identifier, its label, its definition, the seeded domain it belongs to, where it applies and its review status. The document states the version of the reviewed catalogue it was read from, so a goal that pins it cannot be changed by a later content revision. Entries are ordered by canonical identifier. A `pending_review` entry is published as pending rather than hidden: the picker is where that decision is meant to be visible. The answer carries no owner, journey, profile, goal, note or passage text, and no parameter changes it.",
+        "operationId": "listSkillCatalog",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillCatalogEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope. The catalogue is shared reviewed knowledge rather than journey data, so a session is the whole requirement and no journey or owner scope narrows it."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The application holds no composed catalogue service, or the committed document no longer satisfies its contract. Either is a start-up or data defect reported as a generic failure; no document text, value or identifier is echoed."
+          }
+        },
+        "summary": "List the reviewed skill and concept catalogue",
+        "tags": [
+          "catalog"
         ]
       }
     },

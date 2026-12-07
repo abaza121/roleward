@@ -1,4 +1,4 @@
-"""Unmounted catalogue routes: the reviewed skills and the reviewed goal templates.
+"""Mounted catalogue routes: the reviewed skills and the reviewed goal templates.
 
 Two paths under `/api/v1`, the transport mapping the technical design proposes for the shared
 vocabulary the goal picker reads (plan §7.3):
@@ -32,11 +32,10 @@ The service arrives through one documented seam
 -----------------------------------------------
 `catalog_service` reads the application's `CatalogService` from `app.state` under
 `CATALOG_SERVICE_ATTRIBUTE`, exactly as `application_readiness_surface` reads the readiness surface.
-`create_app` composes none today, so a request that reached either path through the real factory
-would be a start-up defect reported as `INTERNAL` rather than a missing document. The mount card
-(W5.09a) binds the composed instance on that attribute and includes this router; this module adds no
-route to `api/routes/__init__.py` and `create_app` mounts none of them, so the committed
-`openapi.json` and the generated TypeScript client are unchanged by this card.
+`create_app` composes that service over the one goal catalogue its I5 handlers were built from and
+publishes it before this router is included, so both reads answer the documents this build reviewed.
+An application built without the binding is a start-up defect reported as `INTERNAL` rather than a
+silent `404`, and the mount card (W5.09a) is the include that publishes these two paths.
 
 A refusal is typed, never a second envelope
 -------------------------------------------

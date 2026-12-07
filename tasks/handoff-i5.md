@@ -1,10 +1,9 @@
 # Orchestrator handoff — Roleward I5
 
 You are the orchestrator for milestone **I5** in `C:/Python Projects/roleward`, taking over from the
-third orchestrator of this run. Read this whole file before acting. The repository,
-`orca orchestration` and `.orca/state.json` (key `i5`) are the sources of truth;
-`.orca/handoff-i5.md` is a working copy of this brief, and `tasks/plan.md` + `tasks/todo.md` hold the
-approved plan and the card ledger.
+fourth orchestrator of this run. Read this whole file before acting. The repository,
+`orca orchestration` and `.orca/state.json` (key `i5`) are the sources of truth; `tasks/plan.md` and
+`tasks/todo.md` hold the approved plan and the card ledger.
 
 ## 0. Your job
 
@@ -19,7 +18,7 @@ successor when you reach half your window.
   line.
 - Check mail with `orca orchestration check --run run_87954e335d58 --terminal
   "$ORCA_TERMINAL_HANDLE" --json`. **Always use `$ORCA_TERMINAL_HANDLE`**; this brief was written by
-  `term_ef4dd59b-6880-412d-9d72-01d1c4898fb6`. `check` consumes mail; `orca orchestration inbox
+  `term_58a10873-56b1-420a-9946-becf097678da`. `check` consumes mail; `orca orchestration inbox
   --terminal run:run_87954e335d58 --limit 10 --full` recovers a lost body.
 - **You** run `opencode-go/deepseek-v4.1-flash` at `--effort max`.
 - **Workers**: `--agent pi --model "deploy/deepseek-ai/deepseek-v4.1-flash-1017" --effort max`,
@@ -28,8 +27,9 @@ successor when you reach half your window.
   naming the exact state, or read it with `worker-read --dispatch <id>`.
 - Integration checkout: `C:/Python Projects/roleward`, branch `milestone-i5`, **yours alone**.
 - Five lanes, cap five: A `oystercatcher`/`i5-a`, B `terrapin`/`i5-b`, C `skate`/`i5-c`,
-  D `comber`/`i5-d`, E `sandworm`/`i5-e`. **Never ff-merge the integration into a lane with a live
-  worker**, and ff every idle lane to the integration head before dispatching its next card.
+  D `comber`/`i5-d`, E `sandworm`/`i5-e`. **Never merge the integration into a lane with a live
+  worker.** An idle lane whose commits are all merged is brought forward with `git reset --hard
+  <integration head>`; an idle lane with unmerged work merges the integration in first.
 
 ## 2. The owner is offline: never hang
 
@@ -41,7 +41,7 @@ successor when you reach half your window.
 - Take the recommended option yourself unless it would destroy work, publish a contract you cannot
   unpick, spend beyond the recorded live budget, or widen a card's scope. In those four cases, park
   the card with a finding and give the lane the next ready card.
-- A red gate is fixed by you or the lane that broke it, never left for the owner.
+- A red gate is fixed by you or by the lane that broke it, never left for the owner.
 - No polling: dispatch, end your turn, and let Orca wake you on `worker_done`, `question` or
   `escalation`.
 
@@ -57,117 +57,132 @@ orca agent launch --agent pi --model "opencode-go/deepseek-v4.1-flash" --effort 
   --prompt "You are the I5 orchestrator. Read tasks/handoff-i5.md in full and continue the run without restarting anything: <your terminal handle> is handing over."
 ```
 
-## 4. Where the run is now (this handover, 2026-12-07 ~06:00Z)
+## 4. Where the run is (this handover, 2026-12-07 ~09:10Z)
 
-Integration head: `8593cd2` (the commit that carries this file). Baseline was green at `d9c32de`
-(`docs/evidence/i5/cp14/baseline.md`). Last full gate at I5.06's merge: **backend 3544 passed / 1
-platform skip / 2 live deselected**, ruff/format/mypy/pyright clean, migrations 6 revisions,
-schema/OpenAPI/fixtures drift clean; frontend 654 Vitest, 76 Playwright, typecheck/lint/build/
-`gen:api` clean at the W5.12 merge.
+Integration head: **`13312c4`** (the commit that carries this file; the five live cards are merging
+onto it or onto a later head). Every merge below was gated in the integration tree with the full
+backend suite, ruff check and format, mypy, pyright and the four drift gates, and — for any frontend
+change — typecheck, lint, Vitest, build and `gen:api` with no diff, plus the full Playwright suite.
 
-### Merged since the previous handover (wave 1 second half onward)
+### Merged since the previous handover (`997bf8a`)
 
-| Card | Merge | Lane commit | Evidence |
-|---|---|---|---|
-| W5.02 | `b5b4ec3` | `1fc96ee` | content-first landing page; 66 Playwright at that head |
-| B5.09 | `49d6804` | `e0b2336` | CP15 operations/retention/backup/limitations pack |
-| X5.04 | `b97d622` | `7a2348c` | migration `0006_goal_layer`, metadata, two store protocols, 10 tests |
-| L5.04 | `7a38497` | `35e7663` | LKRES §10 proof: 12 packs, 24 questions, 62 labels all pending |
-| X5.07 | `666f11b` | `813fc19` | nine I5 events, retention 90/30/14, repo-root `.env` |
-| X5.06 | `a9e93b3` | `1691e3d` | four typed client seams + 62 contract tests (no MSW, Q-I5-003) |
-| B5.11 | `ef4bb6f` | `5963ebc` | `docs/evidence/i5/cp14/grounding.{json,md}` + CP14 index |
-| B5.01 | `4a6176f` | `42fa6ed` | retention purge command + 13 tests |
-| B5.13 | `099b564` | `744be2f` | E0 release-readiness report (§10 22 pass/1 partial/0 fail) |
-| B5.02 | `2d143de` | `824be48` | account deletion covers goals + owner profile |
-| W5.03 | `4b68fcd` | `694f0d6` | five-step onboarding rail (unmounted until W5.09b) |
-| X5.05 | `5d69255` | `f477a5d` | twelve-operation I5 catalogue + `i5_handlers` composition seam |
-| B5.06 | `7349fe6` | `9f52e9e` | fail-closed unconfigured scanner + no-execution invariant |
-| I5.01 | `2674445` | `6ba9e59` | owner-scoped skill profile service + SQL store |
-| I5.02 | `a20ca0c` | `7f73687` | goal service + adapter + derived targets |
-| F-CONTRACT-01 | `d14a7ed` | `8314669` | concept target removed, loader refuses non-skill targets |
-| plan fix | `a707d22` | orchestrator | plan §7.4 now says skill-only template targets |
-| W5.04 | `2f8e73a` | `9a9b623` | skill-profile step depth + 16 isolated tests |
-| I5.13 | `dadb41f` | `f06137d` | catalogue reads, unmounted, OpenAPI byte-identical |
-| W5.12 + F-E2E-01 | `d4da4ff` | `a29943b`+`6458e72` | chat-first notebook; 76 Playwright |
-| B5.07 | `6722d96` | `7f873a1` | search rights registry, `BRAVE_API_KEY` alias, `limited` degradation |
-| I5.09 | `48b0913` | `2a9a402` | observations minted + resolved on a later MET assessment (Q-I5-014) |
-| I5.04 | `4d6b91f` | `a2db889` | goal-gap derivation + `goal_gap` cache + 40 tests |
-| I5.05 | `ca10f2a` | `85524b5` | deterministic path + 13 tests |
-| I5.06 | `8593cd2` | `760e363` | path-change preview/apply + `skill_path` cache + 14 tests |
+| Card | Merge | Gate at merge |
+|---|---|---|
+| I5.07 step-progress fold | `66c4fca` | 3562 backend; pyright 0 |
+| B5.04 journey + source deletion | `f941270` | 3575 backend; 660 Vitest; 76 Playwright (after `c747b01`) |
+| I5.08 US-14 progress read | `9e1ad32` | 3589 backend; pyright 0 |
+| I5.10 profile/goal/path routes | `45d4f10` | 3612 backend; 23 route tests; `export-openapi --check` clean (unmounted) |
+| B5.05 operational URL acquisition | `17d8d86` | 3670 backend; 58 new tests; no socket in the default suite |
+| I5.11 isolation proof | `98bd8fd` | 3687 backend; 77 isolation+security tests; no real leak |
+| I5.14 private notebook notes | `7e45b05` | 3712 backend; 15 notes tests; schemas+openapi+migrations clean |
+| W5.05 goal and gap page | `a702d2d` | 671 Vitest; 76 Playwright; axe 0 |
+| W5.06 gap editor | `19fd7aa` | 680 Vitest; 76 Playwright |
+| I5.12 three-goal golden journeys | `e643576` | 3726 backend; 14 golden tests |
+| W5.07 path and progress page | `d85be96` | 693 Vitest; 76 Playwright |
 
-Orchestrator repairs: `d3828e8` (API image now ships `evaluations/`, container run receipt),
-`1dfafed` (the `.env.example` drift test B5.08 left red), `f4b0b20` (ProgressPage coverage flake),
-`4335a9a` (CP15 pack points at the container receipt), `a707d22` (plan wording).
+Orchestrator repairs on the integration branch: `540598f` (a pyright-only import of `DELETE_SOURCE`
+from a module that does not re-export it), `c747b01` (B5.04's browser gate: source-list stub, two 21 px
+jump targets raised to 44 px, heading count and copy), `ca57683` (the keyboard-navigation data-page
+test raced the page's journey reads through the dev proxy — a latent flake, fixed by stubbing them).
+The last three are also recorded in the ledger commits `31186e4`, `44d967b`, `6a406f4`, `1f0ef13`,
+`13312c4`.
 
 ### In flight
 
-| Lane | Card | Task / dispatch |
-|---|---|---|
-| B | **B5.04** journey deletion + source deletion (six Q-I5-012 extensions) | `task_1fce66eb441b` / `ctx_d0577ad38079` |
-| D | **I5.07** fold step progress and the next step | `task_461930aca190` / `ctx_ae2fe2f8288c` |
+| Lane | Card | Dispatch | State at handover |
+|---|---|---|---|
+| A | **W5.09a** mount the I5 surface + regenerate both artefacts | `ctx_c523255bf053` | working |
+| B | **B5.12** bounded live grounding smoke | `ctx_a65e87fa5e19` | working (network; may record a partial and still pass) |
+| C | **F-PATH-SKIP-01** serve the step-skip write | `ctx_c75edc47fca7` | was blocked on Q-I5-025, answered; now writing |
+| D | **G5.02** two-actor isolation across the new boundaries | `ctx_de69f1cae5a8` | working |
+| E | **F-GOLDEN-01/03** file the first derived path; `generate_plan` result | `ctx_7700d6f881c3` | working |
 
-Lane A is idle (I5.06 merged). Lanes C and E are idle.
+Specs for all of them are in `.orca/specs/` (`W5.09a.md`, `B5.12.md`, `F-PATH-SKIP-01.md`,
+`G5.02.md`, `F-GOLDEN-01.md`).
 
-### Ready next cards and their specs
+### Ready next (with their gating dependencies)
 
-- **A**: `I5.08` (US-14 progress read; needs I5.07) → `I5.10` (routes; needs I5.04/I5.06/I5.07) →
-  `I5.11` → `W5.09a` (needs I5.10, I5.14, B5.04) → `G5.01`/`G5.03`.
-- **B**: `B5.05` (URL acquisition; needs B5.04 → merge it first) → `B5.12` (opt-in live grounding,
-  only after B5.05; ledger has ~29.7M micro-USD, `DEPLOY_API_KEY` in the process env, never echo it).
-- **C**: `I5.14` (notes; needs X5.05, but it edits `operation_registry.py` — start it only once
-  B5.04 has merged to avoid a registry merge conflict) → `W5.13` (needs I5.14, W5.12, W5.09a).
-- **D**: after I5.07 → `I5.08` if A has not taken it, else `B5.05`/`I5.10` support.
-- **E**: `B5.12` after B5.05; `W5.05` after W5.03+I5.10; `W5.06`/`W5.07`/`W5.08` after I5.10;
-  `L5.05` after I5.05/L5.06; `I5.12` after I5.10+L5.06; `G5.02` after I5.11+B5.04.
+- **A**: `W5.09b` (needs W5.09a, W5.03, W5.05, W5.07 — so it is next once W5.09a merges) →
+  `W5.13` (needs I5.14 ✓, W5.12 ✓, W5.09a) → `W5.14` (needs W5.12 ✓, W5.03 ✓, I5.10 ✓, **L5.06** —
+  parked, so the project/new-stack branch of that action stays disabled) → `G5.01` (needs W5.09a) →
+  `G5.03` (needs I5.12 ✓, B5.02 ✓, and the mounted routes).
+- **C**: after F-PATH-SKIP-01 → `W5.09b`, then `W5.13`.
+- **D**: after G5.02 → `W5.08` (needs W5.07 ✓ and I5.06 ✓; the shared diff component may be built
+  here since P.07 is still queued), then `W5.11`, then `W5.10` (needs W5.09b).
+- **E**: after F-GOLDEN-01/03 → `W5.08` or `W5.10`, then `G5.04`.
+- **B**: after B5.12 → its queue is empty; `L5.06` is parked (F-I5-ASSETS-01).
+- **Orchestrator**: `G5.05` (ledger, decisions, privacy, handoff) once G5.01–G5.04 are merged.
+- **Not yet written**: `W5.08`, `W5.09b`, `W5.10`, `W5.11`, `W5.13`, `W5.14`, `L5.05`, `G5.01`,
+  `G5.03`, `G5.04`. Write a spec before dispatch; card text and allowlists are in `tasks/todo.md`.
 
-Specs written: `X5.05`, `X5.06`, `I5.01`–`I5.07`, `I5.09`, `I5.13`, `B5.01`–`B5.04`, `B5.06`,
-`B5.07`, `B5.11`, `B5.13`, `W5.03`, `W5.04`, `W5.12`, `F-CONTRACT-01`, `F-E2E-01`. **Not yet
-written**: `I5.08`, `I5.10`, `I5.11`, `I5.14`, `L5.05`, `L5.06`, `B5.05`, `B5.12`, `W5.05`–`W5.11`,
-`W5.13`, `W5.14`, `G5.01`–`G5.05`. Write a spec before dispatch; the card text and allowlist are in
-`tasks/todo.md`.
+### Findings and parks you inherit
+
+- **F-I5-ASSETS-01 / F-I5-GOLDEN-02** (same root cause, parked): the scripted adapter resolves exactly
+  one response per `(task, prompt_version, schema, call_index)`, only the assessor registers a
+  request-selected family, and the planner's rendered context carries no goal identifier — so a
+  per-goal plan proposal cannot be selected, and planning reads the I1 analyst gap rather than the I5
+  goal gap. A project or new-stack goal therefore cannot get a plan. `L5.05` and `L5.06` are parked on
+  this; `I5.12` drove the three goals through a **test-local** scripted gateway and says so in its
+  module docstring. CP14 must state it as a limitation.
+- **F-PATH-SKIP-01** (fix in flight): the plan never carded a skip write, so W5.07's skip control
+  posted to a documented provisional path. `F-PATH-SKIP-01` adds it, unmounted.
+- **F-I5-BENCH-01 / -02** (inherited): the benchmark's aggregate rule disagrees with one pending
+  label, and no reviewed citation-support judgement exists, so `citation.support` is unmeasured.
+- **F-I5-05** (inherited): `test_the_report_writer_replaces_the_file_atomically` flaked once on
+  Windows; passed in isolation and on rerun. Watch it in G5.01.
+- **F-I5-IDENTITY-01**: I5.11 and G5.02 carry the same allowlist; I5.11 proved the surface matrix and
+  G5.02 extends it with source deletion, notes and both deletions.
+
+### Decisions recorded this wave (`.orca/owner-questions.md`)
+
+Q-I5-016 (the fold and the US-14 read publish at `GET .../path/progress`; the mounted `/progress`
+keeps its `NextActionReport` contract untouched) · Q-I5-017 (B5.04's two contract tables, the intake
+registry tuple and two e2e specs) · Q-I5-019 (I5.14 may regenerate `openapi.json` and
+`generated.d.ts`) · Q-I5-020 (`src/api/goalGap.ts` added for a read no card published) · Q-I5-021
+(I5.14's seven extra paths and two additive v4 note documents, **refusing** the cheaper proposal to
+loosen the "every I5 result is a published, versioned document" rule) · Q-I5-022 (the notebook fake and
+four catalogue pins, with a test that a client-chosen note id creates nothing) · Q-I5-023
+(`src/api/pathProgress.ts`) · Q-I5-024 (the skip write as a card in its own right) · Q-I5-025 (the one
+journal-append adapter method, with the replay proved by an unchanged event count).
 
 ## 5. Traps this run has already paid for
 
 - **A turn with no tool call is a lost turn.** Every spec opens with "your first action is a tool call
   that reads/writes X".
-- **Cards reached the merged head with gates their lane never ran** (pyright on L5.02; the full suite
-  and label isolation on B5.10; the env drift test on B5.08). Every spec names the full backend suite
-  **and** pyright, and you run both at every merge regardless.
-- **The benchmark must not name the annotations tree** in a source string: `test_label_isolation.py`
-  scans runtime modules for the word.
-- **`python -m roleward.dev benchmark` does not exist**; use `python -m roleward.dev.benchmark
-  --report …`.
-- **`evaluations/**` is pinned `-text`**: hash committed bytes, write LF.
-- **Port 8000 is a shared resource between lanes**: the Playwright fixture hardcodes it and refuses a
-  server it did not start. A worker running e2e holds it; your merge gate must wait or fail with a
-  clear "port 8000 already answering" message. Do not kill a live worker's fixture; wait for its run
-  to finish.
-- **The Docker daemon is up** (server 29.10.1, Compose v5.8.1). The API image needs the
-  **repository-root** build context because fixture mode reads `evaluations/`; do not "simplify" it
-  back to `backend/`. Receipt `docs/evidence/i5/cp14/deploy-image.md`.
+- **A worker can stall silently.** Lane B's B5.04 worker sat 3.5 h with no write, no status update and
+  an idle CPU while its TUI still said "Working". Check `worker-show` liveness (`unverifiable` plus
+  `observedAt` older than the last file write) and `git status` timestamps before concluding a worker
+  is merely slow; fence it, commit its tree with an honest subject, merge the integration in and hand
+  the card to a fresh worker.
+- **A card's own allowlist is often wrong; a worker's *proposed* fix can be worse.** Two escalations
+  this wave offered "loosen the contract test" as the resolution. Grant the missing paths, never the
+  weakened rule — and when a payload can name an identifier, add the test that a client-chosen id
+  creates nothing.
+- **The browser suite catches what unit tests cannot**, twice already: a new page read with no stub
+  (the dev proxy answers 500 and the console gate fails) and prose anchors measured at 21 px against
+  the 44 px target rule. A UI card's acceptance must include the full Playwright run before merge.
+- **A latent flake can pass the first time.** `shell.spec.ts`'s keyboard test passed, then failed on
+  the next run because the error landed in the same tick as its final assertion. If a browser test
+  fails after an unrelated merge, check whether the page gained a read, not whether your change broke
+  it.
+- **Port 8000 is shared** between lanes: the Playwright fixture hardcodes it and refuses a server it
+  did not start. Check `curl http://127.0.0.1:8000/healthz` before a merge gate; do not kill a live
+  worker's fixture.
 - **`.env.example` is a drift gate**: it equals `SETTING_NAMES` plus the three `ROLEWARD_DEPLOY_*`
-  compose names, the sets must stay disjoint, and compose may interpolate only those three. An alias
-  (e.g. `BRAVE_API_KEY`) must not add a name.
-- **`evaluations/manifests/corpus.v1.json` is a closed schema** already carrying counts and hashes;
-  a new count key is a schema change. `goal_templates.v1.json` is 9 templates / 56 skill-only
-  targets; the loader refuses a `concept:` target (F-CONTRACT-01).
-- **A goal-template target is a skill**, not a concept: `GoalTemplateTarget`, `GoalTarget` and
-  `PathStep` are all `SkillId`. Do not reopen that.
-- **A suspected observation is material conflict**: `evidence.py` forces `needs_review` for a live
-  suspected misconception. I5.09 added the resolution rule (a later MET assessment writes a
-  `resolved` version in the same commit); nothing is ever `confirmed`. The golden journey depends on
-  that resolution.
-- **The profile is owner-scoped and outlives a journey; the goal is journey-scoped.** Account
-  deletion removes the profile, journey deletion must never.
-- **The goal gap refuses with `POLICY_REJECTED` when the owner has no profile** (a journey normally
-  starts after the rail commits one).
-- **The path is derived, not authored**: I5.05 returns version 1 and no clock value; I5.06 stores
-  versions and reuses the P.04 diff vocabulary. A path change is preview → approval; nothing is
-  deleted.
-- **`test_the_report_writer_replaces_the_file_atomically` flaked once** on Windows (atomic replace);
-  passed in isolation and on rerun. Watching (F-I5-05).
-- **The live journey does not complete**: candidate analysis is refused `INVALID_MODEL_OUTPUT`.
-  Recorded finding, not a harness defect. Receipt `docs/evidence/i5/cp14/live-journey.{json,md}`.
+  compose names, the sets stay disjoint, and compose may interpolate only those three.
+- **`evaluations/**` is pinned `-text`**: hash committed bytes, write LF.
+- **`backend/tests/contract/test_i5_contracts.py`** discovers I5 models through `I5_MODULES` plus the
+  explicit `I5_MODELS_FROM_OLDER_MODULES` tuple; a v4 model living in an older contract module (as
+  `DeleteSourceResult` and the two note documents do) is registered by name there.
+  `test_i2_i4_contracts.py` subtracts the v4 set for the same reason.
+- **The goal is journey-scoped; the profile is owner-scoped and outlives a journey.** Account deletion
+  removes the profile; journey deletion must never. Proved in `test_i5_isolation.py`.
+- **A step state is never a skill state** (D-29): `ProgressCheck` and the US-14 `ProgressReport` are
+  two members of one document and two different facts.
+- **`generate_plan` was unreachable through the facade** until F-GOLDEN-01/03; the mounted plan route
+  calls the generator directly, which is what hid it.
+- **Never mount the same router twice**; W5.09a is the only card that edits `api/app.py`,
+  `routes/__init__.py`, `openapi.json` and `generated.d.ts` from here on.
 - **`PYTHONIOENCODING=utf-8`** for every Python command.
 
 ## 6. Standing rules
@@ -179,11 +194,14 @@ written**: `I5.08`, `I5.10`, `I5.11`, `I5.14`, `L5.05`, `L5.06`, `B5.05`, `B5.12
   `frontend/src/api/generated.d.ts` (`npm run gen:api`, no diff).
 - **Boundary-change test rule**: a card that legitimately moves a boundary may update only the direct
   assertions of the old boundary; a production file outside an allowlist needs a recorded decision.
-- **Allowlist widening is not scope widening** (Q-I5-002 precedent). Current grants: Q-I5-008
-  (X5.05), Q-I5-009 (B5.02), Q-I5-010/011/012 (B5.04), Q-I5-013 (document correction), Q-I5-014
-  (I5.09 resolution + wiring), Q-I5-015 (I5.06 path cache). All in `.orca/owner-questions.md`.
+- **Allowlist widening is not scope widening** (Q-I5-002 precedent; Q-I5-012, -017, -021, -022, -025
+  this wave). All rows live in `.orca/owner-questions.md`.
 - Gates at every merge: backend `pytest -q -p no:randomly`, `ruff check`, `ruff format --check`,
   `mypy roleward`, `npx --no-install pyright`, `check-migrations`, `export-schemas --check`,
   `export-openapi --check`, `check-fixtures`; frontend `typecheck`, `lint`, `test -- --run`, `build`,
   `gen:api` (no diff) and, for any UI change, the full Playwright suite.
 - Commit subjects: imperative, sentence case, ≤72 chars, no card identifier; body explains why.
+- `.orca/` is **gitignored**: specs, questions and `state.json` live on disk only. Only `tasks/**` and
+  `docs/**` are committed.
+- The ledger (`tasks/todo.md`) still has unchecked rows for cards that merged before this handover;
+  `G5.05` reconciles them all against the merge table above. Do not trust a checkbox over the table.
