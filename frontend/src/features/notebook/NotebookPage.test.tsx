@@ -53,14 +53,22 @@ import type { TestRouter } from "../../test/renderRoute";
  * from the contract.
  *
  * The claims these tests make are the card's acceptance criteria: the bootstrap issues its four
- * requests in the contract's order and reuses the server's replay on a reload, the lesson, exercise
- * and whole rubric render before help, the restored last turn and interrupted draft come back
- * labelled, a provisional delta is replaced by the committed turn, a dropped stream is answered by
- * the status route, a typed error keeps the learner's message, the hint and direct-solution
- * controls request assistance and record the matching exposure, a citation opens its own stored
- * passage, a refused passage shows the citation's own state and span instead of another passage, a
- * limited pack is announced and accepted explicitly, a blocked pack stops the bootstrap, a null
- * recommendation is announced, and a missing session reads nothing.
+ * requests in the contract's order and reuses the server's replay on a reload, the activity's title,
+ * its published task, the answer action and the whole rubric lead the read view before the lesson or
+ * its exercise, the restored last turn and interrupted draft come back labelled, a provisional
+ * delta is replaced by the committed turn, a dropped stream is answered by the status route, a
+ * typed error keeps the learner's message, the hint and direct-solution controls request assistance
+ * and record the matching exposure, a citation opens its own stored passage, a refused passage
+ * shows the citation's own state and span instead of another passage, a limited pack is announced
+ * and accepted explicitly, a blocked pack stops the bootstrap, a null recommendation is announced,
+ * and a missing session reads nothing.
+ *
+ * The hierarchy cases own the reading order the learning revamp settled: one activity-titled `h1`
+ * under its eyebrow and task line, the answer action and the criteria above the reading, every pin
+ * and identifier in the one `Lesson details` disclosure, the rubric still visible when the lesson
+ * collapses, and the composer docked with the scroll margin a phone keyboard needs. The old
+ * assertions about the page-name heading and the lesson card's rubric moved with that copy; no
+ * behavioural assertion was removed.
  *
  * The activity-choice tests add the three states the plan's activities read makes possible: a
  * recommendation that is a reading activity falls through to the first scheduled activity carrying
@@ -1201,6 +1209,9 @@ const ASSESSMENT_PATH = "/app/journey/assessment";
 /** What the assessment action says it opens. */
 const ASSESSMENT_LABEL = "Write an answer for this lesson";
 
+/** Accessible name of the page header's rubric region. */
+const RUBRIC_REGION = "The rubric your answer is judged against";
+
 /**
  * Renders the router entry the notebook's assessment action created.
  *
@@ -1284,6 +1295,28 @@ function regionText(name: string): string {
 }
 
 /**
+ * Reads the page's one details disclosure — the `Lesson details` element — as normalised text.
+ *
+ * The pins are deliberately behind a native disclosure rather than in the reading, so a test that
+ * asserts them reads the element the learner opens instead of the page's visible text.
+ * @returns The disclosure's text, or the empty string when the page renders none.
+ */
+function detailsText(): string {
+  const disclosure = screen.getByText("Lesson details").closest("details");
+  return normalised(disclosure?.textContent);
+}
+
+/**
+ * Reports whether one element comes before another in document order.
+ * @param first The element expected first.
+ * @param second The element expected after it.
+ * @returns True when `first` precedes `second` in the document.
+ */
+function precedes(first: Element, second: Element): boolean {
+  return (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
+/**
  * Waits for the bootstrap to render the lesson and the conversation.
  * @returns A promise that resolves when the page is ready.
  */
@@ -1355,17 +1388,22 @@ describe("NotebookPage bootstrap", () => {
     });
     expect(recorder.sessions[0]?.headers.get("X-CSRF-Token")).toBe(SESSION_VIEW.csrf_token);
 
-    // One page-level heading, and the lesson and chat as separate labelled regions.
+    // One page-level heading, named for the activity rather than the page, and the lesson and chat
+    // as separate labelled regions.
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Notebook and tutor");
+    expect(normalised(screen.getByRole("heading", { level: 1 }).textContent)).toBe(EXERCISE_TITLE);
     expect(screen.getByRole("region", { name: "Tutor conversation" })).not.toBeNull();
 
-    // The exercise and the whole rubric are visible before the learner asks for anything.
+    // The exercise and the whole rubric are visible before the learner asks for anything. The
+    // rubric lives in the page header now, the exercise stays in the lesson card.
     expect(regionText("Lesson")).toContain("Write one paragraph that records a synthetic outcome");
-    expect(regionText("Lesson")).toContain("The paragraph records the outcome and the evidence it rests on.");
-    expect(regionText("Lesson")).toContain("required");
-    expect(regionText("Lesson")).toContain("The paragraph names the outcome and the passage that supports it.");
-    expect(regionText("Lesson")).toContain("How the work will be judged");
+    expect(regionText(RUBRIC_REGION)).toContain(
+      "The paragraph records the outcome and the evidence it rests on.",
+    );
+    expect(regionText(RUBRIC_REGION)).toContain("required");
+    expect(regionText(RUBRIC_REGION)).toContain(
+      "The paragraph names the outcome and the passage that supports it.",
+    );
 
     // Markdown renders, raw HTML does not: the synthetic script never becomes an element.
     expect(regionText("Lesson")).toContain("Recording the outcome");
@@ -2027,7 +2065,7 @@ describe("NotebookPage activity choice", () => {
 
     // The page rendered the exercise rather than an error for the reading recommendation.
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(regionText("Lesson")).toContain(RUBRIC.id);
+    expect(detailsText()).toContain(RUBRIC.id);
 
     // The reading activity is named as the runtime's recommendation, described as reading.
     openPlanActivities();
@@ -2087,7 +2125,7 @@ describe("NotebookPage activity choice", () => {
     });
     renderPage();
     await waitForReady();
-    expect(regionText("Lesson")).toContain(RUBRIC.id);
+    expect(detailsText()).toContain(RUBRIC.id);
 
     openPlanActivities();
     fireEvent.click(screen.getByRole("button", { name: `Open ${PROJECT_TITLE}` }));
@@ -2113,12 +2151,13 @@ describe("NotebookPage activity choice", () => {
     });
 
     // The rubric shown is the chosen activity's, read for it and published by its own session.
-    const lessonRegion = regionText("Lesson");
-    expect(lessonRegion).toContain(PROJECT_RUBRIC_ID);
-    expect(lessonRegion).toContain(PROJECT_RUBRIC_VERSION);
-    expect(lessonRegion).toContain("The project states the scope it covers");
-    expect(lessonRegion).not.toContain(RUBRIC.id);
-    expect(lessonRegion).not.toContain("rubric:criterion-evidence");
+    const rubricRegion = regionText(RUBRIC_REGION);
+    expect(rubricRegion).toContain("The project states the scope it covers");
+    const pins = detailsText();
+    expect(pins).toContain(PROJECT_RUBRIC_ID);
+    expect(pins).toContain(PROJECT_RUBRIC_VERSION);
+    expect(pins).not.toContain(RUBRIC.id);
+    expect(pins).not.toContain("rubric:criterion-evidence");
 
     // The list marks the project as the one taught, names its rubric, and keeps the reading activity
     // as the runtime's own recommendation.
@@ -2148,9 +2187,10 @@ describe("NotebookPage activity choice", () => {
  * bootstrap, the conversation, the assistance, the citations and the activity choice are proven by
  * the suites above; nothing here restates them, and every existing assertion those suites make is
  * kept. What is asserted here is what this change introduced: which landmarks exist, what the card's
- * disclosure does, where the assessment action lives, what a drawer does to focus, and that the
- * notes region is the private preparation panel, which reads its listing on mount as the other rail
- * regions do and offers a read control only as the retry after a refused read.
+ * disclosure does, that the answer action leads the page above the card, what a drawer does to
+ * focus, and that the notes region is the private preparation panel, which reads its listing on
+ * mount as the other rail regions do and offers a read control only as the retry after a refused
+ * read.
  */
 
 /** The viewport query the rail becomes a drawer below; restated so a rename fails this file too. */
@@ -2217,9 +2257,11 @@ describe("NotebookPage layout", () => {
     expect(within(sources).getByRole("region", { name: "Material for this activity" })).not.toBeNull();
     expect(recorder.notebookReads).toHaveLength(1);
 
-    // The assessment action lives inside the lesson card rather than beside it.
+    // The assessment action leads the page above the lesson card it belongs to.
     const lesson = within(chat).getByRole("region", { name: "Lesson" });
-    expect(within(lesson).getByRole("link", { name: ASSESSMENT_LABEL })).not.toBeNull();
+    const action = screen.getByRole("link", { name: ASSESSMENT_LABEL });
+    expect(within(lesson).queryByRole("link", { name: ASSESSMENT_LABEL })).toBeNull();
+    expect(precedes(action, lesson)).toBe(true);
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 
@@ -2231,9 +2273,10 @@ describe("NotebookPage layout", () => {
     const lesson = screen.getByRole("region", { name: "Lesson" });
     const toggle = within(lesson).getByRole("button", { name: "Collapse the lesson" });
     // The rubric is visible before anything is submitted, and the toggle says the region is open.
+    // The rubric is the page header's now, not the card's.
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(within(lesson).getByRole("region", { name: "How the work will be judged" })).not.toBeNull();
-    expect(within(lesson).getByRole("heading", { name: /Criterion 1:/ })).not.toBeNull();
+    expect(screen.getByRole("region", { name: RUBRIC_REGION })).not.toBeNull();
+    expect(screen.getByRole("heading", { name: /Criterion 1:/ })).not.toBeNull();
 
     // The disclosure names the region it controls and the sentence that states its state.
     const bodyId = toggle.getAttribute("aria-controls");
@@ -2250,13 +2293,14 @@ describe("NotebookPage layout", () => {
     expect(expand.getAttribute("aria-expanded")).toBe("false");
     expect(document.getElementById(bodyId ?? "")).toBeNull();
     expect(within(lesson).queryByRole("region", { name: "Exercise" })).toBeNull();
-    expect(within(lesson).queryByRole("region", { name: "How the work will be judged" })).toBeNull();
+    // The rubric stays visible: collapsing the lesson never hides the criteria.
+    expect(screen.getByRole("region", { name: RUBRIC_REGION })).not.toBeNull();
     expect(normalised(document.getElementById(describedBy ?? "")?.textContent)).toContain(
       "collapsed",
     );
-    // The context line stays: a collapsed card still says which lesson is being taught.
-    expect(normalised(lesson.textContent)).toContain(EXERCISE_TITLE);
-    expect(normalised(lesson.textContent)).toContain(RUBRIC.id);
+    // The page header keeps naming the activity and its pins while the card is collapsed.
+    expect(normalised(screen.getByRole("heading", { level: 1 }).textContent)).toBe(EXERCISE_TITLE);
+    expect(detailsText()).toContain(RUBRIC.id);
 
     // Expanding restores the same three regions, with no request behind either change.
     fireEvent.click(expand);
@@ -2329,6 +2373,245 @@ describe("NotebookPage layout", () => {
   });
 });
 
+/*
+ * The hierarchy.
+ *
+ * The ready view leads with the activity and its rubric, so these tests assert the reading order the
+ * learner meets: the eyebrow and the activity's title, the published task, the answer action, the
+ * whole rubric, and only then the lesson's reading. They also own the one place the pinned
+ * identifiers may appear, that collapsing the lesson never hides the criteria, and the composer's
+ * docked geometry.
+ */
+
+/**
+ * The one member of Node's file-system module the stylesheet check calls.
+ *
+ * The module name is held in a variable because the application's `tsconfig` types the browser build
+ * only: a literal `import("node:fs")` would need Node's ambient types, which this package
+ * deliberately does not install.
+ */
+const NODE_FILE_SYSTEM = "node:fs";
+
+/**
+ * Reads the module stylesheet this page is written to.
+ *
+ * The file is read from the test process rather than imported: a Vite CSS-module import resolves to
+ * an object whose keys are the hashed class names, and the docked composer's geometry is
+ * declarations, not class names. The path is built from the running test file so the suite does not
+ * assume a working directory.
+ * @returns The stylesheet text, or null when the file is not beside this test.
+ */
+async function readStylesheet(): Promise<string | null> {
+  const loaded: unknown = await import(NODE_FILE_SYSTEM);
+  if (
+    typeof loaded !== "object" ||
+    loaded === null ||
+    typeof (loaded as Record<string, unknown>).readFileSync !== "function"
+  ) {
+    return null;
+  }
+  const reader = loaded as { readFileSync: (path: string, encoding: "utf8") => string };
+  const testPath = expect.getState().testPath;
+  if (testPath === undefined) {
+    return null;
+  }
+  const directory = testPath.split(/[\\/]/u).slice(0, -1).join("/");
+  try {
+    return reader.readFileSync(`${directory}/NotebookPage.module.css`, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Splits a stylesheet into one entry per block, so a rule's own declarations can be read.
+ *
+ * Comments are removed first, so a comment above a rule cannot become part of the selector the
+ * check looks up.
+ * @param css Stylesheet text.
+ * @returns One entry per selector block, with its declarations joined into one string.
+ */
+function blocksOf(css: string): readonly { selector: string; body: string }[] {
+  const declarations = css.replace(/\/\*[\s\S]*?\*\//gu, "");
+  return [...declarations.matchAll(/([^{}]+)\{([^{}]*)\}/gu)].map((match) => ({
+    selector: (match[1] ?? "").trim(),
+    body: match[2] ?? "",
+  }));
+}
+
+/**
+ * Reads one class's own declarations from the module stylesheet.
+ * @param css Stylesheet text.
+ * @param selector The class selector to find, including its leading dot.
+ * @returns The block's declarations, or undefined when the stylesheet does not declare it.
+ */
+function blockFor(
+  css: string,
+  selector: string,
+): { selector: string; body: string } | undefined {
+  return blocksOf(css).find((entry) =>
+    entry.selector.split(",").map((part) => part.trim()).includes(selector),
+  );
+}
+
+describe("NotebookPage hierarchy", () => {
+  it("test_the_ready_view_leads_with_the_activity_title_and_task", async () => {
+    serve();
+    renderPage();
+    await waitForReady();
+
+    // One top-level heading, and it names the activity rather than the page.
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    const heading = screen.getByRole("heading", { level: 1 });
+    expect(normalised(heading.textContent)).toBe(EXERCISE_TITLE);
+
+    // The eyebrow states the plan's own minutes and the stored type, never elapsed time.
+    const eyebrow = screen.getByText(
+      `Notebook · ${String(ACTIVITY.minutes)} min planned · Exercise`,
+    );
+    expect(precedes(eyebrow, heading)).toBe(true);
+
+    // One line carries the published deliverable, and it comes before the reading.
+    const task = screen.getByText(/^One paragraph\.$/u);
+    expect(normalised(task.textContent)).toBe("Your task: One paragraph.");
+    expect(within(task).getByText("Your task:")).toBeDefined();
+    expect(precedes(heading, task)).toBe(true);
+    expect(precedes(task, screen.getByRole("region", { name: "Lesson" }))).toBe(true);
+
+    // No objective identifier is presented as an objective name, and no elapsed time is claimed.
+    expect(normalised(heading.textContent)).not.toContain(OBJECTIVE_ID);
+    expect(normalised(document.body.textContent)).not.toMatch(/\belapsed\b/u);
+  });
+
+  it("test_the_answer_action_and_rubric_are_reachable_before_the_lesson_body", async () => {
+    serve();
+    renderPage();
+    await waitForReady();
+
+    const action = screen.getByRole("link", { name: ASSESSMENT_LABEL });
+    const rubric = screen.getByRole("region", { name: RUBRIC_REGION });
+    const lesson = screen.getByRole("region", { name: "Lesson" });
+
+    // The action and the whole rubric come before the lesson body, and neither is a second copy.
+    expect(action.getAttribute("href")).toBe(ASSESSMENT_PATH);
+    expect(precedes(action, rubric)).toBe(true);
+    expect(precedes(rubric, lesson)).toBe(true);
+    expect(within(lesson).queryByRole("link", { name: ASSESSMENT_LABEL })).toBeNull();
+    expect(within(lesson).queryByRole("region", { name: RUBRIC_REGION })).toBeNull();
+
+    // Every criterion the session published is listed, with its evidence and its flags.
+    const titles = within(rubric).getAllByRole("heading", { level: 3 });
+    expect(titles.map((title) => normalised(title.textContent))).toEqual([
+      "Criterion 1: The paragraph records the outcome and the evidence it rests on.",
+      "Criterion 2: The paragraph states one limit of the recorded approach.",
+    ]);
+    const text = normalised(rubric.textContent);
+    expect(text).toContain("The paragraph names the outcome and the passage that supports it.");
+    expect(text).toContain("The paragraph names a limit that the evidence itself establishes.");
+    expect(text).toContain("required");
+    expect(text).toContain("optional");
+
+    // The raw identifiers are not in the rubric region: one disclosure owns them.
+    expect(text).not.toContain(RUBRIC.id);
+    expect(text).not.toContain("rubric:criterion-evidence");
+  });
+
+  it("test_lesson_metadata_and_identifiers_sit_in_one_labelled_disclosure", async () => {
+    serve();
+    const { container } = renderPage();
+    await waitForReady();
+
+    // One disclosure, a native `details` element labelled `Lesson details`, closed until asked.
+    const disclosures = container.querySelectorAll("details");
+    expect(disclosures).toHaveLength(1);
+    const disclosure = disclosures[0];
+    expect(disclosure).toBeDefined();
+    if (disclosure === undefined) {
+      return;
+    }
+    expect(disclosure.open).toBe(false);
+    expect(container.querySelectorAll("summary")).toHaveLength(1);
+    const summary = within(disclosure).getByText("Lesson details");
+    expect(summary.tagName).toBe("SUMMARY");
+
+    // Every pin and every identifier is inside it.
+    const text = normalised(disclosure.textContent);
+    expect(text).toMatch(/Lesson version\s*4/u);
+    expect(text).toContain(`${OBJECTIVE_ID} at version 2`);
+    expect(text).toContain(`${PACK_ID} at version ${String(PACK_VERSION)}`);
+    expect(text).toContain(`${RUBRIC.id} at version ${RUBRIC.version}`);
+    expect(text).toContain("rubric:criterion-evidence, rubric:criterion-limit");
+
+    // Nothing in front of the reading repeats them: the heading, the task and the rubric are free
+    // of every raw identifier, and the lesson card carries no second copy.
+    const rubric = screen.getByRole("region", { name: RUBRIC_REGION });
+    const heading = screen.getByRole("heading", { level: 1 });
+    const task = screen.getByText(/^One paragraph\.$/u);
+    const lesson = screen.getByRole("region", { name: "Lesson" });
+    for (const identifier of [OBJECTIVE_ID, PACK_ID, RUBRIC.id, "rubric:criterion-evidence"]) {
+      expect(normalised(heading.textContent)).not.toContain(identifier);
+      expect(normalised(task.textContent)).not.toContain(identifier);
+      expect(normalised(rubric.textContent)).not.toContain(identifier);
+      expect(normalised(lesson.textContent)).not.toContain(identifier);
+    }
+  });
+
+  it("test_collapsing_the_lesson_keeps_the_rubric_visible", async () => {
+    serve();
+    renderPage();
+    await waitForReady();
+
+    const lesson = screen.getByRole("region", { name: "Lesson" });
+    fireEvent.click(within(lesson).getByRole("button", { name: "Collapse the lesson" }));
+
+    // The reading and its exercise left the document; the rubric and the action did not.
+    expect(within(lesson).queryByRole("region", { name: "Reading" })).toBeNull();
+    expect(within(lesson).queryByRole("region", { name: "Exercise" })).toBeNull();
+    const rubric = screen.getByRole("region", { name: RUBRIC_REGION });
+    expect(within(rubric).getAllByRole("heading", { level: 3 })).toHaveLength(
+      RUBRIC.criteria.length,
+    );
+    expect(screen.getByRole("link", { name: ASSESSMENT_LABEL })).not.toBeNull();
+
+    // The disclosure says in words what is hidden, so the state is not a glyph or a colour.
+    expect(normalised(lesson.textContent)).toContain("collapsed");
+  });
+
+  it("test_the_composer_keeps_its_scroll_margin_and_docked_position", async () => {
+    serve();
+    renderPage();
+    await waitForReady();
+
+    // The composer is the last thing in the conversation, and it is the only message box.
+    const conversation = screen.getByRole("region", { name: "Tutor conversation" });
+    const composer = screen.getByLabelText("Your message");
+    const form = composer.closest("form");
+    expect(composer.tagName).toBe("TEXTAREA");
+    expect(form).not.toBeNull();
+    expect(conversation.lastElementChild).toBe(form);
+
+    // Focusing it scrolls nothing of the page's own accord, and no stream forces a scroll.
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
+    try {
+      composer.focus();
+      expect(document.activeElement).toBe(composer);
+      expect(scrollTo).not.toHaveBeenCalled();
+    } finally {
+      scrollTo.mockRestore();
+    }
+
+    // The stylesheet docks the composer and reserves the room a phone keyboard covers.
+    const css = await readStylesheet();
+    expect(css).not.toBeNull();
+    const text = css ?? "";
+    const composerBlock = blockFor(text, ".composer");
+    expect(composerBlock?.body).toMatch(/position:\s*sticky/u);
+    expect(composerBlock?.body).toMatch(/inset-block-end:\s*0/u);
+    const textareaBlock = blockFor(text, ".textarea");
+    expect(textareaBlock?.body).toMatch(/scroll-margin-block:\s*6rem/u);
+  });
+});
+
 describe("NotebookPage drawers", () => {
   it("opens the research and selection drawer, moves focus in, and closes on Escape to the opener", async () => {
     const recorder = serve();
@@ -2380,7 +2663,7 @@ describe("NotebookPage drawers", () => {
     expect(document.activeElement).toBe(opener);
   });
 
-  it("opens the plan activities drawer from the lesson's context line and lists every activity", async () => {
+  it("opens the plan activities drawer from the lesson card and lists every activity", async () => {
     serve({
       progress: () => ok(readingReport()),
       activities: () => ok(planActivities(READING_FIRST_PLAN)),
@@ -2503,9 +2786,10 @@ describe("NotebookPage launch", () => {
 
     // The lesson and rubric are the named activity's, not the recommendation's.
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(regionText("Lesson")).toContain(PROJECT_RUBRIC_ID);
-    expect(regionText("Lesson")).toContain(PROJECT_RUBRIC_VERSION);
-    expect(regionText("Lesson")).not.toContain(RUBRIC.id);
+    expect(detailsText()).toContain(PROJECT_RUBRIC_ID);
+    expect(detailsText()).toContain(PROJECT_RUBRIC_VERSION);
+    expect(detailsText()).not.toContain(RUBRIC.id);
+    expect(regionText(RUBRIC_REGION)).toContain("The project states the scope it covers");
     expect(screen.queryByRole("status", { name: "This activity has no assessed lesson" })).toBeNull();
   });
 
@@ -2521,7 +2805,7 @@ describe("NotebookPage launch", () => {
     expect(recorder.preparations.map((request) => request.url)).toEqual([PREPARE_PATH]);
     expect(recorder.lessons.map((request) => request.url)).toEqual([LESSONS_PATH]);
     expect(recorder.sessions[0]?.body).toMatchObject({ activity_id: ACTIVITY_ID });
-    expect(regionText("Lesson")).toContain(RUBRIC.id);
+    expect(detailsText()).toContain(RUBRIC.id);
     expect(screen.queryByText("No activity is recommended")).toBeNull();
   });
 
@@ -2644,7 +2928,7 @@ describe("NotebookPage launch", () => {
     expect(screen.queryByRole("status", { name: "This link is incomplete" })).toBeNull();
     expect(recorder.progress).toHaveLength(1);
     expect(recorder.preparations).toHaveLength(1);
-    expect(regionText("Lesson")).toContain(RUBRIC.id);
+    expect(detailsText()).toContain(RUBRIC.id);
   });
 
   it("writes a chosen activity into the address and re-runs the chain for it", async () => {
@@ -2675,7 +2959,7 @@ describe("NotebookPage launch", () => {
     expect(recorder.preparations.at(-1)?.url).toBe(PROJECT_PREPARE_PATH);
     expect(recorder.lessons.at(-1)?.url).toBe(PROJECT_LESSONS_PATH);
     expect(recorder.sessions.at(-1)?.body).toMatchObject({ activity_id: PROJECT_ID });
-    expect(regionText("Lesson")).toContain(PROJECT_RUBRIC_ID);
+    expect(detailsText()).toContain(PROJECT_RUBRIC_ID);
   });
 
   it("retries the same named activity after a failed activities read", async () => {
@@ -2732,7 +3016,7 @@ describe("NotebookPage launch", () => {
     expect(recorder.lessons.map((request) => request.url)).toEqual([PROJECT_LESSONS_PATH]);
     expect(recorder.sessions).toHaveLength(1);
     expect(recorder.sessions[0]?.body).toMatchObject({ activity_id: PROJECT_ID });
-    expect(regionText("Lesson")).toContain(PROJECT_RUBRIC_ID);
+    expect(detailsText()).toContain(PROJECT_RUBRIC_ID);
   });
 
   it("keeps the ordinary entry and its no-next-action and no-assessable states unchanged", async () => {
@@ -2742,7 +3026,7 @@ describe("NotebookPage launch", () => {
     await waitForReady();
     expect(ordinary.activityReads).toHaveLength(1);
     expect(ordinary.preparations.map((request) => request.url)).toEqual([PREPARE_PATH]);
-    expect(regionText("Lesson")).toContain(RUBRIC.id);
+    expect(detailsText()).toContain(RUBRIC.id);
     expect(first.router.state.location.search).toBe("");
     first.unmount();
 
