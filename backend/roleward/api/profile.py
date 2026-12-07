@@ -26,9 +26,11 @@ frozen contract rather than of this projection, which is why this module adds no
 
 **The collaborator arrives through one documented seam.** `ProfileSurface` is the structural
 protocol; `application_profile_surface` reads the application's instance from `app.state` under
-`PROFILE_SURFACE_ATTRIBUTE`. `create_app` binds no implementation today, so a request that reached
-either path through the real factory is a start-up defect reported as `INTERNAL` rather than a
-silent `404` — the same defect-not-permission rule `catalog_service` states.
+`PROFILE_SURFACE_ATTRIBUTE`. `create_app` composes that instance over the composition's one facade
+and publishes it before this router is included, so a request that reached either path through the
+real factory answers the registered operation rather than a stale record. An application built
+without the binding reports a start-up defect as `INTERNAL` rather than a silent `404` — the same
+defect-not-permission rule `catalog_service` states.
 """
 
 from __future__ import annotations
@@ -51,8 +53,8 @@ from roleward.engine.runtime.operation_registry import (
 
 #: Name the application's composed profile surface is stored under on `app.state`.
 #:
-#: The mount card (W5.09a) binds the composed instance here; this card only names the attribute, so
-#: the reader below and the binding cannot drift apart.
+#: The mount card (W5.09a) binds the composed instance here; this module only names the attribute,
+#: so the reader below and the binding cannot drift apart.
 PROFILE_SURFACE_ATTRIBUTE: Final[str] = "profile_surface"
 
 #: Safe text an application without a composed surface reports rather than serving a stale record.

@@ -1,7 +1,7 @@
 """I5.10 acceptance tests for the unmounted path, progress-fold and path-change routes.
 
 Three route groups are proven against the real composed surfaces on a minimal authenticated
-application, and none of them is published:
+application, and all three are published:
 
 * **The path read answers the derived document.** `GET .../path` returns the deterministic path with
   its ordered steps, its pins and its content hash, and the derivation reads the gap the learner
@@ -18,8 +18,8 @@ application, and none of them is published:
 * **A frame the contract refuses is `422` with the rejected field named.** An unknown member, a
   non-positive version and a preview whose path version disagrees with the approval's are each
   refused before any write.
-* **Neither router is mounted.** The paths are absent from `create_app` and from the committed
-  `openapi.json`, so the published contract does not move on this card.
+* **The two path routers are mounted.** The paths are present in `create_app` and in the committed
+  `openapi.json`, so the published contract is the one these routes answer.
 
 The engine is real: the migrated SQLite file copied from `tests/conftest.py`, the real goal, gap and
 path adapters and the real services composed through `EngineComposition`'s `i5_handlers` seam and
@@ -1274,22 +1274,21 @@ def test_an_oversize_change_body_is_refused_without_reaching_the_surface(
     assert details["limit"] == MAX_GOAL_BODY_BYTES
 
 
-def test_the_path_routes_are_not_mounted_on_create_app(tmp_path: Path) -> None:
-    """Neither router is published, so the committed contract and client cannot move."""
+def test_the_path_routes_are_mounted_once_on_create_app(migrated_db_path: Path) -> None:
+    """Every path-layer route is published once, and the committed document names each one."""
     from roleward.api.app import create_app
 
     committed = json.loads(cli.OPENAPI_PATH.read_text(encoding="utf-8"))
     published = set(cast("dict[str, object]", committed["paths"]))
     addresses = {_journey_path("{journey_id}", suffix) for _method, suffix in PATH_ADDRESSES}
     for path in addresses:
-        assert path not in published, path
+        assert path in published, path
     rendered = json.dumps(committed)
     for operation_id in PATH_OPERATION_IDS:
-        assert operation_id not in rendered, operation_id
+        assert operation_id in rendered, operation_id
 
-    # The router does declare its routes, so the surface exists and is merely not mounted.
-    # `APIRoute.methods` is optional on the base class, so it is read through a default rather
-    # than assumed: every route this router declares states its methods.
+    # The declared table is the published one. `APIRoute.methods` is optional on the base class, so
+    # it is read through a default rather than assumed: every route here states its methods.
     declared = {
         (method, route.path)
         for route in goal_router.routes
@@ -1301,7 +1300,7 @@ def test_the_path_routes_are_not_mounted_on_create_app(tmp_path: Path) -> None:
         PATH_OPERATION_IDS
     )
 
-    application = create_app(_settings(tmp_path / "path-layer-unmounted.sqlite3"))
+    application = create_app(_settings(migrated_db_path))
     try:
         with TestClient(application, base_url=BASE_URL) as client:
             typed = cast("httpx.Client", client)
@@ -1309,12 +1308,13 @@ def test_the_path_routes_are_not_mounted_on_create_app(tmp_path: Path) -> None:
                 response = typed.get(
                     _journey_path(LEARNER_JOURNEY, suffix), headers=LEARNER.headers()
                 )
-                assert response.status_code == 404, (suffix, response.text)
-                assert _error_code(response) is ErrorCode.NOT_FOUND
+                # The route resolved: an unseeded session is the shared 401 envelope raised by
+                # the session dependency, never the framework's unknown-route answer.
+                assert response.status_code != 404, (suffix, response.text)
         document = application.openapi()
         served = set(cast("dict[str, object]", document["paths"]))
         for path in addresses:
-            assert path not in served, path
+            assert path in served, path
     finally:
         application.state.engine.dispose()
 
