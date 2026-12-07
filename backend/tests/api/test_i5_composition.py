@@ -40,6 +40,7 @@ from roleward.api.composition import (
 from roleward.api.settings import LlmMode, Settings
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.catalog import GoalTemplateCatalog, SkillCatalog
+from roleward.engine.contracts.deletion import DeleteSourceResult
 from roleward.engine.contracts.envelope import RecordVersion
 from roleward.engine.contracts.goal import Goal
 from roleward.engine.contracts.goal_gap import GoalGap
@@ -50,6 +51,7 @@ from roleward.engine.contracts.skill_profile import SkillProfileVersion
 from roleward.engine.runtime.goal_catalog import GOAL_CATALOG_VERSION, GoalCatalog
 from roleward.engine.runtime.operation_registry import (
     APPLY_PATH_CHANGE,
+    DELETE_SOURCE,
     DERIVE_GOAL_GAP,
     DERIVE_LEARNING_PATH,
     DESCRIBE_CONTRACTS,
@@ -532,6 +534,7 @@ def test_the_result_documents_the_i5_reads_claim_are_the_frozen_v4_types() -> No
         GET_PROGRESS: ProgressCheck,
         PREVIEW_PATH_CHANGE: _preview_type(),
         APPLY_PATH_CHANGE: SkillPathVersion,
+        DELETE_SOURCE: DeleteSourceResult,
         LIST_SKILL_CATALOG: SkillCatalog,
         LIST_GOAL_TEMPLATES: GoalTemplateCatalog,
     }

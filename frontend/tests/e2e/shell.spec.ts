@@ -74,7 +74,14 @@ const AUDITED_ROUTES: readonly AuditedRoute[] = [
   { path: "/signin", name: "the sign-in page" },
   { path: "/register", name: "the registration page" },
   { path: "/app/contracts", name: "the contracts preview" },
-  { path: "/app/settings/data", name: "the data and privacy page" },
+  {
+    path: "/app/settings/data",
+    name: "the data and privacy page",
+    // The page's journey danger zone reads the account's journeys, the one journey and that
+    // journey's metadata-only source list, so the audit answers all three rather than letting the
+    // dev proxy refuse them and logging a 500 the console gate correctly rejects.
+    prepare: stubDataPageJourney,
+  },
   { path: "/app/journey", name: "the journey page", prepare: stubSavedJourney },
 ];
 
@@ -313,6 +320,21 @@ async function stubSavedJourney(page: Page): Promise<void> {
   );
   await page.route("**/api/v1/journeys/journey*", (route) =>
     route.fulfill({ json: envelope(STUB_SAVED_JOURNEY) }),
+  );
+}
+
+/**
+ * Answers the three reads the data page's journey danger zone performs.
+ *
+ * The source list is the one route in that group with its own document shape, so it is matched
+ * before the journey wildcard; an empty list is the honest answer when the fixture journey has no
+ * stored source.
+ * @param page The browser page under test.
+ */
+async function stubDataPageJourney(page: Page): Promise<void> {
+  await stubSavedJourney(page);
+  await page.route("**/api/v1/journeys/journey*/inputs", (route) =>
+    route.fulfill({ json: envelope({ schema_version: 1, inputs: [] }) }),
   );
 }
 
@@ -580,8 +602,9 @@ test("the data and privacy page states its disclosures and offers the account co
 
   // Assert
   await expect(page.getByRole("heading", { level: 1, name: "Data and privacy" })).toBeVisible();
-  // Five disclosures plus the account deletion region the page now mounts below them.
-  await expect(page.getByRole("heading", { level: 2 })).toHaveCount(6);
+  // Five disclosures, the account deletion region below them and the journey danger zone B5.04
+  // mounts beside it.
+  await expect(page.getByRole("heading", { level: 2 })).toHaveCount(7);
   await expect(page.getByRole("link", { name: "Data and privacy" })).toHaveAttribute(
     "aria-current",
     "page",
@@ -591,7 +614,8 @@ test("the data and privacy page states its disclosures and offers the account co
   // two-step control whose opening action is never the default focus, which is what keeps it from
   // being a dark pattern rather than merely absent.
   const controls = page.getByRole("region", { name: "Export and deletion controls" });
-  await expect(controls.getByText(/deleting one journey from the interface is not available/i)).toBeVisible();
+  // Journey deletion is no longer "not available": the danger zone exists and states what it keeps.
+  await expect(controls.getByText(/deleting one journey is available/i)).toBeVisible();
   await expect(
     controls.getByText(/renders an approved plan version as\s+one Markdown note/i),
   ).toBeVisible();
