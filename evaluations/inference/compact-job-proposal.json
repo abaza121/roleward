@@ -1,0 +1,41 @@
+{
+  "case_id": "analysis-backend-01",
+  "document": "roleward.inference-compact-proposal",
+  "passage_keys": [
+    "p1",
+    "p2"
+  ],
+  "prompt_version": "compact-extraction-v1",
+  "requirements": [
+    {
+      "basis": "explicit",
+      "mapping_rationale": "The requirement names C# experience for services written in C#, which is reading and writing C# code on the language's own terms.",
+      "passage_key": "p1",
+      "skill": "skill:csharp",
+      "temporary_id": "r1"
+    },
+    {
+      "basis": "explicit",
+      "mapping_rationale": "The requirement names experience with distributed systems, which is reasoning about parts of a program that run on separate machines and fail independently.",
+      "passage_key": "p2",
+      "skill": "skill:distributed-systems",
+      "temporary_id": "r2",
+      "uncertainty": "The advert does not say which distributed-systems problems the team handles."
+    },
+    {
+      "basis": "inferred",
+      "basis_note": "implied by the responsibility for HTTP APIs other teams depend on",
+      "mapping_rationale": "The inference is that a service other teams depend on survives a retried write, which is designing a write so a repeat leaves one application of it.",
+      "skill": "skill:api-idempotency",
+      "temporary_id": "r3",
+      "text": "Retried write requests should be handled idempotently.",
+      "uncertainty": "The advert never names idempotency, retries or duplicate-write handling."
+    }
+  ],
+  "schema_version": 1,
+  "synthetic": true,
+  "unknowns": [
+    "The advert does not state the interview format.",
+    "The advert names .NET but not the .NET version."
+  ]
+}
