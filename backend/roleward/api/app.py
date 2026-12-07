@@ -348,7 +348,7 @@ from roleward.engine.runtime.lesson import (
     LessonMaterialisationRequest,
     materialise_lesson,
 )
-from roleward.engine.runtime.live_budget import CallCeiling
+from roleward.engine.runtime.llm_pricing import CallCeiling
 from roleward.engine.runtime.notebook import (
     LivePackResearch,
     NotebookNoteRequest,
