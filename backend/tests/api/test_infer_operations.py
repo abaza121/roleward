@@ -25,6 +25,19 @@ the card:
 * the synchronous `/analyses` routes keep their operation identifiers, status codes, envelope and
   error behaviour, because this card adds paths beside them rather than a flag that switches them.
 
+The explicit retry (INF-A05) is proved against the same served application, with no worker in the
+process:
+
+* a retry of an interrupted or failed job queues exactly one new attempt, stores the link to the
+  operation it continues and replays its own key without writing anything;
+* two retry keys pressed for one operation create one attempt, because the second key is aliased to
+  the first attempt's run;
+* a retry adopts a complete, compatible result over the same pins instead of paying for another
+  call: no run, no queue row and no key row is written;
+* a deleted, moved or withdrawn pinned input is refused and creates no work item;
+* a review parent is refused until its executor lands, and the retry route is scoped to the owner
+  and journey exactly like the status read.
+
 Every fixture is synthetic: the database is a copy of the session's migrated template, the advert
 and CV text is the frozen `backend-01` scenario, the gateway is the committed scripted adapter and
 the suite's autouse network guard stays in force. Nothing here opens a socket or calls a provider.
@@ -49,6 +62,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, Table, func, select, update
 
+from roleward.adapters.persistence.sqlite.analysis_runs import AnalysisRunStage
 from roleward.adapters.persistence.sqlite.analysis_work_items import (
     WorkItemPhase,
     WorkItemState,
@@ -60,6 +74,7 @@ from roleward.adapters.persistence.sqlite.metadata import (
     ANALYSIS_WORK_ITEMS,
     IDEMPOTENCY_KEYS,
     JOURNEYS,
+    OPERATION_RUN_CHECKPOINTS,
     OPERATION_RUNS,
     OWNERS,
     RECORDS,
@@ -100,7 +115,7 @@ from roleward.engine.ports.model_gateway import (
     ModelResult,
     TutorStream,
 )
-from roleward.engine.ports.store import CapturedSourceRecord
+from roleward.engine.ports.store import CapturedSourceRecord, payload_content_hash
 from roleward.engine.runtime.input_text import NormalisedText
 
 #: Environment the fixture application reports. `test` is not `dev`, so no dev route is mounted.
@@ -148,6 +163,10 @@ SECOND_JOB_KEY: Final[str] = "infer-operations-job-0002"
 REVIEW_KEY: Final[str] = "infer-operations-review-0001"
 CONFLICT_KEY: Final[str] = "infer-operations-conflict-0001"
 SYNC_JOB_KEY: Final[str] = "infer-operations-sync-job-0001"
+
+#: Replay keys the explicit retries of this module are recorded under.
+RETRY_KEY: Final[str] = "infer-operations-retry-0001"
+SECOND_RETRY_KEY: Final[str] = "infer-operations-retry-0002"
 
 #: The frozen scenario, the two snapshot kinds and a private sentence from each stored text.
 SCENARIO: Final[str] = "backend-01"
@@ -215,13 +234,11 @@ TRACKED_TABLES: Final[tuple[Table, ...]] = (
     ANALYSIS_WORK_ITEMS,
 )
 
-#: The two additive route templates this card mounts, with their parameters unfilled.
-#:
-#: The explicit retry template is INF-A05's and is deliberately absent: this card queues work and
-#: reads it, and a route it does not serve must not be registered by it.
-OPERATION_PATHS: Final[tuple[str, str]] = (
+#: The three additive route templates the operation router mounts, with their parameters unfilled.
+OPERATION_PATHS: Final[tuple[str, ...]] = (
     "/api/v1/journeys/{journey_id}/analysis-operations",
     "/api/v1/journeys/{journey_id}/analysis-operations/{run_id}",
+    "/api/v1/journeys/{journey_id}/analysis-operations/{run_id}/retry",
 )
 
 #: Operation identifiers the additive router publishes.
@@ -230,6 +247,7 @@ OPERATION_IDS: Final[frozenset[str]] = frozenset(
         "startJourneyAnalysisOperation",
         "readJourneyAnalysisOperation",
         "readLatestJourneyAnalysisOperation",
+        "retryJourneyAnalysisOperation",
     }
 )
 
@@ -624,7 +642,13 @@ def _scenario_text(kind: str) -> str:
 
 
 def _store_source(
-    engine: Engine, account: _Account, *, source_id: str, kind: str, title: str
+    engine: Engine,
+    account: _Account,
+    *,
+    source_id: str,
+    kind: str,
+    title: str,
+    access_state: SourceAccessState = SourceAccessState.AVAILABLE,
 ) -> None:
     """Store one captured synthetic text in one principal's journey.
 
@@ -634,6 +658,9 @@ def _store_source(
         source_id: Snapshot identifier.
         kind: Snapshot kind, `job_text` or `candidate_text`.
         title: Human-readable title.
+        access_state: Whether the content could be read when it was captured; a test that stages a
+            withdrawn source stores it unavailable from the start, because a captured source keeps
+            exactly one immutable version.
     """
     normalised = NormalisedText(_scenario_text(kind))
     record = CapturedSourceRecord(
@@ -643,7 +670,7 @@ def _store_source(
             kind=kind,
             title=title,
             locator="private://synthetic-operations-fixture",
-            access_state=SourceAccessState.AVAILABLE,
+            access_state=access_state,
             reuse_policy=SourceReusePolicy.PERMITTED,
             extraction_status="indexed",
             content_hash=normalised.content_hash,
@@ -1437,7 +1464,486 @@ def test_the_synchronous_analysis_routes_keep_their_contract(harness: _Harness) 
     additive_start = "/api/v1/journeys/{journey_id}/analysis-operations"
     assert by_id["startJourneyAnalysis"].path == synchronous_start
     assert by_id["startJourneyAnalysisOperation"].path == additive_start
-    # The start routes are the only unsafe ones; every read is a GET with the framework default 200.
+    # The start and retry routes are the only unsafe ones; every read is a GET.
     for operation, route in by_id.items():
-        expected = ("POST",) if operation.startswith("start") else ("GET",)
+        unsafe = operation.startswith("start") or operation.startswith("retry")
+        expected = ("POST",) if unsafe else ("GET",)
         assert tuple(sorted(route.methods or ())) == expected, operation
+
+
+def _retry_path(journey: str, run_id: str) -> str:
+    """Return the explicit retry path of one analysis operation.
+
+    Args:
+        journey: Journey identifier the operation belongs to.
+        run_id: Operation run identifier to continue.
+
+    Returns:
+        The request path, without a trailing slash so no redirect is answered.
+    """
+    return f"{_operation_path(journey, run_id)}/retry"
+
+
+def _retry_headers(account: _Account, key: str, *, csrf: bool = True) -> dict[str, str]:
+    """Build the headers of one explicit retry request.
+
+    The retry states nothing in a body — the prior operation's pins are the request — so the headers
+    are the session, the CSRF token and the replay key alone.
+
+    Args:
+        account: Principal whose session the request presents.
+        key: `Idempotency-Key` value the retry is recorded under.
+        csrf: Whether to include the session's CSRF header.
+
+    Returns:
+        The request headers.
+    """
+    return {**account.headers(csrf=csrf), "Idempotency-Key": key}
+
+
+def _retried(harness: _Harness, run_id: str, key: str) -> tuple[dict[str, object], httpx.Response]:
+    """Submit one explicit retry as the learner and return its summary and response.
+
+    Args:
+        harness: Served application and principals.
+        run_id: Operation to continue.
+        key: Replay key the retry is recorded under.
+
+    Returns:
+        The summary document and the response that carried it.
+
+    Raises:
+        AssertionError: If the retry did not answer `202`.
+    """
+    response = harness.client.post(
+        _retry_path(harness.learner.journey, run_id),
+        headers=_retry_headers(harness.learner, key),
+    )
+    assert response.status_code == 202, response.text
+    return _document_of(response), response
+
+
+def _retry_failure(
+    harness: _Harness, run_id: str, key: str, *, csrf: bool = True
+) -> httpx.Response:
+    """Submit one explicit retry the route is expected to refuse.
+
+    Args:
+        harness: Served application and principals.
+        run_id: Operation to continue.
+        key: Replay key the retry claims.
+        csrf: Whether to include the session's CSRF header.
+
+    Returns:
+        The refusal response, which the caller asserts on.
+    """
+    return harness.client.post(
+        _retry_path(harness.learner.journey, run_id),
+        headers=_retry_headers(harness.learner, key, csrf=csrf),
+    )
+
+
+def _stop_operation(
+    engine: Engine,
+    run_id: str,
+    state: WorkItemState = WorkItemState.FAILED,
+    *,
+    error_code: ErrorCode | None = ErrorCode.PROVIDER_UNAVAILABLE,
+    revision: int = 2,
+) -> None:
+    """Move one stored operation into a terminal state an explicit retry may continue.
+
+    This is the worker seam the retry stands on: nothing in this module runs a claim, so the row a
+    failed or interrupted attempt leaves behind is written here through the same transaction helper
+    the registry uses.
+
+    Args:
+        engine: This test's engine.
+        run_id: Run identifier of the operation whose row is moved.
+        state: Terminal state to store; `failed` or `interrupted`.
+        error_code: Closed failure code to store, or `None`.
+        revision: Revision the row records after the write.
+    """
+    _advance(engine, run_id, state, revision=revision, error_code=error_code)
+
+
+def _mark_result_ready(engine: Engine, run_id: str) -> None:
+    """Record the committed result document one adopted candidate must carry.
+
+    The retry's adoption decision reads the run's own `result_ready` checkpoint, which a worker
+    writes after the typed commit. No worker runs in this module, so the checkpoint is written here;
+    the payload is empty because the decision reads the stage, never the document.
+
+    Args:
+        engine: This test's engine.
+        run_id: Run whose result checkpoint is recorded.
+    """
+    with write_transaction(engine) as connection:
+        connection.execute(
+            sa.insert(OPERATION_RUN_CHECKPOINTS).values(
+                run_id=run_id,
+                checkpoint_seq=1,
+                owner_id=LEARNER_OWNER,
+                journey_id=LEARNER_JOURNEY,
+                stage=AnalysisRunStage.RESULT_READY.value,
+                payload={},
+                created_at=START.isoformat(),
+            )
+        )
+
+
+def _queue_rows_for(engine: Engine, retry_of: str) -> list[sa.Row[tuple[object, ...]]]:
+    """Read every queue row that names one prior operation as the attempt it continues.
+
+    Args:
+        engine: This test's engine.
+        retry_of: Work item identifier of the prior operation.
+
+    Returns:
+        The raw rows, oldest first.
+    """
+    with read_transaction(engine) as connection:
+        return list(
+            connection.execute(
+                select(ANALYSIS_WORK_ITEMS)
+                .where(ANALYSIS_WORK_ITEMS.c.retry_of_work_item_id == retry_of)
+                .order_by(ANALYSIS_WORK_ITEMS.c.created_at)
+            ).all()
+        )
+
+
+def _work_item_of(harness: _Harness, run_id: str) -> dict[str, object]:
+    """Read one operation's queue row as the raw column mapping.
+
+    Args:
+        harness: Served application and principals.
+        run_id: Run identifier the row names.
+
+    Returns:
+        Column name to stored value.
+
+    Raises:
+        AssertionError: If this database holds no such row.
+    """
+    for row in _work_rows(harness.engine):
+        if row.run_id == run_id:
+            # `Row._mapping` is SQLAlchemy's documented accessor for a row as a mapping.
+            return {str(column): value for column, value in row._mapping.items()}  # pyright: ignore[reportPrivateUsage]
+    raise AssertionError(f"no queue row names {run_id}")
+
+
+def test_a_retry_creates_one_attempt_and_replays_its_key(harness: _Harness) -> None:
+    """A retry of a failed job queues one linked attempt, and its key answers that attempt again."""
+    started, _location = _started(harness, _job_body(), JOB_KEY)
+    prior_run = str(started["run_id"])
+    _stop_operation(harness.engine, prior_run)
+    before = _counts(harness.engine)
+
+    retried, _retry_location = _retried(harness, prior_run, RETRY_KEY)
+
+    run_id = str(retried["run_id"])
+    assert run_id != prior_run
+    assert retried["state"] == "queued"
+    assert retried["kind"] == "job"
+    assert retried["retryable"] is False
+    # The prior row is untouched: a retry continues it rather than rewriting it.
+    prior = _work_item_of(harness, prior_run)
+    assert prior["state"] == WorkItemState.FAILED.value
+    assert prior["retry_of_work_item_id"] is None
+    # Exactly one new attempt exists, and it names the operation it continues.
+    attempts = _queue_rows_for(harness.engine, str(prior["work_item_id"]))
+    assert [row.run_id for row in attempts] == [run_id]
+    assert attempts[0].state == WorkItemState.QUEUED.value
+    assert attempts[0].attempt_generation == 0
+    assert attempts[0].dispatch_started_at is None
+    assert attempts[0].reservation_id is None
+    after = _counts(harness.engine)
+    assert after["operation_runs"] == before["operation_runs"] + 1
+    assert after["analysis_work_items"] == before["analysis_work_items"] + 1
+    assert after["idempotency_keys"] == before["idempotency_keys"] + 1
+
+    # The same key answers the attempt it already admitted and writes nothing at all.
+    replayed, _same_location = _retried(harness, prior_run, RETRY_KEY)
+
+    assert replayed["run_id"] == run_id
+    assert _counts(harness.engine) == after
+    # The retry's run carries the pins the prior attempt reserved, at their exact versions.
+    inputs = cast("list[Mapping[str, object]]", replayed["inputs"])
+    assert [(entry["source_id"], entry["version"]) for entry in inputs] == [(JOB_SOURCE_ID, 1)]
+
+    # A replay answers before anything is resolved again: deleting the pinned input afterwards does
+    # not turn the stored key into a refusal.
+    with write_transaction(harness.engine) as connection:
+        connection.execute(sa.delete(RECORDS).where(RECORDS.c.record_id == JOB_SOURCE_ID))
+    after_deletion = _retried(harness, prior_run, RETRY_KEY)
+    assert after_deletion[0]["run_id"] == run_id
+    assert _work_counts(harness.engine) == _work_counts_of(after)
+
+
+def test_two_retry_keys_for_one_interrupted_run_create_one_attempt(harness: _Harness) -> None:
+    """Two keys pressed for one interrupted operation join one attempt instead of paying twice."""
+    started, _location = _started(harness, _job_body(), JOB_KEY)
+    prior_run = str(started["run_id"])
+    _stop_operation(
+        harness.engine, prior_run, WorkItemState.INTERRUPTED, error_code=None, revision=3
+    )
+    before = _counts(harness.engine)
+
+    first, _first_location = _retried(harness, prior_run, RETRY_KEY)
+    second, _second_location = _retried(harness, prior_run, SECOND_RETRY_KEY)
+
+    assert first["run_id"] == second["run_id"]
+    prior = _work_item_of(harness, prior_run)
+    attempts = _queue_rows_for(harness.engine, str(prior["work_item_id"]))
+    assert len(attempts) == 1
+    after = _counts(harness.engine)
+    assert after["operation_runs"] == before["operation_runs"] + 1
+    assert after["analysis_work_items"] == before["analysis_work_items"] + 1
+    # Both keys name the one attempt: the second was aliased, not reserved.
+    assert after["idempotency_keys"] == before["idempotency_keys"] + 2
+    replayed = _retried(harness, prior_run, SECOND_RETRY_KEY)
+    assert replayed[0]["run_id"] == first["run_id"]
+    assert _counts(harness.engine) == after
+
+
+def test_a_retry_adopts_a_compatible_committed_child_without_a_new_run(harness: _Harness) -> None:
+    """A complete, compatible result over the same pins is adopted instead of paid for again."""
+    committed, _location = _started(harness, _job_body(), JOB_KEY)
+    committed_run = str(committed["run_id"])
+    _stop_operation(harness.engine, committed_run, WorkItemState.COMPLETE, error_code=None)
+    _mark_result_ready(harness.engine, committed_run)
+    # A second admission of the same pins reserves its own run because the first row is terminal;
+    # that attempt fails, and its retry is the call under test.
+    prior_document, _prior_location = _started(harness, _job_body(), SECOND_JOB_KEY)
+    prior_run = str(prior_document["run_id"])
+    _stop_operation(harness.engine, prior_run)
+    before = _counts(harness.engine)
+
+    adopted, response = _retried(harness, prior_run, RETRY_KEY)
+
+    assert adopted["run_id"] == committed_run
+    assert adopted["state"] == "complete"
+    assert adopted["kind"] == "job"
+    assert response.headers["Location"] == _operation_path(harness.learner.journey, committed_run)
+    # Adoption is not a new attempt: no run, no queue row and no key row was written, and no
+    # reservation was taken.
+    assert _counts(harness.engine) == before
+    prior_item = str(_work_item_of(harness, prior_run)["work_item_id"])
+    assert _queue_rows_for(harness.engine, prior_item) == []
+    assert harness.gateway.calls == []
+    # The answer is deterministic: pressing again lands on the same committed run.
+    assert _retried(harness, prior_run, SECOND_RETRY_KEY)[0]["run_id"] == committed_run
+    assert _counts(harness.engine) == before
+
+
+def _work_counts_of(counts: Mapping[str, int]) -> dict[str, int]:
+    """Narrow one table-count mapping to the tables a retry writes.
+
+    Args:
+        counts: Table name to row count, as `_counts` returns it.
+
+    Returns:
+        The subset a queued attempt would change, so a test that edits a stored record can still
+        compare the request's own writes.
+    """
+    return {
+        name: counts[name] for name in ("idempotency_keys", "operation_runs", "analysis_work_items")
+    }
+
+
+def _work_counts(engine: Engine) -> dict[str, int]:
+    """Count only the tables a retry writes when it queues an attempt.
+
+    A record row is deliberately not counted here: a test that deletes or rewrites a saved input
+    changes `records` on purpose, and the refusal under test is about the key, run and queue rows.
+
+    Args:
+        engine: This test's engine.
+
+    Returns:
+        Row count per table a retry would write, so a refusal can be proved to have written none.
+    """
+    return _work_counts_of(_counts(engine))
+
+
+def _rewrite_stored_capture(
+    engine: Engine,
+    *,
+    record_id: str,
+    text: str | None = None,
+    access_state: SourceAccessState | None = None,
+) -> None:
+    """Rewrite one stored capture's text or access state at the version it already holds.
+
+    A captured source keeps exactly one immutable version, so neither "the pinned input went
+    stale" nor "the pinned input was withdrawn" can be staged by writing version 2. Both are
+    staged the way a finished extraction would leave the row: the same version whose content no
+    longer hashes to the pin, or whose access state is no longer available.
+
+    Args:
+        engine: This test's engine.
+        record_id: Stored capture to rewrite.
+        text: Replacement text, or `None` to keep the stored text. Its hash is stored beside it, so
+            a rewritten record stays self-consistent.
+        access_state: Replacement access state, or `None` to keep the stored one.
+    """
+    with write_transaction(engine) as connection:
+        row = connection.execute(
+            select(RECORDS.c.payload).where(RECORDS.c.record_id == record_id)
+        ).one()
+        payload = dict(cast("Mapping[str, object]", row.payload))
+        snapshot = dict(cast("Mapping[str, object]", payload["snapshot"]))
+        if text is not None:
+            normalised = NormalisedText(text)
+            snapshot["content_hash"] = normalised.content_hash
+            payload["text"] = normalised.text
+        if access_state is not None:
+            snapshot["access_state"] = access_state.value
+        payload["snapshot"] = snapshot
+        # The row's own hash is re-verified on every read, so a rewritten capture stores the hash of
+        # the document it now holds: the record stays self-consistent and only its snapshot moved.
+        connection.execute(
+            sa.update(RECORDS)
+            .where(RECORDS.c.record_id == record_id)
+            .values(payload=payload, content_hash=payload_content_hash(payload))
+        )
+
+
+def test_a_deleted_or_stale_pinned_input_is_refused_and_creates_no_work_item(
+    harness: _Harness,
+) -> None:
+    """A stale or deleted pin is a scoped refusal, and nothing is queued for either case."""
+    started, _location = _started(harness, _job_body(), JOB_KEY)
+    prior_run = str(started["run_id"])
+    _stop_operation(harness.engine, prior_run)
+    before = _work_counts(harness.engine)
+
+    # The reserved version's content changed under its own version: the retry refuses to re-pin it
+    # rather than analysing text the attempt never reserved.
+    _rewrite_stored_capture(
+        harness.engine, record_id=JOB_SOURCE_ID, text=f"{_scenario_text(JOB_TEXT_KIND)}\n"
+    )
+    stale = _retry_failure(harness, prior_run, RETRY_KEY)
+    assert stale.status_code == 409, stale.text
+    assert _failure_code(stale) == "STALE_VERSION"
+    assert _object(_object(stale.json())["result"])["details"] == {"field": "source_id"}
+    assert _work_counts(harness.engine) == before
+
+    # The saved input was deleted after the attempt reserved it: the scoped not-found, no work item.
+    with write_transaction(harness.engine) as connection:
+        connection.execute(sa.delete(RECORDS).where(RECORDS.c.record_id == JOB_SOURCE_ID))
+    deleted = _retry_failure(harness, prior_run, RETRY_KEY)
+    assert deleted.status_code == 404, deleted.text
+    assert _failure_code(deleted) == "NOT_FOUND"
+    assert _object(_object(deleted.json())["result"])["details"] == {}
+    assert _work_counts(harness.engine) == before
+    # The prior row keeps the state it had and gains no continuation: a refusal writes nothing.
+    prior = _work_item_of(harness, prior_run)
+    assert prior["state"] == WorkItemState.FAILED.value
+    assert _queue_rows_for(harness.engine, str(prior["work_item_id"])) == []
+
+
+def test_a_withdrawn_pinned_input_is_refused_and_creates_no_work_item(harness: _Harness) -> None:
+    """A pinned snapshot that is no longer available is refused instead of re-analysed."""
+    started, _location = _started(harness, _job_body(), JOB_KEY)
+    prior_run = str(started["run_id"])
+    _stop_operation(harness.engine, prior_run)
+    _rewrite_stored_capture(
+        harness.engine, record_id=JOB_SOURCE_ID, access_state=SourceAccessState.UNAVAILABLE
+    )
+    before = _work_counts(harness.engine)
+
+    refused = _retry_failure(harness, prior_run, RETRY_KEY)
+
+    assert refused.status_code == 409, refused.text
+    assert _failure_code(refused) == "STALE_VERSION"
+    assert _object(_object(refused.json())["result"])["details"] == {"field": "source_id"}
+    assert _work_counts(harness.engine) == before
+
+
+def test_a_review_parent_retry_is_refused_until_its_executor_lands(harness: _Harness) -> None:
+    """A review operation is refused with the typed failure, and no child work is invented."""
+    started, _location = _started(harness, _review_body(), REVIEW_KEY)
+    review_run = str(started["run_id"])
+    # A review parent's own state does not matter: its children have no executor, so the refusal is
+    # the kind's and happens before any pin or state is considered.
+    before = _counts(harness.engine)
+
+    refused = _retry_failure(harness, review_run, RETRY_KEY)
+
+    assert refused.status_code == 422, refused.text
+    assert _failure_code(refused) == "INVALID_DOCUMENT"
+    assert _object(_object(refused.json())["result"])["details"] == {"field": "kind"}
+    assert _counts(harness.engine) == before
+    assert harness.gateway.calls == []
+
+
+def test_a_queued_or_completed_operation_is_not_retryable(harness: _Harness) -> None:
+    """Only failed and interrupted rows continue; a queued or finished one is a typed refusal."""
+    queued, _location = _started(harness, _job_body(), JOB_KEY)
+    queued_run = str(queued["run_id"])
+
+    refused_queued = _retry_failure(harness, queued_run, RETRY_KEY)
+
+    assert refused_queued.status_code == 422, refused_queued.text
+    assert _object(_object(refused_queued.json())["result"])["details"] == {"field": "state"}
+
+    _stop_operation(harness.engine, queued_run, WorkItemState.COMPLETE, error_code=None)
+    before = _counts(harness.engine)
+    refused_complete = _retry_failure(harness, queued_run, SECOND_RETRY_KEY)
+
+    assert refused_complete.status_code == 422, refused_complete.text
+    assert _counts(harness.engine) == before
+
+
+def test_the_retry_route_answers_202_with_location_and_no_store(harness: _Harness) -> None:
+    """The retry answers the documented success envelope, uncacheable and addressable."""
+    started, _location = _started(harness, _job_body(), JOB_KEY)
+    prior_run = str(started["run_id"])
+    _stop_operation(harness.engine, prior_run)
+
+    retried, response = _retried(harness, prior_run, RETRY_KEY)
+
+    assert response.status_code == 202
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["Location"] == _operation_path(
+        harness.learner.journey, str(retried["run_id"])
+    )
+    assert set(retried) == DOCUMENT_KEYS
+    status = harness.client.get(response.headers["Location"], headers=harness.learner.headers())
+    assert status.status_code == 200, status.text
+    assert _document_of(status) == retried
+    # The unsafe retry requires the session's CSRF token, and the refusal queues nothing.
+    before = _counts(harness.engine)
+    refused = _retry_failure(harness, prior_run, SECOND_RETRY_KEY, csrf=False)
+    assert refused.status_code == 403, refused.text
+    assert _failure_code(refused) == "ACCESS_DENIED"
+    assert _counts(harness.engine) == before
+
+
+def test_the_retry_route_is_scoped_to_the_owner_and_journey(harness: _Harness) -> None:
+    """A foreign and an unknown operation answer the identical scoped 404 and queue nothing."""
+    started, _location = _started(harness, _job_body(), JOB_KEY)
+    prior_run = str(started["run_id"])
+    _stop_operation(harness.engine, prior_run)
+    before = _counts(harness.engine)
+
+    foreign_journey = harness.client.post(
+        _retry_path(STRANGER.journey, prior_run),
+        headers=_retry_headers(STRANGER, RETRY_KEY),
+    )
+    own_journey_other_owner = harness.client.post(
+        _retry_path(LEARNER.journey, prior_run),
+        headers=_retry_headers(STRANGER, RETRY_KEY),
+    )
+    unknown = harness.client.post(
+        _retry_path(LEARNER.journey, UNKNOWN_RUN_ID),
+        headers=_retry_headers(LEARNER, RETRY_KEY),
+    )
+
+    for response in (foreign_journey, own_journey_other_owner, unknown):
+        assert response.status_code == 404, response.text
+        assert _failure_code(response) == "NOT_FOUND"
+        assert _object(_object(response.json())["result"])["details"] == {}
+    assert foreign_journey.json() == own_journey_other_owner.json() == unknown.json()
+    assert _counts(harness.engine) == before

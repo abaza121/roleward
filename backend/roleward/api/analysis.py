@@ -376,8 +376,12 @@ type PinnedPhase = Literal["requesting_model", "validating", "committing"]
 #: `analyse_job` is the synchronous operation's name, and `analysis_operation:job` is the name
 #: admission records for the same work (see `analysis_operations.operation_name`); the literal is
 #: repeated here rather than imported because that module imports this one. A test compares it with
-#: the admitted row so the two cannot drift apart silently.
-_PINNED_JOB_OPERATIONS: Final[frozenset[str]] = frozenset({ANALYSE_JOB, "analysis_operation:job"})
+#: the admitted row so the two cannot drift apart silently. `analysis_operation:retry` is the name
+#: an explicit retry reserves: it executes exactly the same pinned job over the same pins, and only
+#: the way the run was admitted differs, so refusing it here would queue work no worker could claim.
+_PINNED_JOB_OPERATIONS: Final[frozenset[str]] = frozenset(
+    {ANALYSE_JOB, "analysis_operation:job", "analysis_operation:retry"}
+)
 
 #: Safe text an extraction read from a research run whose pinned passages changed carries.
 RESEARCH_DIVERGED_MESSAGE: Final[str] = (
