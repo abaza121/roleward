@@ -1190,6 +1190,16 @@ async function dispatch(route: Route, server: JourneyServer): Promise<void> {
     await route.fulfill({ json: success(ROLE_GOAL) });
     return;
   }
+  if (method === "GET" && path === `${JOURNEY_PATH}/progress`) {
+    // The progress read answers the documented absence for a journey with no approved plan version,
+    // which is this suite's journey: the journey page keeps its first-start shape and offers no
+    // recommendation. The refusal is the route's own answer, so it is not an unmatched request.
+    await route.fulfill({
+      status: 404,
+      json: failure("NOT_FOUND", "The requested record is not available."),
+    });
+    return;
+  }
   if (path === `${JOURNEY_PATH}/inputs`) {
     if (method === "GET") {
       const envelope: InputListEnvelope = {
@@ -1249,8 +1259,9 @@ type ExpectedResourceFailure = {
  * The refusals this suite asks the stubs for, status and route each.
  *
  * Only these exact pairs are tolerated: the anonymous session read that sends a visitor to the
- * sign-in form, the stale decision, the refused locator, the refused PDF and the failed start. A
- * console error for any other status, route or message still fails the test.
+ * sign-in form, the stale decision, the refused locator, the refused PDF, the failed start and the
+ * progress read of a journey that has no approved plan. A console error for any other status, route
+ * or message still fails the test.
  */
 const EXPECTED_RESOURCE_FAILURES: readonly ExpectedResourceFailure[] = [
   { status: "401", path: /^\/api\/v1\/auth\/session$/ },
@@ -1258,6 +1269,8 @@ const EXPECTED_RESOURCE_FAILURES: readonly ExpectedResourceFailure[] = [
   { status: "404", path: /^\/api\/v1\/journeys\/[^/]+\/inputs$/ },
   { status: "422", path: /^\/api\/v1\/journeys\/[^/]+\/inputs\/pdf-preview$/ },
   { status: "503", path: /^\/api\/v1\/journeys\/[^/]+\/analyses$/ },
+  /** The journey has no approved plan version, and the progress read documents 404 for it. */
+  { status: "404", path: /^\/api\/v1\/journeys\/[^/]+\/progress$/ },
 ];
 
 /**
