@@ -246,8 +246,8 @@ class AnalysisWorkItem:
             value = getattr(self, field)
             if value is not None and value.utcoffset() is None:
                 raise _invalid(field)
-        if self.error_code is not None and not isinstance(self.error_code, ErrorCode):
-            raise _invalid("error_code")
+        if self.error_code is not None:
+            _require_error_code(self.error_code)
 
 
 class AnalysisWorkItemStore:
@@ -786,12 +786,32 @@ def _optional_instant(value: object, *, field: str) -> datetime | None:
     return None if value is None else _instant(value, field=field)
 
 
-def _require_positive_int(value: int, *, field: str) -> None:
+def _require_error_code(value: object) -> None:
+    """Prove one caller-supplied error code is a member of the closed `ErrorCode` set.
+
+    The parameter is typed `object` on purpose: the caller's value may come from a decoder that has
+    not narrowed it, so the membership check is a runtime refusal rather than a restatement of the
+    annotation.
+
+    Args:
+        value: Value the item states as its error code.
+
+    Raises:
+        ValidationFailure: `INVALID_DOCUMENT` when the value is not an `ErrorCode` member.
+    """
+    if not isinstance(value, ErrorCode):
+        raise _invalid("error_code")
+
+
+def _require_positive_int(value: object, *, field: str) -> None:
     """Prove one caller-supplied integer is positive.
 
     Args:
         value: Integer the item states.
         field: Field name, used for the failure's allowlisted detail.
+
+    Returns:
+        None.
 
     Raises:
         ValidationFailure: `INVALID_DOCUMENT` when the value is `True`/`False`, is not an integer,
@@ -801,12 +821,15 @@ def _require_positive_int(value: int, *, field: str) -> None:
         raise _invalid(field)
 
 
-def _require_count(value: int, *, field: str) -> None:
+def _require_count(value: object, *, field: str) -> None:
     """Prove one caller-supplied integer is not negative.
 
     Args:
         value: Integer the item states.
         field: Field name, used for the failure's allowlisted detail.
+
+    Returns:
+        None.
 
     Raises:
         ValidationFailure: `INVALID_DOCUMENT` when the value is a boolean, is not an integer, or is

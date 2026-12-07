@@ -622,12 +622,11 @@ def test_latest_returns_the_newest_item_of_one_kind_in_scope(
     assert store.latest(SCOPE, WorkItemKind.JOB.value).work_item_id == LATEST_JOB  # type: ignore[union-attr]
     assert store.latest(SCOPE, WorkItemKind.REVIEW.value).work_item_id == PARENT  # type: ignore[union-attr]
     assert store.latest(OTHER_SCOPE, WorkItemKind.JOB.value) is None
-    assert (
-        store.latest(
-            Scope(owner_id=OWNER, journey_id=OTHER_JOURNEY), WorkItemKind.JOB.value
-        ).work_item_id
-        == SECOND_JOURNEY_JOB
-    )  # type: ignore[union-attr]
+    other_journey_job = store.latest(
+        Scope(owner_id=OWNER, journey_id=OTHER_JOURNEY), WorkItemKind.JOB.value
+    )
+    assert other_journey_job is not None
+    assert other_journey_job.work_item_id == SECOND_JOURNEY_JOB
 
     # Two rows at one frozen instant are decided by the identifier, so a reload sees one answer.
     store.append(_item(TIE_ONE, kind=WorkItemKind.JOB, created_at=LATER_TIME), now=LATER_TIME)
