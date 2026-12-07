@@ -67,7 +67,7 @@ from roleward.engine.contracts.assessment import (
     ResponseExcerpt,
 )
 from roleward.engine.contracts.base import StrictModel
-from roleward.engine.contracts.enums import RubricOutcome
+from roleward.engine.contracts.enums import ErrorCode, RubricOutcome
 from roleward.engine.contracts.evidence import (
     AssistanceLevel,
     Evidence,
@@ -99,12 +99,18 @@ from roleward.engine.contracts.planning import (
 )
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import NotFoundFailure, payload_content_hash
+from roleward.engine.runtime.errors import ConflictFailure, PermissionFailure
 from roleward.engine.runtime.goal_gap import GOAL_GAP_EVIDENCE_SCOPE
-from roleward.engine.runtime.operation_registry import GetProgressPayload
+from roleward.engine.runtime.operation_registry import (
+    SKIP_PATH_STEP,
+    GetProgressPayload,
+    SkipPathStepPayload,
+)
 from roleward.engine.runtime.path_progress import (
     PATH_STEP_REOPENED_EVENT,
     PATH_STEP_SKIPPED_EVENT,
     SKILL_PATH_PROJECTION_KIND,
+    SKIP_WITHOUT_REASON,
     PathProgressService,
 )
 from roleward.engine.runtime.projection import JourneyMilestone
@@ -685,13 +691,92 @@ def _append_step_event(
 def _service(engine: Engine) -> PathProgressService:
     """Build one frozen progress service over the real adapter and an unread clock.
 
+    The clock raises, so a read that consulted it would fail here rather than quietly stamp wall
+    time into a document the contract says carries none. Only `_writing_service` supplies an
+    instant, because only the skip write stamps one.
+
     Args:
         engine: This test's engine.
 
     Returns:
-        The service whose single handler is `get_progress`.
+        The service whose handlers are `get_progress` and `skip_path_step`.
     """
     return PathProgressService(paths=SqlitePathProgressStore(engine), clock=_UnreadClock())
+
+
+def _writing_service(engine: Engine) -> PathProgressService:
+    """Build one frozen progress service whose clock supplies the recorded skip instant.
+
+    Args:
+        engine: This test's engine.
+
+    Returns:
+        The service every skip case drives, stamped at `FIRST_INSTANT` so two runs compare equal.
+    """
+    return PathProgressService(paths=SqlitePathProgressStore(engine), clock=lambda: FIRST_INSTANT)
+
+
+def _skip(
+    engine: Engine,
+    step_key: str,
+    *,
+    path_version: int = 1,
+    reason: str | None = None,
+    expected_version: int | None = None,
+    journey_id: str = JOURNEY,
+    owner_id: str = OWNER,
+) -> ProgressCheck:
+    """Record one step skip through the composed service and return the refreshed fold.
+
+    Args:
+        engine: This test's engine.
+        step_key: Key of the step the learner skipped.
+        path_version: Path version the skip is recorded against.
+        reason: The learner's own reason, or `None` when they gave none.
+        expected_version: Optional second statement of the path version.
+        journey_id: Journey to record the skip in.
+        owner_id: Owner the call is authorised for.
+
+    Returns:
+        The refreshed progress document the write answers with.
+    """
+    return _writing_service(engine).skip_step(
+        Scope(owner_id=owner_id, journey_id=journey_id),
+        SkipPathStepPayload(
+            step_key=step_key,
+            path_version=path_version,
+            reason=reason,
+            expected_version=expected_version,
+        ),
+    )
+
+
+def _step_event_rows(engine: Engine, step_key: str) -> tuple[dict[str, object], ...]:
+    """Read the committed skip rows one step key holds, in journal order.
+
+    Args:
+        engine: This test's engine.
+        step_key: Key of the step whose rows are read.
+
+    Returns:
+        The decoded payload of each `path_step_skipped` row filed under that step key, so a test can
+        count the events one call appended rather than infer it from the fold.
+    """
+    with read_transaction(engine) as connection:
+        rows = (
+            connection.execute(
+                select(EVENTS.c.payload, EVENTS.c.event_type, EVENTS.c.aggregate_id).where(
+                    EVENTS.c.aggregate_id == step_key
+                )
+            )
+            .mappings()
+            .all()
+        )
+    return tuple(
+        dict(cast("dict[str, object]", row["payload"]))
+        for row in rows
+        if row["event_type"] == PATH_STEP_SKIPPED_EVENT
+    )
 
 
 def _fold(
@@ -1177,8 +1262,154 @@ def test_the_fold_reports_every_step_of_its_path_once(engine: Engine) -> None:
     assert check.goal_version == path.goal_version
 
 
-def test_the_service_binds_exactly_one_handler(engine: Engine) -> None:
-    """The closed handler mapping holds `get_progress` and nothing else."""
+def test_the_service_binds_exactly_two_handlers(engine: Engine) -> None:
+    """The closed handler mapping holds the fold and the one write beside it, and nothing else."""
     service = _service(engine)
 
-    assert set(service.handlers()) == {"get_progress"}
+    assert set(service.handlers()) == {"get_progress", SKIP_PATH_STEP}
+
+
+# --- The one write beside the fold --------------------------------------------------------------
+
+
+def test_a_skip_writes_one_event_and_the_fold_reads_it_as_skipped(engine: Engine) -> None:
+    """A recorded skip appends one event carrying its key, version and reason, and reads back so."""
+    _store_plan(engine, _plan())
+    _store_path(engine, _path())
+    validate = step_key_for(SKILL_VALIDATE, StepKind.VALIDATE)
+    before = _family_counts(engine)
+
+    check = _skip(engine, validate, reason="  I have already validated this at work.  ")
+
+    rows = _step_event_rows(engine, validate)
+    # Exactly one event, and it carries the step key, the path version and the learner's own words
+    # trimmed rather than a state the caller claimed.
+    assert len(rows) == 1
+    assert rows[0] == {
+        "step_key": validate,
+        "path_version": 1,
+        "reason": "I have already validated this at work.",
+    }
+    # The fold the write answers with reports the step as skipped, with the recorded reason.
+    entry = _entry(check, validate)
+    assert entry.state is StepState.SKIPPED
+    assert entry.reason == "I have already validated this at work."
+    # A skip writes one journal row and no other family: no step row, no evidence, no projection.
+    after = _family_counts(engine)
+    assert after[0] == before[0], "no projection row is written by a skip"
+    assert after[1] == before[1], "no record row is written by a skip"
+    assert after[2] == before[2] + 1, "exactly one journal row is appended"
+    # The document names the watermark its inputs were read through, which now covers the event.
+    assert check.watermark >= 1
+
+
+def test_a_skip_without_a_reason_records_the_fixed_sentence(engine: Engine) -> None:
+    """A skip nobody justified is recorded with one fixed sentence rather than an omission."""
+    _store_plan(engine, _plan())
+    _store_path(engine, _path())
+    validate = step_key_for(SKILL_VALIDATE, StepKind.VALIDATE)
+
+    check = _skip(engine, validate, reason=None)
+
+    rows = _step_event_rows(engine, validate)
+    assert len(rows) == 1
+    # The event states the fixed sentence, and so does the fold that reads it.
+    assert rows[0]["reason"] == SKIP_WITHOUT_REASON
+    assert _entry(check, validate).reason == SKIP_WITHOUT_REASON
+    assert "without giving a reason" in SKIP_WITHOUT_REASON
+
+
+def test_a_repeated_skip_appends_no_second_event(engine: Engine) -> None:
+    """A second call for the same path version and step is a replay, not a second skip."""
+    _store_plan(engine, _plan())
+    _store_path(engine, _path())
+    validate = step_key_for(SKILL_VALIDATE, StepKind.VALIDATE)
+
+    first = _skip(engine, validate, reason="Not applicable to this project.")
+    events_after_first = _row_count(engine, EVENTS)
+    second = _skip(engine, validate, reason="Not applicable to this project.")
+
+    # One event stands, the count did not move, and the second call answered the same document
+    # byte for byte: the replay is answered by the journal read, not by a uniqueness assumption.
+    assert len(_step_event_rows(engine, validate)) == 1
+    assert _row_count(engine, EVENTS) == events_after_first
+    assert first.model_dump(mode="json") == second.model_dump(mode="json")
+    assert first.watermark == second.watermark
+    # And a replay with a different reason is still a replay: the recorded act does not change.
+    third = _skip(engine, validate, reason="A different reason a retry happened to send.")
+    assert _step_event_rows(engine, validate) == (
+        {
+            "step_key": validate,
+            "path_version": 1,
+            "reason": "Not applicable to this project.",
+        },
+    )
+    assert third.model_dump(mode="json") == first.model_dump(mode="json")
+
+
+def test_a_foreign_journey_and_an_unknown_step_key_are_refused_identically(
+    engine: Engine,
+) -> None:
+    """A foreign journey and a step key the path does not carry answer one not-found."""
+    _store_plan(engine, _plan())
+    _store_path(engine, _path())
+    events_before = _row_count(engine, EVENTS)
+
+    with pytest.raises(NotFoundFailure) as foreign:
+        _skip(
+            engine,
+            step_key_for(SKILL_VALIDATE, StepKind.VALIDATE),
+            journey_id=FOREIGN_JOURNEY,
+            owner_id=OTHER_OWNER,
+        )
+    with pytest.raises(NotFoundFailure) as unknown_step:
+        _skip(engine, step_key_for("skill:not-on-this-path", StepKind.VALIDATE))
+
+    assert (type(foreign.value), foreign.value.code, foreign.value.message) == (
+        type(unknown_step.value),
+        unknown_step.value.code,
+        unknown_step.value.message,
+    )
+    assert dict(foreign.value.details) == dict(unknown_step.value.details) == {}
+    # Neither refusal appended anything, so a refused key cannot be probed for by its effect.
+    assert _row_count(engine, EVENTS) == events_before
+
+
+def test_a_stale_path_version_is_refused_and_writes_nothing(engine: Engine) -> None:
+    """A skip filed against a path version that is not current is stale and appends nothing."""
+    _store_plan(engine, _plan())
+    _store_path(engine, _path(version=1))
+    _store_path(engine, _path(version=2))
+    validate = step_key_for(SKILL_VALIDATE, StepKind.VALIDATE)
+    events_before = _row_count(engine, EVENTS)
+
+    with pytest.raises(ConflictFailure) as raised:
+        _skip(engine, validate, path_version=1)
+
+    assert raised.value.code is ErrorCode.STALE_VERSION
+    # Both versions travel in the allowlisted details, and nothing was written.
+    assert dict(raised.value.details) == {"expected_version": 1, "actual_version": 2}
+    assert _row_count(engine, EVENTS) == events_before
+    assert _step_event_rows(engine, validate) == ()
+    # The current version still records the skip, so the refusal is about the stale pin alone.
+    current = _skip(engine, validate, path_version=2, reason="Already validated elsewhere.")
+    assert _entry(current, validate).state is StepState.SKIPPED
+
+
+def test_a_non_validate_step_cannot_be_skipped(engine: Engine) -> None:
+    """A study, practice or assessment step is finished by its work, so a skip is refused."""
+    _store_plan(engine, _plan())
+    _store_path(engine, _path())
+    events_before = _row_count(engine, EVENTS)
+
+    for step in _steps():
+        if step.kind is StepKind.VALIDATE:
+            continue
+        with pytest.raises(PermissionFailure) as raised:
+            _skip(engine, step.step_key, reason="I would rather not do this.")
+        assert raised.value.code is ErrorCode.POLICY_REJECTED
+        assert f"is a {step.kind.value} step" in raised.value.message
+
+    # No refusal appended an event, so only the validation step is skippable at all.
+    assert _row_count(engine, EVENTS) == events_before
+    assert _step_event_rows(engine, step_key_for(SKILL_LEARN, StepKind.LEARN)) == ()

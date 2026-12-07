@@ -66,6 +66,7 @@ from roleward.engine.runtime.operation_registry import (
     SAVE_NOTE,
     SAVE_SKILL_PROFILE,
     SET_GOAL,
+    SKIP_PATH_STEP,
     ApplyPathChangePayload,
     DeriveGoalGapPayload,
     DeriveLearningPathPayload,
@@ -270,6 +271,7 @@ def _passing_payload(name: str) -> dict[str, object]:
         LIST_GOAL_TEMPLATES: _empty_payload,
         SAVE_NOTE: _note_payload,
         LIST_NOTES: _empty_payload,
+        SKIP_PATH_STEP: _skip_step_payload,
     }
     builder = examples.get(name)
     assert builder is not None, f"no payload example exists for {name!r}"
@@ -291,6 +293,28 @@ def _note_payload(**overrides: object) -> dict[str, object]:
     """
     payload: dict[str, object] = {
         "text": "Re-read the container lifetime section before the next exercise.",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _skip_step_payload(**overrides: object) -> dict[str, object]:
+    """Return one valid `skip_path_step` payload: one validation step skipped with a reason.
+
+    The step key names its own skill and kind, `f"{skill_id}:{kind}"`, which is the only spelling a
+    step key may take. The reason is invented learner prose: a skip the learner explained rather
+    than a silent omission.
+
+    Args:
+        **overrides: Field values a test replaces on the minimal skip.
+
+    Returns:
+        A mutable mapping the `skip_path_step` payload model accepts.
+    """
+    payload: dict[str, object] = {
+        "step_key": "skill:example-endpoint:validate",
+        "path_version": 1,
+        "reason": "I have already validated this at work.",
     }
     payload.update(overrides)
     return payload
@@ -331,8 +355,9 @@ def _path_change_request(**overrides: object) -> dict[str, object]:
 # --- The catalogue -----------------------------------------------------------------------------
 
 
-def test_the_catalogue_is_exactly_the_fifteen_goal_layer_operations_in_order() -> None:
-    """The closed surface is the twelve goal-layer operations plus deletion and the two notes."""
+def test_the_catalogue_is_exactly_the_sixteen_goal_layer_operations_in_order() -> None:
+    """The closed surface is the twelve goal-layer operations plus deletion, the two notes, and the
+    one path-step write added beside the progress fold."""
     assert I5_OPERATIONS == (
         "save_skill_profile",
         "get_skill_profile",
@@ -349,6 +374,7 @@ def test_the_catalogue_is_exactly_the_fifteen_goal_layer_operations_in_order() -
         "list_goal_templates",
         "save_note",
         "list_notes",
+        "skip_path_step",
     )
     assert len(set(I5_OPERATIONS)) == len(I5_OPERATIONS)
     assert tuple(spec.name for spec in I5_OPERATION_SPECS) == I5_OPERATIONS
@@ -450,6 +476,7 @@ def test_every_read_result_is_the_frozen_v4_document_it_claims() -> None:
         LIST_GOAL_TEMPLATES: GoalTemplateCatalog,
         SAVE_NOTE: NotebookNoteVersion,
         LIST_NOTES: NotebookNoteList,
+        SKIP_PATH_STEP: ProgressCheck,
     }
 
     for spec in I5_OPERATION_SPECS:

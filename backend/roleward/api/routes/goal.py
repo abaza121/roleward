@@ -1,6 +1,7 @@
-"""Unmounted goal-layer routes: the goal, its gap, the path, the progress fold and path changes.
+"""Unmounted goal-layer routes: the goal, its gap, the path, the progress fold, path changes and a
+step skip.
 
-Eight paths under `/api/v1/journeys`, the transport mapping plan §7.3 and the technical design
+Nine paths under `/api/v1/journeys`, the transport mapping plan §7.3 and the technical design
 propose for the goal layer (ADR-014; ADR-015):
 
 * **`GET /{journey_id}/goal`** reads the journey's current goal version with its labelled targets.
@@ -15,6 +16,20 @@ propose for the goal layer (ADR-014; ADR-015):
 * **`POST /{journey_id}/path/preview-change`** reports what a requested change would do, writing
   nothing.
 * **`POST /{journey_id}/path/apply-change`** stores the path the approved preview describes.
+* **`POST /{journey_id}/path/steps/{step_key}/skip`** records that the learner skipped one
+  `validate` step, stating why, and answers the refreshed step fold.
+
+The step skip is the write half of the skip the fold reads
+----------------------------------------------------------
+`POST .../path/steps/{step_key}/skip` appends one `path_step_skipped` journal event — the type
+I5.07's progress fold already reads — and answers the refreshed `ProgressCheck`, so the page renders
+the server's answer rather than patching its own copy. The step key is a path segment, validated
+against the payload's own bounded text and then checked against the path the journey's current
+version carries; a key no step has answers the identical `NOT_FOUND` a foreign journey does. The
+body carries the path version the skip is recorded against and the learner's optional reason, and
+the route refuses a body that names two different path versions before any read. One event per
+accepted call is the engine's rule, and a repeat of the same path version and step key appends
+nothing and answers the same document.
 
 Scope is resolved from the session and the path before anything else
 --------------------------------------------------------------------
@@ -90,10 +105,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from contextlib import aclosing
-from typing import Annotated, Final, Literal, cast
+from typing import Annotated, Final, Literal, Self, cast
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
-from pydantic import StringConstraints, ValidationError
+from pydantic import StringConstraints, ValidationError, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope
@@ -110,7 +125,9 @@ from roleward.engine.contracts.ids import JourneyId
 from roleward.engine.contracts.path import (
     PathChangePreview,
     PathChangeRequest,
+    ProgressCheck,
     SkillPathVersion,
+    StepReason,
 )
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import JourneyRecord, RecordStore
@@ -123,6 +140,7 @@ from roleward.engine.runtime.operation_registry import (
     EditGoalTargetsPayload,
     GetProgressPayload,
     SetGoalPayload,
+    SkipPathStepPayload,
 )
 
 #: Prefix every goal-layer route carries. These are journey sub-resources rather than a second
@@ -295,6 +313,63 @@ class PathProgressEnvelope(StrictModel):
     result: PathProgressResult
 
 
+class ProgressCheckEnvelope(StrictModel):
+    """Success envelope of the step-skip write: the fold the recorded event leaves behind.
+
+    The skipped step is reported through the same `ProgressCheck` the progress read publishes, and
+    not through a receipt of the write. A caller therefore renders the authoritative fold after the
+    skip instead of patching the row it just wrote, so a step's state stays the engine's decision.
+
+    Attributes:
+        status: Always `complete`.
+        result: The refreshed fold: the pins, the watermark, one state per step key, the next step
+            and its reason. The skipped step reports the reason that was recorded.
+    """
+
+    status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
+    result: ProgressCheck
+
+
+class SkipStepRequest(StrictModel):
+    """Request body of the step-skip route: the path version, a reason and an optional expectation.
+
+    The step key is deliberately **not** a member: it is the route's path segment, so one request
+    cannot name two steps. Everything else is the operation's own `SkipPathStepPayload` restated
+    without that field, because the engine payload carries it and a body member would be a second
+    spelling of the address.
+
+    Attributes:
+        path_version: Path version the skip is recorded against. It must be the journey's current
+            path version, or the call is `STALE_VERSION` and nothing is written.
+        reason: The learner's own words when they gave a reason, bounded to the contract's reason
+            length. `None` records the fixed sentence rather than an unexplained skip.
+        expected_version: Optional second statement of the path version the caller believes is
+            current. When given it must agree with `path_version`.
+    """
+
+    path_version: RecordVersion
+    reason: StepReason | None = None
+    expected_version: RecordVersion | None = None
+
+    @model_validator(mode="after")
+    def _both_version_statements_agree(self) -> Self:
+        """Require the optional expectation to repeat the version the skip is filed under.
+
+        Returns:
+            The validated body unchanged.
+
+        Raises:
+            ValueError: If the two disagree. A skip names one path version, so a body stating two
+                is refused here rather than resolved on the caller's behalf.
+        """
+        if self.expected_version is None or self.expected_version == self.path_version:
+            return self
+        raise ValueError(
+            "a step skip names one path version; the expectation and the recorded version have to "
+            "agree (ADR-014 §7)."
+        )
+
+
 class PathChangePreviewEnvelope(StrictModel):
     """Success envelope of the path-change preview.
 
@@ -353,6 +428,29 @@ APPLY_CHANGE_REQUEST_BODY: Final[dict[str, object]] = {
     ),
     "content": {JSON_MEDIA_TYPE: {"schema": ApplyPathChangePayload.model_json_schema()}},
 }
+
+
+#: Request body the step-skip route publishes.
+STEP_SKIP_REQUEST_BODY: Final[dict[str, object]] = {
+    "required": True,
+    "description": (
+        "One skipped validation step: the path version the skip is recorded against, the learner's "
+        "own reason when they gave one, and optionally the same path version stated again as the "
+        "version they expect. The step key travels in the path segment, so no body member can name "
+        "a different step than the address does, and no member names an owner, a journey or a step "
+        "state: a skip records the learner's act and the fold decides the state."
+    ),
+    "content": {JSON_MEDIA_TYPE: {"schema": SkipStepRequest.model_json_schema()}},
+}
+
+
+#: Description of the 422 the step-skip write documents.
+REJECTED_SKIP_RESPONSE_DESCRIPTION: Final[str] = (
+    "The body does not satisfy the skip contract, or the skip cannot be recorded: an unknown "
+    "member, a reason over its length bound, two disagreeing path versions, a step key the current "
+    "path does not carry, a step whose kind is not a validation step, or a step already skipped "
+    "under another path version. Nothing was written and the rejected value is never echoed."
+)
 
 
 def _bound_journey(scope: Scope) -> JourneyId:
@@ -1028,6 +1126,91 @@ async def apply_journey_path_change(
     return PathEnvelope(result=path)
 
 
+@router.post(
+    "/{journey_id}/path/steps/{step_key}/skip",
+    response_model=ProgressCheckEnvelope,
+    status_code=WRITTEN_STATUS,
+    operation_id="skipJourneyPathStep",
+    summary="Record that a validation step was skipped",
+    description=(
+        "Record that the learner chose to skip one validation step, stating why, and answer the "
+        "refreshed step progress. A skip is a learner act recorded as one journal event rather "
+        "than an edit of a step: it passes no state, no minutes and no skill, and the fold this "
+        "route returns is the authoritative answer to what the step's state now is. The skipped "
+        "step stays explicitly unvalidated — the skill it teaches is never promoted by skipping it "
+        "— and the document is pinned to the path and goal versions and the event watermark it "
+        "was folded at, and carries no percentage, no score and no minutes arithmetic. A skip is "
+        "offered only on a validation step; a step whose kind is study, practice or assessment is "
+        "finished by doing its work. The request must echo the session's CSRF token, and a path "
+        "version that is not the current one is refused as stale with both versions and nothing "
+        "written. A step key the current path does not carry, a journey of another account and an "
+        "unknown journey are answered identically. Recording the same skip twice appends no second "
+        "event: a repeat answers the same document."
+    ),
+    openapi_extra={"requestBody": STEP_SKIP_REQUEST_BODY},
+    responses={
+        401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
+        403: {"model": FailureEnvelope, "description": CSRF_RESPONSE_DESCRIPTION},
+        404: {"model": FailureEnvelope, "description": NOT_FOUND_RESPONSE_DESCRIPTION},
+        409: {"model": FailureEnvelope, "description": CONFLICT_RESPONSE_DESCRIPTION},
+        413: {"model": FailureEnvelope, "description": CONTENT_TOO_LARGE_RESPONSE_DESCRIPTION},
+        415: {"model": FailureEnvelope, "description": UNSUPPORTED_MEDIA_TYPE_RESPONSE_DESCRIPTION},
+        422: {"model": FailureEnvelope, "description": REJECTED_SKIP_RESPONSE_DESCRIPTION},
+        500: {"model": FailureEnvelope, "description": INTERNAL_RESPONSE_DESCRIPTION},
+    },
+)
+async def skip_journey_path_step(
+    request: Request,
+    response: Response,
+    step_key: str,
+    scope: Annotated[Scope, Depends(journey_scope)],
+    store: Annotated[RecordStore, Depends(plan_record_store)],
+    surface: Annotated[GoalSurface, Depends(application_goal_surface)],
+) -> ProgressCheckEnvelope:
+    """Record one skipped validation step inside the caller's owner and journey.
+
+    The journey is proved first, so a foreign or unknown journey is one `NOT_FOUND` for every body
+    alike and no byte of the request is decoded for it. The body is then read here, bounded, and
+    merged with the path segment into the operation's own payload, and the write runs off the event
+    loop because it opens one short write transaction.
+
+    Args:
+        request: Request whose body is read once, bounded and never logged or echoed.
+        response: Response the no-store header is attached to.
+        step_key: Step key from the path, merged into the operation's payload rather than trusted
+            as a body member. The engine proves it against the path the journey carries.
+        scope: Owner and journey the session and the path prove.
+        store: Scope-filtered record store the journey guard reads.
+        surface: The composed goal surface this application serves.
+
+    Returns:
+        The success envelope with the refreshed step fold, uncacheable.
+
+    Raises:
+        NotFoundFailure: `NOT_FOUND` (404) if the journey or the step key is not visible in the
+            caller's scope. Both are answered identically.
+        ConflictFailure: `STALE_VERSION` (409) when the stated path version is not the current one;
+            nothing is written.
+        PermissionFailure: `POLICY_REJECTED` (422) when the step's kind is not a validation step or
+            it is already skipped under another path version; `UNAUTHENTICATED` (401) without a
+            session and `ACCESS_DENIED` (403) without the session's `X-CSRF-Token` are raised
+            before this handler runs.
+        ValidationFailure: `UNSUPPORTED_MEDIA_TYPE` (415), `PAYLOAD_TOO_LARGE` (413) or
+            `INVALID_DOCUMENT` (422) for a body that fails its contract; nothing is written.
+    """
+    _require_journey(store, scope)
+    body = _validated(await _read_json_body(request), SkipStepRequest)
+    payload = SkipPathStepPayload(
+        step_key=step_key,
+        path_version=body.path_version,
+        reason=body.reason,
+        expected_version=body.expected_version,
+    )
+    fold = await run_in_threadpool(surface.skip_path_step, scope, payload)
+    response.headers[CACHE_CONTROL_HEADER] = NO_STORE
+    return ProgressCheckEnvelope(result=fold)
+
+
 __all__ = [
     "APPLY_CHANGE_REQUEST_BODY",
     "GOAL_REQUEST_BODY",
@@ -1036,5 +1219,6 @@ __all__ = [
     "PREVIEW_CHANGE_REQUEST_BODY",
     "ROUTER_PREFIX",
     "ROUTER_TAG",
+    "STEP_SKIP_REQUEST_BODY",
     "router",
 ]

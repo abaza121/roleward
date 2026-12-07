@@ -396,6 +396,7 @@ GOAL_SUFFIXES: Final[tuple[str, ...]] = (
     "/path/progress",
     "/path/preview-change",
     "/path/apply-change",
+    "/path/steps/{step_key}/skip",
 )
 
 #: A version number the closed `RecordVersion` grammar accepts and no row anywhere carries, so a

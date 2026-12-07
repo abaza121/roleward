@@ -138,6 +138,7 @@ GOAL_ADDRESSES: Final[tuple[tuple[str, str], ...]] = (
     ("GET", "/path/progress"),
     ("POST", "/path/preview-change"),
     ("POST", "/path/apply-change"),
+    ("POST", "/path/steps/{step_key}/skip"),
 )
 
 #: One fixed instant for every seeded row, so a rerun cannot change a stored timestamp.
@@ -181,6 +182,7 @@ GOAL_OPERATION_IDS: Final[frozenset[str]] = frozenset(
         "readJourneyPathProgress",
         "previewJourneyPathChange",
         "applyJourneyPathChange",
+        "skipJourneyPathStep",
     }
 )
 

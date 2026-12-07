@@ -872,6 +872,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/journeys/{journey_id}/path/steps/{step_key}/skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record that a validation step was skipped
+         * @description Record that the learner chose to skip one validation step, stating why, and answer the refreshed step progress. A skip is a learner act recorded as one journal event rather than an edit of a step: it passes no state, no minutes and no skill, and the fold this route returns is the authoritative answer to what the step's state now is. The skipped step stays explicitly unvalidated — the skill it teaches is never promoted by skipping it — and the document is pinned to the path and goal versions and the event watermark it was folded at, and carries no percentage, no score and no minutes arithmetic. A skip is offered only on a validation step; a step whose kind is study, practice or assessment is finished by doing its work. The request must echo the session's CSRF token, and a path version that is not the current one is refused as stale with both versions and nothing written. A step key the current path does not carry, a journey of another account and an unknown journey are answered identically. Recording the same skip twice appends no second event: a repeat answers the same document.
+         */
+        post: operations["skipJourneyPathStep"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/journeys/{journey_id}/plans": {
         parameters: {
             query?: never;
@@ -7216,6 +7236,34 @@ export interface components {
             watermark: number;
         };
         /**
+         * ProgressCheckEnvelope
+         * @description Success envelope of the step-skip write: the fold the recorded event leaves behind.
+         *
+         *     The skipped step is reported through the same `ProgressCheck` the progress read publishes, and
+         *     not through a receipt of the write. A caller therefore renders the authoritative fold after the
+         *     skip instead of patching the row it just wrote, so a step's state stays the engine's decision.
+         *
+         *     Attributes:
+         *         status: Always `complete`.
+         *         result: The refreshed fold: the pins, the watermark, one state per step key, the next step
+         *             and its reason. The skipped step reports the reason that was recorded.
+         */
+        ProgressCheckEnvelope: {
+            result: components["schemas"]["ProgressCheck"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /**
          * ProgressCounts
          * @description The recorded activity and attempt facts US-14's second metric counts.
          *
@@ -13215,6 +13263,117 @@ export interface operations {
                 };
             };
             /** @description The path does not satisfy the identifier grammar, or the derivation cannot answer: a target outside the reviewed catalogue, a cyclic prerequisite graph, a pinned version the journey does not hold, or a plan version that is not approved. Nothing was written. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The application holds no composed goal surface, or a stored row no longer decodes. Either is a start-up or data defect reported as a generic failure; no submitted value, goal text or path content is echoed. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    skipJourneyPathStep: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                step_key: string;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description One skipped validation step: the path version the skip is recorded against, the learner's own reason when they gave one, and optionally the same path version stated again as the version they expect. The step key travels in the path segment, so no body member can name a different step than the address does, and no member names an owner, a journey or a step state: a skip records the learner's act and the fold decides the state. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version?: components["schemas"]["RecordVersion"] | null;
+                    path_version: components["schemas"]["RecordVersion"];
+                    /** Reason */
+                    reason?: string | null;
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProgressCheckEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid and nothing was written. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, goal, path or plan version with that identifier is visible to the caller. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The goal, the path or a pinned input moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details; nothing was written. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body does not satisfy the skip contract, or the skip cannot be recorded: an unknown member, a reason over its length bound, two disagreeing path versions, a step key the current path does not carry, a step whose kind is not a validation step, or a step already skipped under another path version. Nothing was written and the rejected value is never echoed. */
             422: {
                 headers: {
                     [name: string]: unknown;
