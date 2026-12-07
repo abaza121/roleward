@@ -2,6 +2,8 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Goal } from "../../api/goal";
 import type { JourneyDetail, JourneySummary } from "../../api/client";
+import type { PlanActivitiesDocument, PlanActivityEntry } from "../../api/plans";
+import type { NextActionReport } from "../../api/progress";
 import {
   failureBody,
   jsonResponse,
@@ -41,7 +43,22 @@ type JourneyServer = {
   patchAnswer: ((request: StubbedRequest) => Response) | null;
   /** Overrides the goal read the start card performs, when a test needs a refused or absent goal. */
   goalAnswer: (() => Response) | null;
+  /** Overrides the progress read, when a test needs an approved plan or a failed read. */
+  progressAnswer: (() => Response) | null;
+  /** Overrides the activities read, when a test needs the plan's own record of an activity. */
+  activitiesAnswer: (() => Response) | null;
 };
+
+/**
+ * Builds the documented "no approved plan" answer of the progress route.
+ *
+ * The route answers `NOT_FOUND` for a journey with no approved plan version, and the page treats it
+ * as its first-start shape rather than as a failure, so it is the default for every journey test.
+ * @returns The failure response the route publishes.
+ */
+function notFoundAnswer(): Response {
+  return jsonResponse(404, failureBody("NOT_FOUND", "The requested record is not available."));
+}
 
 /**
  * Builds the API stubs for one in-memory journey server.
@@ -51,6 +68,17 @@ type JourneyServer = {
 function journeyStubs(server: JourneyServer): ApiStub[] {
   const detailPath = `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}`;
   return [
+    {
+      // The recommendation read. Its default is the documented absence, so a journey with no
+      // approved plan keeps exactly the shape it had before this page read progress at all.
+      path: `${detailPath}/progress`,
+      respond: () => server.progressAnswer?.() ?? notFoundAnswer(),
+    },
+    {
+      // The approved plan's activities, pinned to the version the progress report published.
+      path: `${detailPath}/plans/${String(APPROVED_PLAN_VERSION)}/activities`,
+      respond: () => server.activitiesAnswer?.() ?? notFoundAnswer(),
+    },
     { path: "/api/v1/meta", respond: metaResponse },
     {
       path: "/api/v1/auth/session",
@@ -275,6 +303,76 @@ function emptyServer(): JourneyServer {
     createAnswer: null,
     patchAnswer: null,
     goalAnswer: null,
+    progressAnswer: null,
+    activitiesAnswer: null,
+  };
+}
+
+/** The approved plan version the recommendation fixtures are pinned to. */
+const APPROVED_PLAN_VERSION = 2;
+
+/** Identifier of the activity the progress report recommends. */
+const RECOMMENDED_ACTIVITY_ID = "activity:01a24276-7a00-7000-8000-000000000001";
+
+/**
+ * The exact launch the page must link to for the recommended activity and plan version.
+ *
+ * Written out rather than read back from the producer, so the assertion pins the address shape a
+ * learner actually follows: `?activity=<stored id>&plan=<approved version>`.
+ */
+const RECOMMENDED_LAUNCH = `/app/journey/notebook?activity=${encodeURIComponent(RECOMMENDED_ACTIVITY_ID)}&plan=${String(APPROVED_PLAN_VERSION)}`;
+
+/**
+ * Builds the progress report of an approved plan, recommending one activity.
+ * @param overrides Members to replace in the default report.
+ * @returns The report the route publishes.
+ */
+function progressReport(overrides: Partial<NextActionReport> = {}): NextActionReport {
+  return {
+    schema_version: 1,
+    plan_id: "plan:01a24276-7900-7000-8000-000000000001",
+    plan_version: APPROVED_PLAN_VERSION,
+    watermark: 11,
+    next_action: {
+      schema_version: 1,
+      activity_id: RECOMMENDED_ACTIVITY_ID,
+      title: "Review one stored passage before publishing",
+      minutes: 50,
+      reason: "It is the next schedulable activity for this objective, and it is not completed.",
+      objective_ids: [],
+      evidence_ids: [],
+    },
+    ...overrides,
+  };
+}
+
+/**
+ * Builds the approved plan's activities, with the recommendation's rubric frozen for it.
+ * @param overrides Members to replace in the recommended activity's entry.
+ * @returns The activities document the route publishes for the report's version.
+ */
+function planActivities(overrides: Partial<PlanActivityEntry> = {}): PlanActivitiesDocument {
+  return {
+    schema_version: 1,
+    plan_id: "plan:01a24276-7900-7000-8000-000000000001",
+    plan_version: APPROVED_PLAN_VERSION,
+    activities: [
+      {
+        schema_version: 1,
+        activity_id: RECOMMENDED_ACTIVITY_ID,
+        week: 1,
+        title: "Review one stored passage before publishing",
+        activity_type: "exercise",
+        objective_ids: [],
+        minutes: 50,
+        deliverable: "One paragraph that names the passage it rests on.",
+        depends_on: [],
+        rationale: "It is the next schedulable activity.",
+        rubric_id: "rubric:fixture-review",
+        rubric_version: "rubric:v3",
+        ...overrides,
+      },
+    ],
   };
 }
 
@@ -291,6 +389,8 @@ function savedServer(): JourneyServer {
     createAnswer: null,
     patchAnswer: null,
     goalAnswer: null,
+    progressAnswer: null,
+    activitiesAnswer: null,
   };
 }
 
@@ -655,6 +755,8 @@ describe("JourneyPage", () => {
       createAnswer: null,
       patchAnswer: null,
       goalAnswer: null,
+      progressAnswer: null,
+      activitiesAnswer: null,
     });
 
     // Act
@@ -1046,5 +1148,152 @@ describe("JourneyPage", () => {
 
     // Assert
     expect(screen.queryByRole("button", { name: "Start learning" })).toBeNull();
+  });
+
+  it("leads a saved journey with an approved plan with the activity and hides the form", async () => {
+    // Arrange: the approved plan recommends one activity and schedules it with a frozen rubric.
+    const server = serve({
+      ...savedServer(),
+      progressAnswer: () => jsonResponse(200, successBody(progressReport())),
+      activitiesAnswer: () => jsonResponse(200, successBody(planActivities())),
+    });
+
+    // Act
+    renderRoute("/app/journey");
+    const title = await screen.findByRole("heading", {
+      level: 2,
+      name: "Review one stored passage before publishing",
+    });
+
+    // Assert: the journey's own context line, then the activity's planned effort and reason.
+    expect(screen.getByText("Career transition · 4 hours per week")).toBeDefined();
+    expect(await screen.findByText("50 min planned · Exercise")).toBeDefined();
+    expect(
+      screen.getByText(
+        "It is the next schedulable activity for this objective, and it is not completed.",
+      ),
+    ).toBeDefined();
+
+    // Assert: the form is closed inside the disclosure, and no approval card is offered.
+    const card = title.closest("section");
+    const disclosure = screen.getByText("Edit study time").closest("details");
+    if (card === null || disclosure === null) {
+      throw new Error("the card or its disclosure was not rendered");
+    }
+    expect(disclosure.open).toBe(false);
+    expect(input("Hours per week").closest("details")).toBe(disclosure);
+    expect(screen.queryByRole("button", { name: "Start learning" })).toBeNull();
+    expect(server.writes).toHaveLength(0);
+
+    // Assert: the reading order is the page title, the card, then the disclosure.
+    const heading = screen.getByRole("heading", { level: 1, name: "Journey" });
+    expect(heading.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(card.compareDocumentPosition(disclosure) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
+  it("opens the availability form from Edit study time and still saves", async () => {
+    // Arrange: a saved journey whose approved plan puts the form behind the disclosure.
+    const server = serve({
+      ...savedServer(),
+      progressAnswer: () => jsonResponse(200, successBody(progressReport())),
+      activitiesAnswer: () => jsonResponse(200, successBody(planActivities())),
+    });
+    renderRoute("/app/journey");
+    await screen.findByRole("heading", {
+      level: 2,
+      name: "Review one stored passage before publishing",
+    });
+    const summary = screen.getByText("Edit study time");
+    const disclosure = summary.closest("details");
+    if (disclosure === null) {
+      throw new Error("the availability form is not inside a disclosure");
+    }
+
+    // Act: the disclosure opens from its summary, and the form inside it saves as it always did.
+    fireEvent.click(summary);
+    expect(disclosure.open).toBe(true);
+    // Opening takes focus to the form's first control, so the reader lands where the work is.
+    await waitFor(() => {
+      expect(document.activeElement?.closest("form")).not.toBeNull();
+    });
+    typeInto("Hours per week", "5");
+
+    // Assert: one replacement from the version the form read, and the reported new version.
+    await expectWrites(server, 1);
+    expect(recordOf(server.writes[0]?.body).hours_per_week).toBe(5);
+    expect(await screen.findByText(/Saved at \d{2}:\d{2} \(version 2\)/)).toBeDefined();
+  });
+
+  it("keeps the start card and the form for a journey without an approved plan", async () => {
+    // Arrange: the progress read answers the documented `NOT_FOUND` a journey with no plan returns.
+    serve(savedServer());
+
+    // Act
+    renderRoute("/app/journey");
+
+    // Assert: the first-start shape is unchanged — the approval sentence, then the form itself.
+    expect(await screen.findByRole("button", { name: "Start learning" })).toBeDefined();
+    expect(screen.getByText(/This click is the approval/i)).toBeDefined();
+    expect(input("Hours per week").value).toBe("4");
+    expect(input("Hours per week").closest("details")).toBeNull();
+    expect(screen.queryByText("Edit study time")).toBeNull();
+    expect(screen.queryByText("Next activity")).toBeNull();
+  });
+
+  it("keeps the form and offers a retry when the progress read fails, without the start card", async () => {
+    // Arrange: the progress route reports a retryable failure with a typed code.
+    const server = serve({
+      ...savedServer(),
+      progressAnswer: () =>
+        jsonResponse(
+          503,
+          failureBody("PROVIDER_UNAVAILABLE", "The service is unavailable.", { retryable: true }),
+        ),
+    });
+    renderRoute("/app/journey");
+
+    // Assert: the panel names the failure and its code, and the form is still usable.
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Your next activity could not be loaded");
+    expect(alert.querySelector("code")?.textContent).toBe("PROVIDER_UNAVAILABLE");
+    expect(input("Hours per week").value).toBe("4");
+
+    // Assert: the page cannot prove that no plan exists, so it offers no approval and no card.
+    expect(screen.queryByRole("button", { name: "Start learning" })).toBeNull();
+    expect(screen.queryByText("Edit study time")).toBeNull();
+
+    // Act: the read is repeated once the service answers again.
+    server.progressAnswer = notFoundAnswer;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    // Assert: the panel is gone and the first-start card states the approval it read.
+    expect(await screen.findByRole("button", { name: "Start learning" })).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("names the recommended activity and the plan version in the launch link", async () => {
+    // Arrange: the plan schedules the recommended activity with a frozen rubric.
+    serve({
+      ...savedServer(),
+      progressAnswer: () => jsonResponse(200, successBody(progressReport())),
+      activitiesAnswer: () => jsonResponse(200, successBody(planActivities())),
+    });
+
+    // Act
+    renderRoute("/app/journey");
+    const launch = await screen.findByRole("link", { name: "Continue learning" });
+    const href = launch.getAttribute("href") ?? "";
+
+    // Assert: the producer's address, carrying the report's activity and its own plan version.
+    expect(href).toBe(RECOMMENDED_LAUNCH);
+    const parsed = new URL(href, "https://roleward.test");
+    expect(parsed.pathname).toBe("/app/journey/notebook");
+    expect(parsed.searchParams.get("activity")).toBe(RECOMMENDED_ACTIVITY_ID);
+    expect(parsed.searchParams.get("plan")).toBe(String(progressReport().plan_version));
+    expect(parsed.searchParams.get("plan")).toBe(String(APPROVED_PLAN_VERSION));
   });
 });

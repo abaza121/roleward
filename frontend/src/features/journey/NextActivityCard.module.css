@@ -1,0 +1,137 @@
+/*
+ * The Next activity card: the one surface card in the Journey view and the one filled action.
+ *
+ * Colour, type and spacing come from the `--rw-*` token set (LR-04) rather than literals, so the
+ * card keeps the same canvas, surface and focus treatment as the shell. The card's edge is the
+ * decorative border token, because it separates one surface from the page and is never a control
+ * boundary; the primary action carries the strong action fill, and the secondary link is the shell's
+ * quiet-link treatment with a 44 px target.
+ */
+.card {
+  max-width: 44rem;
+  margin-block: var(--rw-space-5) 0;
+  padding: var(--rw-space-5);
+  border: 1px solid var(--rw-color-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--rw-color-surface);
+}
+
+/* Small caps eyebrow: the card's subject, quieter than the activity title below it. */
+.eyebrow {
+  margin: 0;
+  color: var(--rw-color-ink-muted);
+  font-family: var(--rw-font-body);
+  font-size: var(--rw-text-small);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+
+/* The recommendation's title is the card's heading, so the section is named by the activity. */
+.title {
+  margin-block: var(--rw-space-2) 0;
+  color: var(--rw-color-ink);
+  font-family: var(--rw-font-display);
+  font-size: var(--rw-text-title);
+  font-weight: 700;
+  line-height: 1.25;
+  overflow-wrap: break-word;
+}
+
+/* Planned minutes and the stored activity type: metadata that never competes with the title. */
+.meta {
+  margin-block: var(--rw-space-2) 0;
+  color: var(--rw-color-ink-muted);
+  font-size: var(--rw-text-small);
+  line-height: 1.5;
+}
+
+/* The runtime's reason, verbatim, in the body measure the direction reserves for prose. */
+.reason {
+  max-inline-size: 68ch;
+  margin-block: var(--rw-space-3) 0;
+  color: var(--rw-color-ink);
+  font-size: var(--rw-text-body);
+  line-height: 1.6;
+}
+
+/* The state sentence that stands in for an action Notebook cannot offer, or that checking is due. */
+.status {
+  max-inline-size: 68ch;
+  margin-block: var(--rw-space-2) 0;
+  color: var(--rw-color-ink-muted);
+  font-size: var(--rw-text-small);
+  line-height: 1.5;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rw-space-3);
+  margin-block-start: var(--rw-space-4);
+}
+
+/*
+ * The one filled action in the view. Its size is carried by padding and a 44 px minimum block size,
+ * so the whole label is the target rather than an overlay.
+ */
+.primary {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
+  padding-inline: var(--rw-space-4);
+  border-radius: var(--roleward-radius);
+  background-color: var(--rw-color-action);
+  color: var(--rw-color-action-ink);
+  font-family: var(--rw-font-body);
+  font-size: var(--rw-text-body);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.primary:hover {
+  background-color: var(--rw-color-action-hover);
+}
+
+/* The ring sits off the brick with a surface-coloured gap, so it is visible against both surfaces. */
+.primary:focus-visible {
+  outline: 2px solid var(--rw-color-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--rw-color-surface);
+}
+
+/*
+ * The quiet secondary action keeps the shell's underlined texture, so it is never told apart from
+ * the card's prose by colour alone, and it carries the same 44 px target as the primary.
+ */
+.secondary {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
+  color: var(--rw-color-action);
+  font-size: var(--rw-text-body);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.secondary:hover {
+  color: var(--rw-color-action-hover);
+  text-decoration-thickness: 2px;
+}
+
+.secondary:focus-visible {
+  border-radius: 0.25rem;
+  outline: 2px solid var(--rw-color-focus);
+  outline-offset: 2px;
+}
+
+/* A control transition only, and none at all when the reader asked for reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .primary {
+    transition: background-color 120ms ease-in-out;
+  }
+}
