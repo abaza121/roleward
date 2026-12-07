@@ -321,6 +321,17 @@
   padding-block: 0.25rem;
 }
 
+/*
+ * The label carries the row's target, not the 20 px native box beside it: a reader who aims at the
+ * words activates the same control, so the words are the visible box the 44 px rule measures. Without
+ * this the row is 44 px tall while the only part the pointer can hit is one 21 px line of text.
+ */
+.checkboxRow label {
+  display: flex;
+  align-items: center;
+  min-block-size: var(--roleward-target-min);
+}
+
 .checkbox {
   /* Not styled to nothing: the default control keeps its native focus ring and 20px box. */
   inline-size: 1.25rem;
