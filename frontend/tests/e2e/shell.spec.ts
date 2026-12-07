@@ -702,7 +702,9 @@ test("the data and privacy page states its disclosures and offers the account co
     "aria-current",
     "page",
   );
-  await expect(page.getByText(/no purge job exists yet/i)).toBeVisible();
+  await expect(
+    page.getByText(/nothing schedules it, so nothing is deleted on a timer/i),
+  ).toBeVisible();
   // The availability copy names the controls this build has; the deletion is reachable but is a
   // two-step control whose opening action is never the default focus, which is what keeps it from
   // being a dark pattern rather than merely absent.

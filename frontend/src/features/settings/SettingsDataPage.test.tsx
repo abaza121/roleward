@@ -1,5 +1,6 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router";
 import type { SessionView } from "../../api/client";
 import { SESSION_VIEW } from "../../test/apiStubs";
 import { SessionContext } from "../auth/sessionContext";
@@ -19,9 +20,9 @@ const DISCLOSURE_HEADINGS = [
  * The frozen text of the stored-data disclosure, exactly as the page renders it.
  *
  * `textContent` joins the heading and every block of the section without separators, so the string is
- * the heading followed immediately by each paragraph and list item. The one sentence about export
- * and journey deletion was corrected when those capabilities changed; every other character is the
- * owner-signed disclosure and must not move.
+ * the heading followed immediately by each paragraph and list item. The telemetry field list, the
+ * content families the routes commit and the stored categories the inventory names were corrected
+ * against the tree; every other character is the disclosure the page already carried.
  */
 const STORED_DISCLOSURE =
   "What this build stores" +
@@ -41,32 +42,43 @@ const STORED_DISCLOSURE =
   "and how long it took. Request bodies, headers, query strings and tokens are not logged." +
   "Telemetry is off by default, and with it off no event file is created. When an operator turns " +
   "local mode on, the server appends one JSON object per line to " +
-  "<storage path>/telemetry/events-YYYY-MM-DD.jsonl. A line holds only the event name, the UTC " +
-  "time, the request identifier, the method, the matched route template, the response status, the " +
-  "duration and, on a failure, the typed error code. It holds no email address, password, token, " +
-  "CSRF value, journey identifier, title, query string, request body or response body." +
+  "<storage path>/telemetry/events-YYYY-MM-DD.jsonl. Each line carries the event name, the UTC " +
+  "time, the request identifier and one closed, per-event allowlist of fields: a request event " +
+  "carries the method, the matched route template, the response status and the duration; an account " +
+  "or journey event carries the route template and the response status; an operation event adds the " +
+  "registered operation name, and the retrieval event adds a bounded count. A request failure and a " +
+  "budget refusal add the typed error code, and a field outside the event’s own row is refused. It " +
+  "holds no email address, password, token, CSRF value, journey identifier, title, query string, " +
+  "request body or response body." +
   "The engine tables for versioned records, the event journal, operation runs and replay keys exist " +
   "in the database. Creating or replacing a journey writes the journey record, the operation run " +
   "that committed it and the replay key that makes a retry repeat the same result; the event " +
-  "journal holds only synthetic rows from a developer verification command, and no route writes " +
-  "analysis, plan, lesson, source or assessment content yet." +
-  "Nothing else is stored. This build holds no CV, job advert, source pack, assessment or evidence " +
-  "record, and no running server writes a table that would hold one.";
+  "journal holds only synthetic rows from a developer verification command. The mounted routes also " +
+  "commit five families of content: the analysis inputs a journey was built from, its plan and " +
+  "path, its notebook lessons and tutor sessions, its assessment attempts and evaluations, and the " +
+  "source packs and snapshots the notebook cites. Evidence is minted only by an accepted evaluation, " +
+  "and no route writes an evidence record on its own." +
+  "Nothing else is stored. Besides those records, the database holds the private job and CV text " +
+  "you submit, the source packs, snapshots and the passages cut from them, your attempts, " +
+  "evaluations and reviews, and the evidence and skill projections derived from them. Only synthetic " +
+  "content may be entered until the sign-off checklist’s D-3…D-7 items are answered, so a real " +
+  "person’s data must not enter any of those families before then.";
 
 /**
  * The frozen text of the model-provider disclosure, exactly as the page renders it.
  *
- * This section is untouched by the account-controls change: no provider is contacted by this build
- * and no sentence here may drift into a retention or capability claim.
+ * The live transport is described as it exists behind the operator mode rather than as absent, and
+ * the paragraph that would have called live mode a future condition now states what a live request
+ * sends. Fixture mode and the provider-retention position are unchanged.
  */
 const PROVIDER_DISCLOSURE =
   "Model providers and your content" +
   "This build runs in fixture mode by default, and fixture mode makes no call to a model provider. " +
   "The answer on the contracts preview comes from a frozen synthetic file in this repository." +
-  "The server settings already accept a live mode, but this build contains no live transport, so no " +
-  "configuration can send a request to a provider today." +
-  "Live mode is a future condition, not a current capability. If a later build adds a live transport " +
-  "and an operator configures it, the job advert, CV and prompt text of a request would be sent to " +
+  "A live OpenAI-compatible transport exists behind an explicit operator mode. Fixture mode is the " +
+  "default, CI never sets live, and no configuration in this repository’s tests can call a " +
+  "provider." +
+  "When an operator turns live mode on, the job advert, CV and prompt text of a request are sent to " +
   "that OpenAI-compatible provider. The provider address and model are operator settings, and the " +
   "API key stays on the server." +
   "No provider retention is assumed. Nothing here relies on a provider deleting what it receives, " +
@@ -76,19 +88,23 @@ const PROVIDER_DISCLOSURE =
  * The frozen text of the retention disclosure, exactly as the page renders it.
  *
  * The three retention values are a definition list, so their term and value arrive with no
- * separator; that concatenation is the rendered text and is asserted as it is.
+ * separator; that concatenation is the rendered text and is asserted as it is. The implementation
+ * sentences say the windows are implemented, unscheduled and operator-run; the provisional label is
+ * the owner's contested decision and deliberately stays as it was.
  */
 const RETENTION_DISCLOSURE =
   "How long data is kept" +
   "The retention defaults are 90 days, 30 days and 14 days. All three are provisional pending legal " +
   "review and are not approved policy." +
   "Journey content90 days after the last activityTelemetry30 daysBackups14 days" +
-  "No purge job exists yet. Nothing is deleted on a timer today, so these numbers are obligations " +
-  "that still have to be implemented, not behaviour you can rely on. Until that job exists, data " +
-  "stays in the SQLite file or a backup until an operator removes it." +
+  "All three windows are implemented as one operator-run command rather than a scheduled job. An " +
+  "operator can run purge-retention once to apply the three retention windows; nothing schedules " +
+  "it, so nothing is deleted on a timer. Until that run, journey content stays in the SQLite file " +
+  "and a backup stays in its directory." +
   "Telemetry is off by default. When local mode is on, the 30-day value is implemented as a " +
-  "purge_expired helper, but no scheduler calls it, so event files stay until an operator removes " +
-  "them. The 30-day value is provisional pending legal review.";
+  "purge_expired helper that purge-retention calls, but no scheduler calls it, so event files stay " +
+  "until an operator runs the command or removes them. The 30-day value is provisional pending " +
+  "legal review.";
 
 /**
  * Phrases the disclosure must never use.
@@ -119,13 +135,16 @@ const CONFIGURATION_TERMS = ["VITE_", "ROLEWARD_", "api_key", "Bearer "] as cons
 /** Label of the link the availability copy offers into the account deletion region. */
 const ACCOUNT_LINK_LABEL = "Go to the account deletion control";
 
+/** Accessible name of the summary region that leads the page. */
+const SUMMARY_REGION_NAME = "The four facts that matter most";
+
 /** Accessible name of the region the mounted account control renders on the page. */
 const ACCOUNT_REGION_NAME = "Delete your account";
 
 /** Accessible name of the region the mounted journey control renders on the page. */
 const JOURNEY_REGION_NAME = "Delete a journey or a source";
 
-/** Label of the one control that opens the deletion confirmation step. */
+/** Label of the one control that opens the account deletion confirmation step. */
 const OPEN_LABEL = "Open the deletion confirmation";
 
 /** Label of the destructive action the closed step must not offer or focus. */
@@ -133,6 +152,20 @@ const DELETE_LABEL = "Delete this account and all of its data";
 
 /** Label of the typed confirmation the closed step must not render. */
 const CONFIRM_LABEL = "Type the email address of this account to confirm";
+
+/** Caption of the receipt table a completed deletion renders. */
+const RECEIPT_CAPTION = "Rows the server removed, by stored family";
+
+/** Summary fact terms, in the order the page states them. */
+const SUMMARY_FACTS = ["What is stored", "What is backed up", "What is not deleted", "What is measured"];
+
+/** Summary control links and the address each one must reach. */
+const SUMMARY_CONTROLS = [
+  { name: "Account deletion control", href: "#account-deletion" },
+  { name: "Journey and source deletion control", href: "#journey-deletion" },
+  { name: "Notebook source selection", href: "/app/journey/notebook" },
+  { name: "Journey export", href: "/app/journey/export" },
+] as const;
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -174,15 +207,20 @@ function pageSession(session: SessionView | null): SessionContextValue {
 }
 
 /**
- * Renders the page in the session context the shell provides and returns its disclosures region.
+ * Renders the page in the session context and the router the shell provides.
+ *
+ * The page links to the notebook and export routes, so the render needs a router even though the
+ * test navigates nowhere: a link renders its `href` from the router's basename without reading.
  * @param session View the mounted account control reads, or null for an anonymous visitor.
- * @returns The page's own region: the five disclosures.
+ * @returns The page's own region: the summary and the five disclosures.
  */
 function renderPage(session: SessionView | null = null): HTMLElement {
   render(
-    <SessionContext.Provider value={pageSession(session)}>
-      <SettingsDataPage />
-    </SessionContext.Provider>,
+    <MemoryRouter>
+      <SessionContext.Provider value={pageSession(session)}>
+        <SettingsDataPage />
+      </SessionContext.Provider>
+    </MemoryRouter>,
   );
   return screen.getByRole("region", { name: "Data and privacy" });
 }
@@ -232,10 +270,12 @@ describe("SettingsDataPage", () => {
     const topLevel = within(page).getAllByRole("heading", { level: 1 });
     const sections = within(page).getAllByRole("heading", { level: 2 });
 
-    // Assert
+    // Assert: the summary leads with a labelled region rather than a sixth disclosure heading, so
+    // the page still presents exactly the five disclosures it always carried.
     expect(topLevel).toHaveLength(1);
     expect(within(page).getByRole("heading", { level: 1, name: "Data and privacy" })).toBeDefined();
     expect(sections.map((heading) => heading.textContent)).toEqual([...DISCLOSURE_HEADINGS]);
+    expect(screen.getByRole("region", { name: SUMMARY_REGION_NAME })).toBeDefined();
   });
 
   it("mounts the account deletion region that the availability copy links to", () => {
@@ -330,75 +370,204 @@ describe("SettingsDataPage", () => {
     }
   });
 
-  it("states that fixture mode makes no provider call and that live mode is only a future condition", () => {
+  it("states that a live transport exists only behind the operator mode", () => {
     // Arrange
     const page = renderPage();
 
     // Act
     const text = page.textContent ?? "";
 
-    // Assert
+    // Assert: `adapters/llm/live.py` implements the gateway behind the operator setting, so the
+    // page no longer denies it. Fixture mode stays the default and the test network guard blocks
+    // every outbound socket (`backend/tests/conftest.py`), which is what the last clause states.
     expect(text).toContain("fixture mode makes no call to a model provider");
-    expect(text).toContain("no live transport");
-    expect(text).toContain("Live mode is a future condition, not a current capability");
+    expect(text).toContain("A live OpenAI-compatible transport exists behind an explicit operator mode");
+    expect(text).toContain(
+      "Fixture mode is the default, CI never sets live, and no configuration in this repository’s tests can call a provider",
+    );
+    expect(text).not.toContain("no live transport");
+    expect(text).not.toContain("Live mode is a future condition");
     expect(text).toContain("job advert, CV and prompt text");
-    expect(text).toContain("OpenAI-compatible provider");
+    expect(text).toContain("API key stays on the server");
     expect(text).toContain("No provider retention is assumed");
   });
 
-  it("states the provisional 90, 30 and 14 day defaults and that no purge job exists", () => {
+  it("names the content families the routes write", () => {
     // Arrange
     const page = renderPage();
 
     // Act
     const text = page.textContent ?? "";
 
-    // Assert
-    expect(text).toContain("90 days after the last activity");
-    expect(text).toContain("30 days");
-    expect(text).toContain("14 days");
-    expect(text).toContain("provisional pending legal review");
-    expect(text).toContain("No purge job exists yet");
-    expect(text).toContain("not behaviour you can rely on");
+    // Assert: the five families each mounted router commits, named rather than counted. The
+    // evidence rule is the one restriction the routes keep: only an accepted evaluation mints it.
+    expect(text).toContain("the analysis inputs a journey was built from");
+    expect(text).toContain("its plan and path");
+    expect(text).toContain("its notebook lessons and tutor sessions");
+    expect(text).toContain("its assessment attempts and evaluations");
+    expect(text).toContain("the source packs and snapshots the notebook cites");
+    expect(text).toContain("Evidence is minted only by an accepted evaluation");
+    expect(text).not.toContain("no route writes analysis, plan, lesson, source or assessment content");
   });
 
-  it("discloses the opt-in local telemetry file and the allowlisted content of one line", () => {
+  it("names the stored categories the inventory lists", () => {
     // Arrange
     const page = renderPage();
 
     // Act
     const text = page.textContent ?? "";
 
-    // Assert: H5's sink writes exactly this file, with exactly these fields and nothing else.
+    // Assert: the four inventory families, in place of the sentence that denied them. The
+    // synthetic-only restriction stays, with the open sign-off items that make it apply.
+    expect(text).toContain("private job and CV text you submit");
+    expect(text).toContain("source packs, snapshots and the passages cut from them");
+    expect(text).toContain("attempts, evaluations and reviews");
+    expect(text).toContain("evidence and skill projections derived from them");
+    expect(text).toContain("Only synthetic content may be entered");
+    expect(text).toContain("D-3…D-7");
+    expect(text).not.toContain(
+      "holds no CV, job advert, source pack, assessment or evidence record",
+    );
+  });
+
+  it("describes the telemetry allowlist as the code publishes it", () => {
+    // Arrange
+    const page = renderPage();
+
+    // Act
+    const text = page.textContent ?? "";
+
+    // Assert: these are the rows of `ALLOWED_FIELDS` in `api/telemetry.py` read as the sink writes
+    // them — request, domain, operation and retrieval — and "only" no longer names one flat list.
     expect(text).toContain("Telemetry is off by default, and with it off no event file is created");
-    expect(text).toContain("turns local mode on");
     expect(text).toContain("one JSON object per line");
     expect(text).toContain("<storage path>/telemetry/events-YYYY-MM-DD.jsonl");
-    expect(text).toContain("the event name, the UTC time, the request identifier, the method");
-    expect(text).toContain("the matched route template");
-    expect(text).toContain("the response status, the duration");
-    expect(text).toContain("on a failure, the typed error code");
+    expect(text).toContain("one closed, per-event allowlist of fields");
+    expect(text).toContain(
+      "a request event carries the method, the matched route template, the response status and the duration",
+    );
+    expect(text).toContain("an account or journey event carries the route template and the response status");
+    expect(text).toContain("an operation event adds the registered operation name");
+    expect(text).toContain("the retrieval event adds a bounded count");
+    expect(text).toContain("A request failure and a budget refusal add the typed error code");
     expect(text).toContain("holds no email address, password, token, CSRF value");
     expect(text).toContain("journey identifier, title, query string, request body or response body");
-    // The claim the sink replaced: no copy may still promise the stream for a later milestone.
+    // The claims the sink replaced: no copy may still promise the stream for a later milestone or
+    // flatten the allowlist into one list of fields every event carries.
+    expect(text).not.toContain("A line holds only the event name");
     expect(text).not.toContain("Telemetry is not recorded at all yet");
     expect(text).not.toContain("allowlisted event stream planned for a later milestone");
   });
 
-  it("says the 30-day helper exists while no scheduler calls it", () => {
+  it("says the retention windows are implemented, unscheduled and operator-run", () => {
     // Arrange
     const page = renderPage();
 
     // Act
     const text = page.textContent ?? "";
 
-    // Assert
+    // Assert: the command exists (`dev/cli.py` `purge-retention`, `dev/retention.py`), nothing
+    // schedules it, and the three values it applies are the 90, 30 and 14 day windows.
+    expect(text).toContain("90 days after the last activity");
+    expect(text).toContain("30 days");
+    expect(text).toContain("14 days");
+    expect(text).toContain("provisional pending legal review");
+    expect(text).toContain("All three windows are implemented as one operator-run command");
+    expect(text).toContain(
+      "An operator can run purge-retention once to apply the three retention windows",
+    );
+    expect(text).toContain("nothing schedules it, so nothing is deleted on a timer");
     expect(text).toContain("the 30-day value is implemented as a purge_expired helper");
     expect(text).toContain("no scheduler calls it");
-    expect(text).toContain("event files stay until an operator removes them");
-    // Nothing may claim the purge runs, and no compliance claim replaces the honest position.
-    expect(text).not.toContain("is deleted after 30 days");
-    expect(text).not.toContain("purge runs automatically");
+    expect(text).not.toContain("No purge job exists yet");
+    expect(text).not.toContain("still have to be implemented");
+    expect(text).not.toContain("not behaviour you can rely on");
+  });
+
+  it("scopes the backup claim to copies inside the window", () => {
+    // Arrange
+    const page = renderPage();
+
+    // Act
+    const text = page.textContent ?? "";
+
+    // Assert: the operator's manual route is scoped to a copy inside the 14-day window, the
+    // command that removes an older copy is named, and account deletion still does not reach it.
+    expect(text).toContain("For your own account, use the account deletion control");
+    expect(text).toContain("written request");
+    expect(text).toContain("operator who runs this build");
+    expect(text).toContain("by hand from the SQLite file");
+    expect(text).toContain("inside the 14-day window");
+    expect(text).toContain("documented backup command");
+    expect(text).toContain("purge-retention");
+    expect(text).toContain("deleting the account does not remove it");
+    expect(text).not.toContain("that is the only route for a backup");
+    expect(text).not.toContain("There is no automated control");
+  });
+
+  it("puts the high-impact facts and the control links above the build description", () => {
+    // Arrange
+    renderPage();
+    const region = screen.getByRole("region", { name: SUMMARY_REGION_NAME });
+    const stored = screen.getByRole("region", { name: "What this build stores" });
+    const providers = screen.getByRole("region", { name: "Model providers and your content" });
+
+    // Act
+    const text = region.textContent ?? "";
+
+    // Assert: the facts and links lead, the build description and the provenance copy follow, and
+    // every control the summary names is reachable from it. The summary label is a paragraph, so
+    // the page still presents its five disclosures as the only placed headings.
+    expect(within(region).queryByRole("heading")).toBeNull();
+    expect(precedes(region, stored)).toBe(true);
+    expect(precedes(region, providers)).toBe(true);
+    for (const fact of SUMMARY_FACTS) {
+      expect(text).toContain(fact);
+    }
+    for (const control of SUMMARY_CONTROLS) {
+      const link = within(region).getByRole("link", { name: control.name });
+      expect(link.getAttribute("href")).toBe(control.href);
+    }
+  });
+
+  it("keeps every control, typed confirmation and receipt exactly as it behaved", async () => {
+    // Arrange: a signed-in view renders both mounted regions in their closed state.
+    const page = renderPage(SESSION_VIEW);
+    const region = accountRegion();
+    const journey = screen.getByRole("region", { name: JOURNEY_REGION_NAME });
+
+    // Act
+    const opener = within(region).getByRole("button", { name: OPEN_LABEL });
+    const focused = document.activeElement;
+    const closedState = {
+      destructive: within(region).queryByRole("button", { name: DELETE_LABEL }),
+      typed: within(region).queryByLabelText(CONFIRM_LABEL),
+      receipt: within(page).queryByText(RECEIPT_CAPTION),
+    };
+
+    // Assert: nothing destructive or receipt-shaped exists before the reader opens the step, the
+    // page adds no control of its own, and the journey danger zone is still mounted beside it.
+    expect(closedState.destructive).toBeNull();
+    expect(closedState.typed).toBeNull();
+    expect(closedState.receipt).toBeNull();
+    expect(focused).not.toBe(opener);
+    expect(page.querySelector("button, form, input, textarea")).toBeNull();
+    expect(within(page).queryByText("The account was deleted")).toBeNull();
+    expect(within(journey).getByRole("heading", { level: 2, name: JOURNEY_REGION_NAME })).toBeDefined();
+
+    // Act: the opener reveals the same typed confirmation and disabled destructive action.
+    fireEvent.click(opener);
+    const typed = await within(region).findByLabelText(CONFIRM_LABEL);
+    const destructive = within(region).getByRole("button", { name: DELETE_LABEL });
+
+    // Assert: the confirmation is the control it was, the destructive action stays disabled until
+    // the exact address is typed, and Cancel returns to the closed step.
+    expect(typed).toBeDefined();
+    expect(destructive).toHaveProperty("disabled", true);
+    expect(within(region).queryByText(RECEIPT_CAPTION)).toBeNull();
+    fireEvent.click(within(region).getByRole("button", { name: "Cancel" }));
+    expect(within(region).getByRole("button", { name: OPEN_LABEL })).toBeDefined();
+    expect(within(region).queryByLabelText(CONFIRM_LABEL)).toBeNull();
   });
 
   it("states the export and deletion controls that exist and corrects the missing-control claims", () => {
@@ -430,23 +599,6 @@ describe("SettingsDataPage", () => {
     // This page still holds no form control of its own: both deletion forms are separate regions.
     expect(within(page).queryByRole("button")).toBeNull();
     expect(page.querySelector("button, form, input, textarea")).toBeNull();
-  });
-
-  it("names the account deletion control and the operator-only route that remains for backups", () => {
-    // Arrange
-    const page = renderPage();
-
-    // Act
-    const text = page.textContent ?? "";
-
-    // Assert: the automated control is named first, and the operator's manual work is only backups.
-    expect(text).toContain("For your own account, use the account deletion control");
-    expect(text).toContain("written request");
-    expect(text).toContain("operator who runs this build");
-    expect(text).toContain("by hand from the SQLite file");
-    expect(text).toContain("only route for a backup");
-    expect(text).toContain("deleting the account does not remove it");
-    expect(text).not.toContain("There is no automated control");
   });
 
   it("keeps the privacy disclosure paragraphs character for character", () => {
