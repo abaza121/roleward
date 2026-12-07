@@ -29,9 +29,11 @@ import { GoalPage } from "./GoalPage";
  *
  * The seven cases are the card's acceptance. One more scans the page with the editor open for axe
  * violations at any impact, because the controls this card adds are the page's most keyboard-heavy
- * surface and the acceptance names accessibility explicitly. The live 375 px measurement belongs to
- * the Playwright suite; here the page is held to the module stylesheet's own rules, which are what
- * make the phone width work.
+ * surface and the acceptance names accessibility explicitly. A further case holds this card's
+ * disclosure: the add path is one labelled `<details>` holding the search, and every removal row keeps
+ * its own consequence sentence in the open. The live 375 px measurement belongs to the Playwright
+ * suite; here the page is held to the module stylesheet's own rules, which are what make the phone
+ * width work.
  *
  * No percentage, score or mastery claim may appear, and one case asserts the absence inside the copy
  * this card writes about a removal and its revision result.
@@ -730,6 +732,48 @@ describe("the gap editor", () => {
     expect(result.textContent).not.toMatch(/leaves requirement/u);
     // The page therefore says nothing about a requirement surviving, because none stood behind it.
     expect(screen.queryByRole("region", { name: "Requirements this goal no longer asks for" })).toBeNull();
+  });
+
+  it("test_the_add_search_is_a_labelled_disclosure_and_each_row_states_its_consequence", async () => {
+    // Arrange: the page with the editor open, which is the state the review ends in.
+    mount();
+    await goalRegion();
+    const editor = await editorRegion();
+
+    // Act: read the disclosure that holds the add path.
+    const summary = within(editor).getByText("Add a skill from the reviewed catalogue");
+    const disclosure = summary.closest("details");
+
+    // Assert: the add path is one native, labelled disclosure, and the search is folded inside it.
+    expect(summary.tagName).toBe("SUMMARY");
+    expect(disclosure).not.toBeNull();
+    expect(disclosure?.contains(searchField())).toBe(true);
+    // It starts expanded, so the add path is one control away until a learner folds it.
+    expect(disclosure?.open).toBe(true);
+
+    // Assert: the removal list is not folded with it. Every row states, in place and before its
+    // control, what removing that target means — and the employer row names the requirement record.
+    const removals = within(editor).getAllByRole("button", { name: "Remove this target" });
+    expect(removals).toHaveLength(3);
+    for (const button of removals) {
+      const row = button.closest("li") as HTMLElement;
+      expect(row.textContent).toContain("no evidence is deleted");
+      expect(row.textContent).toMatch(/leaves requirement|leaves no employer requirement/u);
+    }
+    const employerRow = within(editor).getByText(SKILL_EMPLOYER).closest("li") as HTMLElement;
+    expect(employerRow.textContent).toContain(`leaves requirement ${REQUIREMENT_ONE}`);
+    expect(employerRow.textContent).toContain(
+      `at version ${String(REQUIREMENT_ONE_VERSION)} uncovered`,
+    );
+    const learnerRow = within(editor).getByText(SKILL_LEARNER).closest("li") as HTMLElement;
+    expect(learnerRow.textContent).toContain("leaves no employer requirement");
+
+    // Assert: the summary is a whole 44 px target with the page's visible focus ring, per the sheet.
+    const css = await readStylesheet();
+    expect(css).toMatch(
+      /\.disclosureSummary \{[^}]*min-block-size: var\(--roleward-target-min\)/u,
+    );
+    expect(css).toMatch(/\.page :focus-visible \{[^}]*outline: 2px solid var\(--roleward-focus\)/u);
   });
 
   it("test_a_stale_revision_keeps_the_pending_edit_and_states_the_server_version", async () => {

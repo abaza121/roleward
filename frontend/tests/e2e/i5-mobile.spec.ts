@@ -562,6 +562,21 @@ test("test_the_goal_and_gap_page_holds_at_375_px", async ({ page }) => {
     await expect(page.getByText(state, { exact: true }).first()).toBeVisible();
   }
 
+  // Assert: the review precedes the editing blocks, so the gap heading is above the one region that
+  // holds both intake forms rather than behind it.
+  const gapHeading = page.getByRole("heading", { level: 2, name: "The gap for this goal" });
+  const intakeHeading = page.getByRole("heading", { level: 2, name: "Your advert and experience" });
+  await expect(gapHeading).toBeVisible();
+  await expect(intakeHeading).toBeVisible();
+  const gapBox = await gapHeading.boundingBox();
+  const intakeBox = await intakeHeading.boundingBox();
+  expect(gapBox, "the gap heading has no box at 375 px").not.toBeNull();
+  expect(intakeBox, "the intake heading has no box at 375 px").not.toBeNull();
+  expect(
+    gapBox?.y ?? Number.POSITIVE_INFINITY,
+    "the gap region rendered below the advert and experience region",
+  ).toBeLessThan(intakeBox?.y ?? Number.NEGATIVE_INFINITY);
+
   const report = await measureLayout(page, null);
 
   // Assert: no horizontal scroll and no control outside the viewport.

@@ -33,6 +33,12 @@ import { evidenceAnchorId } from "./goalView";
  * refusal, the gap grouped by basis and state with its evidence linked, a self-reported row labelled
  * and never demonstrated, and an unreadable gap reported instead of blank rows.
  *
+ * Three further cases hold this card's reading order. One proves the goal, its targets and the gap
+ * come before both intake forms; one proves a failed save that is not stale keeps every answer and
+ * names the typed code, which is the Verify clause no case had proved; and one proves the intake is
+ * one labelled, folded disclosure while the four states and every employer-requirement sentence stay
+ * readable without opening it.
+ *
  * Two further cases hold the interface's other two promises. One scans the whole rendered page with
  * axe at every impact, and one holds the phone-width layout rules the page is written to — the live
  * 375 px measurement itself belongs to the Playwright suite (`tests/e2e/i2-i4-mobile.spec.ts`), which
@@ -458,6 +464,16 @@ function templateSelect(): HTMLSelectElement {
 }
 
 /**
+ * Reports whether one element comes before another in document order.
+ * @param earlier The element expected first.
+ * @param later The element expected after it.
+ * @returns True when `earlier` precedes `later` in the rendered document.
+ */
+function precedes(earlier: HTMLElement, later: HTMLElement): boolean {
+  return (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
+/**
  * The one member of Node's file-system module the layout check calls.
  *
  * The module name is held in a variable because the application's `tsconfig` types the browser build
@@ -791,6 +807,124 @@ describe("the goal and gap page", () => {
     expect(second.title).toBe(TYPED_TITLE);
     const status = await screen.findByText(/Your goal was saved as version 5\./);
     expect(status.getAttribute("role")).toBe("status");
+  });
+
+  it("test_the_goal_its_targets_and_the_gap_precede_both_intake_forms", async () => {
+    // Arrange: a stored role goal, which is the page a learner reaches to review the gap.
+    mount();
+    await pageHeading();
+
+    // Act: read the four regions the reading order is written against.
+    const goal = await goalRegion();
+    const targets = await screen.findByRole("region", { name: "What this goal asks for" });
+    const gap = await gapRegion();
+    const intake = await screen.findByRole("region", { name: "Your advert and experience" });
+
+    // Assert: the goal, its targets and the gap all precede the region holding the intake forms.
+    expect(precedes(goal, targets)).toBe(true);
+    expect(precedes(targets, gap)).toBe(true);
+    expect(precedes(gap, intake)).toBe(true);
+    // Both forms live in that last region, so the order above holds for both of them at once.
+    expect(intake.contains(screen.getByLabelText("Job advert text"))).toBe(true);
+    expect(intake.contains(screen.getByLabelText("CV or experience text"))).toBe(true);
+  });
+
+  it("test_a_failed_save_keeps_every_answer_and_names_the_code", async () => {
+    // Arrange: the server refuses the save with a typed server failure, which is not a stale version.
+    const page = mount({
+      write: () => jsonResponse(500, failureBody("INTERNAL", "The goal could not be written.")),
+    });
+    await pageHeading();
+    const stored = await goalRegion();
+
+    // Act: change both answers and save them.
+    fireEvent.click(within(stored).getByRole("button", { name: "Edit this goal" }));
+    const editor = await screen.findByRole("region", { name: "Change your goal" });
+    typeInto("Short title", TYPED_TITLE);
+    typeInto("What reaching it looks like", TYPED_OUTCOME);
+    fireEvent.click(within(editor).getByRole("button", { name: "Save this goal" }));
+
+    // Assert: one alert names the code the server answered and claims nothing was saved.
+    await waitFor(() => {
+      expect(page.requests.filter((request) => request.method === "POST")).toHaveLength(1);
+    });
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("Your goal was not saved")).toBeDefined();
+    expect(alert.textContent).toContain("The server answered INTERNAL.");
+
+    // Assert: both answers are still the ones the learner typed, so a refusal clears nothing.
+    expect(control("Short title")).toHaveProperty("value", TYPED_TITLE);
+    expect(control("What reaching it looks like")).toHaveProperty("value", TYPED_OUTCOME);
+    // Assert: the page announces the refusal politely in the retained sentence and leaves the
+    // editor on screen, where the answers it kept can be sent again.
+    expect(screen.getByRole("status").textContent).toContain(
+      "Your goal was not saved. Every answer you typed is still on screen.",
+    );
+    expect(screen.getByRole("region", { name: "Change your goal" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: /State these edits against/u })).toBeNull();
+  });
+
+  it("test_the_intake_forms_are_behind_one_labelled_disclosure", async () => {
+    // Arrange: a gap that reports all four states, so the labels read below are all on screen.
+    mount({
+      gap: () =>
+        jsonResponse(
+          200,
+          successBody({
+            ...READY_GAP,
+            target_count: 4,
+            unknown_count: 1,
+            items: [
+              ...READY_GAP.items,
+              {
+                schema_version: 1,
+                skill_id: "skill:deployment-rollback",
+                basis: "role_template",
+                state: "unknown",
+                evidence_ids: [],
+                objective_ids: [],
+                reason: "Nothing establishes this either way yet.",
+              },
+            ],
+          }),
+        ),
+    });
+    await pageHeading();
+    await goalRegion();
+    await gapRegion();
+
+    // Act: read the intake region and the disclosure that holds both forms.
+    const intake = await screen.findByRole("region", { name: "Your advert and experience" });
+    const disclosure = intake.querySelector("details");
+    expect(disclosure).not.toBeNull();
+    if (disclosure === null) {
+      throw new Error("the intake is not a disclosure");
+    }
+    const summary = disclosure.querySelector("summary");
+
+    // Assert: it is named by its summary, folded on first render, and holds both forms.
+    expect(summary?.textContent?.trim()).toBe("Your advert and experience");
+    expect(disclosure.open).toBe(false);
+    expect(disclosure.contains(screen.getByLabelText("Job advert text"))).toBe(true);
+    expect(disclosure.contains(screen.getByLabelText("CV or experience text"))).toBe(true);
+
+    // Assert: the review is not folded with it — the four states stay words on the page and every
+    // employer-requirement sentence is readable without opening the intake.
+    for (const label of [
+      "Evidenced by accepted work",
+      "Missing",
+      "Unknown",
+      "Self-reported claim, not validated",
+    ]) {
+      expect(screen.getAllByText(label, { exact: true }).length).toBeGreaterThan(0);
+    }
+    for (const requirement of [
+      `From requirement ${REQUIREMENT_ONE} at version 2.`,
+      `From requirement ${REQUIREMENT_TWO} at version 1.`,
+    ]) {
+      expect(screen.getAllByText(requirement).length).toBeGreaterThan(0);
+      expect(within(intake).queryByText(requirement)).toBeNull();
+    }
   });
 
   it("test_the_gap_groups_by_basis_and_state_and_links_the_evidence", async () => {
