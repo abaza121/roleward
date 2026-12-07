@@ -49,6 +49,34 @@ scope and one reuse signature because the caller built all three before it calle
 module reads no requirement, claim, catalog, source or scope document and imports none of their
 types. Nothing here can widen or narrow a pin.
 
+**A resumed run reuses what already committed.** `RecoveryInputs` carries, per child stage, the pins
+the caller holds for it and the candidate its own authorised read returned. Before a single callable
+is dispatched, `run_split` asks D03's `assess_reuse` about each of those two children and turns an
+eligible candidate into a `REUSED` outcome that keeps the identifier the child committed when it
+first ran: that stage's executable is never called, the gap call joins on the stored identifier, and
+the report never renumbers it. Only the missing work is dispatched, so a resumed run spends no
+provider call or admission allowance on a child that is already committed. Everything else follows
+D04 unchanged: the stages that do run keep their strategies, their admission, their fallbacks and
+their report order.
+
+**An ineligible candidate is a dispatch, not an error.** A stale, revoked, deleted, foreign, partial
+or uncommitted candidate is refused by D03's own eligibility rules and the stage runs again; the
+outcome then carries D03's closed refusal label in `reuse_reason`, so a report says why the work was
+redone without carrying a provider message, a prompt or a model sentence. Recovery is consulted
+before the budget decision, so a run in which nothing fits still reports an already-committed child
+as `REUSED` rather than as work it could not pay for.
+
+**The executor handoff A06 implements.** The review operation builds one `CompatibilityPins` for the
+review it is resuming — owner, journey, kind, the exact pinned source versions, the requirement
+scope digest, the catalog, prompt, schema, policy and model-profile identities and the excluded
+sources — and passes it as `pins`. For each child it holds, it passes the `(pins, ExistingWork)`
+pair its own scoped read returned as `RecoveryInputs(job=..., candidate=...)`; a child it does not
+hold is `None`. The `REUSED`, `COMMITTED`, `FAILED`, `PARTIAL` and `SKIPPED` statuses the report
+publishes are what the operation persists. The gap stage receives `execute_gaps(job_result_id,
+candidate_result_id)`: the two durable identifiers, the stored one for a reused child and the fresh
+one otherwise, and it resolves the two committed analyses from those identifiers itself. A06 owns
+that read and this module never performs it.
+
 **A misconfigured concurrency is refused at entry.** `run_split` raises `ValueError` when
 `max_concurrent` is neither 1 nor 2, or when a two-way run asks for a single slot: the repository's
 typed `ContractValidationError` is the refusal for a document a caller supplied (D-06), while a
@@ -57,17 +85,25 @@ the same choice `LiveBudgetGuard` makes for a misconfigured cap. Nothing is disp
 raises.
 
 Deliberately not here: no worker, queue, lease, retry or route (A04/A05/A06), no settings flag and
-no production default change (the application stays serial), no provider call, no budget-ledger
-write, no persistence, no thread or task group, and no prompt or model text in the report.
+no production default change (the application stays serial), no store read or recovery wiring (A06
+builds `RecoveryInputs` from its own scoped read), no provider call, no budget-ledger write, no
+persistence, no thread or task group, and no prompt or model text in the report.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Final
+from typing import Final, get_args
+
+from roleward.engine.runtime.analysis_reuse import (
+    CompatibilityPins,
+    ExistingWork,
+    ReuseReason,
+    assess_reuse,
+)
 
 #: Most child calls one run may have outstanding at once.
 #:
@@ -110,7 +146,10 @@ class ChildStatus(StrEnum):
 
     Attributes:
         COMMITTED: The child produced a validated result and its identifier is durable, so the gap
-            call may join on it. This is the only status that carries a `result_id`.
+            call may join on it.
+        REUSED: The child was already committed under these exact pins, so this run adopted that
+            result instead of calling the child again. It carries the identifier the child committed
+            then, which the gap call joins on exactly as it joins a fresh commit.
         FAILED: The child ran and produced no usable result. Its work is not reusable and it blocks
             the gap call.
         PARTIAL: The child ran and produced an incomplete result. A partial result is not a
@@ -122,6 +161,7 @@ class ChildStatus(StrEnum):
     """
 
     COMMITTED = "committed"
+    REUSED = "reused"
     FAILED = "failed"
     PARTIAL = "partial"
     SKIPPED = "skipped"
@@ -157,6 +197,9 @@ class SplitReason(StrEnum):
         CHILD_FAILED: A child failed, so the gap call could not join on it.
         CHILD_PARTIAL: A child returned a partial result, which is not a committed dependency.
         NOT_STARTED: A child the strategy handed over never ran.
+        RECOVERED: A child was already committed under these pins, so no overlap was dispatched for
+            it and the remaining work ran serially. It is not a failure: the requested shape was not
+            needed because one child had nothing left to do.
     """
 
     BUDGET = "budget"
@@ -165,6 +208,7 @@ class SplitReason(StrEnum):
     CHILD_FAILED = "child_failed"
     CHILD_PARTIAL = "child_partial"
     NOT_STARTED = "not_started"
+    RECOVERED = "recovered"
 
 
 #: Every label a report may carry in `serial_fallback_reason`, by value.
@@ -178,11 +222,19 @@ _JOIN_REASONS: Final[Mapping[ChildStatus, str]] = {
     ChildStatus.BUDGET_REFUSED: SplitReason.BUDGET,
 }
 
+#: The statuses a gap call may join on: a fresh commit and a child reused from an earlier run.
+_JOINABLE_STATUSES: Final[frozenset[ChildStatus]] = frozenset(
+    (ChildStatus.COMMITTED, ChildStatus.REUSED)
+)
+
 #: Shape one closed label has: lower snake case, at most sixty-four characters.
 #:
 #: A provider message, a prompt or a model sentence contains spaces, punctuation or capitals, so
 #: nothing of the kind can be stored as a label even if a caller tried to.
 _LABEL_PATTERN: Final[re.Pattern[str]] = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+#: D03's closed reuse vocabulary, read from the alias so this module cannot drift from it.
+_REUSE_REASONS: Final[frozenset[str]] = frozenset(get_args(ReuseReason.__value__))
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,30 +249,57 @@ class ChildOutcome:
         stage: Which child settled.
         status: Closed status the call ended as.
         result_id: Durable identifier of the committed child's result, present exactly when the
-            status is `COMMITTED`. It is the value a gap call is joined on, so a status that commits
-            nothing carries none — a partial or failed child has nothing another step may reuse.
-        reason: Closed label explaining a status that is not `COMMITTED`, or `None` for a committed
-            child. It is never provider text: the label is lower snake case with no whitespace, so a
-            provider message, a prompt or a model sentence cannot be recorded as one.
+            status is `COMMITTED` or `REUSED`. It is the value a gap call is joined on, so a status
+            that commits nothing carries none — a partial or failed child has nothing another step
+            may reuse.
+        reason: Closed label explaining a status that is not `COMMITTED` or `REUSED`, or `None` for
+            a child that settled with a result to join on. It is never provider text: the label is
+            lower snake case with no whitespace, so a provider message, a prompt or a model sentence
+            cannot be recorded as one.
+        reuse_reason: D03's closed compatibility label when the run consulted the caller's existing
+            work for this stage: `exact_match` for a reused child and the refusal label for one that
+            had to be dispatched again. It is `None` when no candidate was supplied, and it is the
+            same closed vocabulary D03 publishes, never free text.
     """
 
     stage: SplitStage
     status: ChildStatus
     result_id: str | None = None
     reason: str | None = None
+    reuse_reason: ReuseReason | None = None
 
     def __post_init__(self) -> None:
         """Prove the outcome states one status over the identifier and label that status implies.
 
         Raises:
             ValueError: If a committed child names no durable result, if a committed child states a
-                reason, if a child that did not commit names a result, or if a child that did not
-                commit names no closed label.
+                reason, if a child that did not commit names a result, if a child that did not
+                commit names no closed label, if a reused child is not the one D03's eligible
+                decision states, or if a recorded reuse label is outside D03's closed vocabulary.
         """
+        if self.status is ChildStatus.REUSED:
+            self._require_reused()
+            return
         if self.status is ChildStatus.COMMITTED:
             self._require_committed()
+        else:
+            self._require_attempted_without_result()
+        self._require_refusal_label()
+
+    def _require_closed_reuse_label(self) -> None:
+        """Require any recorded reuse reason to be one of D03's closed labels.
+
+        Raises:
+            ValueError: If the label is outside the published vocabulary. A provider message, a
+                prompt or a model sentence contains spaces or capitals, so no such text can be
+                recorded as a label even if a caller tried to.
+        """
+        if self.reuse_reason is None or self.reuse_reason in _REUSE_REASONS:
             return
-        self._require_attempted_without_result()
+        raise ValueError(
+            "a recorded reuse reason is one of the compatibility vocabulary's closed labels, so no "
+            "provider message, prompt or model sentence can be recorded as one."
+        )
 
     def _require_committed(self) -> None:
         """Require a commit to carry its durable identifier and nothing else.
@@ -238,6 +317,48 @@ class ChildOutcome:
             raise ValueError(
                 "a committed child states no reason: it settled with a result to join on, and a "
                 "label beside that result would read as doubt about it."
+            )
+
+    def _require_reused(self) -> None:
+        """Require a reused child to keep its original identifier under D03's eligible label.
+
+        Raises:
+            ValueError: If the reused child names no durable result, states an outcome reason, or
+                does not carry `exact_match`. A reused child settles with a result it committed when
+                it first ran, and only D03's eligible decision may produce one.
+        """
+        self._require_closed_reuse_label()
+        if self.result_id is None or not self.result_id.strip():
+            raise ValueError(
+                "a reused child keeps the durable result identifier it already committed; a reused "
+                "child with nothing to join on would silently lose that history."
+            )
+        if self.reason is not None:
+            raise ValueError(
+                "a reused child states no outcome reason: it settled with the result it committed "
+                "when it first ran, and a label beside that result would read as doubt about it."
+            )
+        if self.reuse_reason != "exact_match":
+            raise ValueError(
+                "a reused child carries the exact_match label of the eligible decision that "
+                "adopted it; only D03's eligible decision may reuse a child."
+            )
+
+    def _require_refusal_label(self) -> None:
+        """Require a recorded reuse label on a dispatched stage to be one of D03's refusals.
+
+        Raises:
+            ValueError: If the label is outside D03's closed vocabulary, or if it is `exact_match`
+                on a stage that was dispatched. An eligible decision reuses its child instead of
+                dispatching it, so that pair contradicts itself.
+        """
+        self._require_closed_reuse_label()
+        if self.reuse_reason is None:
+            return
+        if self.reuse_reason == "exact_match":
+            raise ValueError(
+                "a dispatched child records a refusal label: an eligible decision reuses its child "
+                "rather than dispatching it, so a dispatch labelled exact_match is a defect."
             )
 
     def _require_attempted_without_result(self) -> None:
@@ -287,6 +408,25 @@ class SplitLimits:
 
 
 @dataclass(frozen=True, slots=True)
+class RecoveryInputs:
+    """What the caller already holds, keyed by stage, with its own pins.
+
+    A resumed run starts from what the application's authorised read found, not from what this
+    module could guess: each member is the pins the caller holds for that child plus the one
+    candidate it read under its own owner and journey scope, or `None` when the caller holds nothing
+    for that stage. The pairs travel as a whole so the handoff states what was considered rather
+    than only what was decided, and nothing here is read from a store, a clock or a provider.
+
+    Attributes:
+        job: The advert child's pins and the candidate the caller read, or `None`.
+        candidate: The candidate child's pins and the candidate the caller read, or `None`.
+    """
+
+    job: tuple[CompatibilityPins, ExistingWork] | None = None
+    candidate: tuple[CompatibilityPins, ExistingWork] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class SplitReport:
     """One run's deterministic answer: its strategy, its three outcomes and what it observed.
 
@@ -300,7 +440,8 @@ class SplitReport:
             and `MAX_CONCURRENT`. It is what the run's recorder observed, never an assumption.
         serial_fallback_reason: `None` when the run took the requested shape and started its gap
             call, otherwise the closed label naming why it did not: the aggregate admission was
-            refused, the provider limited or timed out, or a child did not commit.
+            refused, the provider limited or timed out, a child did not commit, or a child was
+            already committed under these pins so there was no overlap left to dispatch.
         gap_started: Whether the gap call was dispatched. `False` always accompanies a reason, so a
             silent gap stop is impossible.
     """
@@ -523,6 +664,8 @@ def run_split(
     *,
     strategy: Strategy,
     limits: SplitLimits,
+    pins: CompatibilityPins | None = None,
+    recovery: RecoveryInputs | None = None,
     execute_job: ChildCall,
     execute_candidate: ChildCall,
     execute_gaps: Callable[[str, str], ChildOutcome],
@@ -534,21 +677,30 @@ def run_split(
     """Run one review's children under the requested strategy and report what the run became.
 
     The decisions happen in a fixed order, so a caller can predict which one a given set of facts
-    reaches: the concurrency is validated, a run that cannot admit even one call is refused whole,
-    a known provider limit forbids the overlap, the aggregate admission is asked for the
-    `(job, candidate)` pair, and only then is anything dispatched. Serial is what remains.
+    reaches: the concurrency is validated, the caller's already-committed children are selected (or
+    refused with a closed reason), a run that cannot admit even one of the remaining calls is
+    refused whole, a known provider limit forbids the overlap, the aggregate admission is asked for
+    the `(job, candidate)` pair that is actually left to dispatch, and only then is anything
+    dispatched. Serial is what remains.
 
     Args:
         strategy: Strategy the caller asked for. `TWO_WAY` needs `max_concurrent == 2`.
         limits: Admission facts of the run: the concurrency, whether one call fits and whether the
             provider reported a rate limit or timeout.
+        pins: The pins both children of this review share, which is what each recovery candidate is
+            judged against. It is required as soon as `recovery` names a candidate and unused by a
+            run that resumes nothing.
+        recovery: What the caller already holds, keyed by stage, or `None` for a fresh run. A
+            compatible, current, authorised committed child is adopted under its original result
+            identifier and that stage's executable is never called.
         execute_job: The advert child call.
         execute_candidate: The candidate child call.
-        execute_gaps: The gap call, which receives the two committed children's result identifiers.
-            It is called only when both children `COMMITTED`.
+        execute_gaps: The gap call, which receives the two durable child result identifiers — the
+            stored one for a reused child — and is called only when both children committed or were
+            reused.
         admit: Aggregate budget admission for the two-way pair. It is consulted once, before either
-            child is dispatched, and only by a two-way run: a serial run's single-call admission is
-            `limits.single_task_fits`.
+            child is dispatched, and only when both children still need a call: a serial run's
+            single-call admission is `limits.single_task_fits`, and a recovered child needs none.
         execute: The caller's executor, which receives at most `max_concurrent` callables in one
             dispatch, in report order, and reports one outcome per call it ran.
         observe: Observer called once per stage that settled, in the order the run settled them,
@@ -562,18 +714,28 @@ def run_split(
         started.
 
     Raises:
-        ValueError: If `max_concurrent` is neither 1 nor 2, if a two-way run asks for one slot, or
-            if the executor reports an outcome the batch could not have produced.
+        ValueError: If `max_concurrent` is neither 1 nor 2, if a two-way run asks for one slot, if a
+            recovery candidate is supplied without the pins to judge it, or if the executor reports
+            an outcome the batch could not have produced.
     """
     _require_supported(strategy, limits)
+    reused, refused = _select(pins, recovery)
     observed = SplitRecorder() if recorder is None else recorder
     owned = observed if recorder is None else None
     if not limits.single_task_fits:
-        return _nothing_fits(observed, observe)
-    applied, fallback = _applied(strategy, limits, admit)
-    job, candidate = _children(
-        applied, execute_job, execute_candidate, execute=execute, recorder=owned, observe=observe
+        return _nothing_fits(reused, refused, observed, observe)
+    applied, fallback = _applied(strategy, limits, admit, overlap=not reused)
+    settled = _children(
+        applied,
+        reused,
+        refused,
+        {SplitStage.JOB: execute_job, SplitStage.CANDIDATE: execute_candidate},
+        execute=execute,
+        recorder=owned,
+        observe=observe,
     )
+    job = settled[SplitStage.JOB]
+    candidate = settled[SplitStage.CANDIDATE]
     gaps, gap_started = _join(
         job, candidate, execute_gaps, execute=execute, recorder=owned, observe=observe
     )
@@ -589,35 +751,116 @@ def run_split(
     )
 
 
+def _select(
+    pins: CompatibilityPins | None,
+    recovery: RecoveryInputs | None,
+) -> tuple[dict[SplitStage, ChildOutcome], dict[SplitStage, ReuseReason]]:
+    """Select every compatible committed child before a single call is dispatched.
+
+    The question is D03's, asked unchanged: the same pins, the same eligibility rules and the same
+    closed reasons. A stage whose candidate is eligible becomes `REUSED` and keeps the identifier it
+    already committed; every other stage is dispatched normally and carries the refusal label, so a
+    report says why the work was redone rather than leaving a reader to guess.
+
+    Args:
+        pins: The pins both children of this review share, or `None` when nothing is resumed.
+        recovery: What the caller already holds, keyed by stage, or `None`.
+
+    Returns:
+        The reused outcome by stage, and the closed refusal reason by the stage it was refused for.
+
+    Raises:
+        ValueError: If a candidate was supplied without the pins to judge it. That is a composition
+            defect: nothing could be decided, and dispatching anyway would redo committed work.
+    """
+    reused: dict[SplitStage, ChildOutcome] = {}
+    refused: dict[SplitStage, ReuseReason] = {}
+    if recovery is None:
+        return reused, refused
+    held = ((SplitStage.JOB, recovery.job), (SplitStage.CANDIDATE, recovery.candidate))
+    for stage, candidate in held:
+        if candidate is None:
+            continue
+        if pins is None:
+            raise ValueError(
+                "a recovery selection needs the pins both children share: without them no "
+                "compatibility question can be asked, and dispatching anyway would redo work the "
+                "caller already holds."
+            )
+        decision = assess_reuse(pins, candidate[1])
+        if not decision.eligible:
+            refused[stage] = decision.reason
+            continue
+        reused[stage] = ChildOutcome(
+            stage, ChildStatus.REUSED, decision.run_id, None, decision.reason
+        )
+    return reused, refused
+
+
 def _children(
     strategy: Strategy,
-    execute_job: ChildCall,
-    execute_candidate: ChildCall,
+    reused: Mapping[SplitStage, ChildOutcome],
+    refused: Mapping[SplitStage, ReuseReason],
+    calls: Mapping[SplitStage, ChildCall],
     *,
     execute: ChildExecutor,
     recorder: SplitRecorder | None,
     observe: Callable[[SplitStage, ChildStatus], None],
-) -> tuple[ChildOutcome, ChildOutcome]:
-    """Run the two extraction children together or one after the other.
+) -> dict[SplitStage, ChildOutcome]:
+    """Run only the extraction children that the caller's committed work does not already satisfy.
+
+    A reused child settles before anything is dispatched: it keeps its stored identifier, is
+    reported once to the observer and never reaches the executor, so a resumed run cannot redo it.
+    The rest are dispatched together or one at a time exactly as D04 decided.
 
     Args:
         strategy: Strategy this run applies.
-        execute_job: The advert child call.
-        execute_candidate: The candidate child call.
+        reused: The children already committed under these pins, by stage.
+        refused: D03's refusal label for each candidate that had to be dispatched again.
+        calls: The callable each stage runs, by stage.
         execute: Injected executor.
         recorder: Recorder the module owns, or `None` when the caller's executor owns it.
         observe: Observer called once per settled stage.
 
     Returns:
-        The job outcome and the candidate outcome, whichever order they settled in.
+        One outcome per extraction child, by stage.
     """
-    stages = ((SplitStage.JOB, execute_job), (SplitStage.CANDIDATE, execute_candidate))
-    if strategy is Strategy.TWO_WAY:
-        outcomes = _dispatch(stages, execute=execute, recorder=recorder, observe=observe)
-        return outcomes[0], outcomes[1]
-    job = _dispatch(stages[:1], execute=execute, recorder=recorder, observe=observe)[0]
-    candidate = _dispatch(stages[1:], execute=execute, recorder=recorder, observe=observe)[0]
-    return job, candidate
+    settled: dict[SplitStage, ChildOutcome] = {}
+    pending: list[tuple[SplitStage, ChildCall]] = []
+    for stage in (SplitStage.JOB, SplitStage.CANDIDATE):
+        recovered = reused.get(stage)
+        if recovered is not None:
+            observe(stage, recovered.status)
+            settled[stage] = recovered
+            continue
+        pending.append((stage, calls[stage]))
+    batches: tuple[tuple[tuple[SplitStage, ChildCall], ...], ...] = (
+        (tuple(pending),)
+        if strategy is Strategy.TWO_WAY and pending
+        else tuple((call,) for call in pending)
+    )
+    for batch in batches:
+        for outcome in _dispatch(batch, execute=execute, recorder=recorder, observe=observe):
+            settled[outcome.stage] = _with_refusal(outcome, refused)
+    return settled
+
+
+def _with_refusal(outcome: ChildOutcome, refused: Mapping[SplitStage, ReuseReason]) -> ChildOutcome:
+    """Record D03's closed refusal label on a child that had to be dispatched again.
+
+    Args:
+        outcome: What the executor reported for one stage.
+        refused: The closed refusal reason per stage whose candidate was ineligible.
+
+    Returns:
+        The outcome unchanged when nothing was consulted for that stage, otherwise the same outcome
+        carrying the refusal label. Its status, identifier and reason stay the executor's own, so
+        only the compatibility question is answered here.
+    """
+    reason = refused.get(outcome.stage)
+    if reason is None:
+        return outcome
+    return replace(outcome, reuse_reason=reason)
 
 
 def _join(
@@ -670,12 +913,13 @@ def _joined_identifiers(job: ChildOutcome, candidate: ChildOutcome) -> tuple[str
         candidate: The candidate child's outcome.
 
     Returns:
-        Both identifiers when both children committed, otherwise `None`. The pair is read from the
-        outcomes rather than from any identifier the caller supplied, so a gap call is joined on
-        exactly what was committed.
+        Both identifiers when both children settled with a durable result — a fresh commit or a
+        child reused from an earlier run — otherwise `None`. The pair is read from the outcomes
+        rather than from any identifier the caller supplied, so a gap call is joined on exactly what
+        was committed, including the original identifier of a reused child.
     """
-    job_id = job.result_id if job.status is ChildStatus.COMMITTED else None
-    candidate_id = candidate.result_id if candidate.status is ChildStatus.COMMITTED else None
+    job_id = job.result_id if job.status in _JOINABLE_STATUSES else None
+    candidate_id = candidate.result_id if candidate.status in _JOINABLE_STATUSES else None
     if job_id is None or candidate_id is None:
         return None
     return job_id, candidate_id
@@ -706,24 +950,32 @@ def _applied(
     strategy: Strategy,
     limits: SplitLimits,
     admit: Callable[[tuple[SplitStage, ...]], bool],
+    *,
+    overlap: bool,
 ) -> tuple[Strategy, str | None]:
     """Decide the strategy this run applies, and why it differs from the requested one.
 
-    A known rate limit or timeout is read before the admission, because asking the aggregate budget
-    to admit an overlap the provider cannot serve would reserve for a call that will not run. A
-    refused admission then falls back to serial, which the caller has already stated is possible
-    through `SplitLimits.single_task_fits`.
+    A child the caller already committed is not dispatched, so an overlap over it would reserve
+    admission for a provider call that never happens: a resumed run therefore applies serial and
+    names recovery rather than asking the aggregate budget for a pair it no longer has. When both
+    children still need a call, a known rate limit or timeout is read before the admission, because
+    asking the aggregate budget to admit an overlap the provider cannot serve would reserve for a
+    call that will not run. A refused admission then falls back to serial, which the caller has
+    already stated is possible through `SplitLimits.single_task_fits`.
 
     Args:
         strategy: Strategy the caller asked for.
         limits: Admission facts of the run.
         admit: Aggregate admission callback, consulted for a two-way request only.
+        overlap: Whether both children still need a call, which is the only case an overlap serves.
 
     Returns:
         The strategy the run applies, and `None` or the closed label naming the fallback.
     """
     if strategy is Strategy.SERIAL:
         return Strategy.SERIAL, None
+    if not overlap:
+        return Strategy.SERIAL, SplitReason.RECOVERED
     limited = _provider_limit(limits)
     if limited is not None:
         return Strategy.SERIAL, limited
@@ -751,27 +1003,41 @@ def _provider_limit(limits: SplitLimits) -> str | None:
 
 
 def _nothing_fits(
-    observed: SplitRecorder, observe: Callable[[SplitStage, ChildStatus], None]
+    reused: Mapping[SplitStage, ChildOutcome],
+    refused: Mapping[SplitStage, ReuseReason],
+    observed: SplitRecorder,
+    observe: Callable[[SplitStage, ChildStatus], None],
 ) -> SplitReport:
     """Report a run that could not admit even one child call, having dispatched nothing.
 
+    A child the caller already committed needs no admission, so it keeps its `REUSED` outcome here:
+    a resumed run never reports committed work as something it could not pay for. Every stage that
+    still needed a call is refused whole.
+
     Args:
+        reused: The children already committed under these pins, by stage.
+        refused: D03's refusal label for each candidate that would have been dispatched again.
         observed: The run's recorder, whose peak stays zero because nothing was dispatched.
         observe: Observer called once per stage, in report order.
 
     Returns:
-        A serial report in which every stage is `BUDGET_REFUSED` with the `budget` label and the gap
-        call did not start (plan §3, "otherwise report budget exhaustion").
+        A serial report in which every stage that still needed a call is `BUDGET_REFUSED` with the
+        `budget` label and the gap call did not start (plan §3, "otherwise report budget
+        exhaustion").
     """
-    outcomes = tuple(
-        ChildOutcome(stage, ChildStatus.BUDGET_REFUSED, None, SplitReason.BUDGET)
-        for stage in REPORT_ORDER
-    )
+    outcomes: list[ChildOutcome] = []
+    for stage in REPORT_ORDER:
+        recovered = reused.get(stage)
+        if recovered is not None:
+            outcomes.append(recovered)
+            continue
+        refused_outcome = ChildOutcome(stage, ChildStatus.BUDGET_REFUSED, None, SplitReason.BUDGET)
+        outcomes.append(_with_refusal(refused_outcome, refused))
     for outcome in outcomes:
         observe(outcome.stage, outcome.status)
     return SplitReport(
         strategy=Strategy.SERIAL,
-        outcomes=outcomes,
+        outcomes=tuple(outcomes),
         peak_outstanding=observed.peak,
         serial_fallback_reason=SplitReason.BUDGET,
         gap_started=False,
