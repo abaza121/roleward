@@ -461,7 +461,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Acceptance: `npm run test -- --run src/features/goal/GoalPage.test.tsx && npm run typecheck`.
   Allowlist: `frontend/src/features/goal/**`.
 
-- [ ] **W5.06 · Build the gap editor** · lane E · est 1.0 · deps: W5.05
+- [x] **W5.06 · Build the gap editor** · lane E · est 1.0 · deps: W5.05
+  <sub>Done at `19fd7aa` (lane `147fa69`): one versioned revision per learner action, removal copy derived from the target's basis (an employer requirement survives as uncovered; a learner-added target never claims one), a stale `409` keeps the staged change, names both versions and offers one explicit retry, and evidence is never implied to change. 20 goal tests; gate 680 Vitest, 76 Playwright, typecheck/lint/build clean.</sub>
   Add a canonical skill, remove a target, confirm the versioned revision, warn that a removed
   employer target stays uncovered, and recover from a stale 409 without discarding edits.
   Acceptance: `npm run test -- --run src/features/goal/GapEditor.test.tsx`.
