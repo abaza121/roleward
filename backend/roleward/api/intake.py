@@ -15,9 +15,9 @@ catalogue plus this module's three strict payload/result/handler triples:
 * `ingest_source` — commit one private text as a new immutable snapshot (paste, or a confirmed
   preview edit). The handler delegates to `SourceIngestionService`, which owns normalisation, the
   replay guard and the single commit boundary.
-* `acquire_source_url` — resolve one fixture locator through the `SourceAcquisition` port. It mints
-  no identity and writes no record; a refusal is the typed `SourceAcquisitionError` the service
-  turns into paste fallback.
+* `acquire_source_url` — resolve one locator through the `SourceAcquisition` port, whichever
+  adapter the composition selected. It mints no identity and writes no record; a refusal is the
+  typed `SourceAcquisitionError` the service turns into paste fallback.
 * `preview_source_pdf` — run the `PdfPreview` gates and return editable text with page locators. It
   is explicitly non-authoritative: no snapshot, no receipt, no journal row and no source identifier
   exists for a preview.
@@ -79,14 +79,19 @@ because this module writes no log line at all and the refusing adapters write no
 successful preview does return the extracted text — that is the editable value the learner confirms
 — but it writes nothing, and only a confirmation stores text.
 
-Fixture mode only
------------------
-`build_intake_service` wires the frozen fixture adapters by default: `FixtureSourceAcquisition`
-resolves the committed synthetic URLs and refuses everything else, and `FixturePdfPreview` parses
-only the registered synthetic PDF. No network, no live scanner, no model call and no provider
-credential is reachable from this module. A test may inject its own ports, which is how the harness
-proves each gate; operational URL transport (I1-01/S2-01) and scanning (S2-02/S6-04) replace the
-adapters behind the same protocols without touching this service.
+Acquisition and preview adapters are selected by injection, never by this module
+---------------------------------------------------------------------------
+The two replaceable ports are arguments, not decisions: this module names no adapter of its own
+and reads no setting. `build_intake_service` defaults each one to its frozen fixture
+implementation — `FixtureSourceAcquisition` resolves the committed synthetic URLs and refuses every
+other locator, and `FixturePdfPreview` parses only the registered synthetic PDF — and the
+application picks otherwise by passing the port in. That is how the operational
+`HttpSourceAcquisition` is selected (B5.05): `roleward.api.routes.inputs.input_acquisition_port` is
+the one dependency a deployment resolves, and a composition that wants live acquisition supplies
+the adapter there or overrides the dependency. Both paths therefore reach `IntakeService` through
+the same `acquisition=` seam, so a replacement needs no change here, no route change and no new
+refusal. No network, no live scanner, no model call and no provider credential is reachable from
+this module.
 
 Deliberately not here
 ---------------------
@@ -950,17 +955,21 @@ def build_intake_service(
     deletion: SourceDeletionStore | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> IntakeService:
-    """Build the intake service with the frozen fixture adapters unless a caller injects others.
+    """Build the intake service over the ports the caller selected, with fixture defaults.
 
     This is the composition the application uses and the one a test harness mirrors: the same
-    service, with the fixture adapters in place of operational transport and scanning.
+    service, with the frozen fixture adapters unless the caller passes another port. The operational
+    `HttpSourceAcquisition` is chosen the same way the fixture one is, from outside this module, so
+    a deployment selects live URL acquisition without a change here.
 
     Args:
         store: Scope-filtered record store the journey guard reads.
         ingestion: The engine's `ingest_source` service.
         new_run_id: Source of facade run identifiers.
         acquisition: URL acquisition port to use; `None` uses `FixtureSourceAcquisition`, which
-            resolves the committed synthetic fixtures and refuses every other locator.
+            resolves the committed synthetic fixtures and refuses every other locator. An
+            operational composition passes `HttpSourceAcquisition` instead, and this service cannot
+            tell the two apart beyond the port's own contract.
         preview: PDF preview port to use; `None` uses `FixturePdfPreview`, which parses only the
             registered synthetic PDF behind its fail-closed scanner.
         deletion: Transactional source-deletion port, or `None` when the caller serves only the
