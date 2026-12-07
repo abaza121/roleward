@@ -505,6 +505,69 @@
   background-color: var(--roleward-surface-muted);
 }
 
+/*
+ * The launch regions: one heading, one muted fact line and one wrapped action row.
+ *
+ * They are one column inside the page's own width, never a full-bleed band, because the region is a
+ * sentence about the address rather than a place to work. The muted fact line carries the read's
+ * own values, so a stored reference is never the only thing naming the activity, and every control
+ * keeps the 44 px target and the visible focus ring the page's buttons have.
+ */
+.launchRegion {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-width: 42rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+}
+
+.launchHeading {
+  margin-block: 0;
+  font-size: 1.15rem;
+  line-height: 1.4;
+}
+
+.launchFact {
+  margin-block: 0;
+  max-width: 42rem;
+  line-height: 1.55;
+  color: var(--roleward-text-muted);
+}
+
+.launchActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+/* A link beside those buttons keeps their target height, so one action row is one rhythm. */
+.launchAction {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  min-block-size: var(--roleward-target-min);
+  padding-inline: 0.9rem;
+  padding-block: 0.45rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  color: var(--roleward-text);
+  text-decoration: none;
+}
+
+.launchAction:hover {
+  background-color: var(--roleward-surface);
+}
+
+.launchAction:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
 .inspectorBody {
   display: flex;
   flex-direction: column;

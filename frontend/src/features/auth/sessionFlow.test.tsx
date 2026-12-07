@@ -216,6 +216,64 @@ describe("session flow", () => {
     expect(await screen.findByText(/saved at .*\(version 2\)/i)).toBeDefined();
   });
 
+  it("returns to the guarded address with its query after signing in", async () => {
+    // Arrange: the address asks for a Notebook launch whose plan version is not a whole number, so
+    // the page renders its own refusal from the query alone and reads nothing behind it.
+    const address = "/app/journey/notebook?activity=activity%3Asynthetic&plan=two";
+    const fetchMock = vi.fn(
+      stubFetch([
+        { path: "/api/v1/meta", respond: metaResponse },
+        { path: "/api/v1/auth/session", respond: () => jsonResponse(401, ANONYMOUS) },
+        {
+          path: "/api/v1/auth/login",
+          method: "POST",
+          respond: () => jsonResponse(200, successBody(SESSION_VIEW)),
+        },
+        {
+          path: "/api/v1/journeys",
+          respond: () =>
+            jsonResponse(
+              200,
+              successBody({ schema_version: 1, journeys: [journeySummary()] }),
+            ),
+        },
+        {
+          path: `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}/notebook`,
+          respond: () =>
+            jsonResponse(
+              200,
+              successBody({
+                schema_version: 1,
+                version: 1,
+                notebook: {
+                  schema_version: 1,
+                  journey_id: JOURNEY_ID,
+                  plan_id: "plan:01a24276-7600-71e9-a083-f932b7e2d623",
+                  plan_version: 2,
+                  selected_snapshot_ids: [],
+                  excluded_snapshot_ids: [],
+                  active_packs: [],
+                  note_ids: [],
+                },
+                sources: [],
+              }),
+            ),
+        },
+      ]),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const router = renderRoute(address);
+
+    // Act: the visitor asks for the guarded address, is sent to sign in, and signs in.
+    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeDefined();
+    submitSignIn("learner@example.test", "synthetic passphrase 12");
+
+    // Assert: the page that was asked for is the page that opens, with both query parameters.
+    expect(await screen.findByRole("status", { name: "This link is incomplete" })).toBeDefined();
+    expect(router.state.location.pathname).toBe("/app/journey/notebook");
+    expect(router.state.location.search).toBe("?activity=activity%3Asynthetic&plan=two");
+  });
+
   it("issues no session read on the public landing page", async () => {
     // Arrange: the public tree mounts neither the layout nor a guard, so the session route is the
     // one answer the stub table must never be asked for. A rejected unexpected request would be a

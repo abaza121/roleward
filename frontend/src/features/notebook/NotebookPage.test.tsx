@@ -41,6 +41,7 @@ import {
   successBody,
 } from "../../test/apiStubs";
 import type { ApiStub, StubbedRequest } from "../../test/apiStubs";
+import type { TestRouter } from "../../test/renderRoute";
 
 /**
  * Component tests for the notebook and tutor page.
@@ -80,6 +81,9 @@ const READING_ID = "activity:0190f3a0-1100-7000-8000-abcdefabcdef";
 
 /** Project activity the activity list offers once the exercise is being taught. */
 const PROJECT_ID = "activity:0190f3a0-1200-7000-8000-abcdefabcdef";
+
+/** Activity reference no read in these fixtures publishes, for a link that names a missing activity. */
+const ABSENT_ID = "activity:0190f3a0-4200-7000-8000-abcdefabcdef";
 
 /** Objective the project activity serves, distinct from the exercise's. */
 const PROJECT_OBJECTIVE_ID = "objective:0190f3a0-2100-7000-8000-abcdefabcdef";
@@ -1237,24 +1241,28 @@ function AssessmentArrival(): JSX.Element {
  * Mounts the page in a memory router, as the shell's route table does.
  *
  * A router is required because the page's assessment action is a link: its destination and the
- * state it carries are one router entry, so a test without a router could assert neither.
- * @returns The render result, so a test can inspect the tree or unmount the page.
+ * state it carries are one router entry, so a test without a router could assert neither. The page
+ * also reads its launch from the address, so a test may mount it with a query and read the address
+ * a navigation produced from the returned router.
+ * @param search Query string the address carries, including its leading `?`, or nothing.
+ * @returns The render result and the router the page runs on.
  */
-function renderPage(): RenderResult {
+function renderPage(search = ""): RenderResult & { readonly router: TestRouter } {
   const router = createMemoryRouter(
     [
       { path: NOTEBOOK_ROUTE, element: <NotebookPage journeyId={JOURNEY_ID} /> },
       { path: ASSESSMENT_PATH, element: <AssessmentArrival /> },
     ],
-    { initialEntries: [NOTEBOOK_ROUTE] },
+    { initialEntries: [`${NOTEBOOK_ROUTE}${search}`] },
   );
-  return render(
+  const rendered = render(
     <AppProviders>
       <SessionProvider>
         <RouterProvider router={router} />
       </SessionProvider>
     </AppProviders>,
   );
+  return { ...rendered, router };
 }
 
 /**
@@ -2451,5 +2459,312 @@ describe("NotebookPage drawers", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+/*
+ * The launch.
+ *
+ * The card's contract: a link names one activity, and the page opens exactly that activity or
+ * refuses with the reason it cannot. Every refusal here asserts the request list rather than the
+ * absence of a rendered lesson, because the point is that no write was sent at all: a refused
+ * launch has the two authorised reads and nothing else. The ordinary entry is asserted beside them
+ * so the launch cannot have widened by accident.
+ */
+
+/** The search a link writes for one activity at one plan version, encoded as the producer writes it. */
+function launchSearch(activityId: string, planVersion: number): string {
+  return `?activity=${encodeURIComponent(activityId)}&plan=${String(planVersion)}`;
+}
+
+describe("NotebookPage launch", () => {
+  it("opens the named activity even when the recommendation names a different one", async () => {
+    // The runtime recommends the reading activity; the link names the project activity instead.
+    const recorder = serve({
+      progress: () => ok(readingReport()),
+      activities: () => ok(planActivities(READING_FIRST_PLAN)),
+    });
+    renderPage(launchSearch(PROJECT_ID, 2));
+    await waitForReady();
+
+    // The two reads ran, and the chain that followed is the named activity's own.
+    expect(recorder.progress).toHaveLength(1);
+    expect(recorder.activityReads).toHaveLength(1);
+    expect(recorder.activityReads[0]?.url).toBe(ACTIVITIES_PATH);
+    expect(recorder.preparations).toHaveLength(1);
+    expect(recorder.preparations[0]?.url).toBe(PROJECT_PREPARE_PATH);
+    expect(recorder.preparations[0]?.body).toMatchObject({
+      plan_id: PLAN_ID,
+      plan_version: 2,
+      objective_id: PROJECT_OBJECTIVE_ID,
+    });
+    expect(recorder.lessons.map((request) => request.url)).toEqual([PROJECT_LESSONS_PATH]);
+    expect(recorder.sessions[0]?.body).toMatchObject({ activity_id: PROJECT_ID });
+
+    // The lesson and rubric are the named activity's, not the recommendation's.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(regionText("Lesson")).toContain(PROJECT_RUBRIC_ID);
+    expect(regionText("Lesson")).toContain(PROJECT_RUBRIC_VERSION);
+    expect(regionText("Lesson")).not.toContain(RUBRIC.id);
+    expect(screen.queryByRole("status", { name: "This activity has no assessed lesson" })).toBeNull();
+  });
+
+  it("opens the named activity when the runtime recommends nothing", async () => {
+    // The report recommends nothing at this watermark, and the link still names a scheduled one.
+    const recorder = serve({ progress: () => ok(EMPTY_REPORT) });
+    renderPage(launchSearch(ACTIVITY_ID, 2));
+    await waitForReady();
+
+    // The null recommendation is not this page's state: all five steps ran for the named activity.
+    expect(recorder.progress).toHaveLength(1);
+    expect(recorder.activityReads).toHaveLength(1);
+    expect(recorder.preparations.map((request) => request.url)).toEqual([PREPARE_PATH]);
+    expect(recorder.lessons.map((request) => request.url)).toEqual([LESSONS_PATH]);
+    expect(recorder.sessions[0]?.body).toMatchObject({ activity_id: ACTIVITY_ID });
+    expect(regionText("Lesson")).toContain(RUBRIC.id);
+    expect(screen.queryByText("No activity is recommended")).toBeNull();
+  });
+
+  it("refuses a stale plan version without preparing a pack or starting a session", async () => {
+    const recorder = serve();
+    renderPage(launchSearch(ACTIVITY_ID, 3));
+
+    const region = await screen.findByRole("status", { name: "This link is out of date" });
+    const text = normalised(region.textContent);
+    expect(text).toContain("Your approved plan changed after this link was made.");
+    expect(text).toContain("plan version 3");
+    expect(text).toContain("version 2");
+    expect(text).toContain(ACTIVITY_ID);
+    // The current document publishes that id, so the read's own title is stated beside it.
+    expect(text).toContain(EXERCISE_TITLE);
+    expect(
+      within(region).getByRole("button", { name: "Open the current recommendation" }),
+    ).not.toBeNull();
+    expect(
+      within(region).getByRole("link", { name: "Open your plan" }).getAttribute("href"),
+    ).toBe("/app/journey/plan");
+
+    // Only the two authorised reads happened: no pack, lesson or session was requested.
+    expect(recorder.progress).toHaveLength(1);
+    expect(recorder.activityReads).toHaveLength(1);
+    expect(recorder.preparations).toHaveLength(0);
+    expect(recorder.lessons).toHaveLength(0);
+    expect(recorder.sessions).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "Lesson" })).toBeNull();
+  });
+
+  it("refuses an activity the approved plan does not schedule without any write", async () => {
+    const recorder = serve();
+    renderPage(launchSearch(ABSENT_ID, 2));
+
+    const region = await screen.findByRole("status", {
+      name: "This activity is not in your approved plan",
+    });
+    const text = normalised(region.textContent);
+    expect(text).toContain("schedules no activity with the stored reference");
+    expect(text).toContain(ABSENT_ID);
+    expect(text).toContain("version 2");
+    expect(
+      within(region).getByRole("button", { name: "Open the current recommendation" }),
+    ).not.toBeNull();
+    expect(
+      within(region).getByRole("button", { name: "Choose another activity" }),
+    ).not.toBeNull();
+    expect(
+      within(region).getByRole("link", { name: "Open your path" }).getAttribute("href"),
+    ).toBe("/app/journey/path");
+
+    expect(recorder.preparations).toHaveLength(0);
+    expect(recorder.lessons).toHaveLength(0);
+    expect(recorder.sessions).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "Lesson" })).toBeNull();
+  });
+
+  it("refuses a reading activity with no assessed lesson without any write", async () => {
+    const recorder = serve({ activities: () => ok(planActivities(READING_FIRST_PLAN)) });
+    renderPage(launchSearch(READING_ID, 2));
+
+    const region = await screen.findByRole("status", {
+      name: "This activity has no assessed lesson",
+    });
+    expect(normalised(region.textContent)).toContain(
+      "This activity is a reading. Notebook has no assessed lesson for it.",
+    );
+    // The facts are the read's own values for the entry, rendered as stored references.
+    expect(within(region).getByText(READING_TITLE)).not.toBeNull();
+    expect(within(region).getByText(READING_ID)).not.toBeNull();
+    expect(within(region).getByText("reading")).not.toBeNull();
+    expect(within(region).getByText("20 minutes")).not.toBeNull();
+    expect(
+      within(region).getByRole("link", { name: "Open your path" }),
+    ).not.toBeNull();
+    expect(
+      within(region).getByRole("button", { name: "Choose another activity" }),
+    ).not.toBeNull();
+    // No recommendation control: this refusal does not offer one.
+    expect(
+      within(region).queryByRole("button", { name: "Open the current recommendation" }),
+    ).toBeNull();
+
+    expect(recorder.preparations).toHaveLength(0);
+    expect(recorder.lessons).toHaveLength(0);
+    expect(recorder.sessions).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "Lesson" })).toBeNull();
+  });
+
+  it("renders an incomplete link without sending any request and clears it on the action", async () => {
+    const recorder = serve();
+    const { router } = renderPage(`?activity=${encodeURIComponent(ACTIVITY_ID)}`);
+
+    const region = await screen.findByRole("status", { name: "This link is incomplete" });
+    expect(normalised(region.textContent)).toContain(
+      "This link names an activity but no plan version",
+    );
+    expect(within(region).getByRole("link", { name: "Plan" }).getAttribute("href")).toBe(
+      "/app/journey/plan",
+    );
+
+    // No bootstrap request of any kind was sent, and none of the three writes.
+    expect(recorder.progress).toHaveLength(0);
+    expect(recorder.activityReads).toHaveLength(0);
+    expect(recorder.preparations).toHaveLength(0);
+    expect(recorder.lessons).toHaveLength(0);
+    expect(recorder.sessions).toHaveLength(0);
+    expect(router.state.location.search).toBe(`?activity=${encodeURIComponent(ACTIVITY_ID)}`);
+
+    // Act: the one action the region offers removes the whole query string.
+    fireEvent.click(
+      within(region).getByRole("button", { name: "Clear the link and open Notebook" }),
+    );
+
+    // Assert: the address is the bare pathname and the ordinary entry ran its chain.
+    await waitForReady();
+    expect(router.state.location.pathname).toBe(NOTEBOOK_ROUTE);
+    expect(router.state.location.search).toBe("");
+    expect(screen.queryByRole("status", { name: "This link is incomplete" })).toBeNull();
+    expect(recorder.progress).toHaveLength(1);
+    expect(recorder.preparations).toHaveLength(1);
+    expect(regionText("Lesson")).toContain(RUBRIC.id);
+  });
+
+  it("writes a chosen activity into the address and re-runs the chain for it", async () => {
+    const recorder = serve({
+      progress: () => ok(readingReport()),
+      activities: () => ok(planActivities(READING_FIRST_PLAN)),
+    });
+    const { router } = renderPage();
+    await waitForReady();
+    expect(router.state.location.search).toBe("");
+    const readsBeforeChoice = recorder.activityReads.length;
+
+    openPlanActivities();
+    fireEvent.click(screen.getByRole("button", { name: `Open ${PROJECT_TITLE}` }));
+    await waitFor(() =>
+      expect(recorder.preparations.some((request) => request.url === PROJECT_PREPARE_PATH)).toBe(
+        true,
+      ),
+    );
+    await waitForReady();
+
+    // The address names the chosen activity and the activities read's own plan version.
+    expect(router.state.location.pathname).toBe(NOTEBOOK_ROUTE);
+    expect(router.state.location.search).toBe(launchSearch(PROJECT_ID, 2));
+    // The re-parse started a chain: the plan was read again for the new address, and the project's
+    // own pack, lesson and session were requested after it.
+    expect(recorder.activityReads.length).toBe(readsBeforeChoice + 1);
+    expect(recorder.preparations.at(-1)?.url).toBe(PROJECT_PREPARE_PATH);
+    expect(recorder.lessons.at(-1)?.url).toBe(PROJECT_LESSONS_PATH);
+    expect(recorder.sessions.at(-1)?.body).toMatchObject({ activity_id: PROJECT_ID });
+    expect(regionText("Lesson")).toContain(PROJECT_RUBRIC_ID);
+  });
+
+  it("retries the same named activity after a failed activities read", async () => {
+    let reads = 0;
+    const recorder = serve({
+      activities: () => {
+        reads += 1;
+        return reads === 1
+          ? jsonResponse(404, failureBody("NOT_FOUND", "The plan version is not available."))
+          : ok(planActivities());
+      },
+    });
+    const { router } = renderPage(launchSearch(ACTIVITY_ID, 2));
+
+    const alert = await screen.findByRole("alert");
+    expect(normalised(alert.textContent)).toContain("NOT_FOUND");
+    expect(recorder.preparations).toHaveLength(0);
+    expect(recorder.lessons).toHaveLength(0);
+    expect(recorder.sessions).toHaveLength(0);
+    // The intent stays in the address, so the retry names the same target.
+    expect(router.state.location.search).toBe(launchSearch(ACTIVITY_ID, 2));
+
+    fireEvent.click(screen.getByRole("button", { name: "Try the five steps again" }));
+
+    await waitForReady();
+    expect(recorder.activityReads).toHaveLength(2);
+    expect(recorder.preparations.at(-1)?.url).toBe(PREPARE_PATH);
+    expect(recorder.sessions.at(-1)?.body).toMatchObject({ activity_id: ACTIVITY_ID });
+    expect(router.state.location.search).toBe(launchSearch(ACTIVITY_ID, 2));
+  });
+
+  it("withdraws a pending limited pack when the address names another activity", async () => {
+    // The ordinary entry stops at a limited pack, so a confirmation is pending for the exercise.
+    const recorder = serve({
+      progress: () => ok(readingReport()),
+      activities: () => ok(planActivities(READING_FIRST_PLAN)),
+      prepare: () => ok(preparation("limited")),
+    });
+    renderPage();
+    await screen.findByRole("status", { name: "A limited pack is ready" });
+    expect(recorder.lessons).toHaveLength(0);
+
+    // Act: the learner leaves the limited pack for another activity instead of confirming it.
+    openPlanActivities();
+    fireEvent.click(screen.getByRole("button", { name: `Open ${PROJECT_TITLE}` }));
+
+    // Assert: the address's own chain ran, and the pending decision was not materialised for an
+    // activity the learner had moved away from.
+    await waitForReady();
+    expect(recorder.preparations.map((request) => request.url)).toEqual([
+      PREPARE_PATH,
+      PROJECT_PREPARE_PATH,
+    ]);
+    expect(recorder.lessons.map((request) => request.url)).toEqual([PROJECT_LESSONS_PATH]);
+    expect(recorder.sessions).toHaveLength(1);
+    expect(recorder.sessions[0]?.body).toMatchObject({ activity_id: PROJECT_ID });
+    expect(regionText("Lesson")).toContain(PROJECT_RUBRIC_ID);
+  });
+
+  it("keeps the ordinary entry and its no-next-action and no-assessable states unchanged", async () => {
+    // 1. The ordinary entry teaches by the rule and writes no address of its own.
+    const ordinary = serve();
+    const first = renderPage();
+    await waitForReady();
+    expect(ordinary.activityReads).toHaveLength(1);
+    expect(ordinary.preparations.map((request) => request.url)).toEqual([PREPARE_PATH]);
+    expect(regionText("Lesson")).toContain(RUBRIC.id);
+    expect(first.router.state.location.search).toBe("");
+    first.unmount();
+
+    // 2. A null recommendation is still announced before the activities read.
+    const noRecommendation = serve({ progress: () => ok(EMPTY_REPORT) });
+    const second = renderPage();
+    await screen.findByText("No activity is recommended");
+    expect(noRecommendation.activityReads).toHaveLength(0);
+    expect(noRecommendation.preparations).toHaveLength(0);
+    expect(second.router.state.location.search).toBe("");
+    second.unmount();
+
+    // 3. A plan with no assessable activity is still announced before any pack is prepared.
+    const noAssessable = serve({
+      progress: () => ok(readingReport()),
+      activities: () => ok(planActivities([readingActivity()])),
+    });
+    renderPage();
+    await screen.findByRole("region", { name: "No assessed activity in this plan" });
+    expect(noAssessable.activityReads).toHaveLength(1);
+    expect(noAssessable.preparations).toHaveLength(0);
+    expect(noAssessable.lessons).toHaveLength(0);
+    expect(noAssessable.sessions).toHaveLength(0);
   });
 });

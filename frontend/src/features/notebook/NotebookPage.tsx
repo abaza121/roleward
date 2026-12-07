@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useId, useMemo, useState } from "react";
 import type { JSX, MouseEvent } from "react";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { useSession } from "../auth/sessionContext";
 import { privateQueryKey } from "../../api/queryKeys";
 import { readNotebook } from "../../api/notebook";
@@ -17,7 +18,10 @@ import { SourceUpload } from "./SourceUpload";
 import { SourcesPanel } from "./SourcesPanel";
 import { TutorChat } from "./TutorChat";
 import { citedSourceLookup } from "./citationSource";
-import type { BootstrapStep, LimitedReport } from "./useNotebookBootstrap";
+import { minutesLabel } from "./notebookActivities";
+import { notebookLaunchPath, parseNotebookLaunch } from "./notebookLaunch";
+import type { LaunchParse } from "./notebookLaunch";
+import type { BootstrapState, BootstrapStep, LimitedReport } from "./useNotebookBootstrap";
 import { limitedReport, STEP_LABELS, useNotebookBootstrap } from "./useNotebookBootstrap";
 import { useSourceInspector } from "./useSourceInspector";
 import styles from "./NotebookPage.module.css";
@@ -42,6 +46,33 @@ export const NARROW_NOTEBOOK_QUERY = "(max-width: 59.99rem)";
 const NO_SESSION =
   "No session is presented, so this page reads no recommendation, prepares no pack and starts no " +
   "conversation. Sign in and open it again.";
+
+/** The heading every defective link is refused under; each one is the same state to the learner. */
+const LINK_HEADING = "This link is incomplete";
+
+/** The sentence a link with one usable parameter is refused with, keyed by the missing name. */
+const INCOMPLETE_SENTENCES: Readonly<Record<"activity" | "plan", string>> = {
+  plan: "This link names an activity but no plan version, so Notebook cannot tell which approved plan it was made from.",
+  activity: "This link names a plan version but no activity, so Notebook has nothing to open.",
+};
+
+/** The sentence a link with a defective value is refused with, keyed by the parameter. */
+const MALFORMED_SENTENCES: Readonly<Record<"activity" | "plan", string>> = {
+  activity:
+    "The activity reference in this link is not in the form Notebook builds, so nothing was opened.",
+  plan: "The plan version in this link is not a whole positive number, so nothing was opened.",
+};
+
+/** The heading each of the three launch refusals renders, keyed by the reason it reports. */
+const REFUSAL_HEADINGS: Readonly<Record<"stale" | "missing" | "unassessable", string>> = {
+  stale: "This link is out of date",
+  missing: "This activity is not in your approved plan",
+  unassessable: "This activity has no assessed lesson",
+};
+
+/** The sentence that stands in for a recommendation action the report cannot offer. */
+const NO_RECOMMENDATION =
+  "The runtime recommends nothing at this watermark, so there is no current recommendation to open.";
 
 /** The sentence one bootstrap step is described with when the page reports its refusal. */
 const FAILURE_TITLES: Readonly<Record<BootstrapStep, string>> = {
@@ -121,12 +152,27 @@ function useDrawerState(): DrawerState {
  * citation marker opens the inspector itself, so one click still reaches any validated passage from
  * the rail or from a tutor answer, and closing the drawer returns focus to the marker that opened
  * it.
+ *
+ * **A link may name the activity.** The address is read once, into a launch intent this page hands
+ * to the bootstrap: `?activity=<stored id>&plan=<version>` opens exactly that activity, or is
+ * refused with the reason it cannot be opened. The parse is the page's, not the hook's, because
+ * an address with a defective query never starts a chain at all and its region is rendered from
+ * the parse the page already holds. A choice in the activity drawer is a navigation here, not a
+ * page-local preference: it replaces the address with the chosen activity's launch, and the same
+ * parse and validation run for it.
  * @param props Journey identifier the page studies.
  * @returns The page, its announced states and its three landmarks when it is ready.
  */
 export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
   const { session } = useSession();
-  const bootstrap = useNotebookBootstrap({ journeyId, session });
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  // One parse per query string. An unrelated render hands the hook the same launch object, so a
+  // re-render cannot restart the chain, while a navigation that changes the address does.
+  const launchQuery = searchParams.toString();
+  const launch = useMemo(() => parseNotebookLaunch(new URLSearchParams(launchQuery)), [launchQuery]);
+  const bootstrap = useNotebookBootstrap({ journeyId, session, launch });
   const inspector = useSourceInspector({ journeyId });
   const drawers = useDrawerState();
   const narrow = useMediaQuery(NARROW_NOTEBOOK_QUERY);
@@ -134,7 +180,15 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
   const titleId = `${prefix}-title`;
   const failureTitleId = `${prefix}-failure-title`;
   const limitedStateTitleId = `${prefix}-limited-state-title`;
+  const launchTitleId = `${prefix}-launch-title`;
+  const refusalTitleId = `${prefix}-refusal-title`;
   const outcome = bootstrap.state.kind === "ready" ? bootstrap.state.outcome : null;
+  // A named const, so the drawer's own callback keeps the narrowing the render performed.
+  const planView = bootstrap.plan;
+  // A launch refusal publishes the plan read and has no outcome, so it would otherwise qualify for
+  // the generic chooser opener; suppressing that leaves the refusal's own action as the one opener
+  // on the screen.
+  const refusalShowing = bootstrap.state.kind === "launch_unavailable";
   // The bootstrap reaches a ready state only for an activity the plan read proved assessable, so
   // the card's rubric is what the learner's work is judged against and it opens by default.
   const assessable = bootstrap.plan !== null && bootstrap.plan.chosen !== null;
@@ -181,6 +235,28 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
     closePassage();
     drawers.hide();
   }, [closePassage, drawers]);
+
+  /**
+   * Replaces the address with one activity's launch, so the parser re-validates it.
+   * @param activityId Stored activity identifier the address will name.
+   * @param planVersion Plan version the activities read published.
+   */
+  const openLaunch = useCallback(
+    (activityId: string, planVersion: number): void => {
+      navigate(notebookLaunchPath(activityId, planVersion), { replace: true });
+    },
+    [navigate],
+  );
+
+  /**
+   * Removes the launch from the address and opens the ordinary Notebook entry.
+   *
+   * The whole query string is dropped, so a half-cleared address cannot keep an unknown parameter
+   * or one of the two launch names.
+   */
+  const clearLaunch = useCallback((): void => {
+    navigate({ pathname: location.pathname }, { replace: true });
+  }, [location.pathname, navigate]);
 
   // A tutor answer's marker hands its citation back without the element, so the control that
   // started the read is read from the document, which is what the drawer returns focus to.
@@ -233,6 +309,22 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
           {NO_SESSION}
         </p>
       ) : null}
+
+      {/* A defective link is the page's own state: nothing was read, and the only action clears the
+          address so the ordinary entry can be opened. */}
+      {session === null || (launch.kind !== "incomplete" && launch.kind !== "malformed") ? null : (
+        <LaunchLinkRegion launch={launch} onClear={clearLaunch} titleId={launchTitleId} />
+      )}
+
+      {/* A launch the reads cannot open is refused by name, with no write behind it. */}
+      {session === null || bootstrap.state.kind !== "launch_unavailable" ? null : (
+        <LaunchRefusalRegion
+          onChooseAnother={(event) => drawers.show("activities", controlOf(event))}
+          onOpenRecommendation={openLaunch}
+          state={bootstrap.state}
+          titleId={refusalTitleId}
+        />
+      )}
 
       {/* One announced sentence names the step the page is waiting on. */}
       {bootstrap.state.kind === "reading" ? (
@@ -383,8 +475,9 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
 
       {/* The activity list stays reachable before a lesson exists: a plan that schedules no
           assessable activity is exactly when its own list explains why, and the drawer below still
-          opens for it. In the ready state the same control is on the lesson's context line. */}
-      {session === null || bootstrap.plan === null || outcome !== null ? null : (
+          opens for it. In the ready state the same control is on the lesson's context line. A
+          launch refusal offers its own opener instead, so one drawer has one opener per screen. */}
+      {session === null || bootstrap.plan === null || outcome !== null || refusalShowing ? null : (
         <div className={styles.actions}>
           <button
             className={styles.button}
@@ -456,7 +549,7 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
       )}
 
       {/* Drawers. Each is one labelled dialog over the page, opened from the control that asked. */}
-      {drawers.open === "activities" && bootstrap.plan !== null ? (
+      {drawers.open === "activities" && planView !== null ? (
         <Drawer
           closeLabel="Close the plan activities drawer"
           label="Plan activities"
@@ -466,12 +559,14 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
           <PlanActivitiesPanel
             busy={bootstrap.state.kind === "reading"}
             onChoose={(activityId: string) => {
-              // Choosing replaces the lesson the page is teaching, so the drawer leaves with the
+              // A choice is a navigation, not a page-local preference: the address carries the
+              // activity and the read's own plan version, the parser re-validates the two, and the
+              // chain that follows belongs to exactly that activity. The drawer leaves with the
               // page it belonged to rather than staying over a chain that is re-running.
-              bootstrap.chooseActivity(activityId);
+              openLaunch(activityId, planView.document.plan_version);
               drawers.hide();
             }}
-            plan={bootstrap.plan}
+            plan={planView}
           />
         </Drawer>
       ) : null}
@@ -557,6 +652,198 @@ function controlOf(event: MouseEvent<HTMLButtonElement>): HTMLElement {
 function focusedControl(): HTMLElement | null {
   const active = document.activeElement;
   return active instanceof HTMLElement && active !== document.body ? active : null;
+}
+
+/** Props of the region a link with a defective query is refused in. */
+type LaunchLinkRegionProps = {
+  /** The defective parse; only the two link states reach this region. */
+  readonly launch: Extract<LaunchParse, { kind: "incomplete" } | { kind: "malformed" }>;
+  /** Identifier of the heading that labels the region. */
+  readonly titleId: string;
+  /** Drops the whole query string and opens the ordinary entry. */
+  readonly onClear: () => void;
+};
+
+/**
+ * Renders the region a link with a defective query is refused in.
+ *
+ * Nothing was read and nothing was written, so the region says which defect the address carries and
+ * offers the one action that clears it; the `Plan` link leaves the page rather than starting a
+ * chain here. The heading is the region's accessible name, and the region is a polite status because
+ * it answers the learner's own navigation rather than reporting an asynchronous failure.
+ * @param props The defective parse, the heading id and the clear action.
+ * @returns The labelled status region.
+ */
+function LaunchLinkRegion({ launch, titleId, onClear }: LaunchLinkRegionProps): JSX.Element {
+  const sentence =
+    launch.kind === "incomplete"
+      ? INCOMPLETE_SENTENCES[launch.missing]
+      : MALFORMED_SENTENCES[launch.parameter];
+  return (
+    <section aria-labelledby={titleId} className={styles.launchRegion} role="status">
+      <h2 className={styles.launchHeading} id={titleId}>
+        {LINK_HEADING}
+      </h2>
+      <p className={styles.launchFact}>{sentence}</p>
+      <div className={styles.launchActions}>
+        <button className={styles.button} onClick={onClear} type="button">
+          Clear the link and open Notebook
+        </button>
+        <Link className={styles.launchAction} to="/app/journey/plan">
+          Plan
+        </Link>
+      </div>
+    </section>
+  );
+}
+
+/** Props of the region a launch the reads cannot open is refused in. */
+type LaunchRefusalRegionProps = {
+  /** The refusal the bootstrap published, with the reads it was decided from. */
+  readonly state: Extract<BootstrapState, { kind: "launch_unavailable" }>;
+  /** Identifier of the heading that labels the region. */
+  readonly titleId: string;
+  /** Replaces the address with the recommendation's own launch. */
+  readonly onOpenRecommendation: (activityId: string, planVersion: number) => void;
+  /** Opens the activity drawer from the control that was activated. */
+  readonly onChooseAnother: (event: MouseEvent<HTMLButtonElement>) => void;
+};
+
+/**
+ * Renders the refusal of a launch the authorised reads cannot open.
+ *
+ * The heading, the settled sentence, the read's own facts and then the actions are rendered in that
+ * order. The region names the stored reference rather than a human title it cannot read, states the
+ * read's facts only where the read published them, and offers no control that would teach another
+ * activity: choosing another activity opens the drawer the page already has, and the recommendation
+ * action replaces the address so the same parser and validator run on it.
+ * @param props The refusal, the heading id and the two launch actions.
+ * @returns The labelled status region.
+ */
+function LaunchRefusalRegion({
+  state,
+  titleId,
+  onOpenRecommendation,
+  onChooseAnother,
+}: LaunchRefusalRegionProps): JSX.Element {
+  const entry = state.activities.find(
+    (activity) => activity.activity_id === state.intent.activityId,
+  );
+  const recommendationActivityId = state.report.next_action?.activity_id ?? null;
+  // The unassessable reason has no recommendation action at all, so its stated absence would be
+  // noise beside the actions it does offer.
+  const offersRecommendation = state.reason !== "unassessable";
+
+  return (
+    <section aria-labelledby={titleId} className={styles.launchRegion} role="status">
+      <h2 className={styles.launchHeading} id={titleId}>
+        {REFUSAL_HEADINGS[state.reason]}
+      </h2>
+
+      {/* The settled sentence of the reason that applies, unchanged. */}
+      {state.reason === "stale" ? (
+        <>
+          <p className={styles.launchFact}>Your approved plan changed after this link was made.</p>
+          <p className={styles.launchFact}>
+            The link names plan version {String(state.intent.planVersion)}; the approved plan is
+            version {String(state.report.plan_version)}.
+          </p>
+          <p className={styles.launchFact}>
+            The link names activity <span className={styles.mono}>{state.intent.activityId}</span>
+            {entry === undefined
+              ? "."
+              : `, which the approved plan publishes as \u201c${entry.title}\u201d.`}
+          </p>
+        </>
+      ) : null}
+      {state.reason === "missing" ? (
+        <p className={styles.launchFact}>
+          The approved plan at version {String(state.report.plan_version)} schedules no activity with
+          the stored reference <span className={styles.mono}>{state.intent.activityId}</span>. The
+          reference is named as it was stored; no title can be read for it.
+        </p>
+      ) : null}
+      {state.reason === "unassessable" ? (
+        <>
+          <p className={styles.launchFact}>
+            This activity is a reading. Notebook has no assessed lesson for it.
+          </p>
+          {entry === undefined ? null : (
+            <dl className={styles.facts}>
+              <div className={styles.fact}>
+                <dt className={styles.factTerm}>Title</dt>
+                <dd className={styles.factValue}>{entry.title}</dd>
+              </div>
+              <div className={styles.fact}>
+                <dt className={styles.factTerm}>Activity</dt>
+                <dd className={styles.factValue}>
+                  <span className={styles.mono}>{entry.activity_id}</span>
+                </dd>
+              </div>
+              <div className={styles.fact}>
+                <dt className={styles.factTerm}>Stored type</dt>
+                <dd className={styles.factValue}>
+                  <span className={styles.mono}>{entry.activity_type}</span>
+                </dd>
+              </div>
+              <div className={styles.fact}>
+                <dt className={styles.factTerm}>Week</dt>
+                <dd className={styles.factValue}>{String(entry.week)}</dd>
+              </div>
+              <div className={styles.fact}>
+                <dt className={styles.factTerm}>Minutes</dt>
+                <dd className={styles.factValue}>{minutesLabel(entry.minutes)}</dd>
+              </div>
+            </dl>
+          )}
+        </>
+      ) : null}
+
+      {/* A recommendation the report cannot offer is stated instead of shown as a dead control. */}
+      {offersRecommendation && recommendationActivityId === null ? (
+        <p className={styles.launchFact}>{NO_RECOMMENDATION}</p>
+      ) : null}
+
+      <div className={styles.launchActions}>
+        {offersRecommendation && recommendationActivityId !== null ? (
+          <button
+            className={styles.button}
+            onClick={() =>
+              onOpenRecommendation(recommendationActivityId, state.report.plan_version)
+            }
+            type="button"
+          >
+            Open the current recommendation
+          </button>
+        ) : null}
+        {state.reason === "unassessable" ? (
+          <Link className={styles.launchAction} to="/app/journey/path">
+            Open your path
+          </Link>
+        ) : null}
+        {state.reason === "stale" ? (
+          <Link className={styles.launchAction} to="/app/journey/plan">
+            Open your plan
+          </Link>
+        ) : null}
+        {state.reason === "missing" ? (
+          <>
+            <button className={styles.button} onClick={onChooseAnother} type="button">
+              Choose another activity
+            </button>
+            <Link className={styles.launchAction} to="/app/journey/path">
+              Open your path
+            </Link>
+          </>
+        ) : null}
+        {state.reason === "unassessable" ? (
+          <button className={styles.button} onClick={onChooseAnother} type="button">
+            Choose another activity
+          </button>
+        ) : null}
+      </div>
+    </section>
+  );
 }
 
 /**
