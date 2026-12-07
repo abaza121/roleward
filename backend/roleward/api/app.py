@@ -92,6 +92,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
 import uuid
 from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -120,15 +121,24 @@ from roleward.adapters.persistence.projections import (
     SqliteProjectionStore,
 )
 from roleward.adapters.persistence.skill_profile import SqliteSkillProfileStore
+from roleward.adapters.persistence.sqlite.analysis_runs import SqliteAnalysisRuns
+from roleward.adapters.persistence.sqlite.analysis_work_items import AnalysisWorkItemStore
 from roleward.adapters.persistence.sqlite.commit import SqliteCommitter
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
+from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
 from roleward.adapters.search.composite import build_search_provider
 from roleward.api.analysis import (
     ANALYSIS_GATEWAY_ATTRIBUTE,
     ANALYST_PROMPT_VERSION,
     GAP_PROMPT_VERSION,
     TaskPinnedGateway,
+    build_analysis_service,
+)
+from roleward.api.analysis_worker import (
+    ANALYSIS_WORKER_LOGGER_NAME,
+    AnalysisWorker,
+    WorkerLimits,
 )
 from roleward.api.assessment import (
     ASSESSMENT_SURFACE_ATTRIBUTE,
@@ -305,11 +315,12 @@ from roleward.engine.runtime.evidence import (
     review_evaluation,
 )
 from roleward.engine.runtime.export import export_journey
+from roleward.engine.runtime.extraction import ExtractionLimits
 from roleward.engine.runtime.facade import OperationFacade
 from roleward.engine.runtime.goal import GoalService
 from roleward.engine.runtime.goal_catalog import GoalCatalog, load_goal_catalog, seed_goal_catalog
 from roleward.engine.runtime.goal_gap import GoalGapService
-from roleward.engine.runtime.ingestion import SourceIngestionService
+from roleward.engine.runtime.ingestion import SourceIngestionService, mint_run_id
 from roleward.engine.runtime.knowledge_seed import load_committed_seed
 from roleward.engine.runtime.learning_path import LearningPathService
 from roleward.engine.runtime.lesson import (
@@ -439,6 +450,27 @@ CATALOG_SEED_SKIPPED_EVENT: Final[str] = "catalog_seeded_skipped"
 CATALOG_SEED_SKIP_REASON: Final[str] = "the database holds no migrated schema"
 
 _CATALOG_LOGGER: Final[logging.Logger] = logging.getLogger(CATALOG_LOGGER_NAME)
+
+#: Name of the one thread the queued-analysis executor runs on (INF-A04).
+#:
+#: The name is the only process-visible fact about the worker a test or an operator needs: exactly
+#: one thread carries it when the setting is on, and none carries it when the setting is off.
+ANALYSIS_WORKER_THREAD_NAME: Final[str] = "roleward-analysis-worker"
+
+#: Longest shutdown waits for that thread to observe the stop event, in seconds.
+#:
+#: The loop waits at most one idle poll between ticks, so this bound is an order of magnitude above
+#: what a healthy worker needs; a longer wait would hold the process open without recovering a
+#: thread that already skipped its stop flag.
+ANALYSIS_WORKER_JOIN_SECONDS: Final[float] = 5.0
+
+#: Event of the record a start writes when the worker is configured but cannot run.
+ANALYSIS_WORKER_SKIPPED_EVENT: Final[str] = "analysis_worker_skipped"
+
+#: Fixed reason the skipped-start record carries; it names no path and no stored content.
+ANALYSIS_WORKER_SKIPPED_REASON: Final[str] = "the database holds no migrated schema"
+
+_ANALYSIS_WORKER_LOGGER: Final[logging.Logger] = logging.getLogger(ANALYSIS_WORKER_LOGGER_NAME)
 
 
 def _definition_comparison_copy(value: object) -> object:
@@ -701,6 +733,9 @@ def _build_lifespan(
     engine: Engine,
     database_path: Path,
     catalog: GoalCatalog,
+    *,
+    settings: Settings,
+    gateway: ModelGateway | None,
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
     """Build the application lifespan that seeds the catalog and releases the engine.
 
@@ -710,11 +745,17 @@ def _build_lifespan(
             it to tell an unmigrated database from a migrated one without creating a file.
         catalog: The one loaded reviewed catalogue `create_app` composes, which is what the seed
             writes and what every goal-layer request reads.
+        settings: Validated settings. Only the analysis-worker setting and its lease are read here,
+            and only to decide whether this process starts the one executor.
+        gateway: The composed live model gateway, or `None` in fixture mode. The executor's service
+            resolves the committed scripted adapters itself when this is `None`, exactly as a
+            request does.
 
     Returns:
-        A lifespan that records the committed reviewed catalog at start-up and disposes the engine
-        at shutdown. Disposal closes the pooled connections, which releases the SQLite file handle
-        and checkpoints the WAL sidecar; it is a no-op for an engine that never opened a connection.
+        A lifespan that records the committed reviewed catalog at start-up, optionally runs the one
+        queued-analysis executor, and disposes the engine at shutdown. Disposal closes the pooled
+        connections, which releases the SQLite file handle and checkpoints the WAL sidecar; it is a
+        no-op for an engine that never opened a connection.
 
     Notes:
         The seed runs before the first request is served, because every analyst attempt reads the
@@ -722,6 +763,14 @@ def _build_lifespan(
         over the same database is a no-op receipt rather than a second version. The one tolerated
         failure is an unmigrated database, which is skipped with one record so the process still
         answers `/healthz`; any other failure propagates out of startup.
+
+        The worker is composed from the engine and stores this application already owns, so it can
+        never address a second database, and it starts only after the catalog seed and only when
+        `ROLEWARD_ANALYSIS_WORKER_ENABLED` is true. With the default (`False`) no worker is built,
+        no thread is started and no connection is opened for one, so a default deployment keeps the
+        synchronous analysis path exactly as it was. Shutdown sets the stop event, joins the one
+        thread within `ANALYSIS_WORKER_JOIN_SECONDS`, and then disposes the engine; it starts and
+        stops nothing else.
     """
 
     @asynccontextmanager
@@ -729,20 +778,117 @@ def _build_lifespan(
         """Record the reviewed catalog, serve requests, then dispose the engine.
 
         Args:
-            application: Application being served; unused, because the engine is captured here.
+            application: Application being served; the engine, settings and gateway are captured
+                here, and the composed worker is published on its state for operators and tests.
 
         Yields:
             Control while the process serves requests, only after the catalog write or its
-            documented skip has completed.
+            documented skip has completed and any worker this deployment configured is running.
         """
-        del application
         _seed_reviewed_catalog(engine, database_path, catalog)
+        stop = threading.Event()
+        _, thread = _start_analysis_worker(
+            application,
+            engine=engine,
+            database_path=database_path,
+            settings=settings,
+            gateway=gateway,
+            stop=stop,
+        )
         try:
             yield
         finally:
+            stop.set()
+            if thread is not None:
+                thread.join(timeout=ANALYSIS_WORKER_JOIN_SECONDS)
             engine.dispose()
 
     return lifespan
+
+
+def _start_analysis_worker(
+    application: FastAPI,
+    *,
+    engine: Engine,
+    database_path: Path,
+    settings: Settings,
+    gateway: ModelGateway | None,
+    stop: threading.Event,
+) -> tuple[AnalysisWorker | None, threading.Thread | None]:
+    """Start the one queued-analysis executor this deployment configured, or start nothing.
+
+    Args:
+        application: Application the composed worker is published on, so a test or an operator can
+            see whether this process runs one without inspecting threads.
+        engine: The application's engine; the worker's stores and service borrow its pool.
+        database_path: Configured database file, used to tell an unmigrated database apart: the
+            queue table only exists on a migrated one, so starting a poll over a database that has
+            no schema would log a failure twice a second forever.
+        settings: Validated settings; `analysis_worker_enabled` is the one gate.
+        gateway: The composed live model gateway, or `None` to use the committed scripted adapters.
+        stop: Event the executor waits on between ticks and that shutdown sets.
+
+    Returns:
+        The composed worker and its thread, or `(None, None)` when this deployment runs none. The
+        worker is published on `application.state.analysis_worker` either way, so `None` there
+        states the same fact as the absent thread.
+    """
+    if not settings.analysis_worker_enabled:
+        application.state.analysis_worker = None
+        return None, None
+    if not _migrated_schema_present(engine, database_path):
+        _ANALYSIS_WORKER_LOGGER.info(
+            ANALYSIS_WORKER_SKIPPED_EVENT,
+            extra={"reason": ANALYSIS_WORKER_SKIPPED_REASON},
+        )
+        application.state.analysis_worker = None
+        return None, None
+    worker = _build_analysis_worker(engine=engine, settings=settings, gateway=gateway)
+    thread = threading.Thread(
+        target=worker.run,
+        args=(stop,),
+        name=ANALYSIS_WORKER_THREAD_NAME,
+        daemon=True,
+    )
+    thread.start()
+    application.state.analysis_worker = worker
+    return worker, thread
+
+
+def _build_analysis_worker(
+    *, engine: Engine, settings: Settings, gateway: ModelGateway | None
+) -> AnalysisWorker:
+    """Compose the executor over the application's own engine, run store and service.
+
+    Args:
+        engine: The application's engine. The registry, the run store and the analysis service are
+            all built over it, so the worker reads the same rows the routes wrote.
+        settings: Validated settings; the worker's lease comes from here.
+        gateway: The composed live gateway, or `None` in fixture mode so the service resolves the
+            committed scripted adapters over this engine's reviewed catalog.
+
+    Returns:
+        One worker bound to one holder identity, which embeds a process-local random value so two
+        processes never claim under the same name. Building it opens no connection and calls no
+        model: the first claim is the first statement.
+    """
+    runs = SqliteAnalysisRuns(engine)
+    return AnalysisWorker(
+        work_items=AnalysisWorkItemStore(engine),
+        runs=runs,
+        service=build_analysis_service(
+            store=SqliteRecordStore(engine),
+            runs=runs,
+            catalog=SqliteKnowledgeCatalog(engine),
+            new_run_id=mint_run_id,
+            clock=_utc_now,
+            gateway=gateway,
+            limits=ExtractionLimits() if gateway is not None else None,
+        ),
+        clock=_utc_now,
+        holder=f"analysis-worker:{uuid.uuid4().hex}",
+        limits=WorkerLimits(lease_seconds=settings.analysis_worker_lease_seconds),
+    )
 
 
 # --- The mounted operation surfaces (card X.10b) ---------------------------------------------
@@ -3672,7 +3818,13 @@ def create_app(settings: Settings) -> FastAPI:
         docs_url=None,
         redoc_url=None,
         debug=False,
-        lifespan=_build_lifespan(engine, settings.db_path, surfaces.goal_catalog),
+        lifespan=_build_lifespan(
+            engine,
+            settings.db_path,
+            surfaces.goal_catalog,
+            settings=settings,
+            gateway=surfaces.analysis_gateway,
+        ),
     )
     application.state.engine = engine
     # One throttle per application: every request to this app shares the counters, and a caller that

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
@@ -41,6 +42,7 @@ from sqlalchemy import Engine, delete, insert, select
 from roleward.adapters.persistence.sqlite.analysis_work_items import (
     AnalysisWorkItem,
     AnalysisWorkItemStore,
+    StaleLeaseFailure,
     WorkItemKind,
     WorkItemPhase,
     WorkItemStage,
@@ -831,3 +833,199 @@ def test_the_registry_has_no_content_or_provider_text_column() -> None:
         "output_schema_name",
     ):
         assert absent not in columns
+
+
+# --- Claims, fences and release (INF-A04) ---------------------------------------------------
+#
+# The executor needs one dispatch decision and one write fence over this registry, and nothing else:
+# which row a tick may run, and whether the claim that asks to write still holds it. These tests
+# pin those four accessors directly, without a worker, a provider or a route, so a later card can
+# change the executor without changing the invariants its writes depend on.
+
+
+def _queued_job(store: AnalysisWorkItemStore, work_item_id: str, *, created_at: datetime) -> None:
+    """Append one queued job row the claim tests can take.
+
+    Args:
+        store: Registry over this test's engine.
+        work_item_id: `work:<uuid7>` identifier to store.
+        created_at: Instant the row records, which is the order `claim_next` reads it in.
+    """
+    store.append(_item(work_item_id, kind=WorkItemKind.JOB, created_at=created_at), now=created_at)
+
+
+def test_claim_takes_the_oldest_job_and_advances_its_generation(engine: Engine) -> None:
+    """The oldest queued `job` is claimed; the review parent and the newer job wait."""
+    _seed_principals(engine)
+    store = AnalysisWorkItemStore(engine)
+    _insert_run(engine)
+    store.append(_item(PARENT, created_at=FIXED_TIME), now=FIXED_TIME)
+    _queued_job(store, EARLIER_JOB, created_at=FIXED_TIME + timedelta(seconds=1))
+    _queued_job(store, LATEST_JOB, created_at=LATER_TIME)
+
+    claimed = store.claim_next(holder="worker:one", now=FIXED_TIME, lease_seconds=60)
+
+    assert claimed is not None
+    assert claimed.work_item_id == EARLIER_JOB
+    assert claimed.state is WorkItemState.RUNNING
+    assert claimed.phase is WorkItemPhase.QUEUED
+    assert claimed.attempt_generation == 1
+    assert claimed.revision == 2
+    assert claimed.lease_token is not None
+    assert claimed.lease_token.startswith("worker:one:claim:")
+    assert claimed.lease_expires_at == FIXED_TIME + timedelta(seconds=60)
+    # A review parent has no executor in this card, so the claim left it exactly as it was.
+    review = store.read(SCOPE, PARENT)
+    assert review.state is WorkItemState.QUEUED
+    assert review.attempt_generation == 0
+    assert review.lease_token is None
+    # The next claim takes the other job, and the third finds nothing rather than raising: an idle
+    # poll is not a conflict with the live claim above.
+    second = store.claim_next(holder="worker:two", now=FIXED_TIME, lease_seconds=60)
+    assert second is not None
+    assert second.work_item_id == LATEST_JOB
+    assert store.claim_next(holder="worker:two", now=FIXED_TIME, lease_seconds=60) is None
+
+
+def test_an_expired_or_released_lease_is_reclaimed_and_a_live_one_is_not(engine: Engine) -> None:
+    """A live claim is left alone; once it lapses or is released, the next claim takes the row."""
+    _seed_principals(engine)
+    store = AnalysisWorkItemStore(engine)
+    _insert_run(engine)
+    _queued_job(store, EARLIER_JOB, created_at=FIXED_TIME)
+    first = store.claim_next(holder="worker:one", now=FIXED_TIME, lease_seconds=60)
+    assert first is not None
+
+    # Thirty seconds into a sixty-second lease the row is still somebody's live work.
+    assert (
+        store.claim_next(
+            holder="worker:two", now=FIXED_TIME + timedelta(seconds=30), lease_seconds=60
+        )
+        is None
+    )
+    reclaimed = store.claim_next(
+        holder="worker:two", now=FIXED_TIME + timedelta(seconds=61), lease_seconds=60
+    )
+    assert reclaimed is not None
+    assert reclaimed.attempt_generation == first.attempt_generation + 1
+    assert reclaimed.lease_token is not None
+    assert reclaimed.lease_token != first.lease_token
+    assert reclaimed.state is WorkItemState.RUNNING
+
+    released_at = FIXED_TIME + timedelta(seconds=90)
+    store.release(
+        reclaimed,
+        holder="worker:two",
+        generation=reclaimed.attempt_generation,
+        now=released_at,
+    )
+    released = store.read(SCOPE, EARLIER_JOB)
+    # Release gives the row back without claiming it finished: the state stays `running` and the
+    # fence is gone, which is what makes an abandoned claim recoverable.
+    assert released.state is WorkItemState.RUNNING
+    assert released.lease_token is None
+    assert released.lease_expires_at is None
+    assert released.revision == reclaimed.revision + 1
+
+    third = store.claim_next(holder="worker:three", now=released_at, lease_seconds=60)
+    assert third is not None
+    assert third.work_item_id == EARLIER_JOB
+    assert third.attempt_generation == released.attempt_generation + 1
+
+
+def test_publish_reports_the_state_and_refuses_a_stale_generation_token_or_scope(
+    engine: Engine,
+) -> None:
+    """Only the claim that holds the row may publish, and a terminal report clears its fence."""
+    _seed_principals(engine)
+    store = AnalysisWorkItemStore(engine)
+    _insert_run(engine)
+    _queued_job(store, EARLIER_JOB, created_at=FIXED_TIME)
+    claimed = store.claim_next(holder="worker:one", now=FIXED_TIME, lease_seconds=60)
+    assert claimed is not None
+    generation = claimed.attempt_generation
+
+    with pytest.raises(StaleLeaseFailure):
+        store.publish(
+            claimed, holder="worker:one", generation=0, now=FIXED_TIME, state=WorkItemState.FAILED
+        )
+    with pytest.raises(StaleLeaseFailure):
+        store.publish(
+            claimed,
+            holder="worker:two",
+            generation=generation,
+            now=FIXED_TIME,
+            state=WorkItemState.FAILED,
+        )
+    with pytest.raises(StaleLeaseFailure):
+        store.publish(
+            replace(claimed, owner_id=OTHER_OWNER),
+            holder="worker:one",
+            generation=generation,
+            now=FIXED_TIME,
+            state=WorkItemState.FAILED,
+        )
+    untouched = store.read(SCOPE, EARLIER_JOB)
+    assert untouched.state is WorkItemState.RUNNING
+    assert untouched.phase is WorkItemPhase.QUEUED
+    assert untouched.revision == claimed.revision
+    assert untouched.error_code is None
+
+    published = store.publish(
+        claimed,
+        holder="worker:one",
+        generation=generation,
+        now=LATER_TIME,
+        state=WorkItemState.COMPLETE,
+        phase=WorkItemPhase.READY,
+    )
+    assert published.state is WorkItemState.COMPLETE
+    assert published.phase is WorkItemPhase.READY
+    assert published.lease_token is None
+    assert published.lease_expires_at is None
+    # The claim is spent: a late write, a renewal or a release of it reports the same stale fence.
+    for late in (
+        lambda: store.publish(
+            published, holder="worker:one", generation=generation, now=LATER_TIME
+        ),
+        lambda: store.renew(published, holder="worker:one", now=LATER_TIME, lease_seconds=60),
+        lambda: store.release(
+            published, holder="worker:one", generation=generation, now=LATER_TIME
+        ),
+    ):
+        with pytest.raises(StaleLeaseFailure):
+            late()
+
+
+def test_renew_extends_only_the_claim_it_was_given(engine: Engine) -> None:
+    """A renewal moves the expiry of the live claim; a reclaimed row refuses it."""
+    _seed_principals(engine)
+    store = AnalysisWorkItemStore(engine)
+    _insert_run(engine)
+    _queued_job(store, EARLIER_JOB, created_at=FIXED_TIME)
+    claimed = store.claim_next(holder="worker:one", now=FIXED_TIME, lease_seconds=60)
+    assert claimed is not None
+
+    renewed = store.renew(
+        claimed, holder="worker:one", now=FIXED_TIME + timedelta(seconds=30), lease_seconds=60
+    )
+    assert renewed.lease_expires_at == FIXED_TIME + timedelta(seconds=90)
+    assert renewed.revision == claimed.revision + 1
+    assert renewed.state is WorkItemState.RUNNING
+
+    reclaimed = store.claim_next(
+        holder="worker:two", now=FIXED_TIME + timedelta(seconds=91), lease_seconds=60
+    )
+    assert reclaimed is not None
+    with pytest.raises(StaleLeaseFailure):
+        store.renew(
+            renewed,
+            holder="worker:one",
+            now=FIXED_TIME + timedelta(seconds=95),
+            lease_seconds=60,
+        )
+
+    with pytest.raises(ValueError):
+        store.claim_next(holder="worker:three", now=FIXED_TIME, lease_seconds=0)
+    with pytest.raises(ValueError):
+        store.claim_next(holder="worker:three", now=datetime(2026, 12, 11, 9, 30), lease_seconds=60)

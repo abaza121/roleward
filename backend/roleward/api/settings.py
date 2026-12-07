@@ -69,6 +69,20 @@ Card X5.07 adds two things beyond that surface.
   `default_env_file` resolves the working directory's file first and then the nearest project
   root's, and `Settings.model_config` keeps `env_file=None` so `load_settings` alone decides what
   is read and a test can still inject its own file.
+
+INF-A04 adds two settings that gate the queue executor and fence its claims:
+
+* **`ROLEWARD_ANALYSIS_WORKER_ENABLED`** is `False` by default, because the application still
+  analyses synchronously and the queued path is opt-in. With it off no thread is started, no
+  connection is opened for a worker and the existing routes keep their contracts.
+* **`ROLEWARD_ANALYSIS_WORKER_LEASE_SECONDS`** fences one claimed work item. It is separate from
+  `ROLEWARD_OPERATION_LEASE_SECONDS` because the two fence different rows.
+
+The two names are deliberately not added to `SETTING_NAMES` or `.env.example` by this change: the
+contract test beside the environment example compares those two surfaces line for line, and both
+belong to the card that publishes the new configuration surface. Until that card lands, the example
+file documents every setting except these two, and `SETTING_NAMES` likewise lists every name except
+these two; the fields themselves are read from the environment like every other setting.
 """
 
 from __future__ import annotations
@@ -191,6 +205,14 @@ MAX_OPERATION_LEASE_SECONDS: Final[int] = 3_600
 #: Includes the first attempt. Three leaves room for a transient provider failure without turning a
 #: bounded run into a retry loop.
 DEFAULT_OPERATION_MAX_ATTEMPTS: Final[int] = 3
+
+#: Default lease of one claimed analysis work item, in whole seconds (INF-A04).
+#:
+#: It fences the claimant that executes a queued job: a claim that lapses may no longer publish, and
+#: the next claimant may take the row. It is deliberately the work item's own value rather than
+#: `operation_lease_seconds`, because the two fence different rows; a deployment whose provider call
+#: is slower than the default raises this one without loosening the run's fence.
+DEFAULT_ANALYSIS_WORKER_LEASE_SECONDS: Final[int] = 30
 
 #: Upper bound on attempts, so a misconfiguration cannot multiply model spend.
 MAX_OPERATION_MAX_ATTEMPTS: Final[int] = 10
@@ -448,6 +470,11 @@ class Settings(BaseSettings):
             before X.09 may recover it. An implementation default.
         operation_max_attempts: Attempts one operation run may make, including the first, before it
             is reported failed.
+        analysis_worker_enabled: Whether this process runs the one queued-analysis executor
+            (INF-A04). `False` is the documented default: no thread starts, and the synchronous
+            analysis routes keep their current path and status codes exactly.
+        analysis_worker_lease_seconds: How long one claimed work item is fenced, in whole seconds. A
+            claim that lapses can no longer publish its phase or its result.
         retrieval_ceiling: Most passages one retrieval manifest may keep, applied before ranking.
         owner_plan_generation_limit: Per-owner ceiling on plan generations (X.11 enforces it).
         owner_research_run_limit: Per-owner ceiling on bounded research runs.
@@ -525,6 +552,10 @@ class Settings(BaseSettings):
     )
     operation_max_attempts: int = Field(
         default=DEFAULT_OPERATION_MAX_ATTEMPTS, ge=1, le=MAX_OPERATION_MAX_ATTEMPTS
+    )
+    analysis_worker_enabled: bool = False
+    analysis_worker_lease_seconds: int = Field(
+        default=DEFAULT_ANALYSIS_WORKER_LEASE_SECONDS, ge=1, le=MAX_OPERATION_LEASE_SECONDS
     )
     retrieval_ceiling: int = Field(
         default=DEFAULT_RETRIEVAL_CEILING, ge=1, le=MAX_RETRIEVAL_CEILING
