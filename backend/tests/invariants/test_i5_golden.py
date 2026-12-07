@@ -42,29 +42,37 @@ they do not, and L5.06 authors them; that any model produces these proposals; or
 judgement is good. It proves the engine chain, its pins, its refusals and its determinism for three
 goal kinds.
 
-**Three seams the chain cannot cross without a file this card may not touch**, reported instead of
-patched (no engine, contract, prompt, migration or composition file is changed by this module):
+**One parked seam, reported instead of patched: F-I5-GOLDEN-01.** No registered operation files
+the first derived path version. `derive_learning_path` is a deterministic, clock-free derivation
+that returns version 1 without writing it, and the only writer of a `skill_path` row is
+`apply_path_change`, which itself first requires a stored current path. Four measured constraints
+stop this card from closing that inside its allowlist: the store the service would need lives in
+`path_change.py`, which imports `LearningPathService` at module scope, so naming it from
+`learning_path.py` is an import cycle; the services are constructed in seven places outside the
+allowlist that pass the gap store alone, so an unwired field would silently never file; filing there
+makes a read-only preview write a row (watermark 0 → 2) and read the clock once (0 → 1), failing the
+I5.06 invariants by the dozen; and `path_key` folds the version in, so a derivation at each new pin
+allocates a further row that again declares version 1, ordering unpredictably against the stored
+versions. Closing it is a design decision about where a first path version is allocated and how the
+store keys it, so it is parked with its evidence. What it means for the product today: a journey
+that has never had a change applied serves its derived path at `GET .../path` but cannot answer
+`GET .../path/progress`, because progress pins a stored version — so this test files the derived
+document through its own real adapter, `SqliteSkillPathStore.store_path`, and says so where it does
+it.
 
-* *No registered operation files the first derived path version.* `derive_learning_path` is a pure
-  derivation and returns version 1 without writing it; the only writer of a `skill_path` row is
-  `apply_path_change`, which itself first requires a stored current path. `get_progress` and the
-  US-14 report both require a stored path, so this test files the derived document through its own
-  real adapter, `SqliteSkillPathStore.store_path`, and says so where it does it (finding
-  F-I5-GOLDEN-01).
-* *Planning does not read the goal gap or the learning path.* `PlanGenerator` freezes the reviewed
-  analyses of the I1 gap analyst (`RecordType.GAP` records) and the journey's constraints; the I5
-  goal gap is a different derived document, a `goal_gap` projection row that planning never opens.
-  This test therefore stores reviewed analyses through the real record store, exactly as the
-  analysis routes commit them, and asserts nothing that would claim a plan was derived from the
-  path (finding F-I5-GOLDEN-02).
-* *The composed `generate_plan` handler's return value does not satisfy its own registration.* The
-  catalogue registers `PlanGenerationResult` as `generate_plan`'s result model, while
-  `I2I4Services._generate_plan` returns the bare `PlanVersion`, so the facade's result validation
-  refuses that handler's answer. The mounted plan surface never noticed because it calls the
-  generator through `_PlanSurface`, not through the facade. This test drives the same
-  `PlanGenerator` over the composition's own stores, run repository and reviewed catalogue, then
-  approves the draft through the facade's `approve_plan`, which does satisfy its registration
-  (finding F-I5-GOLDEN-03).
+**One other seam the chain cannot cross, still true.** *Planning does not read the goal gap or
+the learning path* (F-I5-GOLDEN-02): `PlanGenerator` freezes the reviewed analyses of the I1 gap
+analyst (`RecordType.GAP` records) and the journey's constraints, while the I5 goal gap is a
+different derived document, a `goal_gap` projection row that planning never opens. This test
+therefore stores reviewed analyses through the real record store, exactly as the analysis routes
+commit them, and asserts nothing that would claim a plan was derived from the path.
+
+**F-I5-GOLDEN-03 is fixed here.** The catalogue registers `PlanGenerationResult` as
+`generate_plan`'s result model and the composed handler used to return the bare `PlanVersion`, so
+the facade refused that handler's answer and the mounted plan surface called the generator directly
+instead. The handler now returns the registered model, so every journey below reaches gap, path,
+plan and progress by **dispatching the registered operations through the facade**;
+`test_generate_plan_answers_through_the_facade_with_the_published_result` asserts it directly.
 
 **Review status.** The committed seed, graph and templates are all `review_status: accepted`, so no
 test-accepted copy is needed and no committed document's status is flipped. `test_the_committed_
@@ -124,7 +132,6 @@ from roleward.adapters.persistence.sqlite.store import (
     write_transaction,
 )
 from roleward.api.composition import (
-    DEFAULT_OPERATION_HOLDER,
     BoundI2I4Composition,
     build_fixture_research,
     compose_i2_i4,
@@ -154,6 +161,7 @@ from roleward.engine.contracts.path import ProgressCheck, SkillPathVersion
 from roleward.engine.contracts.planning import (
     Activity,
     LearningObjective,
+    PlanGenerationResult,
     PlanVersion,
     Rubric,
 )
@@ -225,15 +233,6 @@ from roleward.engine.runtime.operation_registry import (
     SubmitAttemptPayload,
 )
 from roleward.engine.runtime.path_progress import PathProgressService
-from roleward.engine.runtime.plan_projection import persist_plan_document
-from roleward.engine.runtime.planning import (
-    CatalogueEntry,
-    GeneratePlanRequest,
-    PlanDraft,
-    PlanGenerator,
-    ReviewedCatalogue,
-    mint_generated_id,
-)
 from roleward.engine.runtime.progress import ProgressReport, ProgressReportService
 from roleward.engine.runtime.skill_profile import SkillProfileService
 
@@ -1461,26 +1460,28 @@ def _run_journey(engine: Engine, scenario: GoalScenario) -> ServedJourney:
         scope, path, watermark=gap.watermark, stored_at=FIRST_INSTANT
     )
     suffix = scenario.goal_type.value
-    draft = _generate_draft(composed, scenario, replay_key=f"golden-plan-{suffix}")
-    assert draft.plan.approval_state.value == "proposed"
-    assert draft.replayed is False
-    activity = _scheduled_activity(draft.plan, scenario)
+    # The plan step is the registered operation's own answer, dispatched through the facade exactly
+    # as the mounted route's client dispatches it (finding F-I5-GOLDEN-03).
+    generated = _generate_plan(composed, scenario, replay_key=f"golden-plan-{suffix}")
+    draft = generated.plan
+    assert draft.approval_state.value == "proposed"
+    activity = _scheduled_activity(draft, scenario)
     objective = _objective_of(engine, scope, activity)
     rubric = _rubric_of(engine, scope, activity)
-    assert rubric in draft.rubrics
+    assert rubric in generated.rubrics
     plan = _execute(
         composed,
         APPROVE_PLAN,
         scope,
         ApprovePlanPayload(
             replay_key=f"golden-approval-{suffix}",
-            plan_id=draft.plan.id,
-            plan_version=draft.plan.version,
+            plan_id=draft.id,
+            plan_version=draft.version,
             acknowledge_uncovered=True,
         ),
         PlanVersion,
     )
-    assert draft.schedule.feasible and draft.schedule.complete, (
+    assert generated.schedule.feasible and generated.schedule.complete, (
         "the deterministic scheduler placed every proposed activity inside the declared capacity"
     )
     pack = _execute(
@@ -1701,89 +1702,33 @@ def _report_json(report: ProgressReport) -> str:
     return json.dumps(asdict(report), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def _generate_draft(
+def _generate_plan(
     composed: BoundI2I4Composition, scenario: GoalScenario, *, replay_key: str
-) -> PlanDraft:
-    """Generate, schedule and commit one draft plan through the real generator.
+) -> PlanGenerationResult:
+    """Generate one draft plan by dispatching the registered operation through the facade.
 
-    Finding F-I5-GOLDEN-03: the catalogue registers `PlanGenerationResult` as `generate_plan`'s
-    result model, while `I2I4Services._generate_plan` returns the bare `PlanVersion`, so the facade
-    refuses that handler's return value and the mounted plan surface calls the generator directly
-    instead of dispatching the operation. This card may not edit `api/composition.py`, so this test
-    drives the same generator over the composition's own record store, draft committer, document
-    store and run repository, with the committed reviewed catalogue and the application's own
-    identifier minters. No engine rule is bypassed: the proposal still passes
-    `validate_plan_proposal`, the scheduler still places it, and the committer still writes the
-    receipt.
+    The card this module belongs to fixed finding F-I5-GOLDEN-03: the catalogue registers
+    `PlanGenerationResult` as `generate_plan`'s result model and the composed handler used to answer
+    with the bare `PlanVersion`, so the facade refused that handler's return value and this test had
+    to drive `PlanGenerator` around the operation. The handler now returns the registered model, and
+    this function therefore dispatches `generate_plan` exactly as the mounted route's client does:
+    no generator is built here, no store is called directly and no run is pinned by the test.
 
     Args:
-        composed: The composition whose stores the draft is committed through; its document store
-            was built over this test's engine, so the filed document lands in the same database.
+        composed: The bound composition whose facade the operation is dispatched through.
         scenario: The journey the plan is generated for.
         replay_key: Replay key the draft is filed under.
 
     Returns:
-        The committed draft, read back from the exact record versions its receipt names.
+        The `PlanGenerationResult` the operation published: the draft plan, the proposal it was
+        scheduled from, its frozen rubrics, the eight-section document and the schedule verdict.
     """
-    scope = _scope(scenario.journey_id)
-    stores = composed.services.stores
-    # A deterministic run identifier for this one generation, so a second run over the same
-    # database at the same replay key mints the same value and cannot change a stored byte.
-    run_id = "run:0190f3a0-0000-7000-8000-000000005401"
-    if stores.plans.stored_draft(scope, GENERATE_PLAN, replay_key) is None:
-        stores.pins.pin_run(
-            scope,
-            run_id=run_id,
-            operation=GENERATE_PLAN,
-            idempotency_key=replay_key,
-            started_at=FIRST_INSTANT,
-        )
-    generator = PlanGenerator(
-        store=stores.records,
-        committer=stores.plans,
-        gateway=GoldenGateway(scenario),
-        runner=composed.composition.build_operation_runner(
-            repository=stores.runs, clock=FixedClock()
-        ),
-        clock=FixedClock(),
-        new_run_id=RunIds(),
-        record_ids=mint_generated_id,
-    )
-    draft = generator.generate_plan(
-        GeneratePlanRequest(
-            scope=scope,
-            replay_key=replay_key,
-            run_id=run_id,
-            holder=DEFAULT_OPERATION_HOLDER,
-            catalogue=_reviewed_catalogue(),
-        )
-    )
-    persist_plan_document(stores.documents, scope, draft.plan, objectives=draft.objectives)
-    return draft
-
-
-def _reviewed_catalogue() -> ReviewedCatalogue:
-    """Build the reviewed catalogue a generation validates its proposal against.
-
-    It is the committed seed read through the merged goal catalogue, which is the same document
-    `I2I4Services._reviewed_catalogue` builds from the stored version, so the gate checks the
-    proposal against the vocabulary this build ships.
-
-    Returns:
-        The catalogue with its committed version and one entry per reviewed identifier.
-    """
-    seed = _catalog().seed
-    return ReviewedCatalogue(
-        version=seed.version,
-        entries=tuple(
-            CatalogueEntry(
-                id=entry.id,
-                label=entry.label,
-                definition=entry.definition,
-                status=seed.review_status,
-            )
-            for entry in seed.entries
-        ),
+    return _execute(
+        composed,
+        GENERATE_PLAN,
+        _scope(scenario.journey_id),
+        GeneratePlanPayload(replay_key=replay_key),
+        PlanGenerationResult,
     )
 
 
@@ -2074,7 +2019,7 @@ def test_a_proposal_naming_an_uncatalogued_target_fails_the_journey(engine: Engi
             GENERATE_PLAN,
             scope,
             GeneratePlanPayload(replay_key="golden-plan-refused"),
-            PlanVersion,
+            PlanGenerationResult,
         )
 
     # Nothing was committed: no plan document was filed and no plan record was written, so the
@@ -2082,6 +2027,70 @@ def test_a_proposal_naming_an_uncatalogued_target_fails_the_journey(engine: Engi
     assert _row_count(engine, PLAN_DOCUMENTS) == 0
     plans = [record for record in SqliteRecordStore(engine).list(scope, RecordType.PLAN)]
     assert plans == []
+
+
+# --- The finding this card fixes: generate_plan answers through the facade ----------------------
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS, ids=_SCENARIO_IDS)
+def test_generate_plan_answers_through_the_facade_with_the_published_result(
+    engine: Engine, scenario: GoalScenario
+) -> None:
+    """`generate_plan` answers through the facade with the document the mounted route publishes.
+
+    Finding F-I5-GOLDEN-03 was that the catalogue registers `PlanGenerationResult` while the
+    composed handler returned the bare `PlanVersion`, so the facade refused the handler's answer and
+    the mounted route had to call the generator directly. The operation now satisfies its own
+    registration: dispatching it through the facade returns a validated envelope whose result is a
+    `PlanGenerationResult`, and that result is the same document the draft routes read — one plan
+    version, the proposal it was scheduled from, one rubric per assessed activity, an eight-section
+    document, and a schedule verdict.
+    """
+    scope = _scope(scenario.journey_id)
+    _seed_journey(engine, scenario)
+    composed = _compose(engine, scenario)
+    _execute(
+        composed,
+        SAVE_SKILL_PROFILE,
+        scope,
+        SaveSkillProfilePayload(skills=_profile_skills(scenario), expected_version=None),
+        SkillProfileVersion,
+    )
+    _execute(composed, SET_GOAL, scope, _goal_payload(scenario), Goal)
+
+    payload = GeneratePlanPayload(replay_key=f"golden-facade-{scenario.goal_type.value}")
+    envelope = composed.composition.facade.execute(
+        GENERATE_PLAN, scope, payload, OperationOptions()
+    )
+
+    # The facade validated the handler's answer against the registered model, which is exactly what
+    # it could not do before this card: a bare PlanVersion raised here instead.
+    assert envelope.operation == GENERATE_PLAN
+    assert envelope.status is OperationStatus.COMPLETE
+    published = PlanGenerationResult.model_validate(envelope.result)
+    assert published.plan.approval_state.value == "proposed"
+    assert published.plan.version == 1
+    # The document describes the plan it returned and nothing else, so a reader of the result reads
+    # the same version the routes serve.
+    assert published.document.plan_id == published.plan.id
+    assert published.document.plan_version == published.plan.version
+    assert len(published.document.sections) == 8
+    assert published.proposal.objectives
+    assert all(rubric.activity_id for rubric in published.rubrics)
+    activity = _scheduled_activity(published.plan, scenario)
+    # The rubric the result publishes is the one the journey's later attempt names.
+    assert [rubric.id for rubric in published.rubrics] == [_rubric_of(engine, scope, activity).id]
+
+    # A retried request replays the pinned run and publishes the identical bytes, so the operation
+    # is replayable through the facade rather than only around it.
+    replay = composed.composition.facade.execute(GENERATE_PLAN, scope, payload, OperationOptions())
+    assert replay.result == envelope.result
+    assert _row_count(engine, PLAN_DOCUMENTS) == 1
+    stored_plans = SqliteRecordStore(engine).list(scope, RecordType.PLAN)
+    payloads = [record.payload for record in stored_plans]
+    assert [payload.id for payload in payloads if isinstance(payload, PlanVersion)] == [
+        published.plan.id
+    ]
 
 
 # --- The premise this module's honesty rests on ------------------------------------------------

@@ -70,7 +70,7 @@ from types import MappingProxyType
 from typing import Final, Protocol, cast
 
 from pydantic import SecretStr
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 
 from roleward.adapters.extract.html import SafeHtmlExtractor
 from roleward.adapters.persistence.assessment import SqliteAttemptStore
@@ -102,7 +102,8 @@ from roleward.adapters.persistence.projections import (
 from roleward.adapters.persistence.runs import SqliteRunRepository
 from roleward.adapters.persistence.sessions import SqliteSessionStore
 from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
-from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
+from roleward.adapters.persistence.sqlite.metadata import OPERATION_RUNS
+from roleward.adapters.persistence.sqlite.store import SqliteRecordStore, read_transaction
 from roleward.adapters.search.composite import build_search_provider
 from roleward.api.settings import LlmMode, SearchMode, SearchProvider, Settings
 from roleward.api.telemetry import TelemetrySink, build_sink
@@ -143,6 +144,7 @@ from roleward.engine.contracts.planning import (
     Activity,
     LearningObjective,
     PlanApprovalState,
+    PlanGenerationResult,
     PlanVersion,
     Rubric,
 )
@@ -248,10 +250,12 @@ from roleward.engine.runtime.planning import (
 )
 from roleward.engine.runtime.readiness import get_next_action, get_readiness
 from roleward.engine.runtime.runner import (
+    RESULT_STAGE,
     OperationPolicy,
     OperationRunner,
     OwnerBudget,
     OwnerOperationLedger,
+    RunCheckpoint,
     RunRepository,
 )
 from roleward.engine.runtime.session import (
@@ -988,18 +992,30 @@ class I2I4Services:
 
     # -- Planning ----------------------------------------------------------------------------
 
-    def _generate_plan(self, request: OperationRequest) -> PlanVersion:
+    def _generate_plan(self, request: OperationRequest) -> PlanGenerationResult:
         """Generate and commit one draft plan version for the request's journey.
+
+        Returns the typed `PlanGenerationResult` the catalogue registers for `generate_plan`, not
+        the bare draft: the facade validates a handler's answer against the declared result model,
+        so a `PlanVersion` here would be refused on every call and the operation could only ever be
+        driven around the facade. The result is read back from the run the handler pinned before
+        dispatch, whose completed `result_ready` checkpoint holds the document the generation
+        itself returned. Reading it there rather than rebuilding it here keeps the answer the
+        operation publishes identical to the one the model call produced, and keeps a replay
+        identical too: a retried request replays the run and reads the same bytes.
 
         Args:
             request: The facade invocation, whose payload is a `GeneratePlanPayload`.
 
         Returns:
-            The committed draft `PlanVersion`, read back from the versions its receipt names.
+            The plan, the validated proposal it was scheduled from, the frozen rubrics, the
+            eight-section document and the schedule verdict of the committed draft version.
 
         Raises:
             NotFoundFailure: If the journey or a reviewed input is not visible in the scope.
             CompositionError: If no runner was attached or no reviewed catalogue is stored.
+            InvalidDocumentFailure: If the pinned run holds no `result_ready` checkpoint, or its
+                payload no longer decodes as a `PlanGenerationResult`.
             RolewardError: Whatever the generation runtime raises, unchanged.
         """
         scope = _journey_scope(request.scope, GENERATE_PLAN)
@@ -1041,7 +1057,91 @@ class I2I4Services:
             draft.plan,
             objectives=draft.objectives,
         )
-        return draft.plan
+        # The result is read from the run this generation completed, located by the replay key it
+        # was pinned under: the facade mints a fresh envelope identifier per call, so only the key
+        # names the pinned run on a retry.
+        return self._generation_result(scope, replay_key=payload.replay_key)
+
+    def _generation_result(self, scope: Scope, *, replay_key: str) -> PlanGenerationResult:
+        """Read the result document one generation committed under its replay key.
+
+        The run pinned before dispatch is the one the runner completes, and it is pinned under this
+        operation and replay key, so its completed `result_ready` checkpoint is the operation's own
+        result rather than a second rendering of it. The lookup is by key because the facade mints
+        a fresh envelope identifier for every call: on a retry the identifier is new, while the
+        pinned run still carries the document the first attempt produced. Reading the checkpoint
+        rather than rebuilding the document keeps the published answer byte-identical across a
+        retry, which is what makes the operation replayable through the facade.
+
+        Args:
+            scope: Owner and journey the generation ran in; every run is read inside it.
+            replay_key: Replay key the generation was pinned under.
+
+        Returns:
+            The validated `PlanGenerationResult` the generation committed.
+
+        Raises:
+            InvalidDocumentFailure: If no completed run carries a `result_ready` checkpoint, or a
+                stored payload is not a `PlanGenerationResult`.
+        """
+        stored = self._stored_result(scope, replay_key=replay_key)
+        if stored is None:
+            raise InvalidDocumentFailure(
+                f"no generate_plan run for this replay key holds a {RESULT_STAGE} checkpoint, so "
+                "the operation has no result document to publish for the plan it committed",
+                field="result",
+            )
+        try:
+            return PlanGenerationResult.model_validate(dict(stored.payload))
+        except ValueError as error:
+            raise InvalidDocumentFailure(
+                "the stored generate_plan result document no longer decodes as the "
+                "PlanGenerationResult the catalogue declares, so it cannot be published",
+                field="result",
+            ) from error
+
+    def _stored_result(self, scope: Scope, *, replay_key: str) -> RunCheckpoint | None:
+        """Return the result checkpoint the generation pinned under one replay key, if any.
+
+        Candidates are tried newest first and the one carrying a `result_ready` checkpoint wins.
+        That order is not the decision: the draft committer records its own run under the same key
+        and never writes a checkpoint, so a run without one is skipped rather than read as a
+        generation that produced no result.
+
+        Args:
+            scope: Owner and journey the runs belong to; a foreign run reads as absent.
+            replay_key: Replay key the generation was pinned under.
+
+        Returns:
+            The completed result checkpoint, or `None` when this scope holds no run for the key or
+            none of them completed.
+
+        Raises:
+            InvalidDocumentFailure: If a stored checkpoint no longer decodes.
+        """
+        predicates = [
+            OPERATION_RUNS.c.owner_id == scope.owner_id,
+            OPERATION_RUNS.c.operation == GENERATE_PLAN,
+            OPERATION_RUNS.c.idempotency_key == replay_key,
+        ]
+        if scope.journey_id is not None:
+            predicates.append(OPERATION_RUNS.c.journey_id == scope.journey_id)
+        statement = (
+            select(OPERATION_RUNS.c.run_id)
+            .where(*predicates)
+            .order_by(OPERATION_RUNS.c.started_at.desc(), OPERATION_RUNS.c.run_id.desc())
+        )
+        with read_transaction(self._engine()) as connection:
+            candidates = [str(row[0]) for row in connection.execute(statement).all()]
+        for candidate in candidates:
+            try:
+                snapshot = self._stores.runs.snapshot(scope, candidate)
+            except NotFoundFailure:
+                continue
+            result = snapshot.checkpoint_at(RESULT_STAGE)
+            if result is not None:
+                return result
+        return None
 
     def _approve_plan(self, request: OperationRequest) -> PlanVersion:
         """Activate one reviewed draft plan version.

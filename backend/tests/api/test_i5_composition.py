@@ -24,7 +24,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final, cast
+from typing import Final, cast, get_type_hints
 
 import pytest
 from pydantic import SecretStr
@@ -34,6 +34,7 @@ from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.api.composition import (
     NO_HANDLERS,
     EngineComposition,
+    I2I4Services,
     I2I4Stores,
     RuntimeLimits,
 )
@@ -47,6 +48,7 @@ from roleward.engine.contracts.goal_gap import GoalGap
 from roleward.engine.contracts.ids import RunId
 from roleward.engine.contracts.notebook import NotebookNoteList, NotebookNoteVersion
 from roleward.engine.contracts.path import ProgressCheck, SkillPathVersion
+from roleward.engine.contracts.planning import PlanGenerationResult
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.skill_profile import SkillProfileVersion
 from roleward.engine.runtime.goal_catalog import GOAL_CATALOG_VERSION, GoalCatalog
@@ -57,9 +59,11 @@ from roleward.engine.runtime.operation_registry import (
     DERIVE_LEARNING_PATH,
     DESCRIBE_CONTRACTS,
     EDIT_GOAL_TARGETS,
+    GENERATE_PLAN,
     GET_GOAL,
     GET_PROGRESS,
     GET_SKILL_PROFILE,
+    I2_I4_OPERATION_SPECS,
     I2_I4_OPERATIONS,
     I5_OPERATION_SPECS,
     I5_OPERATIONS,
@@ -565,6 +569,51 @@ def test_the_goal_layer_store_members_name_the_two_protocols() -> None:
 
     assert "SkillProfileStore" in str(annotations["profiles"])
     assert "GoalStore" in str(annotations["goals"])
+
+
+# --- Every handler answers the model its own registration declares ------------------------------
+
+
+def test_every_handler_declares_a_result_its_registration_can_accept() -> None:
+    """A handler's return annotation must admit the model its `OperationSpec` declares.
+
+    The facade validates a handler's answer against the registered result model and refuses it with
+    a `ValidationError` when the value is another class, so a handler annotated with a type the
+    declared model is not assignable to can never answer through the facade at all. This check is
+    generated over the whole I2–I4 catalogue rather than pinned to one name, because the defect it
+    catches — finding F-I5-GOLDEN-03, `generate_plan` registered as `PlanGenerationResult` while the
+    handler returned the bare `PlanVersion` — is a property of the binding, not of one operation.
+
+    A handler may widen its annotation to a base the declared model still satisfies: `StrictModel`
+    is the honest annotation for the two handlers whose runtime returns one model depending on a
+    branch, and it admits the registered document. Only an annotation the registered model is *not*
+    assignable to fails, which is the case no answer can satisfy.
+    """
+    offending: list[str] = []
+    for spec in I2_I4_OPERATION_SPECS:
+        handler = getattr(I2I4Services, f"_{spec.name}", None)
+        assert handler is not None, f"{spec.name} has no handler on the composed service"
+        declared = get_type_hints(handler)["return"]
+        if not issubclass(spec.result_model, declared):
+            offending.append(
+                f"{spec.name}: registered {spec.result_model.__name__} is not a "
+                f"{getattr(declared, '__name__', declared)}"
+            )
+    assert offending == []
+
+
+def test_generate_plan_declares_the_registered_generation_result() -> None:
+    """`generate_plan` is annotated with the exact model its `OperationSpec` registers.
+
+    The generated check above admits a widened base, which is right for the two handlers that return
+    one of several models. This one names the operation F-I5-GOLDEN-03 fixed, so the annotation
+    cannot drift back to the bare draft while still satisfying the general rule through a base.
+    """
+    spec = next(entry for entry in I2_I4_OPERATION_SPECS if entry.name == GENERATE_PLAN)
+    declared = get_type_hints(I2I4Services._generate_plan)["return"]  # pyright: ignore[reportPrivateUsage]
+
+    assert spec.result_model is PlanGenerationResult
+    assert declared is PlanGenerationResult
 
 
 def _empty_options() -> object:
