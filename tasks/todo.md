@@ -286,11 +286,13 @@ Likely files — `src/features/landing/LandingPage.tsx`, `LandingPage.module.css
 
 ### LR-19 — Record the redesigned browser journey
 
-- [ ] **E · 1.5–2 h · M · LR-06, LR-08–LR-11, LR-14, LR-15.** Exercise the synthetic story from returning to Journey through the named lesson, existing answer/feedback flow and progress. Cover missing/stale recommendation and reopen recovery. Reuse the I5 fixture and the existing browser runner.
-- [ ] **Accept** when repeatable checks cover exact activity selection, recorded session restore, approval preservation, citation focus return and the narrow path. The evidence lists scenario, viewport, commit, test totals and unverified cases.
-- [ ] **Verify** the focused I5/mobile/Notebook specs, axe, keyboard and reduced motion. Capture before/after comparisons at 1280×800 and 375×812 and review 390/1440 px. Note the layer behind each assertion.
+- [x] **E · 1.5–2 h · M · LR-06, LR-08–LR-11, LR-14, LR-15.** Exercise the synthetic story from returning to Journey through the named lesson, existing answer/feedback flow and progress. Cover missing/stale recommendation and reopen recovery. Reuse the I5 fixture and the existing browser runner.
+- [x] **Accept** when repeatable checks cover exact activity selection, recorded session restore, approval preservation, citation focus return and the narrow path. The evidence lists scenario, viewport, commit, test totals and unverified cases.
+- [x] **Verify** the focused I5/mobile/Notebook specs, axe, keyboard and reduced motion. Capture before/after comparisons at 1280×800 and 375×812 and review 390/1440 px. Note the layer behind each assertion.
 
 Likely files — `tests/e2e/i5-journey.spec.ts`, `tests/e2e/i5-mobile.spec.ts` or a dedicated revamp spec, `docs/evidence/learning-revamp/browser.md` and linked captures.
+
+**Evidence.** Lane D `64a3e03`, merged `3a80ce6`. `frontend/tests/e2e/learning-revamp.spec.ts` adds the seven journey behaviours (recommended activity and planned time before scrolling, keyboard launch, approval preservation with a write log, exact citation passage and focus return, narrow Journey→Notebook→Progress with zero axe violations, missing recommendation, changed recommendation) plus one capture leg over the shared I5 fixture at 375×812 and 1280×800; six captures and `manifest.json` are committed under `docs/evidence/learning-revamp/screens/`, and `browser.md` maps each layer (browser UI, stub server, one GET) and lists the unverified cases. Integration `npm run test:e2e -- tests/e2e/learning-revamp.spec.ts` → 8 passed; regression control `i5-journey` + `i5-mobile` → 20 passed; `npm run test -- --run` → 862 passed; typecheck, lint, build and `gen:api` (no diff) clean. 390/1440 px widths were measured by the spec, not captured; no CP14/CP15 signoff is claimed.
 
 ### LR-20 — Verify the integrated milestone
 
