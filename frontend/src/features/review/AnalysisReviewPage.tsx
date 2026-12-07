@@ -18,13 +18,28 @@
  * from a URL or rebuilt from a source: the gap start is issued only after both earlier runs report
  * a completed result, and it is never issued with an identifier the page did not receive.
  *
+ * **One durable operation when the build serves it.** The additive operation route runs the same
+ * three analyses as one review, and publishes each child stage's state and recorded phase while it
+ * runs. The page starts that operation with one replay key per selected snapshot pair and follows
+ * the server's own steps; the committed text is still read from the existing requirements and gap
+ * detail routes, keyed by the child run each step publishes. A `404` or `405` from the start route
+ * is the one fallback signal — one probe, after which every action takes the serial chain below
+ * unchanged — so a build without the route behaves exactly as it did and an accepted operation is
+ * never abandoned for it.
+ *
+ * **Reattaching is the reload path.** Nothing is stored in the browser, so after a reload the page
+ * reads the journey's latest review operation and adopts it only when its pinned inputs name the
+ * exact saved advert and experience snapshots that are selected. A summary pinned to another
+ * selection is never shown as this one's, and no reload ever dispatches a second analysis.
+ *
  * **Bounded polling.** The start route pins the run and returns only after the attempt committed or
  * failed, so the persisted status it names is normally terminal at the first read. The page still
  * polls with a small fixed schedule and a hard attempt ceiling: a status read that fails
  * transiently is retried within that bound, and the loop stops on `complete`, `partial`, `failed`
  * or `needs_input` — the closed vocabulary the route publishes. A run that stops short is shown
  * with its last committed stage, its checkpoint count and whether it can resume, and a retry
- * re-sends the same chosen inputs.
+ * re-sends the same chosen inputs. The durable operation's bounded poll is the shared client's, and
+ * it neither retries the operation nor marks it failed on a read failure.
  *
  * **One replay key per request.** A start carries the session's CSRF token and an
  * `Idempotency-Key` minted for that exact request body: a retry of the same request presents the
@@ -81,11 +96,19 @@ import { privateQueryKey } from "../../api/queryKeys";
 import { LoadingState } from "../../components/LoadingState";
 import { useSession } from "../auth/sessionContext";
 import fieldStyles from "../intake/IntakeFields.module.css";
+// The explicit `.jsx` specifier keeps this import exact on a case-insensitive worktree: the sibling
+// `analysisProgress.ts` differs from this module's name only in casing, so a bare `AnalysisProgress`
+// specifier would resolve to that module first. TypeScript and Vite both map `.jsx` onto `.tsx`.
+import { AnalysisProgress } from "../analysis/AnalysisProgress.jsx";
+import { STEP_STAGES } from "../analysis/analysisProgress";
+import type { AnalysisStep, StepStage } from "../analysis/analysisProgress";
 import { CorrectionForm } from "./CorrectionForm";
 import { GapMappings } from "./GapMappings";
 import type { CandidateMappingEntry } from "./GapMappings";
 import { RequirementsPanel } from "./RequirementsPanel";
 import type { ReviewableRequirement } from "./RequirementsPanel";
+import { useReviewProgress } from "./useReviewProgress";
+import type { ReviewProgressState } from "./useReviewProgress";
 import { uuid7 } from "./uuid7";
 
 /** The success document of one analysis start, as the route publishes it. */
@@ -225,6 +248,22 @@ const DECISION_LABELS: Readonly<Record<components["schemas"]["CorrectionKind"], 
 const REVIEW_READ_FAILURE =
   "The saved review of this mapping could not be read, so no decision is offered for it. Nothing " +
   "was submitted.";
+
+/** Sentence shown while the durable review operation is being started. */
+const REVIEW_STARTING = "Starting the review analysis and recording its pinned snapshots.";
+
+/** Sentence the shared progress view shows while a review keeps running on the server. */
+const REVIEW_RUNNING_HINT =
+  "This review keeps running on the server if you close the page; reopening it reads the same " +
+  "operation rather than starting another one.";
+
+/** What one published child step's committed result is, when it has one. */
+type ChildResult = {
+  /** The analysis status the step published, which is the panel's own note. */
+  readonly status: "complete" | "partial";
+  /** Child run the committed document belongs to, which the detail route addresses. */
+  readonly runId: string;
+};
 
 /** What one failed request reported: its typed code, a safe sentence and whether it may pass later. */
 type FailureInfo = {
@@ -620,6 +659,41 @@ function optionalString(value: unknown): string | null {
 }
 
 /**
+ * Reads a published child step's committed result, when it published one.
+ *
+ * A step names a readable result only when it reached `complete` or `partial` and carries the child
+ * run that result belongs to. Every other state — queued, running, pending, skipped or failed — has
+ * no document to read, and the page never invents one for it.
+ * @param step The step the summary published for a stage, if it published one.
+ * @returns The result's analysis status and child run, or null when the step has no result.
+ */
+function childResultOf(step: AnalysisStep | undefined): ChildResult | null {
+  if (step === undefined || step.run_id === null) {
+    return null;
+  }
+  if (step.state === "complete" || step.state === "partial") {
+    return { status: step.state, runId: step.run_id };
+  }
+  return null;
+}
+
+/**
+ * Writes the sentence the durable progress region shows before any summary exists.
+ * @param state The review-progress hook's state.
+ * @returns The sentence for the starting, failed or idle state.
+ */
+function durablePendingSentence(state: ReviewProgressState): string {
+  switch (state.kind) {
+    case "starting":
+      return REVIEW_STARTING;
+    case "failed":
+      return "The review could not be started.";
+    default:
+      return "No analysis has been started.";
+  }
+}
+
+/**
  * Renders one persisted status's stage, checkpoint count and resumability.
  *
  * The three facts are exactly what the status route publishes for "in progress", "needs input" and
@@ -1005,11 +1079,6 @@ export function AnalysisReviewPage(): JSX.Element {
 
   const jobInput = chosenInput(jobInputs, chosenJobId);
   const candidateInput = chosenInput(candidateInputs, chosenCandidateId);
-  const busy = STAGES.some((stage) => {
-    const run = runs[stage];
-    return run.kind === "starting" || run.kind === "polling";
-  });
-  const started = STAGES.some((stage) => runs[stage].kind !== "idle");
   const stopped = stoppedStage(runs);
   const stoppedRun = stopped === null ? null : runs[stopped];
   const failed = stoppedRun !== null && stoppedRun.kind === "failed" ? stoppedRun : null;
@@ -1146,6 +1215,94 @@ export function AnalysisReviewPage(): JSX.Element {
     },
     [expireSession],
   );
+
+  /**
+   * Reads one published child stage's committed result through the existing detail route.
+   *
+   * The progress hook calls this when a child step reaches `complete` or `partial` and names the run
+   * that committed it, and awaits it for the gap stage before it reports the operation complete, so
+   * the page never says a review finished before it holds the mappings it renders. The candidate
+   * stage publishes no document this page renders, so it asks for nothing. A failed read is the
+   * panel's own state and its own retry, so the read itself reports nothing to the hook.
+   * @param stage Which published stage the result belongs to.
+   * @param runId Child run the detail route addresses.
+   * @returns A promise that settles when the read was attempted.
+   */
+  const readChildResult = useCallback(
+    async (stage: StepStage, runId: string): Promise<void> => {
+      if (journeyId === null) {
+        return;
+      }
+      if (stage === "job") {
+        await loadRequirements(journeyId, runId);
+        return;
+      }
+      if (stage === "gaps") {
+        await loadGaps(journeyId, runId);
+      }
+    },
+    [journeyId, loadGaps, loadRequirements],
+  );
+
+  // The one durable operation, when this build serves it. The start action decides the path: this
+  // hook's own `unavailable` answer is the only fallback signal, and no accepted operation is ever
+  // abandoned for the serial chain.
+  const reviewProgress = useReviewProgress({
+    journeyId,
+    csrfToken,
+    jobSourceId: jobInput?.input_id ?? null,
+    jobSourceVersion: jobInput?.version ?? null,
+    candidateSourceId: candidateInput?.input_id ?? null,
+    candidateSourceVersion: candidateInput?.version ?? null,
+    enabled: ownerId !== null && csrfToken !== null && journeyId !== null,
+    readChildResult,
+    onSessionExpired: expireSession,
+  });
+
+  const durableMode = reviewProgress.state.kind !== "unavailable";
+  const durableSummary = reviewProgress.summary;
+  const jobChild = childResultOf(durableSummary?.steps.job);
+  const gapsChild = childResultOf(durableSummary?.steps.gaps);
+  const serialJobStatus: ChildResult["status"] | null =
+    runs.job.kind === "finished"
+      ? runs.job.status.status === "partial"
+        ? "partial"
+        : "complete"
+      : null;
+  const serialGapsStatus: ChildResult["status"] | null =
+    runs.gaps.kind === "finished"
+      ? runs.gaps.status.status === "partial"
+        ? "partial"
+        : "complete"
+      : null;
+  // The panel the page renders follows the path that produced the result: the published child step
+  // of the durable operation, or the terminal status of the serial chain's own run.
+  const jobStatus = durableMode ? (jobChild?.status ?? null) : serialJobStatus;
+  const gapsStatus = durableMode ? (gapsChild?.status ?? null) : serialGapsStatus;
+  const jobResultRunId = durableMode
+    ? (jobChild?.runId ?? null)
+    : runs.job.kind === "finished"
+      ? runs.job.runId
+      : null;
+  const gapsResultRunId = durableMode
+    ? (gapsChild?.runId ?? null)
+    : runs.gaps.kind === "finished"
+      ? runs.gaps.runId
+      : null;
+
+  const durableBusy =
+    reviewProgress.state.kind === "starting" || reviewProgress.state.kind === "tracking";
+  const serialBusy = STAGES.some((stage) => {
+    const run = runs[stage];
+    return run.kind === "starting" || run.kind === "polling";
+  });
+  const durableStarted =
+    durableBusy ||
+    reviewProgress.state.kind === "ready" ||
+    reviewProgress.state.kind === "terminal";
+  const serialStarted = STAGES.some((stage) => runs[stage].kind !== "idle");
+  const busy = durableBusy || serialBusy;
+  const started = durableStarted || serialStarted;
 
   /**
    * Adopts the reviewed profile one saved review reported, when it reported one.
@@ -1344,15 +1501,33 @@ export function AnalysisReviewPage(): JSX.Element {
   };
 
   /**
-   * Runs the chain: job, then candidate, then the gap analysis over the two completed run ids.
+   * Clears every result the page rendered for a previous attempt.
    *
-   * The gap start is issued only when both earlier statuses reported a completed result, so the run
-   * identifiers it carries are the ones the start receipts named. A partial run still has a
-   * readable requirements document, so that read happens, but the chain does not issue a gap start
-   * against it: the gap route reads completed runs only.
+   * A new activation starts from an empty surface: the committed documents, the open mapping and its
+   * saved review all belong to the operation that produced them, and none of them is carried into
+   * the next attempt. Nothing here is a write.
+   * @returns Nothing; the next render shows the cleared state.
+   */
+  const clearResults = useCallback((): void => {
+    setRequirements({ kind: "idle" });
+    setGapResult({ kind: "idle" });
+    setSelectedGapId(null);
+    setSavedReview({ kind: "idle" });
+    setDecision(null);
+    setReviewNotice(null);
+  }, []);
+
+  /**
+   * Runs the existing chain: job, then candidate, then the gap analysis over two completed runs.
+   *
+   * This is the path a build without the additive operation route keeps, unchanged: the same three
+   * starts, the same bounded status reads, the same detail reads and the same messages. The gap start
+   * is issued only when both earlier statuses reported a completed result, so the run identifiers it
+   * carries are the ones the start receipts named; a partial run still has a readable requirements
+   * document, but the chain does not issue a gap start against it.
    * @returns Nothing; every state is rendered as it is recorded.
    */
-  const startReview = async (): Promise<void> => {
+  const runChain = async (): Promise<void> => {
     if (
       journeyId === null ||
       csrfToken === null ||
@@ -1369,12 +1544,7 @@ export function AnalysisReviewPage(): JSX.Element {
     const token = csrfToken;
     const alive = (): boolean => mounted.current;
     setRuns(IDLE_RUNS);
-    setRequirements({ kind: "idle" });
-    setGapResult({ kind: "idle" });
-    setSelectedGapId(null);
-    setSavedReview({ kind: "idle" });
-    setDecision(null);
-    setReviewNotice(null);
+    clearResults();
     try {
       const job = await runStage({
         activeJourneyId,
@@ -1423,6 +1593,31 @@ export function AnalysisReviewPage(): JSX.Element {
     } finally {
       running.current = false;
     }
+  };
+
+  /**
+   * Starts the review the learner asked for, through the one durable operation when it is served.
+   *
+   * The additive route is the default path: one operation runs the advert, the experience and then
+   * the gap analysis, and the page renders the stages the server publishes. A `404` or `405` from
+   * that start is the one fallback signal — this build does not serve the route — so the same
+   * activation runs the existing bounded chain unchanged and every later action takes that path
+   * directly. A refused start reports its own typed failure and starts nothing else, and an accepted
+   * operation is never abandoned for the chain.
+   * @returns Nothing; every state is rendered as it is recorded.
+   */
+  const startReview = async (): Promise<void> => {
+    if (journeyId === null || csrfToken === null || jobInput === null || candidateInput === null) {
+      return;
+    }
+    clearResults();
+    if (durableMode) {
+      const outcome = await reviewProgress.start();
+      if (outcome !== "unavailable") {
+        return;
+      }
+    }
+    await runChain();
   };
 
   /**
@@ -1516,6 +1711,128 @@ export function AnalysisReviewPage(): JSX.Element {
         </div>
       </div>
     );
+  };
+
+  /**
+   * Renders the durable operation's progress: one labelled, indeterminate region.
+   *
+   * The shared view owns the region once a summary exists. It names the current stage in words,
+   * lists every stage this page expects in the fixed order — including a stage the server has not
+   * published yet, which reads as an explicit unknown — and carries the one polite live region. Before
+   * the first summary the page says what it is doing in a status sentence of its own, so the learner
+   * never sees an empty region or a stage that looks finished before the server says so.
+   * @returns The heading and the labelled progress region for the durable path.
+   */
+  const durableProgress = (): JSX.Element => (
+    <>
+      <h2 className={fieldStyles.summaryTitle} id={progressTitleId}>
+        Analysis progress
+      </h2>
+      {durableSummary === null ? (
+        <section aria-label="Analysis progress">
+          <p className={fieldStyles.status} role="status">
+            {durablePendingSentence(reviewProgress.state)}
+          </p>
+        </section>
+      ) : (
+        <AnalysisProgress
+          onRetry={reviewProgress.retry}
+          retrying={reviewProgress.retrying}
+          runningHint={REVIEW_RUNNING_HINT}
+          stages={STEP_STAGES}
+          summary={durableSummary}
+        />
+      )}
+    </>
+  );
+
+  /**
+   * Renders what the durable operation reported beyond its progress region.
+   *
+   * A decided operation shows the server's closed code and this page's sentence for that outcome; the
+   * explicit retry stays in the progress region beside the step it would continue, so this notice
+   * neither duplicates it nor moves focus away from it. A refused explicit retry and a failed read
+   * are reported as their own role, and neither changes the state it is shown beside.
+   * @returns The notice, or null when the operation has nothing more to say.
+   */
+  const durableNotice = (): JSX.Element | null => {
+    if (!durableMode) {
+      return null;
+    }
+    const state = reviewProgress.state;
+    const failure = state.kind === "terminal" || state.kind === "failed" ? state.failure : null;
+    const reconnecting = state.kind === "tracking" ? state.reconnecting : null;
+    const refused = reviewProgress.notice;
+    if (failure !== null) {
+      const advice =
+        state.kind === "terminal"
+          ? failure.retryable
+            ? "The server said a new attempt may continue this review; the control in the progress " +
+              "region above asks for one."
+            : "The server did not offer a retry for this outcome, so this page sends nothing else."
+          : "The chosen snapshots are still selected, and the start control sends the same request " +
+            "under the same replay key.";
+      return (
+        <div className={fieldStyles.resultRejected} role="alert">
+          <p className={fieldStyles.resultTitle}>
+            {state.kind === "failed"
+              ? "The review could not be started"
+              : "The review did not finish"}
+          </p>
+          <p className={fieldStyles.resultText}>{failure.message}</p>
+          {failure.code === null ? (
+            <p className={fieldStyles.resultText}>
+              The request reported no error code, which means it probably never reached the server.
+            </p>
+          ) : (
+            <p className={fieldStyles.resultText}>
+              Reported error code: <code>{failure.code}</code>
+            </p>
+          )}
+          <p className={fieldStyles.hint}>{advice}</p>
+          {state.kind === "failed" ? (
+            <div className={fieldStyles.actions}>
+              <button
+                className={fieldStyles.button}
+                onClick={() => {
+                  void startReview();
+                }}
+                type="button"
+              >
+                Try again
+              </button>
+            </div>
+          ) : null}
+        </div>
+      );
+    }
+    if (reconnecting !== null) {
+      return (
+        <div className={fieldStyles.status} role="status">
+          <p className={fieldStyles.resultTitle}>Progress could not be read</p>
+          <p>{reconnecting.message}</p>
+          {reconnecting.code === null ? null : (
+            <p className={fieldStyles.hint}>
+              Reported error code: <code>{reconnecting.code}</code>
+            </p>
+          )}
+        </div>
+      );
+    }
+    if (refused !== null) {
+      return (
+        <div className={fieldStyles.resultRejected} role="alert">
+          <p className={fieldStyles.resultTitle}>The retry was refused</p>
+          <p className={fieldStyles.resultText}>{refused.message}</p>
+          {refused.code === null ? null : (
+            <p className={fieldStyles.resultText}>
+              Reported error code: <code>{refused.code}</code>
+            </p>
+          )}
+        </div>
+      );
+    }
+    return null;
   };
 
   /**
@@ -1815,39 +2132,52 @@ export function AnalysisReviewPage(): JSX.Element {
           </p>
           <p className={fieldStyles.hint}>
             {started
-              ? "The analyses were started with these inputs. A run that stops short offers a " +
-                "retry that keeps its recorded replay key, so a completed stage is not analysed " +
-                "twice."
-              : "The job advert analysis runs first, then your experience, then the gap " +
-                "analysis over the two completed runs."}
+              ? durableMode
+                ? "The review operation was started with these snapshots. A stage that stops short " +
+                  "offers its own retry, and a refused retry changes nothing, so a completed stage is " +
+                  "never analysed twice."
+                : "The analyses were started with these inputs. A run that stops short offers a " +
+                  "retry that keeps its recorded replay key, so a completed stage is not analysed " +
+                  "twice."
+              : durableMode
+                ? "One review operation analyses the advert and your experience, then the gap " +
+                  "analysis over the two committed results. It keeps running if you close the page, " +
+                  "and reopening this page reads the same operation."
+                : "The job advert analysis runs first, then your experience, then the gap " +
+                  "analysis over the two completed runs."}
           </p>
         </section>
-        <section aria-labelledby={progressTitleId}>
-          <h2 className={fieldStyles.summaryTitle} id={progressTitleId}>
-            Analysis progress
-          </h2>
-          <p className={fieldStyles.status} role="status">
-            {progressSentence(runs)}
-          </p>
-          <ol>
-            {STAGES.map((stage, index) => (
-              <li key={stage}>
-                <h3>
-                  {index + 1}. {STAGE_LABELS[stage]}
-                </h3>
-                <p className={fieldStyles.hint}>{STAGE_QUESTIONS[stage]}</p>
-                <StageDetail run={runs[stage]} />
-              </li>
-            ))}
-          </ol>
-        </section>
-        {runs.job.kind === "finished" ? (
+        {durableMode ? (
+          durableProgress()
+        ) : (
+          <section aria-labelledby={progressTitleId}>
+            <h2 className={fieldStyles.summaryTitle} id={progressTitleId}>
+              Analysis progress
+            </h2>
+            <p className={fieldStyles.status} role="status">
+              {progressSentence(runs)}
+            </p>
+            <ol>
+              {STAGES.map((stage, index) => (
+                <li key={stage}>
+                  <h3>
+                    {index + 1}. {STAGE_LABELS[stage]}
+                  </h3>
+                  <p className={fieldStyles.hint}>{STAGE_QUESTIONS[stage]}</p>
+                  <StageDetail run={runs[stage]} />
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
+        {durableNotice()}
+        {jobStatus !== null ? (
           <RequirementsPanel
             state={
               requirements.kind === "ready"
                 ? {
                     kind: "ready",
-                    analysisStatus: runs.job.status.status === "partial" ? "partial" : "complete",
+                    analysisStatus: jobStatus,
                     requirements: requirements.document.result.requirements.map(
                       reviewableRequirement,
                     ),
@@ -1858,9 +2188,8 @@ export function AnalysisReviewPage(): JSX.Element {
                       message: requirements.failure.message,
                       code: requirements.failure.code,
                       onRetry: () => {
-                        const run = runs.job;
-                        if (run.kind === "finished" && journeyId !== null) {
-                          void loadRequirements(journeyId, run.runId);
+                        if (journeyId !== null && jobResultRunId !== null) {
+                          void loadRequirements(journeyId, jobResultRunId);
                         }
                       },
                     }
@@ -1868,13 +2197,13 @@ export function AnalysisReviewPage(): JSX.Element {
             }
           />
         ) : null}
-        {runs.gaps.kind === "finished" ? (
+        {gapsStatus !== null ? (
           <GapMappings
             state={
               gapResult.kind === "ready"
                 ? {
                     kind: "ready",
-                    analysisStatus: runs.gaps.status.status === "partial" ? "partial" : "complete",
+                    analysisStatus: gapsStatus,
                     entries: gapResult.document.result.findings.map(mappingEntry),
                   }
                 : gapResult.kind === "failed"
@@ -1883,9 +2212,8 @@ export function AnalysisReviewPage(): JSX.Element {
                       message: gapResult.failure.message,
                       code: gapResult.failure.code,
                       onRetry: () => {
-                        const run = runs.gaps;
-                        if (run.kind === "finished" && journeyId !== null) {
-                          void loadGaps(journeyId, run.runId);
+                        if (journeyId !== null && gapsResultRunId !== null) {
+                          void loadGaps(journeyId, gapsResultRunId);
                         }
                       },
                     }
@@ -1893,9 +2221,7 @@ export function AnalysisReviewPage(): JSX.Element {
             }
           />
         ) : null}
-        {runs.gaps.kind === "finished" &&
-        gapResult.kind === "ready" &&
-        reviewableGaps.length > 0 ? (
+        {gapsStatus !== null && gapResult.kind === "ready" && reviewableGaps.length > 0 ? (
           <section aria-labelledby={decisionsTitleId}>
             <h2 className={fieldStyles.summaryTitle} id={decisionsTitleId}>
               Review decisions
