@@ -1432,6 +1432,11 @@ class I2I4Services:
             gateway=self._gateway,
             clock=self._clock,
             new_evaluation_id=lambda: _mint("evaluation"),
+            # The judgement, the suspected observations it mints and the suspicions a `met`
+            # aggregate resolves are one transaction, so a judgement never names a row that was
+            # never stored (Q-I5-014).
+            evaluations=self._stores.evaluations,
+            new_observation_id=lambda: _mint("observation"),
         )
         instant = self._clock()
         self._record_evaluation_evidence(scope, evaluation, instant)
