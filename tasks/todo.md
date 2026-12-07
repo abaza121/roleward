@@ -359,7 +359,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `backend/roleward/api/catalog.py`, `backend/roleward/api/routes/catalog.py`,
   `backend/tests/api/test_i5_catalog.py`.
 
-- [ ] **I5.14 · Save and read notebook notes** · lane A · est 0.9 · deps: X5.05
+- [x] **I5.14 · Save and read notebook notes** · lane A · est 0.9 · deps: X5.05
+  <sub>Done at `7e45b05` (lane `22f1ec0`): `save_note`/`list_notes` over two additive v4 documents (`NotebookNoteVersion`, `NotebookNoteList`), three routes on the mounted notebook router (no second router), 8 KiB bound refused not truncated, CSRF plus expected version on both writes, note and notebook commit in one transaction so the id is appended once, and a note that can never be read as evidence. 15 tests; gate 3712 backend, schemas/openapi/migrations clean, pyright 0. Q-I5-021/Q-I5-022 record the two allowlist grants.</sub>
   Add `save_note` and `list_notes` operations and `GET /journeys/{id}/notes`,
   `POST /journeys/{id}/notes` and `PUT /journeys/{id}/notes/{note_id}` on the existing notebook
   router. A note is a private, journey-scoped, versioned `note:<uuid7>` record built from the
