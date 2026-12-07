@@ -58,8 +58,21 @@ export type SkillPathVersion = components["schemas"]["SkillPathVersion"];
 export type PathChangeRequest =
   operations["previewJourneyPathChange"]["requestBody"]["content"]["application/json"];
 
-/** The read-only difference a requested change would make, as the generated document publishes it. */
-export type PathChangePreview = components["schemas"]["PathChangePreview"];
+/**
+ * The read-only difference a requested change would make, as the generated document publishes it.
+ *
+ * `minutes_delta` is optional in the generated schema because the wire allows an absent member, and
+ * the v4 contract gives it a `null` default the server always serialises. `isPathChangePreview`
+ * refuses a document that omits it rather than reading absence as "the change alters no minutes",
+ * so the type states the proof and a page never distinguishes `undefined` from a stated absence.
+ */
+export type PathChangePreview = Omit<
+  components["schemas"]["PathChangePreview"],
+  "minutes_delta"
+> & {
+  /** Net change in the rough minute budget, or `null` when the change does not alter it. */
+  readonly minutes_delta: number | null;
+};
 
 /**
  * What the path resource answers: its current version, or the explicit not-covered state.
