@@ -329,8 +329,8 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | INF-E04 | A `oystercatcher` | `a6c8b83` | `46a427f` | merged; 55 lesson/pack tests; both arrangements identical outcome signatures, peak 1 vs 2, a blocked pack records only `pack_decision` |
 | INF-D05 | B `terrapin` | `ff1ae6c` | `24dc8f8` | merged; 140 split/reuse/gap tests, 49 scope/journey/budget tests, ruff/format clean, mypy 192 files, pyright 0; recovery selects a compatible committed child, reuses its identifier and never runs its executable; gaps join only committed or reused children |
 | INF-A03 | F `blobfish` | — | — | dispatched: queued job over HTTP |
-| INF-A08 | E `sandworm` | — | — | dispatched: spend reservations for overlapping dispatches |
-| INF-C05 | C `skate` | — | — | dispatched: opt-in low reasoning profile |
+| INF-A08 | E `sandworm` | `de1857a` | `843a2e7` | merged; 62 reservations/live-budget/budget tests + 29 migration/work-item tests; migration head 0007 unchanged; ruff/format/mypy 193 files clean, pyright 0. Limitation: `call_kind` is validated but not stored, and a second settle answers unknown instead of repeating the first answer |
+| INF-C05 | C `skate` | `2f13e91` | `d654631` | merged; 66 focused + 40 telemetry/gateway tests; scripted low command 6 unmeasured rows, live low refused redacted with zero calls; ruff/format/mypy clean, pyright 0. Limitation: `live.py` has no extra request-body seam, so live low stays refused and unmeasured |
 | INF-B03 | G `prawn` | — | — | dispatched: goal advert progress from the durable contract, with the synchronous fallback |
 
 ### Repair cards
