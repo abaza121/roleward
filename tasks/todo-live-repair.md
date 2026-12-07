@@ -6,10 +6,10 @@ same merge discipline. It does not replace the plan.
 
 | Card | Plan step | Lane | Status |
 | --- | --- | --- | --- |
-| LAR-01 | 1 + 2 — corrected v3 analyst prompts with an offline regression | A `oystercatcher` | dispatched |
-| LAR-02 | 3 — classified repair diagnostics | D `comber` | dispatched |
-| LAR-03 | 4 — diagnosable, recoverable failed attempts | TBD | after A06 |
-| LAR-04 | 5 — full-flow verification and live smoke | TBD | after 1–4 |
+| LAR-01 | 1 + 2 — corrected v3 analyst prompts with an offline regression | A `oystercatcher` | dispatched (`ctx_bf7296ebc937`) |
+| LAR-02 | 3 — classified repair diagnostics | D `comber` | dispatched (`ctx_2e09890d2527`) |
+| LAR-03 | 4 — diagnosable, recoverable failed attempts | TBD | queued behind A06 |
+| LAR-04 | 5 — full-flow verification and live smoke | TBD | after 1–4 and the wave gate |
 
 ## Evidence
 
