@@ -1,0 +1,395 @@
+/*
+ * Layout of the five-step onboarding rail.
+ *
+ * It reuses the shell's tokens and adds one of its own: `--roleward-danger` is #a40e26, which keeps
+ * 7:1 contrast on white. No state is carried by colour alone — every completed, current and failed
+ * step also has its own words, and every invalid control carries a 2px border as well as the hue.
+ *
+ * The layout is one column at phone width and never scrolls sideways: the step list is a vertical
+ * list until there is room for it to sit beside the form, and every flex row wraps.
+ */
+.rail {
+  --roleward-danger: #a40e26;
+
+  max-width: 48rem;
+}
+
+/* One visible focus treatment for every control in the rail, whether or not the shell wraps it. */
+.rail :focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+.lede {
+  max-width: 40rem;
+  line-height: 1.6;
+  color: var(--roleward-text-muted);
+}
+
+.layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--roleward-space-block);
+  margin-block-start: var(--roleward-space-block);
+  /* Every child may shrink, which is what keeps the longest identifier on a phone from widening the
+     page: a flex item's default `min-width: auto` would otherwise hold its content's full width. */
+  min-width: 0;
+}
+
+/*
+ * The step list. It stays a plain ordered list so the position of every step is announced from the
+ * markup itself, and the current step is marked with `aria-current` rather than with a style alone.
+ */
+.stepList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.stepItem {
+  min-width: 0;
+  /* A long step label wraps instead of pushing the page sideways at 375 px. */
+  overflow-wrap: break-word;
+  margin-block-end: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+  line-height: 1.5;
+}
+
+.stepCurrent {
+  /* A thicker border as well as a heavier weight: the current step is not marked by hue alone. */
+  border: 2px solid var(--roleward-text);
+  font-weight: 700;
+}
+
+.stepDone {
+  background-color: var(--roleward-surface-muted);
+}
+
+.stepLabel {
+  display: block;
+}
+
+.stepState {
+  display: block;
+  font-size: 0.875rem;
+  color: var(--roleward-text-muted);
+}
+
+.stepCurrent .stepState {
+  color: var(--roleward-text);
+  font-weight: 600;
+}
+
+.panel {
+  min-width: 0;
+  max-width: 34rem;
+}
+
+/* Long identifiers and unbroken reference text wrap rather than widening the column. */
+.panel :is(p, li, dd, dt, h4) {
+  overflow-wrap: break-word;
+}
+
+.stepHeading {
+  margin-block: 0 0.5rem;
+  font-size: 1.25rem;
+}
+
+.stepHeading:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+.instruction {
+  margin-block: 0 1rem;
+  line-height: 1.6;
+  color: var(--roleward-text-muted);
+}
+
+/* One column of labelled controls, never wider than the panel that holds it. */
+.stack {
+  min-width: 0;
+  max-width: 34rem;
+}
+
+.field {
+  margin-block-end: 1rem;
+}
+
+.fieldset {
+  margin: 0 0 1rem;
+  padding: 0;
+  border: 0;
+}
+
+.legend {
+  padding: 0;
+  margin-block-end: 0.5rem;
+  font-weight: 600;
+}
+
+.label {
+  display: block;
+  margin-block-end: 0.25rem;
+  font-weight: 600;
+}
+
+.input,
+.select {
+  box-sizing: border-box;
+  width: 100%;
+  /* A field is a 44px target on a phone: the box itself carries it, so no overlay is needed. */
+  min-block-size: var(--roleward-target-min);
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+}
+
+.textarea {
+  box-sizing: border-box;
+  width: 100%;
+  /* A text area is a 44px target too, so its first line is reachable without zooming. */
+  min-block-size: var(--roleward-target-min);
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+}
+
+/* Two pixels as well as the danger colour: an invalid control is not distinguished by hue alone. */
+.input[aria-invalid="true"],
+.select[aria-invalid="true"],
+.textarea[aria-invalid="true"] {
+  border: 2px solid var(--roleward-danger);
+}
+
+.hint {
+  margin-block: 0.25rem 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--roleward-text-muted);
+}
+
+.error {
+  margin-block: 0.25rem 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  font-weight: 600;
+  color: var(--roleward-danger);
+}
+
+.summary {
+  max-width: 34rem;
+  margin-block-end: 1rem;
+  padding: 1rem 1.25rem;
+  border: 2px solid var(--roleward-danger);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+}
+
+.summaryTitle {
+  margin-block: 0 0.5rem;
+  font-weight: 700;
+}
+
+.summaryList {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  line-height: 1.6;
+}
+
+.summaryLink {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--roleward-target-min);
+  color: var(--roleward-danger);
+  text-underline-offset: 0.15em;
+}
+
+.notice {
+  max-width: 34rem;
+  margin-block: 0 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  line-height: 1.6;
+}
+
+.alert {
+  max-width: 34rem;
+  margin-block: 0 1rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-inline-start: 4px solid var(--roleward-danger);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  line-height: 1.6;
+}
+
+.alert p {
+  margin-block: 0 0.5rem;
+}
+
+.alertTitle {
+  font-weight: 700;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block-start: 1.25rem;
+}
+
+.button {
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--roleward-text);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background-color: var(--roleward-text);
+  color: var(--roleward-surface);
+}
+
+.button:disabled {
+  border-color: var(--roleward-border);
+  color: var(--roleward-text-muted);
+  cursor: not-allowed;
+}
+
+.secondaryButton {
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
+  padding: 0.5rem 0.875rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.secondaryButton:hover {
+  border-color: var(--roleward-text);
+}
+
+.skillList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skillItem {
+  margin-block-end: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+}
+
+.skillTitle {
+  margin-block: 0 0.25rem;
+  font-weight: 700;
+}
+
+.checkboxRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  /* The whole row is the target, so a checkbox on a phone is reachable without zooming. */
+  min-block-size: var(--roleward-target-min);
+  padding-block: 0.25rem;
+}
+
+.checkbox {
+  /* Not styled to nothing: the default control keeps its native focus ring and 20px box. */
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  margin-block-start: 0.125rem;
+  flex: none;
+}
+
+.searchResults {
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+  max-block-size: 18rem;
+  overflow-y: auto;
+  border: 1px solid var(--roleward-border);
+  border-radius: 0.25rem;
+}
+
+.searchResult {
+  padding: 0.25rem 0.75rem;
+}
+
+.summarySection {
+  margin-block: 0 1.25rem;
+  padding-block-end: 1rem;
+  border-block-end: 1px solid var(--roleward-border);
+}
+
+.summaryHeading {
+  margin-block: 0 0.5rem;
+  font-size: 1.0625rem;
+}
+
+.reviewList {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  line-height: 1.6;
+}
+
+.summaryNote {
+  margin-block: 0.5rem 0;
+  color: var(--roleward-text-muted);
+  line-height: 1.6;
+}
+
+.badge {
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .summary,
+  .alert {
+    transition: border-color 120ms ease-out;
+  }
+}
+
+@media (min-width: 48rem) {
+  .layout {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 2rem;
+  }
+
+  .stepList {
+    flex: none;
+    inline-size: 14rem;
+  }
+
+  .panel {
+    flex: 1 1 auto;
+  }
+}
