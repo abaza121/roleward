@@ -548,7 +548,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   on the new layout.
   Allowlist: `frontend/src/features/notebook/**`, `frontend/src/components/Layout.tsx`.
 
-- [ ] **W5.13 · Build the Your notes panel** · lane C · est 0.8 · deps: I5.14, W5.12, W5.09a
+- [x] **W5.13 · Build the Your notes panel** · lane C · est 0.8 · deps: I5.14, W5.12, W5.09a
+  <sub>Done as `b6a6ce3` (lane `512be52` + follow-up `d49e4ce`): three note operations joined `api/notebook.ts` (create names no identifier and no version; update sends the read version and returns `STALE_VERSION` as a typed outcome) and the rail's placeholder became `NotesPanel`: it reads on mount, lists newest first, creates and edits in place, keeps the draft on a stale save with both versions and one explicit reload, labels every note private preparation that is never evidence, and offers no delete because no operation publishes one. The mount read needed the pre-authorised stub update of a new read (`notebook-layout.spec.ts`, `i2-i4-mobile.spec.ts`, `NotebookPage.test.tsx`); without it all nine notebook-layout tests saw an unstubbed `GET .../notes`. Gate: 721 Vitest (45 files), 76 Playwright, typecheck, lint, build, `gen:api` no diff.</sub>
   Add the right-rail `Your notes` panel: list the journey's notes, create or edit one, save with the
   expected version, label it private preparation and never evidence, keep the draft on a stale
   version, and show an empty state. The panel is keyboard operable and works in the 375 px drawer.
