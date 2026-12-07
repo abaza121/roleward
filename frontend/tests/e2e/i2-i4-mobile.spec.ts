@@ -234,6 +234,19 @@ const NOTEBOOK_DOCUMENT = {
   sources: [],
 };
 
+/**
+ * The private-note listing the rail's notes panel reads when the notebook opens.
+ *
+ * This mobile suite measures layout and audit results, so the honest answer is the empty listing a
+ * journey with no note receives. The panel reads on mount, and this suite records any request it
+ * did not foresee rather than letting it fall through to the dev proxy.
+ */
+const NOTES_LISTING = {
+  schema_version: 1,
+  document_version: 1,
+  notes: [],
+};
+
 /** The export render the page's own action commits. */
 const EXPORT_RESULT = {
   schema_version: 1,
@@ -427,6 +440,10 @@ async function stubApi(
     }
     if (path.endsWith("/notebook") && method === "GET") {
       await route.fulfill({ json: envelope(NOTEBOOK_DOCUMENT) });
+      return;
+    }
+    if (path.endsWith("/notes") && method === "GET") {
+      await route.fulfill({ json: envelope(NOTES_LISTING) });
       return;
     }
     if (path.endsWith("/export") && method === "POST") {

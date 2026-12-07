@@ -94,7 +94,7 @@ function useDrawerState(): DrawerState {
 
 /**
  * The notebook and tutor page: the tutor conversation as the main column with the lesson as a card
- * in it, and one rail holding the sources and the notes placeholder.
+ * in it, and one rail holding the sources and the private notes panel.
  *
  * The page owns no lesson, rubric, turn, citation or pack status of its own. It reads the progress
  * report, the plan's scheduled activities, then the pack, lesson and session for an activity the
@@ -194,6 +194,7 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
   const rail = outcome === null ? null : (
     <NotebookRail
       citations={outcome.start.lesson.citations}
+      journeyId={journeyId}
       onOpenCitation={openInspector}
       onOpenResearch={(event: MouseEvent<HTMLButtonElement>) =>
         drawers.show("research", controlOf(event))
@@ -201,6 +202,7 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
       onOpenUpload={(event: MouseEvent<HTMLButtonElement>) =>
         drawers.show("upload", controlOf(event))
       }
+      session={session}
       sources={notebook.data?.sources ?? null}
       sourceOf={sourceOf}
     />
