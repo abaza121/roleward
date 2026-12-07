@@ -185,3 +185,37 @@ Two points from plan §18 are not conflicts but are worth recording next to the 
 - **P.02 parked (owner: 2026-12-06).** `gameplay-01` cannot run through the loop because a scripted response resolves on `(task, prompt_version, output_schema, call_index)` with no scenario dimension, the model gateway is built without a scenario, and fixture research is pinned to the `i2-i4` corpus (F-GOLDEN-11). The owner keeps it for I5's L5.05 rather than changing the fixture framework now.
 - **Corpus measured, not claimed.** P.01b computes recall@5 **19/19** over the nineteen questions that carry a supporting label and support precision **26/78** over every passage kept in a top five. The report states both, says the precision target is not met, and its figures are pinned by the test so drift fails the gate. The corpus equals the LKRES §10 size but is not the human-reviewed gold benchmark that spec describes.
 - **Clock-bound fixtures are a defect class.** Nine API modules seeded a session at a fixed instant plus twelve hours, so the authenticated surface turned into 401s at 21:30Z (F-FIXTURE-01). Fixtures now use a non-rotting bound; a finite pin in a fixture is a defect, not a detail.
+
+## I5 close-out decisions (2026-12-07)
+
+The run's operational decisions live, with their full options and recommendations, in
+`.orca/owner-questions.md` (gitignored). The ones that changed the repository or its contracts:
+
+- **Q-I5-016 — two documents on one progress route.** The step fold and the US-14 report publish
+  together at `GET .../path/progress`; the mounted `/progress` keeps its `NextActionReport` contract.
+  A step state is never read as a skill state (D-29).
+- **Q-I5-020/-023/-026 — client seams the ledger did not card.** `goalGap.ts`, `pathProgress.ts` and
+  the reconciliation of `path.ts`, `progress.ts`, `goal.ts`, `goalGap.ts` and `skillProfile.ts` to the
+  generated client were authorised as allowlist widenings, each with its test. The provisional fold
+  read of `/progress` was removed because the fold is published where it is read.
+- **Q-I5-021/-022 — notes are additive v4 and never evidence.** Two documents (`NotebookNoteVersion`,
+  `NotebookNoteList`), three routes on the mounted notebook router, an 8 KiB bound and a test that a
+  client-chosen note id creates nothing.
+- **Q-I5-024/-028 — the skip write was a missing card.** `skipJourneyPathStep` appends one
+  `path_step_skipped` event in the transaction that folds, answers the refreshed `ProgressCheck`, and
+  is published by the mounted goal router, so it also republished both artefacts.
+- **Q-I5-027 — one-click start does not consent for the learner.** The click generates and approves
+  with `acknowledge_uncovered: false`; a draft that needs the acknowledgement lands on the plan page.
+- **Q-I5-029 — the completion ceiling is an owner decision.** A 1,500-token default truncates this
+  model family for some tasks; the live run used the raised 2^16 ceiling and the receipts record cost.
+- **Q-I5-030/-031 — the first path version.** F-I5-GOLDEN-01 was parked with four measured
+  constraints (import cycle, handler construction, preview writes, version-key collision) and then
+  re-opened as F-PATH-FILE-01 with a settled design: the unpinned path read files the version it
+  derives, a pinned read and a refusal file nothing, and versions are allocated at
+  `current.version + 1`. The store protocol moved to `engine/ports/paths.py`.
+- **L5.05/L5.06 parked (F-I5-ASSETS-01).** A project, new-stack or gameplay goal cannot be planned
+  because the scripted adapter selects by call index and the planner's context carries no goal
+  identifier. The product consequence is stated for CP14: the derived path is served, but such a
+  goal has no plan.
+- **ADR-014/015/016 stand unchanged.** No I5 card re-opened the goal-first contracts, the rail's
+  consent boundaries or the public/guarded split.

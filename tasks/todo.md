@@ -40,7 +40,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `INVALID_MODEL_OUTPUT`**, so the journey stopped before plan/lesson/tutor/assessment. CP13
   criterion 10 stays **partial** with named evidence. The first attempt exposed a harness defect
   (a provider timeout recorded as `INVALID_DOCUMENT`), fixed before the recorded run.
-- [ ] **P.07 · Revision-diff UI** · queued behind `P.04-ROUTE`; `W5.08` reuses its component.
+- [x] **P.07 · Revision-diff UI** · queued behind `P.04-ROUTE`; `W5.08` reuses its component.
+  <sub>Delivered with W5.08: `features/path/DiffReview.tsx` is the one shared diff review, exported with its props for P.07 to adopt, and `PathChange.test.tsx` proves it; no second diff UI exists.</sub>
 - [x] **P.02 · `gameplay-01`** · parked by owner decision (F-GOLDEN-11); its still-live dispatch was
   stopped and the work belongs to `L5.05`. Not restarted.
 
@@ -65,7 +66,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   diff/approval and diagnostic mechanism is named; `docs/decisions/index.md` links every new ADR.
   Allowlist: `docs/**`, `tasks/plan.md`, `tasks/todo.md`, `.orca/state.json` (orchestrator only).
 
-- [ ] **X5.02 · Create `milestone-i5` and prepare the five worktrees** · orchestrator · est 0.4 · deps: X5.01
+- [x] **X5.02 · Create `milestone-i5` and prepare the five worktrees** · orchestrator · est 0.4 · deps: X5.01
+  <sub>Done as `5b66e8c`: `milestone-i5` created, the four stale worktrees reset behind recoverable backup refs, lane E resolved to the clean `sandworm`, and the baseline receipt written (`9772768`).</sub>
   <sub>In progress: `milestone-i5` exists at `d9c32de`; lanes B (`terrapin`, `i5-b`), C (`skate`,
   `i5-c`) and E (`sandworm`, `i5-e`) are reset with empty diffs and backed up as
   `backup/i5-pre-<lane>-<sha>`; their dependencies are installed and the baseline gate is green
@@ -120,7 +122,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `schema_manifest.py`, `schema/v4/**`, `backend/tests/contract/test_i5_contracts.py`,
   `backend/tests/contract/test_schema_drift.py` (direct v4 inventory assertions only).
 
-- [ ] **X5.04 · Add migration `0006_goal_layer` and the record types** · lane A · est 1.0 · deps: X5.03
+- [x] **X5.04 · Add migration `0006_goal_layer` and the record types** · lane A · est 1.0 · deps: X5.03
+  <sub>Done as `b97d622`: migration `0006_goal_layer` plus the owner-scoped profile store and the journey-scoped goal store, with the manifest hash recomputed by its command.</sub>
   Two additive tables: `goals` keyed by `(journey_id, version)` and `skill_profiles` keyed by
   `(owner_id, version)`, both with supersession and embedded JSON payloads; add `journeys.goal_version`,
   `journeys.skill_profile_version`, the index `EXPLAIN QUERY PLAN` needs, the receipt counts and the
@@ -132,7 +135,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/migrations/env.py` (mechanical filter only), `backend/roleward/adapters/persistence/sqlite/metadata.py`,
   `backend/roleward/engine/ports/store.py`, `backend/tests/persistence/**`.
 
-- [ ] **X5.05 · Register the goal and catalogue operations and bind composition** · lane A · est 1.3 · deps: X5.04
+- [x] **X5.05 · Register the goal and catalogue operations and bind composition** · lane A · est 1.3 · deps: X5.04
+  <sub>Done as `5d69255`: the ten goal-layer operations registered in the closed catalogue and bound through the `i5_handlers` seam; a partial mapping leaves the rest unregistered.</sub>
   Add strict payload/result models and registry entries for `save_skill_profile`,
   `get_skill_profile`, `set_goal`, `get_goal`, `edit_goal_targets`, `derive_goal_gap`,
   `derive_learning_path`, `get_progress`, `preview_path_change`, `apply_path_change`,
@@ -144,7 +148,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `backend/roleward/engine/runtime/operation_registry.py`, `backend/roleward/api/composition.py`,
   `backend/tests/contract/test_i5_operations.py`, `backend/tests/api/test_i5_composition.py`.
 
-- [ ] **X5.06 · Publish typed client seams and MSW fixtures** · lane C · est 1.0 · deps: X5.03
+- [x] **X5.06 · Publish typed client seams and MSW fixtures** · lane C · est 1.0 · deps: X5.03
+  <sub>Done as `a9e93b3`: typed client seams for the goal layer, proved with the house `fetch` stub rather than a new dependency (Q-I5-003).</sub>
   Add `frontend/src/api/skillProfile.ts`, `goal.ts`, `path.ts` and `progress.ts` with the frozen
   request/response types, including `listSkills`, `listGoalTemplates` and the profile/goal/gap/path
   reads, typed `ApiError` handling, plus MSW handlers and contract tests. The pages build against
@@ -153,7 +158,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `frontend/src/api/skillProfile.ts`, `goal.ts`, `path.ts`, `progress.ts`,
   `frontend/src/api/__tests__/**`.
 
-- [ ] **X5.07 · Add the I5 telemetry events and retention settings** · lane D · est 0.6 · deps: X5.02
+- [x] **X5.07 · Add the I5 telemetry events and retention settings** · lane D · est 0.6 · deps: X5.02
+  <sub>Done as `666f11b`: the I5 telemetry events and the retention settings, with the purge helper callable and no scheduler.</sub>
   Add the closed domain events (`onboarding_step_reached`, `onboarding_step_completed`,
   `skill_profile_saved`, `goal_saved`, `goal_targets_revised`, `learning_path_derived`,
   `path_change_previewed`, `path_change_applied`, `path_step_skipped`) with allowlisted keys and no
@@ -216,7 +222,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `backend/roleward/engine/runtime/goal_catalog.py`,
   `backend/roleward/dev/fixtures.py`, `backend/tests/invariants/test_i5_goal_catalog.py`.
 
-- [ ] **L5.04 · Expand the corpus to LKRES §10** · lane B · est 2.0 · deps: L5.01, L5.02 (absorbs P.01)
+- [x] **L5.04 · Expand the corpus to LKRES §10** · lane B · est 2.0 · deps: L5.01, L5.02 (absorbs P.01)
+  <sub>Done as `7a38497` with the measurement at `e487c8c`: the corpus reaches the LKRES §10 size and recall@5 is 19/19 over the labelled questions; precision 26/78 is recorded, not met.</sub>
   Grow the objective corpus to at least 12 packs and 24 questions across the three families, with
   supporting/irrelevant labels and the eight insufficient/conflicting/version-sensitive cases. Add
   the manifest counts and hashes; mark every new human label `pending_review` and report it
@@ -227,6 +234,7 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/tests/invariants/test_i2_i4_corpus.py` (direct count/hash assertions only).
 
 - [ ] **L5.05 · Run `gameplay-01` through the goal path** · lane E · est 1.0 · deps: I5.05, L5.03, L5.06 (absorbs P.02)
+  <sub>**Parked: owner decision on F-I5-ASSETS-01.** The scripted adapter resolves one response per `(task, prompt_version, schema, call_index)`, only the assessor registers a request-selected family, and the planner's context carries no goal identifier, so a project, new-stack or gameplay goal cannot be planned. L5.05 and L5.06 depend on a change to the fixture/research and planner selection that is outside this milestone's authorised scope (Q-I5-030, `docs/evidence/i5/cp14/release-readiness.md`).</sub>
   A second scenario through goal → gap → path → plan → lesson → attempt → progress, proving the
   contracts are not overfit to `backend-01`. If P.02 landed, extend it with the goal layer.
   Acceptance: `uv run pytest tests/invariants/test_i5_gameplay.py -q`.
@@ -234,6 +242,7 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   (fixture additions only), `evaluations/manifests/**`.
 
 - [ ] **L5.06 · Author the starter plan and lesson assets for the new goals** · lane B · est 1.5 · deps: L5.02, L5.04
+  <sub>**Parked: owner decision on F-I5-ASSETS-01.** The scripted adapter resolves one response per `(task, prompt_version, schema, call_index)`, only the assessor registers a request-selected family, and the planner's context carries no goal identifier, so a project, new-stack or gameplay goal cannot be planned. L5.05 and L5.06 depend on a change to the fixture/research and planner selection that is outside this milestone's authorised scope (Q-I5-030, `docs/evidence/i5/cp14/release-readiness.md`).</sub>
   Add exact-key scripted planner, lesson-materialiser and assessor responses for the project,
   new-stack, gameplay and non-backend role goal templates. The backend role goal keeps the existing
   `response-backend-01.json` asset. Each proposal must pass the existing composer and validator and map to canonical targets;
@@ -247,7 +256,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
 
 ## Engine
 
-- [ ] **I5.01 · Save and read the owner-scoped skill profile** · lane A · est 0.8 · deps: X5.05
+- [x] **I5.01 · Save and read the owner-scoped skill profile** · lane A · est 0.8 · deps: X5.05
+  <sub>Done as `2674445`: the owner-scoped, versioned skill profile, owner-only with no journey segment and a version conflict that never loses edits.</sub>
   Implement `save_skill_profile`/`get_skill_profile`: owner scope, immutable version, canonical
   skill membership, closed levels, optional experience refs, corrections, expected version, no
   evidence and no projection change. A replay returns the same version; a stale version is
@@ -257,7 +267,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/roleward/adapters/persistence/skill_profile.py`,
   `backend/tests/invariants/test_i5_profile_goal.py`.
 
-- [ ] **I5.02 · Set and read the goal with derived targets** · lane A · est 1.0 · deps: I5.01, L5.03
+- [x] **I5.02 · Set and read the goal with derived targets** · lane A · est 1.0 · deps: I5.01, L5.03
+  <sub>Done as `a20ca0c`: goal set and read with derived targets, the template-versus-advert provenance rule and self-report kept out of evidence.</sub>
   Implement `set_goal`/`get_goal`: closed type, title/outcome, optional job snapshot for a role goal,
   optional template for a project/new-stack goal. Pin the reviewed graph version and the template
   version on the goal. Derive targets from the job requirements when a snapshot exists, otherwise from
@@ -270,7 +281,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/roleward/adapters/persistence/goals.py`,
   `backend/tests/invariants/test_i5_gap.py`.
 
-- [ ] **I5.03 · Add and remove target skills with revisions** · lane A · est 0.7 · deps: I5.02
+- [x] **I5.03 · Add and remove target skills with revisions** · lane A · est 0.7 · deps: I5.02
+  <sub>Done as `9ed2d5d`: one versioned target revision per learner action; a removed employer target stays uncovered and no evidence is deleted.</sub>
   Implement `edit_goal_targets`: add a canonical skill from the reviewed catalogue, remove any
   target, expected version, auditable `learner_action`, and one versioned goal revision. A removed
   employer target stays an uncovered requirement; no evidence is deleted; the shared catalogue is
@@ -280,7 +292,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/roleward/adapters/persistence/goals.py`,
   `backend/tests/invariants/test_i5_gap.py`.
 
-- [ ] **I5.04 · Derive the goal gap** · lane A · est 1.2 · deps: I5.03, L5.03
+- [x] **I5.04 · Derive the goal gap** · lane A · est 1.2 · deps: I5.03, L5.03
+  <sub>Done as `4d6b91f`: the gap derived at pinned versions with `evidenced`/`missing`/`unknown`/`self_reported` kept apart.</sub>
   Implement `derive_goal_gap`: target set plus prerequisite closure, minus accepted evidence **at
   the target depth and scope**. A target is evidenced only by an accepted evidence record for the same
   skill whose objective depth is at least the target depth and whose scope covers it; a broader target
@@ -293,7 +306,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/roleward/adapters/persistence/paths.py`,
   `backend/tests/invariants/test_i5_gap.py`.
 
-- [ ] **I5.05 · Derive the deterministic learning path** · lane B · est 1.2 · deps: I5.04
+- [x] **I5.05 · Derive the deterministic learning path** · lane B · est 1.2 · deps: I5.04
+  <sub>Done as `ca10f2a`: deterministic topological path with `not_covered` and a cycle refusal; the read now files the version it derives (`411a765`, F-PATH-FILE-01).</sub>
   Implement `derive_learning_path`: prerequisite closure, topological order (prerequisites before
   dependants), deterministic tie-break (essential first, then target order, then skill id), step
   kinds `learn`/`practise`/`assess`/`validate`, a `validate` first step for every self-reported skill,
@@ -305,7 +319,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `backend/roleward/engine/runtime/learning_path.py`,
   `backend/tests/invariants/test_i5_path.py`.
 
-- [ ] **I5.06 · Preview and apply a path change** · lane B · est 1.0 · deps: I5.05, P.04 (or the same diff shape when P1 is still open)
+- [x] **I5.06 · Preview and apply a path change** · lane B · est 1.0 · deps: I5.05, P.04 (or the same diff shape when P1 is still open)
+  <sub>Done as `8593cd2`: preview writes nothing, approval carries the reviewed versions, prior paths and evidence stay readable.</sub>
   Implement `preview_path_change` (read-only: added, removed, reordered steps, minutes delta,
   affected evidence/rubrics) and `apply_path_change` (expected versions, explicit approval, new path
   version, prior path/plan/evidence preserved). Applying writes the new goal/profile version and the
@@ -339,7 +354,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/roleward/adapters/persistence/projections.py`,
   `backend/tests/invariants/test_i5_progress_read.py`.
 
-- [ ] **I5.09 · Mint assessment observations** · lane A · est 0.7 · deps: I5.02, P.06 (merge first if the diagnostic card is in flight)
+- [x] **I5.09 · Mint assessment observations** · lane A · est 0.7 · deps: I5.02, P.06 (merge first if the diagnostic card is in flight)
+  <sub>Done as `48b0913`: validated observations minted inside the assessment commit with their evidence and attempt references; no skill state changes.</sub>
   Persist each validated `ObservationProposal` as a suspected observation with its evidence and
   attempt references, inside the assessment commit. A later correct answer may resolve it; a single
   weak signal never becomes a permanent label and no skill state changes. Merge the P.06 diagnostic
@@ -350,7 +366,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/roleward/adapters/persistence/evaluations.py`,
   `backend/tests/invariants/test_i5_observations.py`.
 
-- [ ] **I5.13 · Expose the skill and goal-template catalogue reads (unmounted)** · lane A · est 0.7 · deps: X5.05, L5.03
+- [x] **I5.13 · Expose the skill and goal-template catalogue reads (unmounted)** · lane A · est 0.7 · deps: X5.05, L5.03
+  <sub>Done as `dadb41f`: the reviewed skills and goal-template reads, owner-authenticated and bounded; mounted by `5045139`.</sub>
   Add `GET /api/v1/skills` returning the reviewed shared skills and concepts (id, label, definition,
   domain, applicability, status) and `GET /api/v1/goal-templates` returning the reviewed
   role/project/new-stack templates with canonical targets and document version. Owner auth, no
@@ -397,7 +414,7 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
 
 - [x] **I5.12 · Prove the golden engine journeys for three goals** · lane E · est 1.2 · deps: I5.10, L5.03, L5.06
   <sub>Done at `e643576` (lane `b891a9a`): three journeys (role over the analysed backend-01 advert, project and new-stack over the reviewed templates, the last with a learner-added target) through `compose_i2_i4` over a migrated database, each reaching profile → goal → gap → path → plan → approval → pack → lesson → session → exposure → attempt → judgement → progress → export and restarting to identical bytes. It found three real seams rather than patching them: no operation files a first derived path (F-I5-GOLDEN-01), planning reads the analyst gap and never the goal gap (F-I5-GOLDEN-02), and `generate_plan` declares `PlanGenerationResult` while its handler returns a bare `PlanVersion` (F-I5-GOLDEN-03). 14 tests; gate 3726 backend, pyright 0. Cards: `F-GOLDEN-01/03` in flight; F-I5-GOLDEN-02 parked.</sub>
-  <sub>**F-GOLDEN-03 closed as `820d0a6`** (lane `820d0a6`, merged at the integration head): `_generate_plan` publishes the `PlanGenerationResult` the catalogue registers, read from the pinned run's `result_ready` checkpoint by replay key so a retry is byte-identical, and a generated check fails any handler whose annotation cannot accept its registered model — verified to catch the original defect by reverting the annotation. 5 new tests; gate 3766 backend, 1 skipped, 4 deselected; ruff 374, mypy 181, pyright 0; migrations, schemas, openapi, fixtures clean and `verify` clean on a temporary migrated database (the local dev database is one revision behind, which is workspace state, not drift).</sub>
+  <sub>**F-GOLDEN-03 closed as `c20f28e`** (lane `820d0a6`): `_generate_plan` publishes the `PlanGenerationResult` the catalogue registers, read from the pinned run's `result_ready` checkpoint by replay key so a retry is byte-identical, and a generated check fails any handler whose annotation cannot accept its registered model — verified to catch the original defect by reverting the annotation. 5 new tests; gate 3766 backend, 1 skipped, 4 deselected; ruff 374, mypy 181, pyright 0; migrations, schemas, openapi, fixtures clean and `verify` clean on a temporary migrated database (the local dev database is one revision behind, which is workspace state, not drift).</sub>
   <sub>**F-I5-GOLDEN-01 parked with its evidence (Q-I5-030)**: filing the first derived path collides with the store's version key and would make previews write, so it is not a repair inside one allowlist. Product consequence for CP14: a journey that has never had a change applied serves its derived path at `GET .../path` but cannot answer `GET .../path/progress` until one is applied. A follow-up card (F-PATH-FILE-01) owns the version-allocation decision.</sub>
   Through the real factory over a migrated temporary database: role goal (job advert + profile),
   project goal (template), new-stack goal (template + learner-added target). Each runs profile →
@@ -428,7 +445,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `frontend/src/app/routes.tsx`, `frontend/src/components/Layout.tsx`,
   `frontend/tests/e2e/shell.spec.ts`, `frontend/src/app/App.module.css`.
 
-- [ ] **W5.02 · Build the content-first landing page** · lane C · est 1.2 · deps: W5.01
+- [x] **W5.02 · Build the content-first landing page** · lane C · est 1.2 · deps: W5.01
+  <sub>Done as `b5b4ec3`: content-first landing page with the written ACs, one `h1`, axe 0, 375 px and no third-party embed.</sub>
   Implement US-29 with the written ACs: value proposition, how it works, evidence-not-mastery,
   privacy position, limitations, sign-in/register CTAs. No testimonials, user counts, hiring claims
   or third-party embeds; no anonymous telemetry. One `h1`, sequential headings, axe 0, 375 px,
@@ -437,7 +455,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   tests/e2e/landing.spec.ts`.
   Allowlist: `frontend/src/features/landing/**`, `frontend/tests/e2e/landing.spec.ts`.
 
-- [ ] **W5.03 · Build the five-step onboarding rail** · lane C · est 1.5 · deps: W5.01, X5.06
+- [x] **W5.03 · Build the five-step onboarding rail** · lane C · est 1.5 · deps: W5.01, X5.06
+  <sub>Done as `4b68fcd`: the five-step rail with per-step validation, linked error summary, device-local draft and journey create at step 5.</sub>
   Account → goal → skills/experience → availability → review. No Save control; per-step validation,
   Back/Continue, focused linked error summary, polite step announcement, device-local state that
   survives a reload, profile commit at step 3 and journey create at step 5. No plan generation. The
@@ -447,7 +466,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Acceptance: `npm run test -- --run src/features/onboarding && npm run typecheck`.
   Allowlist: `frontend/src/features/onboarding/**`.
 
-- [ ] **W5.04 · Build the skill profile step** · lane C · est 1.0 · deps: W5.03
+- [x] **W5.04 · Build the skill profile step** · lane C · est 1.0 · deps: W5.03
+  <sub>Done as `2f8e73a`: the skill step with search/select, self-reported levels labelled, and a version conflict that keeps the edits.</sub>
   Search/select canonical skills, set a self-reported level, add optional experience refs, label
   every level self-reported, save the owner-scoped profile and show a version conflict without
   losing the edits.
@@ -534,7 +554,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `frontend/src/features/goal/**`, `frontend/src/features/path/**`,
   `frontend/tests/e2e/i5-mobile.spec.ts`.
 
-- [ ] **W5.12 · Restructure the notebook into a chat-first workspace** · lane C · est 2.0 · deps: W5.01
+- [x] **W5.12 · Restructure the notebook into a chat-first workspace** · lane C · est 2.0 · deps: W5.01
+  <sub>Done as `d4da4ff`: the chat-first notebook with the lesson card, the sources/notes rail and drawers, keeping every route and action.</sub>
   Use the reference as the layout guide: the notebook becomes three columns — a shell navigation
   that keeps every existing destination reachable, a main tutor chat column, and a right rail with
   `Sources` and `Your notes`. Compare the reference's left rail with the existing top nav and keep
@@ -574,7 +595,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
 
 ## Beta readiness
 
-- [ ] **B5.01 · Implement retention purge jobs** · lane D · est 1.0 · deps: X5.07
+- [x] **B5.01 · Implement retention purge jobs** · lane D · est 1.0 · deps: X5.07
+  <sub>Done as `4a6176f`: `purge-retention` with an injected clock, dry-run and per-journey transactions; no scheduler.</sub>
   Add a `purge-retention` developer command with an injected clock, dry-run and per-journey
   transaction: journey content older than 90 days after last activity, telemetry files older than
   30 days, backup files older than 14 days. Idempotent; no private payload in the log; a failed purge
@@ -583,7 +605,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `backend/roleward/dev/retention.py`, `backend/roleward/dev/cli.py`,
   `backend/tests/invariants/test_i5_retention.py`.
 
-- [ ] **B5.02 · Cover the owner profile in account deletion** · lane D · est 0.7 · deps: X5.04
+- [x] **B5.02 · Cover the owner profile in account deletion** · lane D · est 0.7 · deps: X5.04
+  <sub>Done as `2d143de`: account deletion removes the profile, goals, path and progress; journey deletion leaves the profile.</sub>
   Account deletion removes every `skill_profiles` row, every `goals` row and every path/progress
   projection in the same transaction, and the receipt counts them. Journey deletion leaves the profile
   and removes the journey's goal and path. A foreign profile is denied identically.
@@ -626,7 +649,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `backend/roleward/adapters/source_http.py`, `backend/roleward/api/intake.py`,
   `backend/tests/adapters/test_i5_source_http.py`, `backend/tests/api/test_i5_url_intake.py`.
 
-- [ ] **B5.06 · Add the fail-closed document scanner port** · lane D · est 0.8 · deps: X5.04
+- [x] **B5.06 · Add the fail-closed document scanner port** · lane D · est 0.8 · deps: X5.04
+  <sub>Done as `7349fe6`: the fail-closed scanner port and verdict gate; the deployed binary stays a CP15 residual.</sub>
   Add a `DocumentScanner` port and a scanner-verdict gate that refuses when no scanner is configured
   or the verdict is not an identity-matched clean result. Provide a deterministic fake for tests and
   a documented operational adapter seam; never execute document content. The deployed scanner binary
@@ -635,7 +659,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `backend/roleward/engine/ports/pdf_preview.py`, `backend/roleward/adapters/pdf_preview.py`,
   `backend/tests/invariants/test_i5_scanner.py`.
 
-- [ ] **B5.07 · Complete the search rights registry and quotas** · lane D · est 1.0 · deps: X5.07
+- [x] **B5.07 · Complete the search rights registry and quotas** · lane D · est 1.0 · deps: X5.07
+  <sub>Done as `6722d96`: the provider registry with rights, attribution and quotas, the Brave alias, and a 429 or missing key degrading to `limited`.</sub>
   Add a provider registry with per-provider rights/licence, attribution, quota and refresh policy;
   accept the `BRAVE_API_KEY` alias when `ROLEWARD_SEARCH_API_KEY` is blank; keep `pending_review`
   rights visible; a 429 or missing key degrades to `limited`, never a paid fallback. Prove both key
@@ -661,7 +686,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   local `/healthz` smoke.
   Allowlist: `deploy/**`, `.env.example`, `README.md` (direct run instructions only).
 
-- [ ] **B5.09 · Write the beta operations pack** · lane E · est 0.8 · deps: B5.01, B5.03
+- [x] **B5.09 · Write the beta operations pack** · lane E · est 0.8 · deps: B5.01, B5.03
+  <sub>Done as `49d6804`: the beta operations pack with runbook, rollback, incident response, retention schedule and the open limitations.</sub>
   Runbook, rollback, incident response, support/tester feedback, analytics plan (no anonymous
   tracking), retention schedule, backup drill and the open limitations (provider purge, backup
   expiry, hosting, real data). No claim that a deployed purge exists. Write the sections that do not
@@ -711,7 +737,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   the evidence; the record names `provider_family`.
   Allowlist: `backend/tests/live/test_i5_grounding.py`, `docs/evidence/i5/cp14/**`.
 
-- [ ] **B5.13 · Write the E0 release-readiness report** · lane B · est 0.8 · deps: B5.11
+- [x] **B5.13 · Write the E0 release-readiness report** · lane B · est 0.8 · deps: B5.11
+  <sub>Done as `099b564`: the E0 release-readiness report with every gate as pass/fail/partial and no deployed or real-data claim.</sub>
   Consolidate the benchmark, the live smoke, the invariant suites, the known limitations and the
   decisions into the I5-05/E0 report. State every gate as pass/fail/partial with its evidence. Do not
   claim a deployed or real-data gate.
@@ -720,7 +747,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
 
 ## Golden, regression and close
 
-- [ ] **G5.01 · Run the full regression and drift gates** · lane A · est 0.8 · deps: W5.09a, B5.04
+- [x] **G5.01 · Run the full regression and drift gates** · lane A · est 0.8 · deps: W5.09a, B5.04
+  <sub>Done as `83538bb`: `docs/evidence/i5/cp14/regression.md` records 3779 backend tests, 1 platform skip, 4 live deselected, the five drift gates, 734 Vitest, 98 Playwright, the `gen:api` no-diff and a clean bundle scan at head `0d02e7f`; the deployed checks are CP15 limitations.</sub>
   Run every plan §10 command from a clean shell and a temporary database; include the P1 suites
   (`test_i5_plan_revision.py`, `test_i5_tutor_modes.py`, `test_i5_diagnostic.py` and
   `RevisionDiff.test.tsx`) when merged; include the S6-04-equivalent local checks (prompt injection,
@@ -739,7 +767,7 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `backend/tests/invariants/test_i5_isolation.py`, `backend/tests/security/**`.
 
 - [x] **G5.03 · Prove the golden backend journey and deletion** · lane A · est 1.0 · deps: I5.12, B5.02
-  <sub>Done as `7eac15f` (merged after `7c11e94`): seven mounted-route tests drive all three goals, a restart and both deletions through `create_app`'s own routes with the session cookie and CSRF. The role journey states its goal, applies one reviewed availability change and reads gap, path, progress, export and the download; the project and new-stack journeys reach goal, gap and path and are refused progress (F-I5-ASSETS-01); the restart compares bytes for all three; journey deletion removed 1 journey, 2 goals, 2 plan documents, 4 projections, 38 records and 8 replay keys while the profile stayed byte-identical, and account deletion removed the profile plus 2 goals, 1 journey, 4 projections, 1 account and 1 session while the shared catalogue's 45 rows and served bytes stayed unchanged. Receipt `docs/evidence/i5/cp14/golden.md`. Gate: 3773 backend, 1 skipped, 4 deselected; ruff 374, mypy 181, pyright 0; fixtures clean. **F-I5-GOLDEN-01 is worse than the parked note said**: `apply_path_change` also answers `NOT_FOUND` without a stored current path, so a fresh journey cannot apply its first change either; the role journey files it through the bound adapter, and `F-PATH-FILE-01` owns the fix.</sub>
+  <sub>Done as `0dc48f1` (lane `7eac15f`, merged after `7c11e94`): seven mounted-route tests drive all three goals, a restart and both deletions through `create_app`'s own routes with the session cookie and CSRF. The role journey states its goal, applies one reviewed availability change and reads gap, path, progress, export and the download; the project and new-stack journeys reach goal, gap and path and are refused progress (F-I5-ASSETS-01); the restart compares bytes for all three; journey deletion removed 1 journey, 2 goals, 2 plan documents, 4 projections, 38 records and 8 replay keys while the profile stayed byte-identical, and account deletion removed the profile plus 2 goals, 1 journey, 4 projections, 1 account and 1 session while the shared catalogue's 45 rows and served bytes stayed unchanged. Receipt `docs/evidence/i5/cp14/golden.md`. Gate: 3773 backend, 1 skipped, 4 deselected; ruff 374, mypy 181, pyright 0; fixtures clean. **F-I5-GOLDEN-01 is worse than the parked note said**: `apply_path_change` also answers `NOT_FOUND` without a stored current path, so a fresh journey cannot apply its first change either; the role journey files it through the bound adapter, and `F-PATH-FILE-01` closed it as `411a765`.</sub>
   Role, project and new-stack goals through the mounted routes; restart; identical results; journey
   deletion removes the goal/path; account deletion removes the profile; the shared catalogue is
   unchanged. Include `gameplay-01` if L5.05 landed.
@@ -763,7 +791,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Acceptance: `npm run test:e2e -- tests/e2e/i5-journey.spec.ts tests/e2e/i5-mobile.spec.ts && npm run build`.
   Allowlist: `frontend/tests/e2e/**`, `docs/evidence/i5/cp14/**` (sanitised artefacts only).
 
-- [ ] **G5.05 · Reconcile the ledger, decisions, privacy and handoff** · orchestrator · est 0.8 · deps: G5.01, G5.02, G5.03, G5.04
+- [x] **G5.05 · Reconcile the ledger, decisions, privacy and handoff** · orchestrator · est 0.8 · deps: G5.01, G5.02, G5.03, G5.04
+  <sub>Done as this change: every merged card in this ledger names its merge commit and the gate that proved it; the four wave checkpoints are closed with their evidence; `docs/backlog-status.md` gains the I5 merge table and residuals; `docs/decisions/index.md` records the I5 close-out decisions; `docs/privacy/data-inventory.md` is corrected where the milestone changed the facts (source deletion, minted observations, the notes category, the manual purge) and `tasks/handoff-i5.md` is rewritten with the owner gates left open and every limitation named. CP14 and CP15 stay unchecked: they are the owner's reviews.</sub>
   Update `docs/backlog-status.md` with every card's commit and evidence, the I5 rows and residuals;
   update the decision index, the data inventory with the profile/goal/path categories and the
   handoff. Record every `parked: owner` item. No unrun command claimed.
@@ -774,17 +803,23 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
 
 ## Checkpoints
 
-- [ ] **Wave 0 checkpoint · Internal** — v4 contracts export clean; `0005`→`0006` round-trip; the ten
+- [x] **Wave 0 checkpoint · Internal** — v4 contracts export clean; `0005`→`0006` round-trip; the ten
+  <sub>Closed internally: `9772768` baseline receipt: v4 contracts export clean, `0005`→`0006` round-trip, the ten operations bound, the client seams compile, the graph and templates load with a hash.</sub>
   operations bound; the client seams compile; the graph/templates load with a hash; baseline green.
-- [ ] **Wave 1 checkpoint · Internal** — profile/goal/gap services and the path/progress services pass
+- [x] **Wave 1 checkpoint · Internal** — profile/goal/gap services and the path/progress services pass
+  <sub>Closed internally: `143a66d`: profile/goal/gap and path/progress services pass their focused suites, retention/backup/URL/scanner pass, the rail and landing pages are axe 0.</sub>
   focused suites; retention/backup/URL/scanner pass; the rail and landing pages axe 0.
-- [ ] **Wave 2 checkpoint · Internal** — routes mounted once; OpenAPI/client drift clean; golden
+- [x] **Wave 2 checkpoint · Internal** — routes mounted once; OpenAPI/client drift clean; golden
+  <sub>Closed internally: `5045139` + `4dcc6a5` + `7eac15f`: routes mounted once, OpenAPI and client drift clean, golden engine and mounted journeys, isolation at every new boundary, full backend gate.</sub>
   engine + browser journeys; isolation at every new boundary; full backend gate.
-- [ ] **Wave 3 checkpoint · Internal** — benchmark report with denominators; live smoke partial or
+- [x] **Wave 3 checkpoint · Internal** — benchmark report with denominators; live smoke partial or
+  <sub>Closed internally: `ef4bb6f` + `d24063c` + `099b564` + `83538bb`: benchmark with denominators, the bounded live smoke, the release-readiness report, the full regression and the CP14 pack.</sub>
   complete; release-readiness report; full regression; CP14 pack.
 - [ ] **CP14 · Goal layer and E0 evidence · Owner** — Owner reviews the goal layer, the conditional
+  <sub>**Pending owner review.** Pass or partial: the goal layer, the mounted surface, the golden journeys, isolation, the regression receipt and the E0 reports. Partial: the visual reference (the landing page is content-first; the CP14 screenshot package is the baseline), `citation.support` unmeasured, and a project/new-stack goal cannot reach a plan (F-I5-ASSETS-01).</sub>
   seed acceptance, the landing page visual and the benchmark; records pass/partial.
 - [ ] **CP15 · Beta readiness · Owner** — Owner reviews retention/backup/QA/runbook and the open
+  <sub>**Pending owner review.** Pass or partial: retention/backup/QA/runbook and the local production shape. Open: cloud hosting, TLS, domain, managed database, provider purge, backup expiry, the deployed scanner and real-data enablement.</sub>
   hosting/provider/real-data decisions.
 
 ## Ready queues (for a blocked lane)
