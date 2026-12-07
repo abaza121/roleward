@@ -566,7 +566,11 @@ test("keyboard-only navigation leaves the workspace for the public landing page"
 });
 
 test("keyboard-only navigation reaches the data and privacy page", async ({ page }) => {
-  // Arrange
+  // Arrange: the destination page reads the account's journeys for its deletion controls, so those
+  // reads are answered here rather than left to the dev proxy, whose refusal the console gate
+  // rejects. Without them the failure lands in the same tick as the test's last assertion, which is
+  // why it surfaced as an intermittent console error rather than a caught one.
+  await stubDataPageJourney(page);
   await page.goto("/app/contracts");
   const dataLink = page.getByRole("link", { name: "Data and privacy" });
 

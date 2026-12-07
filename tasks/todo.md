@@ -374,7 +374,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/roleward/api/routes/notebook.py`, `backend/tests/api/test_i5_notes.py`,
   `backend/tests/invariants/test_i5_notes.py`.
 
-- [ ] **I5.10 · Expose the profile, goal, gap, path and progress routes (unmounted)** · lane A · est 1.0 · deps: I5.04, I5.06, I5.07
+- [x] **I5.10 · Expose the profile, goal, gap, path and progress routes (unmounted)** · lane A · est 1.0 · deps: I5.04, I5.06, I5.07
+  <sub>Done at `45d4f10` (lane `7d05d3e` + `b7d5590`): ten unmounted routes over the seven services, owner-only `/skill-profile`, scopes derived from the path and the session, journey proved before any body is read, CSRF plus expected versions on the five writes, and `GET .../path/progress` publishing the step fold and the US-14 read as separate members (Q-I5-016). 23 route tests; `export-openapi --check` clean, so nothing was mounted; full gate 3612 backend, pyright 0.</sub>
   Define `GET/PUT /api/v1/skill-profile` with owner scope only (no journey parameter), and
   `POST/GET /api/v1/journeys/{id}/goal`, `PUT .../goal-targets`, `GET .../goal-gap`, `GET .../path`,
   `GET .../progress`, `POST .../path/preview-change` and `POST .../path/apply-change` with journey
@@ -599,7 +600,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/roleward/engine/runtime/operation_registry.py`,
   `backend/tests/api/test_i5_source_delete.py`, `frontend/src/features/settings/**`.
 
-- [ ] **B5.05 · Implement operational URL source acquisition** · lane D · est 1.2 · deps: B5.04
+- [x] **B5.05 · Implement operational URL source acquisition** · lane D · est 1.2 · deps: B5.04
+  <sub>Done at `17d8d86` (lane `05801ba`): `HttpSourceAcquisition` behind the existing port over an injected httpx transport, resolver, clock and instant source; the T23 gate runs on the submitted locator and on every redirect hop, every resolved address is checked, 3 hops / 512 KiB / 10 s caps, an Accept-only header set, and the closed refusal kinds unchanged. 58 tests, no socket in the default suite; whole gate 3670 backend, pyright 0.</sub>
   Add `HttpSourceAcquisition` behind the existing `SourceAcquisition` port: HTTPS only, the existing
   URL safety gate, redirect revalidation, DNS/IP private-address refusal, byte/time caps,
   content-type allowlist, no cookies/auth headers and no script execution. Mocked-HTTP tests; no
