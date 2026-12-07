@@ -123,11 +123,13 @@ tokens. No e2e: LR-19 owns the launch browser scenario.
 
 ### LR-06 — Make the mobile path actionable
 
-- [ ] **C · 1.5–2 h · M · LR-01, LR-04 at integration.** Lead with the next step, its reason and a link when the destination is supported. Render ordered steps with kind, state, prerequisites and applicable actions together. Use readable names from authorised data where available, keeping raw keys in details.
-- [ ] **Accept** when a 375 px learner can read the order, state, prerequisite and existing skip/assessment actions without moving a table sideways. Preview decline and approval retain their existing behavior.
-- [ ] **Verify** `npm run test -- --run src/features/path` and the Path scenario in `i5-mobile.spec.ts`, including keyboard access and visible focus for disclosures.
+- [x] **C · 1.5–2 h · M · LR-01, LR-04 at integration.** Lead with the next step, its reason and a link when the destination is supported. Render ordered steps with kind, state, prerequisites and applicable actions together. Use readable names from authorised data where available, keeping raw keys in details.
+- [x] **Accept** when a 375 px learner can read the order, state, prerequisite and existing skip/assessment actions without moving a table sideways. Preview decline and approval retain their existing behavior.
+- [x] **Verify** `npm run test -- --run src/features/path` and the Path scenario in `i5-mobile.spec.ts`, including keyboard access and visible focus for disclosures.
 
 Likely files — `src/features/path/PathPage.tsx`, `PathPage.module.css`, `PathPage.test.tsx`, `pathView.ts`.
+
+**Evidence.** Lane C `2320b95`, merged `66b8a36`. Path is one ordered card list with the next step, reason, prerequisite links, supported action and identifier disclosures; the 640 px step table and the 26/40 rem floors are gone. Integration `npm run test -- --run src/features/path` → 31 tests passed. Integration browser run `npm run test:e2e -- tests/e2e/i5-mobile.spec.ts` → 11 passed, including the new no-pan assertion (both steps and state text inside 375 px, zero overflowing scroll boxes), keyboard disclosure focus, decline-leaves-version, plus the goal and rail scenarios from LR-07/LR-08. Fixture-stubbed, so this proves layout/interaction, not mounted-route persistence. One existing test renamed from `..._columns` to `..._places` and strengthened; `STEP_KIND_NOTES` remains exported but unrendered.
 
 ### LR-07 — Move skill review ahead of input forms
 
