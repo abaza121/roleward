@@ -15,6 +15,51 @@
   color: var(--roleward-text-muted);
 }
 
+/*
+ * The one context line a saved journey states below its title: the journey's own name and the weekly
+ * hours it was saved with. It takes the introduction's place once an approved plan exists, so the
+ * recommendation card follows the title directly.
+ */
+.context {
+  max-width: 44rem;
+  color: var(--roleward-text-muted);
+  line-height: 1.6;
+}
+
+/*
+ * The availability form's disclosure, placed directly below the recommendation card. Its summary is
+ * the page's one secondary control in a plan shape, and the form inside it is the unchanged editor.
+ */
+.disclosure {
+  max-width: 44rem;
+  margin-block-start: var(--rw-space-4);
+  border-block-start: 1px solid var(--rw-color-border);
+}
+
+/* The native disclosure marker is kept, so the control's state is visible as well as announced. */
+.disclosureSummary {
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
+  padding-block: var(--rw-space-3);
+  color: var(--rw-color-action);
+  font-family: var(--rw-font-body);
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.disclosureSummary:hover {
+  color: var(--rw-color-action-hover);
+  text-decoration-thickness: 2px;
+}
+
+.disclosureSummary:focus-visible {
+  border-radius: 0.25rem;
+  outline: 2px solid var(--rw-color-focus);
+  outline-offset: 2px;
+}
+
 .notice {
   max-width: 44rem;
   margin-block: 1rem 0;
@@ -83,6 +128,15 @@
 
 .failure p {
   margin-block: 0 0.5rem;
+}
+
+/* The recommendation panel's heading, which names the region its alert announces. */
+.failureTitle {
+  margin-block: 0 var(--rw-space-2);
+  font-family: var(--rw-font-display);
+  font-size: var(--rw-text-subtitle);
+  font-weight: 700;
+  line-height: 1.25;
 }
 
 .actions {
