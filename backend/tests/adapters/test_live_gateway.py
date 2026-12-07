@@ -25,7 +25,13 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from roleward.adapters.llm import inference_diagnostics, live
 from roleward.adapters.llm.capabilities import LiveProbeRecord
+from roleward.adapters.llm.inference_diagnostics import (
+    DiagnosticRequest,
+    ReasoningProfile,
+    StreamingDiagnosticGateway,
+)
 from roleward.adapters.llm.live import (
     MAX_LIVE_RETRIES,
     PROBE_MAX_OUTPUT_TOKENS,
@@ -46,6 +52,7 @@ from roleward.engine.ports.model_gateway import (
     GenerationLimits,
     ModelGatewayError,
 )
+from roleward.engine.runtime import job_analysis
 
 #: Synthetic endpoint and model; neither is the owner's account or a reachable host.
 LIVE_BASE_URL: Final[str] = "https://deploy.test/api/v1"
@@ -73,6 +80,34 @@ REPORTED_USAGE: Final[Mapping[str, object]] = {
     "total_tokens": 18,
     "prompt_tokens_details": {"cached_tokens": 3},
 }
+
+#: A minimal `JobAnalystProposal` document, shaped as the committed analyst response's first item.
+JOB_ANALYSIS_ANSWER: Final[str] = json.dumps(
+    {
+        "requirements": [
+            {
+                "temporary_id": "r1",
+                "text": "Design reliable HTTP APIs that other teams can depend on.",
+                "skill": "skill:rest-resource-modelling",
+                "mapping_rationale": (
+                    "The duty is to design the HTTP APIs other teams depend on, which is "
+                    "choosing addressable resources whose methods carry HTTP's own safety and "
+                    "repeatability."
+                ),
+                "basis": "explicit",
+                "priority": "uncertain",
+                "spans": [
+                    {
+                        "start": 0,
+                        "end": 57,
+                        "excerpt": "Design reliable HTTP APIs that other teams can depend on.",
+                    }
+                ],
+            }
+        ],
+        "unknowns": [],
+    }
+)
 
 
 class LiveProbeProposal(StrictModel):
@@ -1104,3 +1139,330 @@ def test_probe_on_first_call_retries_a_failed_probe_on_the_next_call(
 
     assert result.output.headline == "after"
     assert attempts == ["probe"]
+
+
+class ScriptedClock:
+    """Monotonic clock double for the streaming diagnostic, reading prepared integers in order."""
+
+    def __init__(self, *readings: int) -> None:
+        """Store the readings the diagnostic will consume.
+
+        Args:
+            readings: Nanosecond readings, returned in call order.
+        """
+        self._readings = iter(readings)
+
+    def __call__(self) -> int:
+        """Return the next prepared reading.
+
+        Returns:
+            The next reading in the prepared sequence.
+
+        Raises:
+            StopIteration: If the diagnostic reads more times than the test prepared; a silent
+                fallback value would hide a clock-read regression.
+        """
+        return next(self._readings)
+
+
+def _publish_low_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Publish a documented, probe-verified `low` profile for the synthetic model.
+
+    Args:
+        monkeypatch: Fixture restoring the published registry after the test.
+    """
+    monkeypatch.setattr(
+        inference_diagnostics,
+        "REASONING_PROFILES",
+        {
+            (LIVE_MODEL, "low"): ReasoningProfile(
+                model=LIVE_MODEL,
+                effort="low",
+                documented=True,
+                verified=True,
+                probe_mode="probe_measured",
+            )
+        },
+    )
+
+
+def _diagnostic_stream_response(content: str, *, usage: bool = True) -> httpx.Response:
+    """Build one event-stream response carrying a whole answer and the terminal sentinel.
+
+    Args:
+        content: Answer text the one content delta carries. Synthetic test text only.
+        usage: Whether the stream ends with a usage chunk.
+
+    Returns:
+        A 200 response whose media type is `text/event-stream`.
+    """
+    chunks: list[dict[str, object]] = [
+        {
+            "id": "chatcmpl-synthetic",
+            "object": "chat.completion.chunk",
+            "model": LIVE_MODEL,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": content},
+                    "finish_reason": None,
+                }
+            ],
+        }
+    ]
+    if usage:
+        chunks.append(
+            {
+                "id": "chatcmpl-synthetic",
+                "object": "chat.completion.chunk",
+                "model": LIVE_MODEL,
+                "choices": [],
+                "usage": dict(REPORTED_USAGE),
+            }
+        )
+    events = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+    return httpx.Response(
+        200,
+        content=f"{events}data: [DONE]\n\n".encode(),
+        headers={"content-type": "text/event-stream"},
+    )
+
+
+def _encoded(value: object) -> bytes:
+    """Serialise one captured body member for a byte-identity comparison.
+
+    Args:
+        value: One decoded member of a captured request body.
+
+    Returns:
+        The canonical JSON encoding of the member, so two captured requests can be compared byte
+        for byte without depending on key order.
+    """
+    return json.dumps(value, sort_keys=True).encode()
+
+
+def _assert_same_generation_inputs(
+    low_body: Mapping[str, object], default_body: Mapping[str, object]
+) -> None:
+    """Assert a `low` request changed no member a generation would otherwise carry.
+
+    Args:
+        low_body: Captured body of the request that carried the reasoning member.
+        default_body: Captured body of the same request without it.
+    """
+    assert set(low_body) - set(default_body) == {"reasoning_effort"}
+    for member in ("messages", "model", "max_tokens"):
+        assert _encoded(low_body[member]) == _encoded(default_body[member])
+
+
+def test_a_default_diagnostic_request_carries_no_reasoning_member(tmp_path: Path) -> None:
+    """The diagnostic's default request adds the stream members and no reasoning member."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble(generation=[_diagnostic_stream_response(JOB_ANALYSIS_ANSWER)])
+    gateway = _probed_gateway(double, tmp_path)
+
+    attempt = gateway.open_diagnostic_stream("analyse-job", SYNTHETIC_CONTEXT, LIMITS)
+    attempt.response.close()
+
+    body = _request_document(double.generation_requests()[0])
+    assert "reasoning_effort" not in body
+    assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+
+
+def test_a_low_diagnostic_request_carries_the_documented_member_and_the_same_ceiling(
+    tmp_path: Path,
+) -> None:
+    """`low` adds exactly the documented member and leaves every other input byte-identical."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble(
+        generation=[
+            _diagnostic_stream_response(JOB_ANALYSIS_ANSWER),
+            _diagnostic_stream_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    default_attempt = gateway.open_diagnostic_stream("analyse-job", SYNTHETIC_CONTEXT, LIMITS)
+    default_attempt.response.close()
+    low_attempt = gateway.open_diagnostic_stream(
+        "analyse-job", SYNTHETIC_CONTEXT, LIMITS, {"reasoning_effort": "low"}
+    )
+    low_attempt.response.close()
+
+    default_request, low_request = double.generation_requests()
+    default_body = _request_document(default_request)
+    low_body = _request_document(low_request)
+    assert low_body["reasoning_effort"] == "low"
+    _assert_same_generation_inputs(low_body, default_body)
+    assert low_body["max_tokens"] == LIMITS.max_output_tokens
+    assert low_body["model"] == LIVE_MODEL
+
+
+def test_a_foreign_body_member_is_refused_before_a_request_is_sent(tmp_path: Path) -> None:
+    """Another key, an unpublished value or a non-mapping is refused with no request."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble()
+    gateway = _probed_gateway(double, tmp_path)
+    # The probe's own calls are history; the refused calls must add none.
+    double.requests.clear()
+
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        gateway.open_diagnostic_stream(
+            "analyse-job", SYNTHETIC_CONTEXT, LIMITS, {"model": "synthetic/other"}
+        )
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        gateway.open_diagnostic_stream(
+            "analyse-job", SYNTHETIC_CONTEXT, LIMITS, {"reasoning_effort": "high"}
+        )
+    with pytest.raises(ValueError, match="mapping"):
+        gateway.open_diagnostic_stream(
+            "analyse-job",
+            SYNTHETIC_CONTEXT,
+            LIMITS,
+            cast("Mapping[str, object]", ["reasoning_effort"]),
+        )
+
+    assert double.requests == []
+
+
+def test_the_existing_three_argument_diagnostic_call_is_unchanged(tmp_path: Path) -> None:
+    """The three-argument diagnostic call differs from buffered generation by two members only."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble(
+        generation=[
+            _completion_response(JOB_ANALYSIS_ANSWER),
+            _diagnostic_stream_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    gateway.generate("analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS)
+    attempt = gateway.open_diagnostic_stream("analyse-job", SYNTHETIC_CONTEXT, LIMITS)
+    attempt.response.close()
+
+    buffered_request, streamed_request = double.generation_requests()
+    buffered_body = _request_document(buffered_request)
+    streamed_body = _request_document(streamed_request)
+    assert streamed_body == {
+        **buffered_body,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    assert streamed_request.url == buffered_request.url
+    assert streamed_request.headers["authorization"] == buffered_request.headers["authorization"]
+
+
+def test_the_reasoning_diagnostic_accepts_the_live_gateway_as_its_body_transport(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A supported `low` diagnostic measures through the live gateway and records its policy."""
+    _write_prompt(tmp_path, "analyse-job")
+    _publish_low_profile(monkeypatch)
+    double = DeployDouble(generation=[_diagnostic_stream_response(JOB_ANALYSIS_ANSWER)])
+    gateway = _probed_gateway(double, tmp_path)
+    diagnostics = StreamingDiagnosticGateway(
+        gateway=gateway,
+        clock=ScriptedClock(0, 1_000_000, 2_000_000),
+        reasoning_transport=gateway,
+    )
+
+    completion = diagnostics.complete(
+        DiagnosticRequest(
+            task="analyse-job",
+            context=SYNTHETIC_CONTEXT,
+            limits=LIMITS,
+            reasoning_effort="low",
+        ),
+        output_schema=job_analysis.JobAnalystProposal,
+    )
+
+    body = _request_document(double.generation_requests()[0])
+    assert body["reasoning_effort"] == "low"
+    observation = completion.observation
+    assert observation.reasoning_effort == "low"
+    assert observation.probe_mode == "probe_measured"
+    assert observation.request_to_first_delta_ms == 1
+    assert observation.request_to_completion_ms == 2
+    assert completion.result.output == job_analysis.JobAnalystProposal.model_validate(
+        json.loads(JOB_ANALYSIS_ANSWER)
+    )
+
+
+def test_a_buffered_low_generation_carries_the_member_and_still_validates(
+    tmp_path: Path,
+) -> None:
+    """The buffered path can ask for `low` and still returns the strictly validated proposal."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble(
+        generation=[
+            _completion_response(JOB_ANALYSIS_ANSWER),
+            _completion_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    default = gateway.generate(
+        "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+    )
+    low = gateway.generate(
+        "analyse-job",
+        SYNTHETIC_CONTEXT,
+        job_analysis.JobAnalystProposal,
+        LIMITS,
+        {"reasoning_effort": "low"},
+    )
+
+    default_request, low_request = double.generation_requests()
+    default_body = _request_document(default_request)
+    low_body = _request_document(low_request)
+    assert "reasoning_effort" not in default_body
+    assert low_body["reasoning_effort"] == "low"
+    _assert_same_generation_inputs(low_body, default_body)
+    assert low_body["max_tokens"] == LIMITS.max_output_tokens
+    expected = job_analysis.JobAnalystProposal.model_validate(json.loads(JOB_ANALYSIS_ANSWER))
+    assert low.output == expected
+    assert default.output == expected
+    assert low.repairs == 0
+    assert low.model_version == LIVE_MODEL
+
+
+def test_a_buffered_foreign_body_member_is_refused_before_a_request_is_sent(
+    tmp_path: Path,
+) -> None:
+    """The buffered path refuses a foreign member or value with no request and no result."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble()
+    gateway = _probed_gateway(double, tmp_path)
+    # The probe's own calls are history; the refused calls must add none.
+    double.requests.clear()
+
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        gateway.generate(
+            "analyse-job",
+            SYNTHETIC_CONTEXT,
+            job_analysis.JobAnalystProposal,
+            LIMITS,
+            {"temperature": 0},
+        )
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        gateway.generate(
+            "analyse-job",
+            SYNTHETIC_CONTEXT,
+            job_analysis.JobAnalystProposal,
+            LIMITS,
+            {"reasoning_effort": "high"},
+        )
+
+    assert double.requests == []
+
+
+def test_the_closed_reasoning_vocabulary_matches_the_published_constants() -> None:
+    """The adapter's copy of the member and its vocabulary cannot drift from the published ones.
+
+    Production code may not import the opt-in diagnostic module, so the adapter keeps its own copy
+    of the provider's member and its closed vocabulary; this guard is what keeps the two copies
+    equal without making the diagnostic a runtime dependency.
+    """
+    assert live.REASONING_EFFORT_MEMBER == inference_diagnostics.REASONING_EFFORT_MEMBER
+    assert live.REASONING_EFFORTS == inference_diagnostics.REASONING_EFFORTS

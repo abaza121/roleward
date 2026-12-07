@@ -34,6 +34,11 @@ Five rules shape the adapter.
   and recorded for the live transport work, but the tutor's single JSON response cannot be split
   into answer text without exposing JSON syntax, so no delta here is authoritative.
 
+Reasoning policy is never a default. The adapter sends no `reasoning_effort` member unless a caller
+asks for one through the closed `body_members` seam, which exists for the inference benchmark's
+diagnostic arm and an owner-directed live experiment; the application itself passes none, so a
+buffered or streamed production request still carries no reasoning member.
+
 Prompt text comes from the same versioned tree the scripted adapter uses, selected by task slug and
 prompt version. The engine's context is untrusted data (T09): it is placed after the prompt as one
 user message and never parsed, logged or echoed.
@@ -114,6 +119,22 @@ PROBE_SYSTEM_PROMPT: Final[str] = (
     "You are a capability probe. Reply with exactly one JSON object and no other text."
 )
 PROBE_USER_PROMPT: Final[str] = 'Reply with {"ok": true}.'
+
+#: The provider's documented reasoning member. `probe` measures the provider accepting it and the
+#: opt-in `body_members` seam carries it; no default request includes it.
+#:
+#: The same names are published by the opt-in diagnostic module, which production code must not
+#: import (the inference-diagnostics invariant test forbids even naming it), so the adapter keeps
+#: its own copy here and `tests/adapters/test_live_gateway.py` proves the two copies agree. The
+#: probe and the seam read these constants, so the adapter holds one copy in one place.
+REASONING_EFFORT_MEMBER: Final[str] = "reasoning_effort"
+
+#: The one effort `probe` measures and the only value an opt-in request carries today.
+LOW_REASONING_EFFORT: Final[str] = "low"
+
+#: The closed reasoning vocabulary the published profile defines: `default` omits the member and
+#: `low` sends it. A request member outside this tuple is refused before a request is built.
+REASONING_EFFORTS: Final[tuple[str, ...]] = ("default", LOW_REASONING_EFFORT)
 
 #: The static repair instruction appended after a response that failed validation.
 #:
@@ -901,6 +922,55 @@ def _is_json_object(text: str) -> bool:
     return isinstance(payload, dict)
 
 
+def _closed_body_members(body_members: object) -> dict[str, object]:
+    """Validate the one extra request-body member the live adapter will carry.
+
+    The live adapter builds every generation request itself, so an extra member is a closed seam
+    rather than a second request builder: only the provider's documented reasoning member, with a
+    value from the published reasoning vocabulary, may travel through it. The member and its
+    vocabulary are the adapter's own constants, because production code must not import the opt-in
+    diagnostic module; `tests/adapters/test_live_gateway.py` proves they equal the published ones.
+    The argument is typed as `object` because refusing a non-mapping is part of this function's
+    contract.
+
+    Args:
+        body_members: Members the caller's reasoning profile adds, or `None` for a default request.
+
+    Returns:
+        A fresh mapping of validated members to merge into the buffered request body. It is empty
+        when no member was supplied, so a default request carries no reasoning member.
+
+    Raises:
+        ValueError: If the value is not a mapping, names a member other than the documented
+            reasoning member, or uses a value outside the published reasoning vocabulary. The
+            message names the member and never a prompt, context or credential value.
+    """
+    if body_members is None:
+        return {}
+    if not isinstance(body_members, Mapping):
+        raise ValueError(
+            "body_members must be a mapping of documented request-body members; the live adapter "
+            "refuses any other request shape"
+        )
+    mapping = cast("Mapping[str, object]", body_members)
+
+    members: dict[str, object] = {}
+    for member, value in mapping.items():
+        if member != REASONING_EFFORT_MEMBER:
+            raise ValueError(
+                f"body_members may carry only the documented {REASONING_EFFORT_MEMBER!r} member; "
+                f"{member!r} is not a member the live adapter sends"
+            )
+        if not isinstance(value, str) or value not in REASONING_EFFORTS:
+            raise ValueError(
+                f"the {REASONING_EFFORT_MEMBER!r} member must be one of "
+                f"{', '.join(REASONING_EFFORTS)}; the request named a value outside the "
+                "published reasoning vocabulary"
+            )
+        members[member] = value
+    return members
+
+
 @dataclass(frozen=True, slots=True)
 class DiagnosticStreamAttempt:
     """One opened streaming response and the provenance its result would record.
@@ -1172,7 +1242,11 @@ class LiveGateway:
         return LiveTutorStream(delta_text=result.output.answer_text, result=result)
 
     def open_diagnostic_stream(
-        self, task: str, context: str, limits: GenerationLimits
+        self,
+        task: str,
+        context: str,
+        limits: GenerationLimits,
+        body_members: Mapping[str, object] | None = None,
     ) -> DiagnosticStreamAttempt:
         """Send the buffered generation request with two streaming members, leaving it unread.
 
@@ -1185,11 +1259,20 @@ class LiveGateway:
         call and a retried call would misattribute the provider's latency. Nothing in `probe`,
         `generate` or `stream` calls it, so the buffered path is unchanged.
 
+        `body_members` is the one additive parameter, and it exists for the benchmark's diagnostic
+        arm and the owner-directed live experiment rather than for the product path: the
+        application never supplies it, and both `generate` and this method send no reasoning
+        member when it is `None`. The mapping is closed to the documented reasoning member and the
+        published reasoning vocabulary and is merged by the shared request builder, so the model,
+        the messages, the token ceiling and the response format cannot be overridden.
+
         Args:
             task: Task slug selecting the versioned prompt asset.
             context: Prompt-ready engine context. Untrusted data (T09): it becomes the same one
                 user message and is never parsed, logged or echoed.
             limits: Generation budget. `max_output_tokens` becomes the request's `max_tokens`.
+            body_members: Optional closed mapping of the documented reasoning member to a
+                published reasoning effort. `None`, the default, sends no reasoning member.
 
         Returns:
             The unread response and the provenance its result would record.
@@ -1198,7 +1281,8 @@ class LiveGateway:
             LiveProviderError: When the probe has not run, the budget check refuses the call, the
                 transport fails, or the provider answers a non-2xx status. The failure carries the
                 same closed kind and status the buffered path would carry, without a retry.
-            ValueError: If `max_output_tokens` exceeds Deploy's documented completion ceiling.
+            ValueError: If `max_output_tokens` exceeds Deploy's documented completion ceiling, or
+                `body_members` carries anything outside the closed diagnostic mapping.
             MissingFixtureError: When the pinned prompt asset is absent.
         """
         probe = self._require_probe()
@@ -1215,7 +1299,7 @@ class LiveGateway:
                 f"{DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS}-token completion ceiling; a diagnostic "
                 "stream must ask for the same bounded completion the buffered call asks for."
             )
-        body = self._request_body(self._prompt_text(task), context, limits, probe)
+        body = self._request_body(self._prompt_text(task), context, limits, probe, body_members)
         self._check_budget()
         request = self._client.build_request(
             "POST",
@@ -1256,6 +1340,7 @@ class LiveGateway:
         context: str,
         output_schema: type[ProposalT],
         limits: GenerationLimits,
+        body_members: Mapping[str, object] | None = None,
     ) -> ModelResult[ProposalT]:
         """Produce one validated proposal from the live provider.
 
@@ -1266,6 +1351,10 @@ class LiveGateway:
             output_schema: Strict proposal model the response must satisfy.
             limits: Generation budget. `max_output_tokens` becomes the request's `max_tokens`;
                 `max_repairs` allows at most one validation repair.
+            body_members: Optional closed mapping carrying the documented reasoning member. It is
+                for the benchmark's diagnostic arm and the owner-directed live experiment only:
+                the application passes none, so a default generation sends no reasoning member.
+                The single permitted repair repeats the same member.
 
         Returns:
             The validated proposal with its prompt version, model version, aggregate usage and
@@ -1278,7 +1367,8 @@ class LiveGateway:
                 repair both fail the validation path.
             MissingFixtureError: When the pinned prompt asset is absent.
             TypeError: If `output_schema` is not a `StrictModel` subclass.
-            ValueError: If `max_output_tokens` exceeds Deploy's documented completion ceiling.
+            ValueError: If `max_output_tokens` exceeds Deploy's documented completion ceiling, or
+                `body_members` carries anything outside the closed request-body mapping.
         """
         _require_strict_model_subclass(output_schema)
         probe = self._require_probe()
@@ -1296,7 +1386,7 @@ class LiveGateway:
                 "request a bounded completion rather than have the provider refuse it."
             )
         prompt = self._prompt_text(task)
-        body = self._request_body(prompt, context, limits, probe)
+        body = self._request_body(prompt, context, limits, probe, body_members)
         completion = self._completion(body)
         if completion is None:
             # `allow_rejection` is False, so the request loop raises instead of returning None.
@@ -1371,7 +1461,7 @@ class LiveGateway:
         if developer_completion is not None:
             reported.append(developer_completion.usage)
         reasoning_completion = self._completion(
-            {**baseline_body, "reasoning_effort": "low"},
+            {**baseline_body, REASONING_EFFORT_MEMBER: LOW_REASONING_EFFORT},
             allow_rejection=True,
         )
         if reasoning_completion is not None:
@@ -1432,6 +1522,7 @@ class LiveGateway:
         context: str,
         limits: GenerationLimits,
         probe: LiveProbeRecord,
+        body_members: Mapping[str, object] | None = None,
     ) -> dict[str, object]:
         """Build one generation request from the pinned prompt and the caller's budget.
 
@@ -1440,11 +1531,20 @@ class LiveGateway:
             context: Untrusted engine context.
             limits: Caller budget; only the output-token ceiling is sent.
             probe: Measured capabilities selecting the optional request fields.
+            body_members: Optional closed mapping of the one reasoning member the benchmark's
+                diagnostic arm or the owner-directed live experiment adds. `None`, the default,
+                sends no member.
 
         Returns:
-            The Chat Completions body. `response_format` is included only when the probe measured
-            JSON mode, and neither the developer role nor a reasoning-effort field is sent: the
-            probe records them, and the adapter relies on neither.
+            The Chat Completions body. A validated extra member is merged after the model, the
+            messages and the budget, and before `response_format`, so it cannot override a core
+            member; a default request carries none. The developer role is never sent: the probe
+            records it and the adapter relies on it nowhere. `response_format` is included only
+            when the probe measured JSON mode.
+
+        Raises:
+            ValueError: If `body_members` carries anything outside the closed request-body
+                mapping; see `_closed_body_members`.
         """
         body: dict[str, object] = {
             "model": self._model,
@@ -1454,6 +1554,7 @@ class LiveGateway:
             ],
             "max_tokens": limits.max_output_tokens,
         }
+        body.update(_closed_body_members(body_members))
         if probe.supports_json_mode:
             body["response_format"] = {"type": "json_object"}
         return body

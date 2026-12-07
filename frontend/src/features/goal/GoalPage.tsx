@@ -70,6 +70,7 @@ import type { PendingEdit } from "./gapEdit";
 import { failureFacts, isStale } from "./goalFailure";
 import type { ReadFailure } from "./goalFailure";
 import { RoleIntake } from "./RoleIntake";
+import type { AdvertProgressTiming } from "./useAdvertProgress";
 import { useGoalGap, useGoalRead, useGoalTemplates } from "./useGoalState";
 import styles from "./GoalPage.module.css";
 
@@ -77,6 +78,11 @@ import styles from "./GoalPage.module.css";
 export type GoalPageProps = {
   /** Journey identifier the caller read from the account's own journey list, never from a form. */
   readonly journeyId: string;
+  /**
+   * Wait and attempt schedule injected into the durable advert analysis, so a test drives the poll
+   * without a timer. A browser leaves it unset and the hook schedules its own bounded waits.
+   */
+  readonly progressTiming?: AdvertProgressTiming;
 };
 
 /** What one save attempt is currently doing. */
@@ -361,8 +367,8 @@ type IntakeDisclosureProps = {
  * `RoleIntake` also lists a reviewed role template's suggested targets under "Inferred targets from a
  * reviewed role template, without a requirement basis". Those are targets of the template, not of the
  * goal, and the goal's own target list stays the authoritative one; the suggestion block stays inside
- * the intake because this slice may not change `RoleIntake`, so a reader can meet the same inferred
- * target twice. Neither place ever calls one an employer requirement.
+ * the intake, so a reader can meet the same inferred target twice. Neither place ever calls one an
+ * employer requirement.
  * @param props The page's identifier prefix and the intake forms the disclosure holds.
  * @returns The labelled region holding the folded intake.
  */
@@ -466,7 +472,7 @@ function EditorPanel({
  * @param props The journey whose goal this page reads and states.
  * @returns The page's editor, target list and gap report, or the state that precedes them.
  */
-export function GoalPage({ journeyId }: GoalPageProps): JSX.Element {
+export function GoalPage({ journeyId, progressTiming }: GoalPageProps): JSX.Element {
   const { expireSession, session } = useSession();
   const csrfToken = session?.csrf_token ?? null;
   const prefix = useId();
@@ -651,7 +657,9 @@ export function GoalPage({ journeyId }: GoalPageProps): JSX.Element {
           setEdited({ ...draft, jobSnapshotRef: sourceId });
         }}
         prefix={prefix}
+        progressTiming={progressTiming}
         roleTemplates={knownTemplates.filter((template) => template.type === "role")}
+        savedAdvertId={draft.jobSnapshotRef}
       />
     ) : null;
 
@@ -1024,7 +1032,9 @@ export function GoalPage({ journeyId }: GoalPageProps): JSX.Element {
                   setEdited({ ...draft, jobSnapshotRef: sourceId });
                 }}
                 prefix={`${prefix}-advert`}
+                progressTiming={progressTiming}
                 roleTemplates={knownTemplates.filter((template) => template.type === "role")}
+                savedAdvertId={draft.jobSnapshotRef}
               />
             </IntakeDisclosure>
           ) : null}
