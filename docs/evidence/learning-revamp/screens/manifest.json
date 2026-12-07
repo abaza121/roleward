@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "captured_by": "frontend/tests/e2e/learning-revamp.spec.ts",
+  "capture_flag": "E2E_CAPTURE=1",
+  "commit": "8bdd57ed4f70313eefea6cc30d89fd46f4c3afe7",
+  "viewports": [
+    {
+      "label": "375x812",
+      "width": 375,
+      "height": 812
+    },
+    {
+      "label": "1280x800",
+      "width": 1280,
+      "height": 800
+    }
+  ],
+  "image_count": 6,
+  "screenshots": [
+    {
+      "page": "journey",
+      "path": "/app/journey",
+      "viewport": "1280x800",
+      "file": "journey-1280x800.png",
+      "bytes": 51504
+    },
+    {
+      "page": "journey",
+      "path": "/app/journey",
+      "viewport": "375x812",
+      "file": "journey-375x812.png",
+      "bytes": 34583
+    },
+    {
+      "page": "notebook",
+      "path": "/app/journey/notebook",
+      "viewport": "1280x800",
+      "file": "notebook-1280x800.png",
+      "bytes": 81609
+    },
+    {
+      "page": "notebook",
+      "path": "/app/journey/notebook",
+      "viewport": "375x812",
+      "file": "notebook-375x812.png",
+      "bytes": 40490
+    },
+    {
+      "page": "progress",
+      "path": "/app/journey/progress",
+      "viewport": "1280x800",
+      "file": "progress-1280x800.png",
+      "bytes": 73729
+    },
+    {
+      "page": "progress",
+      "path": "/app/journey/progress",
+      "viewport": "375x812",
+      "file": "progress-375x812.png",
+      "bytes": 35798
+    }
+  ]
+}
