@@ -236,8 +236,22 @@ Use the [implementation plan](plan-infer.md) for requirements, frozen interface 
   deliberately narrower than `analysis_reuse.compatibility_digest`, so **INF-A06 must reconcile the two
   digests** instead of adding a third.
 
-- [ ] **CP-INFER-1 · Demonstrate offline learner progress** · After INF-A05, INF-B04, INF-C04, INF-D04 and INF-E03
+- [x] **CP-INFER-1 · Demonstrate offline learner progress** · After INF-A05, INF-B04, INF-C04, INF-D04 and INF-E03
   Exercise the queued job end-to-end and Review through the fixed contract fixture. Observe real server progress during delayed inference, a disconnect followed by reattachment, timeout/unknown usage, retry and invalid output. Record backend focused checks, screen tests and one captured scripted benchmark report. Final production Review wiring is verified at CP-INFER-2.
+
+  **Recorded 2026-12-07 (internal gate, not an owner signoff), integration head `3cde2b8`.** All five
+  prerequisites are merged: A05 `8c11adc` (+ repairs `63a9920`, in flight `A05R2`), B04 `fb23652`,
+  C04 `8bdd57e`, D04 `3b41784`, E03 `13984db`. Backend receipts: worker/operations 90 passed, review
+  and strategy 85 + 94 passed, `tests/api` 693 passed (plus the A05R2 ledger repair in flight).
+  Screens and browser: B04's page tests, B05's 890-unit suite, and `infer-progress.spec.ts` 12/12 at
+  375×812 and 1280×800 (progress before the final read, refresh/reattach with no second dispatch,
+  double activation one start, one reread after a recoverable fault, foreign-run refusal, failed
+  candidate retry with the gap skipped, axe/focus/reduced motion). Scripted benchmark:
+  `docs/evidence/inference/analysis-comparison.md` (6 completed, 0 failed, 0 spent, p95 withheld as
+  `sample_too_small`). Invalid output and timeout/unknown usage: A05's interrupted/retry tests and
+  LAR-02's closed repair categories. Layer note: every browser document is fixture-backed, so this
+  proves the contract and the client, not a live provider or a mounted production Review; that final
+  wiring is verified at CP-INFER-2.
 
 - [ ] **CP-INFER-2 · Verify the joined application** · After INF-A07, INF-B06, INF-C06, INF-D06 and INF-E05
   Run backend and frontend gates, schema regeneration with no diff and the E2E browser check. Exercise the actual Review route over the proxy. Verify scoped state, source deletion, replay, bounded concurrency and gap stop conditions. Compare before/after legacy API contract and validate exact spans, skill scope and pinned references. Record scripted benchmark gains as synthetic checks.
