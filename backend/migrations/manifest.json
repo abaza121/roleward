@@ -5,6 +5,7 @@
     "0002_accounts_and_sessions.py": "6a4018fea20bd9c37f7c105e976a25a664c46c06e4f8d8fa549a88bf30f50d66",
     "0003_one_active_journey.py": "deee607da6af83c523ce146689a9007e1a90ddd6ead8a63f5dc1aab5ec46c717",
     "0004_i1_records.py": "0103aed66ddee1ead394fcd810ea9b4d84a92d66576c85024a10cb0e9db87971",
-    "0005_i2_i4_derived.py": "70952d6e4c88119e0b8c8b28f55dfa2dd9c499a923e5a3ea030031db46cf3d49"
+    "0005_i2_i4_derived.py": "70952d6e4c88119e0b8c8b28f55dfa2dd9c499a923e5a3ea030031db46cf3d49",
+    "0006_goal_layer.py": "19084eb59dae1d22b8c2b64da72bff2f2600d98c6c473be0913bd373933a585e"
   }
 }

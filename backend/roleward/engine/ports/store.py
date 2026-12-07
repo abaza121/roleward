@@ -64,6 +64,18 @@ changed, which is what a later plan-approval check compares its pinned inputs ag
 review adds no record type and no field: it is a new version of the two records the contracts
 already define, so this port states only the request, the result and the two methods.
 
+Goal layer
+----------
+`SkillProfileStore` and `GoalStore` are the two versioned stores the I5 goal layer commits through,
+and they are deliberately separate from `RecordStore`: a skill profile is owner-scoped and a goal is
+journey-scoped, neither is a `RecordType`, and both are stored in their own tables
+(`skill_profiles`, `goals`) rather than in `records` (plan §7.2; D-33). Both state only three
+methods — current, exact version, append — and both share three rules: a stored version is
+immutable, a replay of an already-stored version returns that version instead of writing a second
+row, and a foreign scope raises the identical argument-less `NotFoundFailure` a scope that holds
+nothing raises. No implementation lives here: I5.01 and I5.02 own the adapters, so this module stays
+free of a driver and of the tables themselves.
+
 Errors
 ------
 The D-06 families live in `roleward.engine.runtime.errors` (B5): that module owns `RolewardError`,
@@ -100,6 +112,7 @@ from roleward.engine.contracts.claim import CompetencyClaim
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.evidence import Evidence
 from roleward.engine.contracts.gap_analysis import GAP_ANALYSIS_SCHEMA_VERSION, GapAnalysis
+from roleward.engine.contracts.goal import Goal
 from roleward.engine.contracts.ids import JourneyId, PersistedId, RunId
 from roleward.engine.contracts.journey import Journey, JourneyMode
 from roleward.engine.contracts.notebook import LessonSourcePack, NotebookNote, StudySession
@@ -107,6 +120,7 @@ from roleward.engine.contracts.planning import Activity, LearningObjective, Plan
 from roleward.engine.contracts.profile import CandidateProfileVersion, Experience
 from roleward.engine.contracts.requirements import GapRecord, Requirement
 from roleward.engine.contracts.scope import OwnerId, Scope
+from roleward.engine.contracts.skill_profile import SkillProfileVersion
 from roleward.engine.contracts.sources import CapturedPreviewLineage, SourceSnapshot
 from roleward.engine.runtime import errors as runtime_errors
 from roleward.engine.runtime.errors import (
@@ -955,6 +969,164 @@ class AnalysisReviewCommitter(Protocol):
             ValueError: If the request is malformed: a repeated identifier, a non-positive expected
                 version, a naive timestamp, or an analysis that records no review decision. A
                 caller defect, not a domain outcome (D-06).
+        """
+        ...
+
+
+class SkillProfileStore(Protocol):
+    """The owner-scoped, versioned store the skill-profile operation and adapters need.
+
+    Three methods and no more: read the current profile version, read one exact version, and append
+    a new one. The profile is owner-scoped (ADR-015 §3), so `scope.journey_id` is ignored here: a
+    profile outlives any single journey and a journey-scoped scope is still the owner's one profile.
+
+    The contract every implementation keeps:
+
+    * **A version is immutable.** `append` writes a new row keyed by `(owner_id, version)` and never
+      edits one already stored, so a plan, path or gap that pinned version 2 keeps reading it.
+    * **A replay returns the stored version.** Appending a profile whose `version` is already stored
+      returns that stored version rather than raising or writing a second, identical row, so a
+      retried save is not a conflict the learner has to resolve.
+    * **A foreign scope is the identical `NOT_FOUND`.** A profile read for another owner raises the
+      argument-less `NotFoundFailure` that an owner with no profile raises: the failure cannot tell
+      the two cases apart (D-06/T22).
+    """
+
+    def current(self, scope: Scope) -> SkillProfileVersion:
+        """Read the highest stored profile version of the scope's owner.
+
+        Args:
+            scope: Owner authorisation; the owner is the whole scope of a profile.
+
+        Returns:
+            The current version as the validated `SkillProfileVersion` document.
+
+        Raises:
+            NotFoundFailure: If the owner holds no profile version, with the same argument-less
+                failure a foreign scope raises. Nothing is read and no identifier is reported.
+            InvalidDocumentFailure: If the stored payload no longer decodes as the contract it was
+                written under.
+        """
+        ...
+
+    def version(self, scope: Scope, version: int) -> SkillProfileVersion:
+        """Read one exact stored profile version of the scope's owner.
+
+        Args:
+            scope: Owner authorisation; a journey in the scope does not narrow a profile read.
+            version: Exact version to read; an older version stays readable after a newer one is
+                appended, which is what lets a derived document pin it.
+
+        Returns:
+            The stored version as the validated `SkillProfileVersion` document.
+
+        Raises:
+            NotFoundFailure: If that version is not stored in the scope. A version of another owner
+                and a version that was never written raise the identical failure.
+            InvalidDocumentFailure: If the stored payload no longer decodes.
+            ValueError: If `version` is not a positive integer. A caller defect, not a domain
+                outcome (D-06).
+        """
+        ...
+
+    def append(self, scope: Scope, profile: SkillProfileVersion) -> SkillProfileVersion:
+        """Append one immutable profile version and return the version now stored.
+
+        Args:
+            scope: Owner authorisation the row's scope column is written from; never a payload
+                value.
+            profile: Already-validated profile version, including the version number the caller
+                asserts.
+
+        Returns:
+            The stored version. When the asserted version is already stored this is that row
+            unchanged and nothing is written, so a replay is not a conflict.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` if a different version is stored and the caller's
+                assertion does not follow it, with both versions in the allowlisted details.
+                Nothing is written.
+            NotFoundFailure: If the scope's owner does not exist. Identical to what a read raises.
+            InvalidDocumentFailure: If the stored row that would be replaced or matched cannot be
+                decoded, or the payload is not a `SkillProfileVersion`.
+            ValueError: If the profile is naive or its version is not positive (D-06 caller
+                defect).
+        """
+        ...
+
+
+class GoalStore(Protocol):
+    """The journey-scoped, versioned store the goal operations and adapters need.
+
+    Three methods and no more: read the current goal version of a journey, read one exact version,
+    and append a new one. A goal is journey data (ADR-014 §1), so `scope.journey_id` is required and
+    every statement filters it; an owner-scoped scope cannot name a goal.
+
+    The contract every implementation keeps is the same three rules `SkillProfileStore` states: a
+    stored version is immutable, a replay of an already-stored version returns that version instead
+    of writing a second row, and a journey of another owner is the identical argument-less
+    `NOT_FOUND` a journey that does not exist raises (D-06/T22).
+    """
+
+    def current(self, scope: Scope) -> Goal:
+        """Read the highest stored goal version of the scope's journey.
+
+        Args:
+            scope: Journey-scoped authorisation; the journey is the whole scope of a goal.
+
+        Returns:
+            The current version as the validated `Goal` document.
+
+        Raises:
+            ValueError: If the scope names no journey. An owner-scoped goal read is a caller
+                defect: there is no owner-wide goal to answer with.
+            NotFoundFailure: If the journey holds no goal version, with the same argument-less
+                failure a foreign journey raises.
+            InvalidDocumentFailure: If the stored payload no longer decodes as its contract.
+        """
+        ...
+
+    def version(self, scope: Scope, version: int) -> Goal:
+        """Read one exact stored goal version of the scope's journey.
+
+        Args:
+            scope: Journey-scoped authorisation; the statement filters both scope columns.
+            version: Exact version to read, so a path or gap derived from an earlier goal keeps
+                reading the goal it pinned.
+
+        Returns:
+            The stored version as the validated `Goal` document.
+
+        Raises:
+            ValueError: If the scope names no journey, or `version` is not a positive integer.
+            NotFoundFailure: If that version is not stored in the scope. A version of another
+                journey and a version that was never written raise the identical failure.
+            InvalidDocumentFailure: If the stored payload no longer decodes.
+        """
+        ...
+
+    def append(self, scope: Scope, goal: Goal) -> Goal:
+        """Append one immutable goal version and return the version now stored.
+
+        Args:
+            scope: Journey-scoped authorisation the row's scope columns are written from; never a
+                payload value.
+            goal: Already-validated goal version, including the version number the caller asserts.
+
+        Returns:
+            The stored version. When the asserted version is already stored this is that row
+            unchanged and nothing is written, so a replay is not a conflict.
+
+        Raises:
+            ValueError: If the scope names no journey, or the goal is malformed (D-06 caller
+                defect).
+            ConflictFailure: `STALE_VERSION` if a different version is stored and the caller's
+                assertion does not follow it, with both versions in the allowlisted details.
+                Nothing is written.
+            NotFoundFailure: If the scope names a journey this owner does not have. Identical to
+                what a read raises.
+            InvalidDocumentFailure: If the stored row that would be replaced or matched cannot be
+                decoded, or the payload is not a `Goal`.
         """
         ...
 
