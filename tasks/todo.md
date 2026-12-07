@@ -326,7 +326,8 @@ not a new feature and it never weakens a check.
 | --- | --- | --- | --- | --- |
 | LR-09R | B `terrapin` | `37f675a` | `9c64d24` | merged; shell 17/17, i2-i4-journey 10/10, i5-journey+i5-golden 14/14. One narrow named gate predicate (`isPlanlessProgressResourceLog`) for the documented absence; one `STUB_NOT_FOUND` constant |
 | LR-09S | B `terrapin` | `0c1c3c8` | `(see log)` | merged; i1-journey 10/10, shell 17/17 |
-| LR-BR-02 | B `terrapin` | — | — | dispatched: five assertions moved by LR-14's grouped rail and build-metadata stop and by LR-17's leading privacy link (shell 642/667/700, i5-mobile 491, i2-i4 route table `firstControl`) |
+| LR-BR-02 | B `terrapin` | `483be1c` | `(see log)` | merged; shell 17/17, i5-mobile 11/11, i2-i4-journey 10/10, i5-golden 5/5. Six assertions: two reachability walks, the metadata stop, main-scoped h2 count, drawer walk, data-route `firstControl`, and the 200% zoom heading scoped to `main` |
+| LR-BR-03 | B `terrapin` | — | — | dispatched: `i5-journey:385` names the onboarding heading `exact` — "Site and account" now also matched `name: "Account"` |
 | LR-10R | B `terrapin` | `35dfa49` | `2ab75df` | merged; `notebook-layout` 10/10, `i2-i4-journey` 10/10 |
 | LR-BR-01 | B `terrapin` | `c7c8725` | `18a6a95` | merged; integration `i5-journey` 9/9 and `i5-golden` 5/5 (14 passed) |
 
