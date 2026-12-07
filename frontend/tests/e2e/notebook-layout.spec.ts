@@ -371,6 +371,20 @@ const NOTEBOOK_DOCUMENT = {
 /** Identifier of the operation one accepted turn runs as. */
 const RUN_ID = "run:0190f3a0-7000-7000-8000-abcdefabcdef";
 
+/**
+ * The private-note listing the rail's notes panel reads when the notebook opens.
+ *
+ * This layout suite does not drive the notes, so the honest answer is the empty listing a journey
+ * with no note receives. It is stubbed rather than left unhandled because the panel reads on mount:
+ * the console and network gates below refuse a request this suite did not foresee, and an unstubbed
+ * `GET …/notes` would fall through to the Vite server and prove a layout against the dev proxy.
+ */
+const NOTES_LISTING = {
+  schema_version: 1,
+  document_version: 1,
+  notes: [],
+};
+
 /** The handle the turn route answers with once it accepts a message. */
 const ACCEPTED_TURN = {
   schema_version: 1,
@@ -496,6 +510,10 @@ async function stubApi(page: Page, errors: string[]): Promise<void> {
     }
     if (path.endsWith("/notebook") && method === "GET") {
       await route.fulfill({ json: envelope(NOTEBOOK_DOCUMENT) });
+      return;
+    }
+    if (path.endsWith("/notes") && method === "GET") {
+      await route.fulfill({ json: envelope(NOTES_LISTING) });
       return;
     }
     if (path.endsWith("/turns") && method === "POST") {

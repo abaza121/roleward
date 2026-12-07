@@ -15,11 +15,13 @@
  * listing on screen publishes for that note, and a stale `409` is a typed outcome naming both
  * versions rather than an error to retry.
  *
- * **The listing is read when the learner asks.** Opening the notebook reads the notebook, the plan
- * and the pack; it does not also read the notes, so this panel starts with the disclaimer, the
- * no-delete sentence and one control that reads them. That keeps a private region from issuing a
- * request nobody asked for, and it is what makes the empty listing, the pending read and the
- * listing itself three distinguishable states rather than one region that fills in on its own.
+ * **The listing is read when the panel mounts.** The rail reads every region it holds when the
+ * notebook opens, and this panel is one of them, so it reads the journey's notes on mount rather
+ * than behind a control: the notebook, the plan, the pack and the notes are one open, and a reader
+ * who opens the notebook sees which notes the journey holds without a second action. The read is a
+ * `GET` scoped to the session's own owner and journey, so nothing is written and nothing the learner
+ * did not ask for is changed; only a refused read leaves a control, and that control is the explicit
+ * retry.
  *
  * **A refused save keeps the draft.** A stale version leaves the text exactly as the learner typed
  * it, explains that the note moved on, names both versions, and offers one explicit reload of the
@@ -80,10 +82,6 @@ type ListingState =
   | {
       /** No session was presented, so nothing may be read and nothing may be written. */
       readonly kind: "idle";
-    }
-  | {
-      /** No read has been asked for yet, so the panel offers the one control that reads. */
-      readonly kind: "unread";
     }
   | {
       /** The read is in flight; nothing about the journey's notes is known yet. */
@@ -186,12 +184,11 @@ export function NotesPanel({ journeyId, session }: NotesPanelProps): JSX.Element
     () => [...privateQueryKey(ownerId), "notes", journeyId],
     [ownerId, journeyId],
   );
-  const [requested, setRequested] = useState(false);
   const read = useQuery({
     queryKey: notesKey,
     queryFn: () => listJourneyNotes(journeyId),
-    // Nothing is read before the learner asks for it, and never without a session to scope it to.
-    enabled: session !== null && requested,
+    // The panel reads on mount, and never without a session to scope the listing to.
+    enabled: session !== null,
   });
 
   const [draft, setDraft] = useState<Draft>(CLOSED_DRAFT);
@@ -214,8 +211,6 @@ export function NotesPanel({ journeyId, session }: NotesPanelProps): JSX.Element
   let listing: ListingState;
   if (session === null) {
     listing = { kind: "idle" };
-  } else if (!requested) {
-    listing = { kind: "unread" };
   } else if (read.isSuccess) {
     listing = { kind: "ready", listing: read.data };
   } else if (read.isError) {
@@ -228,12 +223,7 @@ export function NotesPanel({ journeyId, session }: NotesPanelProps): JSX.Element
     listing.kind === "ready" ? listing.listing.notes : [];
   const refetch = read.refetch;
 
-  const readNotes = useCallback((): void => {
-    setRequested(true);
-  }, []);
-
   const retryRead = useCallback((): void => {
-    setRequested(true);
     void refetch();
   }, [refetch]);
 
@@ -396,18 +386,6 @@ export function NotesPanel({ journeyId, session }: NotesPanelProps): JSX.Element
           No session is presented, so this panel reads no note and writes no note. Sign in and open
           it again.
         </p>
-      ) : null}
-
-      {listing.kind === "unread" ? (
-        <div className={styles.notesComposer}>
-          <p className={styles.notice}>
-            Reading your notes is one request, and nothing here reads one until you ask. Your own
-            text comes back in the order the server stores it, newest first.
-          </p>
-          <button className={styles.button} onClick={readNotes} type="button">
-            Read your notes
-          </button>
-        </div>
       ) : null}
 
       {listing.kind === "failed" ? (

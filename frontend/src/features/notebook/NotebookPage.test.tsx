@@ -192,6 +192,9 @@ const SESSIONS_PATH = `${JOURNEY_BASE}/sessions`;
 /** Path of the shared notebook read. */
 const NOTEBOOK_PATH = `${JOURNEY_BASE}/notebook`;
 
+/** Path of the journey's private-note listing, which the notes panel reads on mount. */
+const NOTES_PATH = `${JOURNEY_BASE}/notes`;
+
 /** Path of the scoped passage read for the synthetic citation. */
 const PASSAGE_PATH = `${JOURNEY_BASE}/passages/${encodeURIComponent(SPAN_ID)}`;
 
@@ -237,6 +240,8 @@ type Recorder = {
   readonly sessions: StubbedRequest[];
   /** Shared notebook reads. */
   readonly notebookReads: StubbedRequest[];
+  /** Private-note listing reads, one per mount of the rail's notes panel. */
+  readonly noteReads: StubbedRequest[];
   /** Scoped passage reads. */
   readonly passages: StubbedRequest[];
   /** Accepted tutor turns. */
@@ -1029,6 +1034,7 @@ function serve(answers: Answers = {}): Recorder {
     lessons: [],
     sessions: [],
     notebookReads: [],
+    noteReads: [],
     passages: [],
     turns: [],
     streams: [],
@@ -1115,6 +1121,20 @@ function serve(answers: Answers = {}): Recorder {
         recorder.sequence.push("notebook");
         recorder.notebookReads.push(request);
         return (answers.notebook ?? (() => ok(notebookDocument())))(request);
+      },
+    },
+    {
+      // The notes panel reads its listing when it mounts, as every rail region reads on mount. The
+      // page's own contract is unchanged: this answer is an empty journey listing, which is the
+      // honest state for these fixtures and is what a real server returns for a journey with none.
+      path: NOTES_PATH,
+      respond: (request) => {
+        recorder.noteReads.push(request);
+        return ok({
+          schema_version: 1,
+          document_version: 1,
+          notes: [],
+        });
       },
     },
     {
@@ -2121,7 +2141,8 @@ describe("NotebookPage activity choice", () => {
  * the suites above; nothing here restates them, and every existing assertion those suites make is
  * kept. What is asserted here is what this change introduced: which landmarks exist, what the card's
  * disclosure does, where the assessment action lives, what a drawer does to focus, and that the
- * notes region is the private preparation panel, which reads nothing until the learner asks.
+ * notes region is the private preparation panel, which reads its listing on mount as the other rail
+ * regions do and offers a read control only as the retry after a refused read.
  */
 
 /** The viewport query the rail becomes a drawer below; restated so a rename fails this file too. */
@@ -2259,31 +2280,44 @@ describe("NotebookPage layout", () => {
     expect(within(lesson).queryByRole("region", { name: "Citations in this activity" })).toBeNull();
   });
 
-  it("replaces the notes placeholder with the private preparation panel and reads nothing on mount", async () => {
+  it("replaces the notes placeholder with the panel that reads the journey's notes on mount", async () => {
     const recorder = serve();
     renderPage();
     await waitForReady();
 
     const notes = screen.getByRole("region", { name: "Your notes" });
     const text = normalised(notes.textContent);
-    // The placeholder is gone; the panel states the rule in words and offers one read of its own.
+    // The placeholder is gone; the panel states the rule in words and lists what the read returned.
     expect(text).not.toContain("not part of this page yet");
     expect(text).toContain("Private preparation, never evidence.");
     expect(text).toContain("no note reaches the assessment record");
-    expect(
-      within(notes).getByRole("button", { name: "Read your notes" }),
-    ).toBeTruthy();
 
-    // No read or write for a note was issued: the panel reads only when the learner asks.
-    const requested = [
+    // The panel read the listing on mount, as the other rail regions do, with no control pressed.
+    await waitFor(() => {
+      expect(recorder.noteReads).toHaveLength(1);
+    });
+    expect(recorder.noteReads[0]?.url).toBe(NOTES_PATH);
+    expect(recorder.noteReads[0]?.method).toBe("GET");
+    // No read control is offered beside a listing that was already read, and no write was sent.
+    expect(within(notes).queryByRole("button", { name: /^Read your notes/u })).toBeNull();
+    expect(normalised(notes.textContent)).toContain(
+      "You have written no note for this journey yet, so the listing is empty.",
+    );
+    const written = [
       ...recorder.progress,
       ...recorder.activityReads,
       ...recorder.preparations,
       ...recorder.lessons,
       ...recorder.sessions,
       ...recorder.notebookReads,
-    ].map((request) => request.url);
-    expect(requested.some((url) => /notes/iu.test(url))).toBe(false);
+      ...recorder.noteReads,
+      ...recorder.passages,
+      ...recorder.turns,
+      ...recorder.streams,
+      ...recorder.operations,
+      ...recorder.exposures,
+    ].filter((request) => request.method !== "GET");
+    expect(written.some((request) => /notes/iu.test(request.url))).toBe(false);
   });
 });
 

@@ -222,11 +222,13 @@ function panelText(): string {
 }
 
 /**
- * Presses the one control that reads the listing and waits for it to settle.
- * @returns A promise that settles when the listing is rendered.
+ * Waits for the read the panel starts on mount to settle.
+ *
+ * The panel reads its listing when it mounts, so a test does not click anything to produce the
+ * request: it waits for the announced pending state to leave instead, which is what a reader sees.
+ * @returns A promise that settles when the listing, the empty state or a refusal is rendered.
  */
-async function readListing(): Promise<void> {
-  fireEvent.click(screen.getByRole("button", { name: "Read your notes" }));
+async function settleListing(): Promise<void> {
   await waitFor(() => {
     expect(screen.queryByText("Reading your notes.")).toBeNull();
   });
@@ -258,8 +260,12 @@ describe("NotesPanel listing", () => {
     const recorder = serve();
     renderPanel();
 
-    // Act
-    await readListing();
+    // Act: the panel reads on mount, so nothing is pressed to produce the listing.
+    await settleListing();
+
+    // Assert: the read happened without a control, which is what every other rail region does.
+    expect(recorder.reads).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /^Read your notes/u })).toBeNull();
 
     // Assert: the entries are rendered in the listing's own order, with no re-sort of their own.
     const items = screen.getAllByRole("listitem");
@@ -288,7 +294,7 @@ describe("NotesPanel listing", () => {
     renderPanel();
 
     // Act
-    await readListing();
+    await settleListing();
 
     // Assert: one sentence and one action, and no list drawn around an absent one.
     const panel = screen.getByRole("group", { name: "Your notes panel" });
@@ -325,7 +331,7 @@ describe("NotesPanel listing", () => {
     renderPanel();
 
     // Act
-    await readListing();
+    await settleListing();
 
     // Assert: the typed code and the server's own sentence, with the panel's retry control.
     const failure = screen.getByRole("alert");
@@ -348,7 +354,8 @@ describe("NotesPanel listing", () => {
     expect(panelText()).toContain(
       "No session is presented, so this panel reads no note and writes no note.",
     );
-    expect(screen.queryByRole("button", { name: "Read your notes" })).toBeNull();
+    // The retry belongs to a refused read, so a panel with no session offers no read control at all.
+    expect(screen.queryByRole("button", { name: /^Read your notes/u })).toBeNull();
     expect(recorder.reads).toHaveLength(0);
   });
 });
@@ -358,7 +365,7 @@ describe("NotesPanel writes", () => {
     // Arrange
     const recorder = serve();
     renderPanel();
-    await readListing();
+    await settleListing();
 
     // Act: the learner writes a note and saves it.
     fireEvent.click(screen.getByRole("button", { name: "Write a note" }));
@@ -398,7 +405,7 @@ describe("NotesPanel writes", () => {
     // Arrange: the second listing entry is the one being edited, at the version it publishes.
     const recorder = serve();
     renderPanel();
-    await readListing();
+    await settleListing();
 
     // Act
     fireEvent.click(screen.getByRole("button", { name: "Edit note 2" }));
@@ -440,7 +447,7 @@ describe("NotesPanel writes", () => {
         ),
     });
     renderPanel();
-    await readListing();
+    await settleListing();
 
     // Act
     fireEvent.click(screen.getByRole("button", { name: "Edit note 2" }));
@@ -501,7 +508,7 @@ describe("NotesPanel writes", () => {
         ),
     });
     renderPanel();
-    await readListing();
+    await settleListing();
 
     // Act
     fireEvent.click(screen.getByRole("button", { name: "Edit note 2" }));
@@ -528,7 +535,7 @@ describe("NotesPanel evidence boundary", () => {
     // Arrange
     serve();
     renderPanel();
-    await readListing();
+    await settleListing();
 
     // Assert: the region says it, in words, above the listing.
     expect(EVIDENCE_DISCLAIMER).toBe("Private preparation, never evidence.");
@@ -595,15 +602,15 @@ describe("NotesPanel accessibility", () => {
     // Assert: the region keeps its heading level, so the drawer's outline does not skip a level.
     expect(within(notes).getAllByRole("heading", { level: 2 })).toHaveLength(1);
 
-    // Act: every control the panel offers takes focus, in the order the drawer walks them.
-    const read = within(notes).getByRole("button", { name: "Read your notes" });
-    read.focus();
-    expect(document.activeElement).toBe(read);
-    fireEvent.click(read);
+    // Act: the listing the panel reads on mount settles without a control being pressed.
     await waitFor(() => {
-      expect(within(notes).getAllByRole("listitem")).toHaveLength(2);
+      expect(within(notes).queryByText("Reading your notes.")).toBeNull();
     });
+    expect(within(notes).getAllByRole("listitem")).toHaveLength(2);
+    // No read control is offered beside a listing the panel has already read.
+    expect(within(notes).queryByRole("button", { name: /^Read your notes/u })).toBeNull();
 
+    // Act: every control the panel offers takes focus, in the order the drawer walks them.
     const edit = within(notes).getByRole("button", { name: "Edit note 1" });
     edit.focus();
     expect(document.activeElement).toBe(edit);
