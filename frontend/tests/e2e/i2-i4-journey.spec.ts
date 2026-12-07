@@ -156,7 +156,9 @@ const AUDITED_ROUTES: readonly AuditedRoute[] = [
     path: "/app/settings/data",
     label: "Data and privacy",
     readyText: "Delete your account",
-    firstControl: "Go to the account deletion control",
+    // The page leads with a summary of its own controls, so the link to the account deletion
+    // control is the first control after the heading, not the control's own opener.
+    firstControl: "Account deletion control",
   },
 ];
 

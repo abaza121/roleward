@@ -637,13 +637,26 @@ test("keyboard-only navigation leaves the workspace for the public landing page"
 }) => {
   // Arrange: the workspace shell's first navigation entry is the way back to the public tree.
   await page.goto("/app/contracts");
+  const start = page.getByRole("link", { name: "Start", exact: true });
+  const skipLink = page.getByRole("link", { name: "Skip to main content" });
 
-  // Act: the skip link, then the Start entry, which is the second tab stop in the shell.
+  // Act: one Tab reaches the skip link, which stays the document's first focusable element.
   await page.keyboard.press("Tab");
+  await expect(skipLink).toBeFocused();
   await page.keyboard.press("Tab");
+
+  // Assert: the banner's build-metadata disclosure is the stop immediately after the skip link. It
+  // is keyboard operable where it sits rather than a decorative badge, so the order that places it
+  // in front of the navigation is asserted instead of being tabbed past unremarked.
+  const metadata = page.getByRole("banner").locator("summary");
+  await expect(metadata).toBeVisible();
+  await expect(metadata).toBeFocused();
+
+  // Act: the Start entry is reachable from there; the walk asserts reachability, not an index.
+  await tabTo(page, start);
 
   // Assert
-  await expect(page.getByRole("link", { name: "Start", exact: true })).toBeFocused();
+  await expect(start).toBeFocused();
 
   // Act
   await page.keyboard.press("Enter");
@@ -663,11 +676,11 @@ test("keyboard-only navigation reaches the data and privacy page", async ({ page
   await page.goto("/app/contracts");
   const dataLink = page.getByRole("link", { name: "Data and privacy" });
 
-  // Act: skip link, start, contracts preview, then the data link.
+  // Act: the walk starts at the skip link and crosses the banner's disclosure and the navigation's
+  // grouped entries. It counts no presses: reaching the control is the contract, and a fixed count
+  // would fail on the shell's structure rather than on a keyboard defect.
   await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
+  await tabTo(page, dataLink);
 
   // Assert
   await expect(dataLink).toBeFocused();
@@ -696,8 +709,9 @@ test("the data and privacy page states its disclosures and offers the account co
   // Assert
   await expect(page.getByRole("heading", { level: 1, name: "Data and privacy" })).toBeVisible();
   // Five disclosures, the account deletion region below them and the journey danger zone B5.04
-  // mounts beside it.
-  await expect(page.getByRole("heading", { level: 2 })).toHaveCount(7);
+  // mounts beside it. The count is scoped to the page's own landmark: the shell labels its
+  // navigation groups with `h2` as well, and those three labels are not sections of this page.
+  await expect(page.getByRole("main").getByRole("heading", { level: 2 })).toHaveCount(7);
   await expect(page.getByRole("link", { name: "Data and privacy" })).toHaveAttribute(
     "aria-current",
     "page",
