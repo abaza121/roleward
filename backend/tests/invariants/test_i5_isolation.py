@@ -1,4 +1,4 @@
-"""Two-actor isolation across the I5 owner-scoped and journey-scoped boundaries (I5.11).
+"""Two-actor isolation across every owner-scoped and journey-scoped I5 boundary (I5.11, G5.02).
 
 The goal layer added one owner-scoped resource beside seven journey-scoped ones: the skill profile
 belongs to its owner and outlives any journey, while the goal and its target revisions, the gap, the
@@ -6,12 +6,20 @@ path, the step fold with the US-14 report beside it, and the path-change preview
 to one journey. The I2-I4 isolation suite proves the older boundaries; this module proves these,
 against the real stores and the real handlers, in the shape that suite establishes.
 
+Three boundaries landed after the goal-layer proof, and G5.02 extends this module rather than
+writing a second one: the three note paths on the mounted notebook router (I5.14), the source
+deletion route (B5.04) and the journey- and account-deletion surface (I5.12, B5.02). The last two
+are destructive, so a refusal that sounded like a success would be unrecoverable; they are proved
+with the same refusal comparison *and* with row counts and owner-filtered row bytes before and
+after.
+
 Three principals, one of each kind
 ----------------------------------
 * **Actor A** completes material for every operation. Its profile carries two self-reported skills
-  read from the committed reviewed catalogue, and its journey holds a stated goal and one target
+  read from the committed reviewed catalogue, its journey holds a stated goal and one target
   revision (so the goal sits at version 2), the gap derived and filed at that goal, the path derived
-  and filed at version 1, and an approved plan the journey's pointer names.
+  and filed at version 1, an approved plan the journey's pointer names, one private note, and one
+  captured source whose passages are indexed.
 * **Actor B** is the stranger that names A's identifiers. It holds no profile and no journey
   document, so its own reads are genuine absences: that is what makes "a foreign identifier and an
   unknown one are one refusal" a statement about A rather than a coincidence about B.
@@ -21,10 +29,11 @@ Three principals, one of each kind
 
 The identical-refusal rule these probes read is ADR-004 D-06: a scope miss raises the argument-less
 `NOT_FOUND` and the API answers one 404 body, so "does not exist" and "is not yours" are the same
-answer. This module is that rule's proof at the eight boundaries the goal layer added.
+answer. This module is that rule's proof at every I5 boundary: the eight the goal layer added, the
+three note paths, the source deletion and the two deletions.
 
-Three shapes of proof, and no fourth
-------------------------------------
+Five shapes of proof, and no sixth
+----------------------------------
 1. **The owner-scoped profile.** The profile has no journey in its key and its address carries no
    journey segment, so the proof is that B's read is the same refusal an owner holding no profile
    receives, that B's save appends B's own row and nothing of A's, and that a save asserting A's
@@ -41,25 +50,67 @@ Three shapes of proof, and no fourth
 3. **The engine and the stores.** Every journey-scoped service and both store shapes are driven
    directly over the same engine and compared the same way, so the transport proof is not the only
    evidence and no layer of the boundary is left to the routes alone.
+4. **The notes.** The listing, the create and the update are probed through the mounted notebook
+   router: B naming A's journey answers like B naming a journey nothing holds, and B's update at A's
+   note identifier inside B's own journey answers like an update at an identifier nothing holds. A's
+   note text and version are compared byte for byte, and no refused call writes a `records` or
+   `notebooks` row. The note itself is seeded through the real `save_note` runtime rather than the
+   route under test, so no probe depends on the behaviour it proves.
+5. **The destructive boundaries.** A foreign source deletion, a foreign journey deletion and (where
+   the route can address one) a foreign account deletion are each compared with an unknown target
+   and with the row count of every counted family and every owner-filtered row of both actors. A's
+   own source deletion is then driven to its receipt and B's later read of it is the same `404`; A's
+   own journey deletion is driven to its receipt and A's profile is proved to survive it.
 
 What a refusal must not do
 --------------------------
 A refusal is also a write assertion and a disclosure assertion. The row count of every table the
 card names — `owners`, `sessions`, `journeys`, `records`, `events`, `projections`,
-`skill_profiles`, `goals`, `operation_runs` and `replay_keys` (the `idempotency_keys` table) —
-plus the run checkpoint table is identical before and after every refused call, so no refusal
-writes a journal row, a run, a checkpoint, a projection or a replay key. A's own profile, goal, gap,
-path and progress read the identical bytes before and after. No refusal body and no structured
-`roleward` record may carry A's goal title or outcome, a path step key, a profile skill or level,
-its email address, or an identifier the caller did not itself supply; the log assertion reads the
-rendered record, not a formatted object.
+`skill_profiles`, `goals`, `operation_runs` and `replay_keys` (the `idempotency_keys` table) — plus
+every family the later boundaries added — the run checkpoint table, `notebooks` and its notes,
+`passages` with their lexical index, and `deletion_receipts` — is identical before and after every
+refused call. No refusal writes a journal row, a run, a checkpoint, a projection, a replay key, a
+note version, a passage or a forged receipt. A's own profile, goal, gap, path, progress and note
+listing read the identical bytes before and after. No refusal body and no structured `roleward`
+record may carry A's goal title or outcome, a path step key, a profile skill or level, a note's
+text, a source's title, its email address, or an identifier the caller did not itself supply; the
+log assertion reads the rendered record, not a formatted object.
+
+The matrix, in one place
+------------------------
+Every row is a probe whose foreign half and unknown half must be the same response.
+
+| Operation                    | Foreign request                     | Answer               |
+| ---------------------------- | ----------------------------------- | -------------------- |
+| `GET .../goal`               | B names A's journey                 | 404 NOT_FOUND        |
+| `POST .../goal`              | B states a goal inside A's journey  | 404 NOT_FOUND        |
+| `PUT .../goal-targets`       | B revises A's targets               | 404 NOT_FOUND        |
+| `GET .../goal-gap`           | B reads A's gap                     | 404 NOT_FOUND        |
+| `GET .../path`               | B reads A's path                    | 404 NOT_FOUND        |
+| `GET .../path/progress`      | B reads A's fold and US-14 report   | 404 NOT_FOUND        |
+| `POST .../path/preview-change` | B previews a change to A's path     | 404 NOT_FOUND        |
+| `POST .../path/apply-change` | B approves a change to A's path     | 404 NOT_FOUND        |
+| `GET /skill-profile`         | B reads where C holds no profile    | 404 NOT_FOUND        |
+| `PUT /skill-profile`         | B asserts a version nothing holds   | 409 STALE_VERSION    |
+| `GET .../notes`              | B lists A's notes                   | 404 NOT_FOUND        |
+| `POST .../notes`             | B creates a note in A's journey     | 404 NOT_FOUND        |
+| `PUT .../notes/{note}`       | B rewrites A's note in B's journey  | 404 NOT_FOUND        |
+| `DELETE .../sources/{id}`    | B deletes A's source in B's journey | 404 NOT_FOUND        |
+| `DELETE .../sources/{id}`    | B names A's journey, absent source  | 404 NOT_FOUND        |
+| `DELETE /journeys/{id}`      | B deletes A's second journey        | 404 NOT_FOUND        |
+| `DELETE /account`            | B's body names another account      | 422 INVALID_DOCUMENT |
+
+The account row is the one boundary a request cannot address at all: the route takes its target
+from the session, so the comparison is over the body's undeclared member rather than over an
+identifier, and the test beside it asserts the route declares no path parameter.
 
 The profile outlives the journey
 --------------------------------
-The last test proves the scope difference rather than asserting it: A's journey is deleted through
-the real deletion adapter, every journey-scoped read of A's then answers the same `NOT_FOUND` an
-unknown journey answers, and A's profile still reads its version — while B still cannot read it and
-B's rows are byte-identical. The deletion card owns the write; this module asserts the isolation.
+The deletion of A's first journey is driven through the real adapter and proved to be a scope
+difference rather than an assertion: every journey-scoped read of that journey then answers the
+same `NOT_FOUND` an unknown journey answers, and A's profile still reads its version — while B still
+cannot read it and B's rows are byte-identical. The route-driven journey deletion of A's second
+journey proves the same rule through the transport, with its receipt.
 
 Offline and deterministic
 -------------------------
@@ -90,6 +141,8 @@ from sqlalchemy import Engine, Table, func, select
 
 from roleward.adapters.persistence.deletion import SqliteJourneyDeletionStore
 from roleward.adapters.persistence.goals import SqliteGoalStore
+from roleward.adapters.persistence.notebook import SqliteNotebookLibrary
+from roleward.adapters.persistence.passages import SqlitePassageIndex
 from roleward.adapters.persistence.paths import SqliteGoalGapStore, SqliteSkillPathStore
 from roleward.adapters.persistence.projections import (
     SqlitePathProgressStore,
@@ -99,13 +152,16 @@ from roleward.adapters.persistence.skill_profile import SqliteSkillProfileStore
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import (
     ACCOUNTS,
+    DELETION_RECEIPTS,
     EVENTS,
     GOALS,
     IDEMPOTENCY_KEYS,
     JOURNEYS,
+    NOTEBOOKS,
     OPERATION_RUN_CHECKPOINTS,
     OPERATION_RUNS,
     OWNERS,
+    PASSAGES,
     PROJECTIONS,
     RECORDS,
     SESSIONS,
@@ -116,6 +172,7 @@ from roleward.adapters.persistence.sqlite.store import (
     read_transaction,
     write_transaction,
 )
+from roleward.api.app import _compose_surfaces  # pyright: ignore[reportPrivateUsage]
 from roleward.api.auth import (
     CSRF_HEADER_NAME,
     SESSION_COOKIE_NAME,
@@ -123,16 +180,23 @@ from roleward.api.auth import (
     hash_session_token,
 )
 from roleward.api.composition import EngineComposition
+from roleward.api.deletion import DELETION_SURFACE_ATTRIBUTE
 from roleward.api.errors import register_error_handlers
 from roleward.api.goal import GOAL_SURFACE_ATTRIBUTE, GoalSurface
 from roleward.api.middleware import REQUEST_ID_HEADER, add_http_middleware
+from roleward.api.notebook import NOTEBOOK_ADMISSION_ATTRIBUTE, NOTEBOOK_SURFACE_ATTRIBUTE
 from roleward.api.profile import PROFILE_SURFACE_ATTRIBUTE, ProfileSurface
+from roleward.api.routes import inputs as input_routes
+from roleward.api.routes.deletion import router as deletion_router
 from roleward.api.routes.goal import router as goal_router
+from roleward.api.routes.notebook import router as notebook_router
 from roleward.api.routes.profile import router as profile_router
 from roleward.api.settings import LlmMode, Settings, TelemetryMode
 from roleward.api.telemetry import build_sink
-from roleward.engine.contracts.evidence import EVIDENCE_POLICY_VERSION
+from roleward.engine.contracts.assessment import Attempt
+from roleward.engine.contracts.evidence import EVIDENCE_POLICY_VERSION, AssistanceLevel
 from roleward.engine.contracts.goal import GoalType
+from roleward.engine.contracts.ids import NoteId
 from roleward.engine.contracts.path import PathChangePreview, PathChangeRequest, SkillPathVersion
 from roleward.engine.contracts.planning import (
     Activity,
@@ -149,12 +213,20 @@ from roleward.engine.contracts.skill_profile import (
     SelfReportedLevel,
     SkillProfileVersion,
 )
-from roleward.engine.ports.store import canonical_json_bytes
+from roleward.engine.contracts.sources import (
+    SourceAccessState,
+    SourceReusePolicy,
+    SourceSnapshot,
+    SourceVisibility,
+)
+from roleward.engine.ports.store import CapturedSourceRecord, canonical_json_bytes
 from roleward.engine.runtime.errors import RolewardError
 from roleward.engine.runtime.goal import GoalService
 from roleward.engine.runtime.goal_catalog import GoalCatalog, load_goal_catalog
 from roleward.engine.runtime.goal_gap import GoalGapService, gap_key
+from roleward.engine.runtime.input_text import NormalisedText
 from roleward.engine.runtime.learning_path import LearningPathService
+from roleward.engine.runtime.notebook import NotebookNoteRequest, save_note
 from roleward.engine.runtime.operation_registry import (
     ApplyPathChangePayload,
     DeriveGoalGapPayload,
@@ -243,9 +315,76 @@ A_ACTIVITY_TITLE: Final[str] = "Design the idempotent write path"
 #: A's goal version as the seed leaves it: one stated version, then one target revision.
 A_GOAL_VERSION: Final[int] = 2
 
+#: A's one private note and the text it stores. The text is private preparation material, so no
+#: refusal and no log record may repeat it.
+A_NOTE: Final[NoteId] = "note:0190f3a0-d000-7000-8000-000000000a20"
+A_NOTE_TEXT: Final[str] = "Re-read the retry section before the second exercise."
+
+#: B's own note, so B's journey holds a real note and B's refused update names a stored row rather
+#: than an absence on both sides of the comparison.
+B_NOTE: Final[NoteId] = "note:0190f3a0-d000-7000-8000-000000000b20"
+B_NOTE_TEXT: Final[str] = "B's own preparation note, never A's."
+
+#: Text B submits when it tries to write inside A's journey. It must never be stored, so the
+#: string is asserted absent from A's note after the refused attempts.
+B_ATTEMPTED_NOTE_TEXT: Final[str] = "A note B wrote where it does not belong."
+
+#: A's two captured sources. `A_SOURCE` is removed by the source-deletion probes; `A_KEPT_SOURCE`
+#: survives them so the journey deletion has retrieval material of its own to remove, which is what
+#: keeps "a journey takes its passages" a statement about the deletion rather than about an earlier
+#: test in this module.
+A_SOURCE: Final[str] = "source:0190f3a0-d000-7000-8000-000000000a30"
+A_KEPT_SOURCE: Final[str] = "source:0190f3a0-d000-7000-8000-000000000a31"
+A_SOURCE_TITLE: Final[str] = "Synthetic source title never disclosed"
+A_SOURCE_TEXT: Final[str] = (
+    "The retry runbook explains how the queue drains after a restart.\n"
+    "\n"
+    "A retried write produces one effect and the same response, which is the property the\n"
+    "endpoint is tested for.\n"
+)
+A_SOURCE_TERM: Final[str] = "runbook"
+
+#: A source identifier nothing holds. A captured source has exactly one immutable version (D-04),
+#: so an unknown identifier is the only "unknown" half the comparison needs.
+UNKNOWN_SOURCE: Final[str] = "source:0190f3a0-d000-7000-8000-000000000ff3"
+
+#: A note identifier nothing holds.
+UNKNOWN_NOTE: Final[NoteId] = "note:0190f3a0-d000-7000-8000-000000000ff4"
+
+#: One attempt of A's first journey and the rubric it is judged against, which a source deletion
+#: must never remove: it removes retrieval material, not what the learner proved.
+A_ATTEMPT: Final[str] = "attempt:0190f3a0-d000-7000-8000-000000000a40"
+A_RUBRIC: Final[str] = "rubric:i5-isolation-write-path"
+
+#: A plan identifier A's seeded notebook pins, so the note commit has a notebook row to revise.
+A_NOTEBOOK_PLAN: Final[str] = "plan:0190f3a0-d000-7000-8000-000000000a12"
+
+#: The account generation an owner whose journeys are all at version 1 reports, which is the value
+#: an account deletion must state.
+ACCOUNT_GENERATION: Final[int] = 1
+
+#: Two further journeys of actor A, each with material of its own. `A_SECOND_JOURNEY` carries the
+#: route-driven journey-deletion proof, because the adapter-driven proof at the end of this module
+#: removes A's first journey and must stay the last test that addresses it. `A_THIRD_JOURNEY` is
+#: left untouched until A's own account deletion, so that deletion removes a goal, a note, a source
+#: and a journey and is therefore not a statement about an empty account.
+A_SECOND_JOURNEY: Final[str] = "journey:0190f3a0-d000-7000-8000-000000000a04"
+A_THIRD_JOURNEY: Final[str] = "journey:0190f3a0-d000-7000-8000-000000000a05"
+A_SECOND_NOTE: Final[NoteId] = "note:0190f3a0-d000-7000-8000-000000000a21"
+A_THIRD_NOTE: Final[NoteId] = "note:0190f3a0-d000-7000-8000-000000000a22"
+A_SECOND_SOURCE: Final[str] = "source:0190f3a0-d000-7000-8000-000000000a32"
+A_THIRD_SOURCE: Final[str] = "source:0190f3a0-d000-7000-8000-000000000a33"
+
 
 #: The profile address, the one published resource that carries no journey segment.
 PROFILE_ADDRESS: Final[str] = "/api/v1/skill-profile"
+
+#: The account address. An account deletion names no journey: the account is the session's owner,
+#: so this route carries no identifier a caller could point at another account.
+ACCOUNT_ADDRESS: Final[str] = "/api/v1/account"
+
+#: The journey resource address a journey deletion names, under the same router prefix.
+JOURNEY_DELETION_ADDRESS: Final[str] = "/api/v1/journeys"
 
 #: Every journey-scoped suffix the goal router declares, so the numbering in this module is stated
 #: once: the goal and its revisions, the gap, the path, the fold and the change pair.
@@ -277,9 +416,12 @@ NOT_FOUND_STATUS: Final[int] = 404
 MATTERING_HEADERS: Final[tuple[str, ...]] = ("cache-control", "content-type", "content-length")
 FORBIDDEN_HEADERS: Final[tuple[str, ...]] = ("set-cookie", "location")
 
-#: Row counts the card names, in the order it names them, plus the two families the review added:
-#: the replay guard and the run checkpoint table, because a refused write that minted a run would
-#: otherwise be invisible.
+#: Row counts the card names, in the order it names them, plus the families the later boundaries
+#: and the review added: the replay guard, the run checkpoint table, because a refused write that
+#: minted a run would otherwise be invisible; the notebook and its notes, because a refused note
+#: write could otherwise append a reference; the passages and their lexical index, because a source
+#: deletion must remove them and a refusal must not; and the deletion receipts, because a refused
+#: deletion that wrote one would be a forged proof that something was removed.
 COUNTED_TABLES: Final[tuple[Table, ...]] = (
     OWNERS,
     SESSIONS,
@@ -292,6 +434,9 @@ COUNTED_TABLES: Final[tuple[Table, ...]] = (
     OPERATION_RUNS,
     OPERATION_RUN_CHECKPOINTS,
     IDEMPOTENCY_KEYS,
+    NOTEBOOKS,
+    PASSAGES,
+    DELETION_RECEIPTS,
 )
 
 #: Standard `LogRecord` attributes; every other attribute is a structured field the record carries.
@@ -474,6 +619,8 @@ class Harness:
         composition: The one composition both surfaces dispatch through.
         goal: The goal surface the goal router dispatches through.
         profile: The profile surface the profile router dispatches through.
+        notebook: The notebook library the note runtime and its probes read.
+        index: The passage index the seeded source is chunked into.
         a: Actor A, whose material every foreign probe addresses.
         b: Actor B, the stranger.
         c: Actor C, the owner that never saved a profile.
@@ -486,6 +633,8 @@ class Harness:
     composition: EngineComposition
     goal: GoalSurface
     profile: ProfileSurface
+    notebook: SqliteNotebookLibrary
+    index: SqlitePassageIndex
     a: Account
     b: Account
     c: Account
@@ -684,22 +833,39 @@ def _composition(engine: Engine) -> EngineComposition:
     )
 
 
-def _build_app(engine: Engine, settings: Settings, *, surface: object, profile: object) -> FastAPI:
+def _build_app(
+    engine: Engine,
+    settings: Settings,
+    *,
+    surface: object,
+    profile: object,
+    notebook: object,
+    admission: object,
+    deletion: object,
+) -> FastAPI:
     """Build the minimal authenticated application these tests drive.
 
-    Both routers are included here and nowhere else: `create_app` mounts neither, which the two
-    unmounted proofs on the merged cards state. The middleware, the error handlers and the throttle
-    are the application's own, so a refusal is rendered by the one mapper rather than by FastAPI's
-    default, and the correlation header is pinned by the caller.
+    Six routers are included here and nowhere else in the same application: the goal and profile
+    routers the goal layer added, the three note paths on the notebook router, the source-deletion
+    route on its own unmounted router, and the journey- and account-deletion routes. The middleware,
+    the error handlers and the throttle are the application's own, so a refusal is rendered by the
+    one mapper rather than by FastAPI's default, and the correlation header is pinned by the caller.
+    Each surface is bound where its own module's accessor looks for it, so every route dispatches
+    through the same object a deployment would compose.
 
     Args:
         engine: Engine over this module's migrated database, so session lookup works.
         settings: Validated settings the throttle and telemetry sink are derived from.
         surface: Goal surface to bind on `app.state` under `GOAL_SURFACE_ATTRIBUTE`.
         profile: Profile surface to bind on `app.state` under `PROFILE_SURFACE_ATTRIBUTE`.
+        notebook: Notebook surface to bind on `app.state` under `NOTEBOOK_SURFACE_ATTRIBUTE`.
+        admission: Notebook admission service to bind under `NOTEBOOK_ADMISSION_ATTRIBUTE`; no
+            probe here previews or confirms a source, so it is only needed for the router to be
+            included, and a route that reached it would fail loudly.
+        deletion: Deletion surface to bind on `app.state` under `DELETION_SURFACE_ATTRIBUTE`.
 
     Returns:
-        The configured application with both routers included.
+        The configured application with every router included.
     """
     application = FastAPI(docs_url=None, redoc_url=None, debug=False)
     application.state.engine = engine
@@ -707,10 +873,20 @@ def _build_app(engine: Engine, settings: Settings, *, surface: object, profile: 
     application.state.telemetry_sink = build_sink(settings.telemetry_mode, settings.storage_path)
     setattr(application.state, GOAL_SURFACE_ATTRIBUTE, surface)
     setattr(application.state, PROFILE_SURFACE_ATTRIBUTE, profile)
+    setattr(application.state, NOTEBOOK_SURFACE_ATTRIBUTE, notebook)
+    setattr(application.state, NOTEBOOK_ADMISSION_ATTRIBUTE, admission)
+    setattr(application.state, DELETION_SURFACE_ATTRIBUTE, deletion)
     add_http_middleware(application)
     register_error_handlers(application)
     application.include_router(goal_router)
     application.include_router(profile_router)
+    application.include_router(notebook_router)
+    # The four mounted input routes are included for one reason: `GET .../inputs/{input_id}` is how
+    # a stored source is read back, so the source-deletion probes can prove that a source which is
+    # gone answers every read identically. The deletion route itself lives on its own router.
+    application.include_router(input_routes.router)
+    application.include_router(input_routes.source_deletion_router)
+    application.include_router(deletion_router)
     return application
 
 
@@ -764,6 +940,38 @@ def _seed_account(engine: Engine, account: Account) -> None:
         )
 
 
+def _seed_journey(engine: Engine, account: Account, journey: str) -> None:
+    """Seed one further journey of an account that already exists.
+
+    Only the `journeys` row is inserted: the owner, credential and session the account already holds
+    are shared by every journey it owns, so a second journey needs no second principal. The row is
+    `archived` because the schema allows one *active* journey per account (the partial unique index
+    `uq_journeys_one_active`), and the first seeded journey is A's active one. Every scope-filtered
+    read and the journey-deletion route treat an archived journey exactly like an active one, so the
+    probes below are unaffected by the status.
+
+    Args:
+        engine: This module's engine.
+        account: Owner the journey belongs to.
+        journey: Journey identifier to insert at version 1.
+    """
+    with write_transaction(engine) as connection:
+        connection.execute(
+            sa.insert(JOURNEYS).values(
+                journey_id=journey,
+                owner_id=account.owner_id,
+                mode="career_transition",
+                status="archived",
+                title="Synthetic I5 isolation journey",
+                target_date=None,
+                hours_per_week=10,
+                capacity_minutes=[600],
+                updated_at=SEEDED_AT.isoformat(),
+                version=1,
+            )
+        )
+
+
 def _seed_profile(engine: Engine, account: Account, skills: tuple[SkillProfileVersion, ...]) -> int:
     """Append one profile version of the given skills for one owner.
 
@@ -811,8 +1019,8 @@ def _profile_version(
     )
 
 
-def _seed_goal(engine: Engine, account: Account) -> int:
-    """State one goal and revise its targets, so A's goal sits at version 3.
+def _seed_goal(engine: Engine, account: Account, *, journey: str | None = None) -> int:
+    """State one goal and revise its targets, so a goal sits at version 3.
 
     The seed goes through the real goal service, so the versions the gap and the path pin are the
     ones the service wrote rather than values this module guessed. It exists because the two route
@@ -821,7 +1029,8 @@ def _seed_goal(engine: Engine, account: Account) -> int:
 
     Args:
         engine: This module's engine.
-        account: Owner and journey the goal belongs to.
+        account: Owner the goal belongs to.
+        journey: Journey the goal belongs to; the account's first journey when omitted.
 
     Returns:
         The version the revised goal is stored at.
@@ -832,7 +1041,7 @@ def _seed_goal(engine: Engine, account: Account) -> int:
         records=SqliteRecordStore(engine),
         clock=_FixedClock(),
     )
-    scope = Scope(owner_id=account.owner_id, journey_id=account.journey)
+    scope = Scope(owner_id=account.owner_id, journey_id=journey or account.journey)
     first = service.set(
         scope,
         _set_goal_payload(),
@@ -841,17 +1050,19 @@ def _seed_goal(engine: Engine, account: Account) -> int:
     return revised.version
 
 
-def _seed_plan(engine: Engine, account: Account) -> int:
+def _seed_plan(engine: Engine, account: Account, *, journey: str | None = None) -> int:
     """File one approved plan and point the journey at it, so the fold and report can read.
 
     Args:
         engine: This module's engine.
-        account: Owner and journey the plan belongs to.
+        account: Owner the plan belongs to.
+        journey: Journey the plan belongs to; the account's first journey when omitted.
 
     Returns:
         The plan version the journey's active pointer names.
     """
-    scope = Scope(owner_id=account.owner_id, journey_id=account.journey)
+    target = journey or account.journey
+    scope = Scope(owner_id=account.owner_id, journey_id=target)
     records = SqliteRecordStore(engine)
     records.put(
         scope,
@@ -895,24 +1106,27 @@ def _seed_plan(engine: Engine, account: Account) -> int:
     with write_transaction(engine) as connection:
         connection.execute(
             JOURNEYS.update()
-            .where(JOURNEYS.c.journey_id == account.journey)
+            .where(JOURNEYS.c.journey_id == target)
             .values(active_plan_id=A_PLAN, active_plan_version=1)
         )
     return 1
 
 
-def _seed_gap_and_path(engine: Engine, account: Account) -> tuple[SkillPathVersion, int]:
+def _seed_gap_and_path(
+    engine: Engine, account: Account, *, journey: str | None = None
+) -> tuple[SkillPathVersion, int]:
     """Derive and file the gap, then derive and file the path at version 1.
 
     Args:
         engine: This module's engine.
-        account: Owner and journey the documents belong to.
+        account: Owner the documents belong to.
+        journey: Journey the documents belong to; the account's first journey when omitted.
 
     Returns:
         The stored path document and the journal head the stored gap states.
     """
     fixed = _FixedClock()
-    scope = Scope(owner_id=account.owner_id, journey_id=account.journey)
+    scope = Scope(owner_id=account.owner_id, journey_id=journey or account.journey)
     gap = GoalGapService(
         goals=SqliteGoalStore(engine, clock=fixed),
         catalog=_catalog(),
@@ -931,6 +1145,139 @@ def _seed_gap_and_path(engine: Engine, account: Account) -> tuple[SkillPathVersi
         scope, derived, watermark=gap.watermark, stored_at=SEEDED_AT
     )
     return stored.stored.path, gap.watermark
+
+
+def _seed_notebook(engine: Engine, account: Account, *, journey: str | None = None) -> None:
+    """Seed the one notebook row a journey holds, so a note save can reference it.
+
+    A note save references the note from the journey's notebook in the commit that writes it, so the
+    row has to exist for that reference to be observable. A journey reaches this state by any
+    selection revision, which this module does not drive: driving one here would make the note probe
+    depend on the selection boundary instead of on the note one.
+
+    Args:
+        engine: This module's engine.
+        account: Owner the notebook belongs to.
+        journey: Journey the notebook belongs to; the account's first journey when omitted.
+    """
+    with write_transaction(engine) as connection:
+        connection.execute(
+            sa.insert(NOTEBOOKS).values(
+                journey_id=journey or account.journey,
+                owner_id=account.owner_id,
+                plan_id=A_NOTEBOOK_PLAN,
+                plan_version=1,
+                selected_snapshot_ids=[],
+                excluded_snapshot_ids=[],
+                active_packs=[],
+                note_ids=[],
+                updated_at=SEEDED_AT.isoformat(),
+                version=1,
+            )
+        )
+
+
+def _seed_note(
+    engine: Engine, account: Account, *, note_id: NoteId, text: str, journey: str | None = None
+) -> int:
+    """Store one private note through the real runtime, not through the route under test.
+
+    Driving `save_note` directly keeps every probe independent of the transport it proves: A's note
+    exists because the engine wrote it, so a refused route call can be compared against a stored
+    document that no route in this module produced.
+
+    Args:
+        engine: This module's engine.
+        account: Owner the note belongs to.
+        note_id: Identifier the seed's create is given by the injected authority.
+        text: The learner's own note text, stored exactly as written.
+        journey: Journey the note belongs to; the account's first journey when omitted.
+
+    Returns:
+        The version the save committed, which the probes pin when they assert it never moved.
+    """
+    stored = save_note(
+        Scope(owner_id=account.owner_id, journey_id=journey or account.journey),
+        NotebookNoteRequest(text=text),
+        library=SqliteNotebookLibrary(engine),
+        clock=_FixedClock(),
+        new_note_id=lambda: note_id,
+    )
+    return stored.version
+
+
+def _seed_source(
+    engine: Engine, account: Account, *, source_id: str = A_SOURCE, journey: str | None = None
+) -> None:
+    """Store one captured source and chunk the journey's sources into the passage index.
+
+    A source deletion removes retrieval material, so the boundary is only real when there is some:
+    the text is stored through the scoped record store and the index is rebuilt from those rows,
+    which is the only way a passage is derived.
+
+    Args:
+        engine: This module's engine.
+        account: Owner the source belongs to.
+        source_id: Identifier the stored snapshot carries.
+        journey: Journey the source belongs to; the account's first journey when omitted.
+    """
+    scope = Scope(owner_id=account.owner_id, journey_id=journey or account.journey)
+    normalised = NormalisedText(A_SOURCE_TEXT)
+    SqliteRecordStore(engine).put(
+        scope,
+        source_id,
+        CapturedSourceRecord(
+            snapshot=SourceSnapshot(
+                id=source_id,
+                version=1,
+                kind="documentation",
+                title=A_SOURCE_TITLE,
+                locator=f"paste:{source_id}",
+                access_state=SourceAccessState.AVAILABLE,
+                reuse_policy=SourceReusePolicy.PERMITTED,
+                extraction_status="indexed",
+                content_hash=normalised.content_hash,
+                fetched_at=SEEDED_AT,
+                applicability="synthetic I5 isolation fixture",
+                visibility=SourceVisibility.JOURNEY_PRIVATE,
+            ),
+            text=normalised.text,
+        ),
+        created_at=SEEDED_AT,
+        expected_version=None,
+    )
+    SqlitePassageIndex(engine, clock=_FixedClock()).rebuild(scope)
+
+
+def _seed_attempt(engine: Engine, account: Account) -> None:
+    """Store one real attempt of A's journey, through the record store.
+
+    The attempt is a fully valid `Attempt` document rather than a `{"schema_version": 1}` stub,
+    because the US-14 progress read folds every stored attempt and refuses a row it cannot decode:
+    a placeholder here would make the fold probe fail on this module's own fixture instead of on the
+    boundary it proves.
+
+    Args:
+        engine: This module's engine.
+        account: Owner and journey the attempt belongs to.
+    """
+    SqliteRecordStore(engine).put(
+        Scope(owner_id=account.owner_id, journey_id=account.journey),
+        A_ATTEMPT,
+        Attempt(
+            id=A_ATTEMPT,
+            activity_id=A_ACTIVITY,
+            lesson_version=1,
+            rubric_id=A_RUBRIC,
+            rubric_version="rubric/v1",
+            attempt_number=1,
+            response="A written design of the request key and its replay.",
+            assistance=AssistanceLevel.UNASSISTED,
+            submitted_at=SEEDED_AT,
+        ),
+        created_at=SEEDED_AT,
+        expected_version=None,
+    )
 
 
 # --- Seed payloads --------------------------------------------------------------------------------
@@ -1345,6 +1692,32 @@ def _owner_rows(engine: Engine, owner_id: str) -> bytes:
     return canonical_json_bytes(tables)
 
 
+def _owner_counts(engine: Engine, owner_id: str) -> dict[str, int]:
+    """Count one principal's rows in every counted table that carries an `owner_id`.
+
+    Args:
+        engine: This module's engine.
+        owner_id: Principal whose rows are counted.
+
+    Returns:
+        The row count of each owner-filtered family, read in one transaction. A family whose table
+        carries no `owner_id` is absent, and a family the principal holds nothing of reports `0`, so
+        a deletion that left a row behind names the family rather than a total.
+    """
+    counts: dict[str, int] = {}
+    with read_transaction(engine) as connection:
+        for table in sorted(COUNTED_TABLES, key=lambda item: item.name):
+            owner_column = table.columns.get("owner_id")
+            if owner_column is None:
+                continue
+            counts[table.name] = int(
+                connection.execute(
+                    select(func.count()).select_from(table).where(owner_column == owner_id)
+                ).scalar_one()
+            )
+    return counts
+
+
 def _record_text(record: logging.LogRecord) -> str:
     """Render one structured log record, including its non-standard fields, as text.
 
@@ -1391,6 +1764,8 @@ def _private_fragments(harness: Harness) -> tuple[str, ...]:
         A_ACTIVITY,
         A_OBJECTIVE,
         A_PLAN,
+        A_NOTE_TEXT,
+        A_SOURCE_TITLE,
         *harness.material.path_steps,
         *harness.material.profile_skills,
         *A_LEVEL_TEXTS,
@@ -1416,6 +1791,8 @@ def _identifier_set(harness: Harness) -> frozenset[str]:
             A_PLAN,
             A_OBJECTIVE,
             A_ACTIVITY,
+            A_NOTE,
+            A_SOURCE,
             *harness.material.profile_skills,
         }
     )
@@ -1565,6 +1942,9 @@ def _own_documents(harness: Harness) -> dict[str, bytes]:
         _journey_address(A_JOURNEY, "/goal-gap"),
         _journey_address(A_JOURNEY, "/path"),
         _journey_address(A_JOURNEY, "/path/progress"),
+        # The notes listing is A's own private document, so a refused note write that stored or
+        # versioned anything would move these bytes even when the row counts happened to agree.
+        _journey_address(A_JOURNEY, "/notes"),
     )
     documents: dict[str, bytes] = {}
     for address in addresses:
@@ -1652,7 +2032,20 @@ def harness(database: Path, capture: RecordingHandler) -> Iterator[Harness]:
         ),
     )
     profile = ProfileSurface(facade=composition.facade)
-    application = _build_app(engine, settings, surface=goal, profile=profile)
+    # The notebook and deletion surfaces are the factory's own composition, so the notes and the two
+    # deletions are proved over the objects a deployment binds rather than over hand-built stubs.
+    # The goal and profile surfaces above stay this module's own, because `_compose_surfaces` binds
+    # neither: those two routers are still unmounted in the real factory.
+    mounted = _compose_surfaces(settings=settings, engine=engine, clock=_FixedClock())
+    application = _build_app(
+        engine,
+        settings,
+        surface=goal,
+        profile=profile,
+        notebook=mounted.notebook,
+        admission=mounted.notebook_admission,
+        deletion=mounted.deletion,
+    )
     for account in (ACTOR_A, ACTOR_B, ACTOR_C):
         _seed_account(engine, account)
     # A saves two versions, so its stored version is 2 rather than 1 and a foreign save that
@@ -1680,6 +2073,27 @@ def harness(database: Path, capture: RecordingHandler) -> Iterator[Harness]:
             _seed_goal(engine, ACTOR_A)
             _seed_plan(engine, ACTOR_A)
             _seed_gap_and_path(engine, ACTOR_A)
+            _seed_notebook(engine, ACTOR_A)
+            _seed_note(engine, ACTOR_A, note_id=A_NOTE, text=A_NOTE_TEXT)
+            _seed_notebook(engine, ACTOR_B)
+            _seed_note(engine, ACTOR_B, note_id=B_NOTE, text=B_NOTE_TEXT)
+            _seed_source(engine, ACTOR_A)
+            _seed_source(engine, ACTOR_A, source_id=A_KEPT_SOURCE)
+            # One attempt-shaped record of the same journey, which a source deletion must leave
+            # alone: it removes retrieval material, not what the learner proved (D-13).
+            _seed_attempt(engine, ACTOR_A)
+            # A's two further journeys give the route-driven journey-deletion proof material of its
+            # own, and leave A's account holding a goal, a note, a source and a journey for its own
+            # account deletion: a deletion of an empty account would prove nothing.
+            for journey, note_id, source_id in (
+                (A_SECOND_JOURNEY, A_SECOND_NOTE, A_SECOND_SOURCE),
+                (A_THIRD_JOURNEY, A_THIRD_NOTE, A_THIRD_SOURCE),
+            ):
+                _seed_journey(engine, ACTOR_A, journey)
+                _seed_goal(engine, ACTOR_A, journey=journey)
+                _seed_notebook(engine, ACTOR_A, journey=journey)
+                _seed_note(engine, ACTOR_A, note_id=note_id, text=A_NOTE_TEXT, journey=journey)
+                _seed_source(engine, ACTOR_A, source_id=source_id, journey=journey)
             material = _material(client, engine)
             yield Harness(
                 client=client,
@@ -1688,6 +2102,8 @@ def harness(database: Path, capture: RecordingHandler) -> Iterator[Harness]:
                 composition=composition,
                 goal=goal,
                 profile=profile,
+                notebook=SqliteNotebookLibrary(engine),
+                index=SqlitePassageIndex(engine, clock=_FixedClock()),
                 a=ACTOR_A,
                 b=ACTOR_B,
                 c=ACTOR_C,
@@ -2483,6 +2899,12 @@ def test_no_refusal_body_or_structured_record_carries_private_material(
 ) -> None:
     """Collected refusals and every structured record carry none of A's material or identifiers.
 
+    The collection is every boundary this module proves, not only the goal layer's: the eight
+    journey-scoped operations, the cross-oracle pair, the profile save, the three note paths, the
+    source deletion and the journey deletion. Each refusal was already compared with its
+    unknown-identifier half where it was proved, so what this test adds is the disclosure assertion
+    held over the whole set at once.
+
     Args:
         harness: The served application, the actors and A's material.
         capture: Structured log capture installed for the module.
@@ -2490,10 +2912,18 @@ def test_no_refusal_body_or_structured_record_carries_private_material(
     evidence = Evidence(
         counts_before=_row_counts(harness.engine), counts_after=_row_counts(harness.engine)
     )
-    for probe in (*_journey_probes(harness), _profile_refusal_probe(harness)):
+    probes = (
+        *_journey_probes(harness),
+        _profile_refusal_probe(harness),
+        *_note_probes(harness),
+        *_source_deletion_probes(harness),
+        *_journey_deletion_probes(harness),
+        *_account_deletion_probes(harness),
+        _cross_oracle_probe(harness),
+    )
+    for probe in probes:
         _assert_denial(harness, evidence, capture, probe)
-    _assert_denial(harness, evidence, capture, _cross_oracle_probe(harness))
-    assert len(evidence.refusals) == 10
+    assert len(evidence.refusals) == len(probes) == 8 + 1 + 3 + 2 + 1 + 1 + 1
 
     for case, body in evidence.refusals:
         text = body.decode("utf-8")
@@ -2523,18 +2953,27 @@ def _material_identifiers() -> frozenset[str]:
     """Return every material identifier this module's proof addresses.
 
     Returns:
-        A's owner, session, journey, plan, objective and activity identifiers plus the two skills
-        its material names. A refusal may name the journey the caller itself sent; no refusal or
-        record may name anything else, and no single record may name them all.
+        A's owner, session, journey, plan, objective, activity, note and source identifiers plus the
+        two skills its material names. A refusal may name the journey the caller itself sent; no
+        refusal or record may name anything else, and no single record may name them all.
     """
     return frozenset(
         {
             A_OWNER,
             A_SESSION,
             A_JOURNEY,
+            A_SECOND_JOURNEY,
+            A_THIRD_JOURNEY,
             A_PLAN,
             A_OBJECTIVE,
             A_ACTIVITY,
+            A_NOTE,
+            A_SECOND_NOTE,
+            A_THIRD_NOTE,
+            A_SOURCE,
+            A_KEPT_SOURCE,
+            A_SECOND_SOURCE,
+            A_THIRD_SOURCE,
             *A_SKILL_SELF_REPORTED,
         }
     )
@@ -2558,18 +2997,803 @@ def _telemetry_files(harness: Harness) -> tuple[Path, ...]:
     return tuple(sorted(path for path in storage.rglob("*") if path.is_file()))
 
 
+# --- The notes: three more journey-scoped paths on the notebook router ----------------------------
+
+
+def _notes_address(journey: str) -> str:
+    """Build the note collection address of one journey.
+
+    Args:
+        journey: Journey the listing read and the create write name.
+
+    Returns:
+        The request path of the listing read and the create write.
+    """
+    return _journey_address(journey, "/notes")
+
+
+def _note_address(journey: str, note: str) -> str:
+    """Build the update address of one note of one journey.
+
+    Args:
+        journey: Journey the note belongs to.
+        note: `note:<uuid7>` identifier the path names.
+
+    Returns:
+        The request path of the update write.
+    """
+    return _journey_address(journey, "/notes") + f"/{note}"
+
+
+def _note_save_body(*, text: str, expected_version: int | None) -> dict[str, object]:
+    """Build one note create or update body.
+
+    Args:
+        text: The learner's own note text, submitted exactly as written.
+        expected_version: Version the caller read, or `None` for a create.
+
+    Returns:
+        The JSON-ready body. It names no owner, no journey and no note identifier: a create has the
+        runtime mint its identifier, and an update names the note in the path.
+    """
+    return {"text": text, "expected_version": expected_version}
+
+
+def _note_rows(engine: Engine) -> tuple[str, ...]:
+    """Return every stored note version as `<note id>@<version>`, in a fixed order.
+
+    Args:
+        engine: This module's engine.
+
+    Returns:
+        One entry per stored note row, ordered by identifier and version. Two equal tuples prove a
+        refused call wrote neither a new note nor a new version of an existing one.
+    """
+    with read_transaction(engine) as connection:
+        rows = connection.execute(
+            select(RECORDS.c.record_id, RECORDS.c.version)
+            .where(RECORDS.c.record_type == "note")
+            .order_by(RECORDS.c.record_id, RECORDS.c.version)
+        ).all()
+    return tuple(f"{row[0]}@{row[1]}" for row in rows)
+
+
+def _stored_note(engine: Engine, owner_id: str, journey: str, note: str) -> bytes:
+    """Render one stored note as canonical bytes.
+
+    Args:
+        engine: This module's engine.
+        owner_id: Principal the note belongs to.
+        journey: Journey the note belongs to.
+        note: `note:<uuid7>` identifier to read.
+
+    Returns:
+        Canonical JSON over the stored note document and its version, or `b""` when the scope holds
+        none. Two equal values prove a refused write changed neither the text nor the version.
+    """
+    stored = SqliteNotebookLibrary(engine).stored_note(
+        Scope(owner_id=owner_id, journey_id=journey), note
+    )
+    return canonical_json_bytes(
+        {"note": stored.note.model_dump(mode="json"), "version": stored.version}
+    )
+
+
+def _note_version(engine: Engine, owner_id: str, journey: str, note: str) -> int:
+    """Return the version one stored note currently carries.
+
+    Args:
+        engine: This module's engine.
+        owner_id: Principal the note belongs to.
+        journey: Journey the note belongs to.
+        note: `note:<uuid7>` identifier to read.
+
+    Returns:
+        The version the store holds, read live so a probe never pins a value an earlier test moved.
+    """
+    stored = SqliteNotebookLibrary(engine).stored_note(
+        Scope(owner_id=owner_id, journey_id=journey), note
+    )
+    return stored.version
+
+
+def _note_probes(harness: Harness) -> tuple[Probe, ...]:
+    """Build the three note probes, each naming A's material beside the same shape with an absence.
+
+    Both halves of every pair send the identical body and differ only in the journey or the note
+    segment, so a differing response could only come from the scope. Every probe is sent by B:
+    the listing and the create name A's journey against a journey nothing holds, and the update
+    names A's note identifier inside B's own journey against one nothing holds there.
+
+    Args:
+        harness: The served application, the actors and A's material.
+
+    Returns:
+        One probe per note path the card names, in the order it names them.
+    """
+    create_body = _note_save_body(text=B_ATTEMPTED_NOTE_TEXT, expected_version=None)
+    update_body = _note_save_body(text=B_ATTEMPTED_NOTE_TEXT, expected_version=ABSENT_VERSION)
+
+    return (
+        Probe(
+            name="notes-list-foreign-journey",
+            boundary="A's note listing answers like the listing of a journey nothing holds.",
+            foreign=lambda: _get(harness.client, harness.b, _notes_address(A_JOURNEY)),
+            unknown=lambda: _get(harness.client, harness.b, _notes_address(UNKNOWN_JOURNEY)),
+            code=NOT_FOUND,
+            details={},
+            retryable=False,
+            supplied=frozenset({A_JOURNEY}),
+        ),
+        Probe(
+            name="notes-create-foreign-journey",
+            boundary=(
+                "A note created inside A's journey answers like one aimed at an unknown journey."
+            ),
+            foreign=lambda: _post(
+                harness.client, harness.b, _notes_address(A_JOURNEY), create_body
+            ),
+            unknown=lambda: _post(
+                harness.client, harness.b, _notes_address(UNKNOWN_JOURNEY), create_body
+            ),
+            code=NOT_FOUND,
+            details={},
+            retryable=False,
+            supplied=frozenset({A_JOURNEY}),
+        ),
+        Probe(
+            name="notes-update-foreign-note",
+            boundary=(
+                "A's note identifier inside the caller's own journey answers like an identifier "
+                "nothing holds there."
+            ),
+            foreign=lambda: _put(
+                harness.client, harness.b, _note_address(B_JOURNEY, A_NOTE), update_body
+            ),
+            unknown=lambda: _put(
+                harness.client, harness.b, _note_address(B_JOURNEY, UNKNOWN_NOTE), update_body
+            ),
+            code=NOT_FOUND,
+            details={},
+            retryable=False,
+            # B put A's note identifier in its own path, so the access record echoing that path is
+            # B's own request being logged, not a disclosure of A's material.
+            supplied=frozenset({A_NOTE}),
+        ),
+    )
+
+
+def test_every_note_path_refuses_a_foreign_journey_like_an_unknown_one(
+    harness: Harness, capture: RecordingHandler
+) -> None:
+    """The listing, the create and the update answer A's material exactly as they answer an absence.
+
+    A note is private preparation text, so the refusal is a disclosure assertion and a write
+    assertion as well: A's note is compared byte for byte, B's own note is compared byte for byte,
+    and every stored note version is enumerated so a refused create or update cannot have appended
+    one anywhere in the database.
+
+    Args:
+        harness: The served application, the actors and A's material.
+        capture: Structured log capture installed for the module.
+    """
+    evidence = Evidence(
+        counts_before=_row_counts(harness.engine), counts_after=_row_counts(harness.engine)
+    )
+    a_note_before = _stored_note(harness.engine, A_OWNER, A_JOURNEY, A_NOTE)
+    b_note_before = _stored_note(harness.engine, B_OWNER, B_JOURNEY, B_NOTE)
+    assert a_note_before != b"", "A's own note must be stored for the comparison to be real"
+    assert b_note_before != b"", "B's own note must be stored, so both halves name real material"
+    notes_before = _note_rows(harness.engine)
+
+    # The positive control: A reads its own listing and the note it wrote is in it exactly as
+    # written, so the refusals below are compared against a document that genuinely exists.
+    listing = _get(harness.client, harness.a, _notes_address(A_JOURNEY))
+    assert listing.status_code == 200, listing.text
+    listed = [
+        (_text(_object(entry)["id"]), _text(_object(entry)["text"]))
+        for entry in _items(_result(listing)["notes"])
+    ]
+    assert (A_NOTE, A_NOTE_TEXT) in listed
+
+    refusals: list[bytes] = []
+    for probe in _note_probes(harness):
+        refusals.append(_assert_denial(harness, evidence, capture, probe).content)
+
+    # The three note refusals are the same refusal as each other: one scope miss produces one body
+    # however the address spells it.
+    assert len(set(refusals)) == 1, set(refusals)
+    # A's note and version are untouched, and so is B's own note: no refused call wrote anywhere.
+    assert _stored_note(harness.engine, A_OWNER, A_JOURNEY, A_NOTE) == a_note_before
+    assert _stored_note(harness.engine, B_OWNER, B_JOURNEY, B_NOTE) == b_note_before
+    assert _note_rows(harness.engine) == notes_before
+    # B's attempted text was stored under no identifier at all.
+    for entry in _note_rows(harness.engine):
+        assert B_ATTEMPTED_NOTE_TEXT not in entry
+    for _, body in evidence.refusals:
+        assert B_ATTEMPTED_NOTE_TEXT not in body.decode("utf-8")
+    evidence.counts_after = _row_counts(harness.engine)
+    assert evidence.counts_after == evidence.counts_before
+
+
+def test_a_note_update_by_its_owner_still_commits_after_every_refusal(harness: Harness) -> None:
+    """The refusals above left the boundary working for its owner: A's own update still commits.
+
+    A refusal proof that also broke the route would pass every comparison above and still be a
+    regression, so the positive half is held explicitly beside the denials. The version is read live
+    rather than pinned, so this test does not depend on what any earlier test left stored.
+
+    Args:
+        harness: The served application, the actors and A's material.
+    """
+    before = _row_counts(harness.engine)
+    version = _note_version(harness.engine, A_OWNER, A_JOURNEY, A_NOTE)
+    updated = _put(
+        harness.client,
+        harness.a,
+        _note_address(A_JOURNEY, A_NOTE),
+        _note_save_body(text=A_NOTE_TEXT, expected_version=version),
+    )
+    assert updated.status_code == 200, updated.text
+    result = _result(updated)
+    assert _text(result["id"]) == A_NOTE
+    assert _text(result["text"]) == A_NOTE_TEXT
+    assert _number(result["version"]) == version + 1
+    # Exactly one note version was appended and no other family was touched, because the notebook
+    # already references the note and a repeat save does not append the identifier twice.
+    after = _row_counts(harness.engine)
+    assert after["records"] == before["records"] + 1
+    for family, count in before.items():
+        if family != "records":
+            assert after[family] == count, family
+    assert _note_version(harness.engine, A_OWNER, A_JOURNEY, A_NOTE) == version + 1
+
+
+# --- Source deletion: the first destructive boundary ----------------------------------------------
+
+
+def _source_address(journey: str, source: str) -> str:
+    """Build the deletion address of one source of one journey.
+
+    Args:
+        journey: Journey the source belongs to.
+        source: Source the deletion names.
+
+    Returns:
+        The request path the unmounted source-deletion route serves.
+    """
+    return _journey_address(journey, "/sources") + f"/{source}"
+
+
+def _read_source_address(journey: str, source: str) -> str:
+    """Build the read address of one captured source of one journey.
+
+    Args:
+        journey: Journey the source belongs to.
+        source: Source the read names.
+
+    Returns:
+        The request path of the mounted input read, which is how a source is read back.
+    """
+    return _journey_address(journey, "/inputs") + f"/{source}"
+
+
+def _delete(
+    client: httpx.Client, account: Account, path: str, body: Mapping[str, object]
+) -> httpx.Response:
+    """Send one JSON DELETE as one actor, with a pinned correlation identifier.
+
+    Args:
+        client: Client driving the application.
+        account: Actor whose session the request presents.
+        path: Request path.
+        body: JSON body mapping; it states a version and a confirmation and names no owner.
+
+    Returns:
+        The response.
+    """
+    return client.request(
+        "DELETE",
+        path,
+        content=json.dumps(body, sort_keys=True).encode("utf-8"),
+        headers={**account.write_headers(), REQUEST_ID_HEADER: PROBE_REQUEST_ID},
+    )
+
+
+def _source_rows(engine: Engine, source_id: str) -> bytes:
+    """Render every stored row of one source version as canonical bytes.
+
+    Args:
+        engine: This module's engine.
+        source_id: Source whose `records` rows are rendered.
+
+    Returns:
+        Canonical JSON over the source's stored record rows, ordered by version. Two equal values
+        prove a refused deletion removed nothing of the payload.
+    """
+    with read_transaction(engine) as connection:
+        rows = connection.execute(
+            select(RECORDS).where(RECORDS.c.record_id == source_id).order_by(RECORDS.c.version)
+        ).mappings()
+        materialised = [dict(row) for row in rows]
+    return canonical_json_bytes(materialised)
+
+
+def _passage_rows(engine: Engine, source_id: str) -> tuple[str, ...]:
+    """Return the passage identifiers cut from one source, in identifier order.
+
+    Args:
+        engine: This module's engine.
+        source_id: Source whose passage rows are enumerated.
+
+    Returns:
+        The stored `span:<uuid7>` identifiers. Two equal tuples prove the index still describes the
+        source exactly as it did.
+    """
+    with read_transaction(engine) as connection:
+        rows = connection.execute(
+            select(PASSAGES.c.passage_id)
+            .where(PASSAGES.c.source_id == source_id)
+            .order_by(PASSAGES.c.passage_id)
+        ).all()
+    return tuple(str(row[0]) for row in rows)
+
+
+def _fts_rows(engine: Engine, source_id: str) -> tuple[str, ...]:
+    """Return the lexical index rows reachable from one source's passages.
+
+    Args:
+        engine: This module's engine.
+        source_id: Source whose index rows are enumerated.
+
+    Returns:
+        The `passage_id` values the FTS table holds for that source's passages, ordered. The index
+        cannot be allowed to outlive its source, so this is the second half of a source deletion.
+    """
+    indexed = sa.table("passage_fts", sa.column("passage_id"))
+    passage_ids = select(PASSAGES.c.passage_id).where(PASSAGES.c.source_id == source_id)
+    with read_transaction(engine) as connection:
+        rows = connection.execute(
+            select(indexed.c.passage_id)
+            .where(indexed.c.passage_id.in_(passage_ids))
+            .order_by(indexed.c.passage_id)
+        ).all()
+    return tuple(str(row[0]) for row in rows)
+
+
+def _source_deletion_probes(harness: Harness) -> tuple[Probe, ...]:
+    """Build the two source-deletion probes, each naming A's source beside an absence.
+
+    Two halves are needed because a source deletion has two scopes to get wrong. One probe names A's
+    source while acting inside B's own journey, which is the shape that proves the source predicate:
+    B's journey is real, so only the source's owner can make the answer a refusal. The other names
+    A's source inside A's journey, which proves the journey predicate answers before the source is
+    ever looked up.
+
+    Args:
+        harness: The served application, the actors and A's material.
+
+    Returns:
+        One probe per scope the source-deletion route must apply.
+    """
+    body: dict[str, object] = {"expected_version": 1, "confirmed": True}
+
+    return (
+        Probe(
+            name="source-delete-foreign-source-own-journey",
+            boundary=(
+                "A's source deleted from the caller's own journey answers like a source identifier "
+                "nothing holds."
+            ),
+            foreign=lambda: _delete(
+                harness.client, harness.b, _source_address(B_JOURNEY, A_SOURCE), body
+            ),
+            unknown=lambda: _delete(
+                harness.client, harness.b, _source_address(B_JOURNEY, UNKNOWN_SOURCE), body
+            ),
+            code=NOT_FOUND,
+            details={},
+            retryable=False,
+            # B named A's source in its own path, so the access record echoing it is B's own path.
+            supplied=frozenset({A_SOURCE}),
+        ),
+        Probe(
+            name="source-delete-cross-oracle",
+            boundary=(
+                "A's journey threaded with a source nothing holds equals a journey nothing holds "
+                "threaded with A's own source identifier."
+            ),
+            foreign=lambda: _delete(
+                harness.client, harness.b, _source_address(A_JOURNEY, UNKNOWN_SOURCE), body
+            ),
+            unknown=lambda: _delete(
+                harness.client, harness.b, _source_address(UNKNOWN_JOURNEY, A_SOURCE), body
+            ),
+            code=NOT_FOUND,
+            details={},
+            retryable=False,
+            # Each half names exactly one of A's identifiers, and it is the one the caller itself
+            # composed into the path on that half.
+            supplied=frozenset({A_JOURNEY, A_SOURCE}),
+        ),
+    )
+
+
+def test_a_foreign_source_deletion_destroys_nothing_and_names_nothing(
+    harness: Harness, capture: RecordingHandler
+) -> None:
+    """B's two source-deletion attempts are one refusal and leave every row of A's source in place.
+
+    The destructive half of the proof is the row evidence: the stored payload rows, the passage rows
+    cut from the source and their lexical index rows are enumerated before and after, and the
+    attempt record beside them is compared, so a partial deletion reporting a failure is caught.
+    caught.
+
+    Args:
+        harness: The served application, the actors and A's material.
+        capture: Structured log capture installed for the module.
+    """
+    evidence = Evidence(
+        counts_before=_row_counts(harness.engine), counts_after=_row_counts(harness.engine)
+    )
+    payload_before = _source_rows(harness.engine, A_SOURCE)
+    passages_before = _passage_rows(harness.engine, A_SOURCE)
+    fts_before = _fts_rows(harness.engine, A_SOURCE)
+    evidence_before = _source_rows(harness.engine, A_ATTEMPT)
+    b_rows_before = _owner_rows(harness.engine, B_OWNER)
+    assert payload_before != b"", "A's source must be stored for the proof to bite"
+    assert evidence_before != b"", 'the attempt must be stored for "evidence is kept" to bite'
+    assert passages_before, "the source must be chunked into at least one passage"
+    assert fts_before == passages_before, "every passage must hold exactly one index row"
+
+    refusals: list[bytes] = []
+    for probe in _source_deletion_probes(harness):
+        refusals.append(_assert_denial(harness, evidence, capture, probe).content)
+    assert len(set(refusals)) == 1, set(refusals)
+
+    # Nothing was removed, and every row of the source, its index and the evidence beside it is
+    # compared rather than trusted to a count that could be coincidentally equal.
+    assert _source_rows(harness.engine, A_SOURCE) == payload_before
+    assert _passage_rows(harness.engine, A_SOURCE) == passages_before
+    assert _fts_rows(harness.engine, A_SOURCE) == fts_before
+    assert _source_rows(harness.engine, A_ATTEMPT) == evidence_before
+    # B's own rows are untouched too, so neither actor's attempt reached the other's data.
+    assert _owner_rows(harness.engine, B_OWNER) == b_rows_before
+    evidence.counts_after = _row_counts(harness.engine)
+    assert evidence.counts_after == evidence.counts_before
+
+
+def test_a_deletes_its_own_source_and_b_can_read_it_no_more(harness: Harness) -> None:
+    """A's own deletion answers its receipt, and B's later read of that source is the same `404`.
+
+    This is the pair the card asks for: the deletion is proved to work for its owner, and then
+    proved to have made the source genuinely absent rather than merely invisible to the stranger.
+    The rows
+    it removes are exactly the payload, the passages and the index, and the attempt beside them
+    survives, because a source deletion removes retrieval material and no evidence.
+
+    Args:
+        harness: The served application, the actors and A's material.
+    """
+    passages_before = _passage_rows(harness.engine, A_SOURCE)
+    evidence_before = _source_rows(harness.engine, A_ATTEMPT)
+    kept_before = _source_rows(harness.engine, A_KEPT_SOURCE)
+    counted_before = _row_counts(harness.engine)
+    assert passages_before, "the source must be indexed before its deletion can remove anything"
+
+    deleted = _delete(
+        harness.client,
+        harness.a,
+        _source_address(A_JOURNEY, A_SOURCE),
+        {"expected_version": 1, "confirmed": True},
+    )
+    assert deleted.status_code == 200, deleted.text
+    receipt = _result(deleted)
+    assert _text(receipt["source_id"]) == A_SOURCE
+    assert _number(receipt["removed_passages"]) == len(passages_before)
+    assert _number(receipt["removed_records"]) == 1
+    assert receipt["citations_available"] is False
+    # The receipt is a count, never content: nothing the deletion removed is echoed back.
+    assert A_SOURCE_TITLE not in deleted.text
+    assert A_SOURCE_TERM not in deleted.text
+
+    # The rows it named are gone, by exact enumeration rather than by count alone. An absent family
+    # renders as the canonical empty list, which is what "no row of this source remains" looks like.
+    assert _source_rows(harness.engine, A_SOURCE) == b"[]"
+    assert _passage_rows(harness.engine, A_SOURCE) == ()
+    assert _fts_rows(harness.engine, A_SOURCE) == ()
+    # The evidence beside it survives, and so does the journey's other source.
+    assert _source_rows(harness.engine, A_ATTEMPT) == evidence_before
+    assert _source_rows(harness.engine, A_KEPT_SOURCE) == kept_before
+    counted_after = _row_counts(harness.engine)
+    assert counted_after["passages"] == counted_before["passages"] - len(passages_before)
+    assert counted_after["records"] == counted_before["records"] - 1
+    for family in (
+        "journeys",
+        "goals",
+        "skill_profiles",
+        "notebooks",
+        "deletion_receipts",
+        "sessions",
+    ):
+        assert counted_after[family] == counted_before[family], family
+
+    # A's own later read of the source is the refusal an unknown identifier receives, and so is B's:
+    # the deletion made the source absent for everyone, not hidden from one actor.
+    a_gone = _get(harness.client, harness.a, _read_source_address(A_JOURNEY, A_SOURCE))
+    a_unknown = _get(harness.client, harness.a, _read_source_address(A_JOURNEY, UNKNOWN_SOURCE))
+    assert a_gone.status_code == NOT_FOUND_STATUS, a_gone.text
+    assert a_gone.content == a_unknown.content
+    b_gone = _get(harness.client, harness.b, _read_source_address(B_JOURNEY, A_SOURCE))
+    b_unknown = _get(harness.client, harness.b, _read_source_address(B_JOURNEY, UNKNOWN_SOURCE))
+    assert b_gone.content == b_unknown.content
+    # And the journeys' own reads still work, so the refusals above are about the source.
+    kept = _get(harness.client, harness.a, _read_source_address(A_JOURNEY, A_KEPT_SOURCE))
+    assert kept.status_code == 200, kept.text
+
+
+# --- Journey deletion: the second destructive boundary --------------------------------------------
+
+
+def _journey_deletion_address(journey: str) -> str:
+    """Build the address of one journey deletion.
+
+    Args:
+        journey: Journey the deletion names.
+
+    Returns:
+        The request path of the mounted journey-deletion route.
+    """
+    return f"{JOURNEY_DELETION_ADDRESS}/{journey}"
+
+
+def _journey_deletion_probes(harness: Harness) -> tuple[Probe, ...]:
+    """Build the journey-deletion probes naming A's second journey beside an unknown one.
+
+    A's second journey is the target rather than A's first, because the adapter-driven proof at the
+    end of this module removes the first one and must stay the last test that addresses it.
+
+    Args:
+        harness: The served application, the actors and A's material.
+
+    Returns:
+        The deletion probe, whose two halves differ only in the journey segment.
+    """
+    body: dict[str, object] = {"expected_version": 1, "confirmed": True}
+
+    return (
+        Probe(
+            name="journey-delete-foreign-journey",
+            boundary="A's journey deletion answers like the deletion of a journey nothing holds.",
+            foreign=lambda: _delete(
+                harness.client, harness.b, _journey_deletion_address(A_SECOND_JOURNEY), body
+            ),
+            unknown=lambda: _delete(
+                harness.client, harness.b, _journey_deletion_address(UNKNOWN_JOURNEY), body
+            ),
+            code=NOT_FOUND,
+            details={},
+            retryable=False,
+            supplied=frozenset({A_SECOND_JOURNEY}),
+        ),
+    )
+
+
+def test_a_foreign_journey_deletion_destroys_nothing_and_an_owner_deletion_keeps_the_profile(
+    harness: Harness, capture: RecordingHandler
+) -> None:
+    """B's deletion is one refusal; A's own removes the journey and keeps the owner profile.
+
+    Two destructive facts are proved together because they are the same scope rule seen twice: a
+    journey belongs to its owner, and a skill profile belongs to its owner rather than to any one
+    journey. The deletion is driven through the mounted route, so the receipt is the transport's own
+    and the body, the CSRF check and the bounded read are all in force.
+
+    Args:
+        harness: The served application, the actors and A's material.
+        capture: Structured log capture installed for the module.
+    """
+    evidence = Evidence(
+        counts_before=_row_counts(harness.engine), counts_after=_row_counts(harness.engine)
+    )
+    profile_before = _profile_document(harness.engine, A_OWNER)
+    second_scope = Scope(owner_id=A_OWNER, journey_id=A_SECOND_JOURNEY)
+    goal_before = SqliteGoalStore(harness.engine, clock=_FixedClock()).current(second_scope)
+    note_before = _note_rows(harness.engine)
+    source_before = _source_rows(harness.engine, A_SECOND_SOURCE)
+    passages_before = _passage_rows(harness.engine, A_SECOND_SOURCE)
+    b_rows_before = _owner_rows(harness.engine, B_OWNER)
+    assert source_before != b"", "the second journey must hold a source for the deletion to remove"
+    assert passages_before, "the second journey's source must be indexed"
+
+    for probe in _journey_deletion_probes(harness):
+        _assert_denial(harness, evidence, capture, probe)
+
+    # The refused deletion removed nothing: A's second journey still holds its goal, its note, its
+    # source and its index, and B's rows are byte-identical.
+    assert _source_rows(harness.engine, A_SECOND_SOURCE) == source_before
+    assert _passage_rows(harness.engine, A_SECOND_SOURCE) == passages_before
+    assert _note_rows(harness.engine) == note_before
+    assert SqliteGoalStore(harness.engine, clock=_FixedClock()).current(second_scope) == goal_before
+    assert _owner_rows(harness.engine, B_OWNER) == b_rows_before
+
+    # A's own deletion answers its receipt, which states one count per inventory family and names
+    # the journey it removed.
+    deleted = _delete(
+        harness.client,
+        harness.a,
+        _journey_deletion_address(A_SECOND_JOURNEY),
+        {"expected_version": 1, "confirmed": True},
+    )
+    assert deleted.status_code == 200, deleted.text
+    receipt = _result(deleted)
+    assert _text(receipt["target"]) == "journey"
+    assert _text(receipt["journey_id"]) == A_SECOND_JOURNEY
+    counts = {
+        _text(_object(count)["table"]): _number(_object(count)["rows"])
+        for count in _items(receipt["counts"])
+    }
+    # The seeded goal holds the stated version and its target revision, so the receipt must state
+    # both: a receipt that counted only the current version would understate what was removed.
+    assert counts["goals"] == A_GOAL_VERSION
+    assert counts["journeys"] == 1
+    # A journey deletion never states a profile count, because a profile is not journey data.
+    assert "skill_profiles" not in counts
+    assert counts["records"] > 0, "the journey's records, note and source must be counted"
+
+    # The journey's own documents are gone, and its reads answer like an unknown journey's.
+    for suffix in ("/goal", "/notes", "/path"):
+        gone = _get(harness.client, harness.a, _journey_address(A_SECOND_JOURNEY, suffix))
+        unknown = _get(harness.client, harness.a, _journey_address(UNKNOWN_JOURNEY, suffix))
+        assert gone.status_code == NOT_FOUND_STATUS, (suffix, gone.text)
+        assert gone.content == unknown.content, suffix
+    assert _source_rows(harness.engine, A_SECOND_SOURCE) == b"[]"
+    assert _passage_rows(harness.engine, A_SECOND_SOURCE) == ()
+    assert _note_rows(harness.engine) != note_before
+
+    # The profile is owner-scoped, so the journey deletion never reached it: A reads the identical
+    # document afterwards, and B still cannot read A's.
+    after = _get(harness.client, harness.a, PROFILE_ADDRESS)
+    assert after.status_code == 200, after.text
+    assert _profile_document(harness.engine, A_OWNER) == profile_before
+    b_profile = _get(harness.client, harness.b, PROFILE_ADDRESS)
+    assert b_profile.content != after.content
+    # B's rows are untouched by A's own deletion in every owner-filtered table.
+    assert _owner_rows(harness.engine, B_OWNER) == b_rows_before
+    evidence.counts_after = _row_counts(harness.engine)
+    assert evidence.counts_after != evidence.counts_before, "the owner's own deletion did write"
+
+
+# --- Account deletion: the third destructive boundary, and the widest -----------------------------
+#
+# The account route names its target in the session and never in the path or the body, so this
+# boundary's proofs are shaped differently from the two above: there is no account identifier a
+# caller could point at another account, and the two tests here prove exactly that (the router
+# declares no parameter, and a body that tries to name one anyway is refused as an unknown member).
+# The deletion itself is the module's last test, because it removes A's account and every proof that
+# reads A's material has to come before it.
+
+
+def _account_deletion_probes(harness: Harness) -> tuple[Probe, ...]:
+    """Build the account-deletion probes a route that carries no identifier allows.
+
+    The account route names its target in the session and never in the path or the body, so there is
+    no account identifier a caller could point at another account and so no foreign-vs-unknown pair
+    to compare. What remains comparable is the *body*: a request that tries to name another account
+    is refused as an unknown member, so the account it actually names is the caller's own. Both
+    halves send the same undeclared member with different values, so one refusal proves the target
+    cannot be addressed from a request at all.
+
+    Args:
+        harness: The served application, the actors and A's material.
+
+    Returns:
+        The probe, whose halves differ only in the value the undeclared member carries.
+    """
+    return (
+        Probe(
+            name="account-delete-unnamed-target",
+            boundary=(
+                "An account deletion naming another account answers like one naming an identifier "
+                "nothing holds, because the contract declares no account member."
+            ),
+            foreign=lambda: _delete(
+                harness.client,
+                harness.b,
+                ACCOUNT_ADDRESS,
+                {"expected_version": 1, "confirmed": True, "owner_id": A_OWNER},
+            ),
+            unknown=lambda: _delete(
+                harness.client,
+                harness.b,
+                ACCOUNT_ADDRESS,
+                {
+                    "expected_version": 1,
+                    "confirmed": True,
+                    "owner_id": "owner:0190f3a0-d000-7000-8000-000000000ff5",
+                },
+            ),
+            code="INVALID_DOCUMENT",
+            details={"field": "owner_id"},
+            retryable=False,
+            supplied=frozenset(),
+        ),
+    )
+
+
+def test_the_account_route_carries_no_identifier_a_caller_can_point_at_another_account() -> None:
+    """The account deletion address declares no path parameter, so no request can name an account.
+
+    This is stated as an assertion over the router rather than as a comment, because the whole
+    identical-refusal argument for this boundary rests on it: if the route took an identifier, a
+    foreign account would be addressable and the refusal comparison would be mandatory. Instead the
+    route's only identity is `principal_scope`, which reads the session cookie.
+    """
+    declared = {
+        route.path
+        for route in deletion_router.routes
+        if isinstance(route, APIRoute) and "DELETE" in (route.methods or set())
+    }
+    assert ACCOUNT_ADDRESS in declared
+    assert "{" not in ACCOUNT_ADDRESS
+    account_route = next(
+        route
+        for route in deletion_router.routes
+        if isinstance(route, APIRoute) and route.path == ACCOUNT_ADDRESS
+    )
+    assert "{" not in account_route.path
+    # The journey route beside it does take a parameter, so the two are distinguishable by their
+    # addressing and not only by their behaviour.
+    assert any("{" in path for path in declared)
+
+
+def test_an_attempt_to_name_another_account_is_refused_and_destroys_nothing(
+    harness: Harness, capture: RecordingHandler
+) -> None:
+    """A body naming another account is refused as an unknown member, and B's own account survives.
+
+    Args:
+        harness: The served application, the actors and A's material.
+        capture: Structured log capture installed for the module.
+    """
+    evidence = Evidence(
+        counts_before=_row_counts(harness.engine), counts_after=_row_counts(harness.engine)
+    )
+    a_rows_before = _owner_rows(harness.engine, A_OWNER)
+    b_rows_before = _owner_rows(harness.engine, B_OWNER)
+    for probe in _account_deletion_probes(harness):
+        refused = _assert_denial(harness, evidence, capture, probe)
+        # A refused body never echoes the value it submitted, so the account it named cannot be
+        # read back out of the refusal.
+        assert A_OWNER not in refused.text
+    # Neither account lost a row: the refusal happened before the surface was reached at all.
+    assert _owner_rows(harness.engine, A_OWNER) == a_rows_before
+    assert _owner_rows(harness.engine, B_OWNER) == b_rows_before
+    evidence.counts_after = _row_counts(harness.engine)
+    assert evidence.counts_after == evidence.counts_before
+    # Both sessions still authenticate, so the refusal cancelled nothing.
+    for account in (harness.a, harness.b):
+        assert _get(harness.client, account, PROFILE_ADDRESS).status_code in {200, NOT_FOUND_STATUS}
+
+
 # --- The scope difference: the profile outlives the journey ---------------------------------------
+#
+# This is the only section that removes A's first journey, so no probe above can be affected by it,
+# and the module's last test then deletes the account. B's own profile document is read and compared
+# as a document rather than asserted to be absent: an earlier test saves B's first profile version
+# on purpose, so a fixed expectation here would depend on which tests ran before this one.
 
 
 def test_deleting_the_journey_leaves_the_owner_profile_readable_and_still_private(
     harness: Harness,
 ) -> None:
-    """A journay deletion removes every journey document and leaves the owner profile untouched.
+    """A journey deletion removes every journey document and leaves the owner profile untouched.
 
     This is the pair the card asks for and the reason the two scopes are separate resources. The
-    deletion is driven through the real adapter, because the deletion card owns that write and the
-    route that will carry it is not mounted; what this test asserts is the isolation, not the
-    receipt.
+    deletion is driven through the real adapter rather than the route, because the route's own
+    receipt is proved above and this test is about what a deletion must leave alone: A's
+    owner-scoped profile, and every byte of B's row set. A's first journey is the target because it
+    is the one the rest of this module addresses, so this is the last test that reads it.
 
     Args:
         harness: The served application, the actors and A's material.
@@ -2580,6 +3804,9 @@ def test_deleting_the_journey_leaves_the_owner_profile_readable_and_still_privat
     profile_before = _profile_document(harness.engine, A_OWNER)
     a_read_before = _get(harness.client, harness.a, PROFILE_ADDRESS)
     assert a_read_before.status_code == 200, a_read_before.text
+    # B's own profile document is read here rather than asserted from a stored row, so the final
+    # comparison below is a route-level one against a document B genuinely holds at this point.
+    b_read_before = _get(harness.client, harness.b, PROFILE_ADDRESS)
     journey_documents = (
         _journey_address(A_JOURNEY, "/goal"),
         _journey_address(A_JOURNEY, "/goal-gap"),
@@ -2621,8 +3848,91 @@ def test_deleting_the_journey_leaves_the_owner_profile_readable_and_still_privat
     # And the profile is still owner-scoped after the deletion: B cannot read A's document, and the
     # absence a third owner sees is unchanged.
     b_profile_after = _get(harness.client, harness.b, PROFILE_ADDRESS)
-    assert b_profile_after.status_code == 200, b_profile_after.text
+    assert b_profile_after.status_code == b_read_before.status_code, b_profile_after.text
+    assert b_profile_after.content == b_read_before.content
     assert b_profile_after.content != after.content
     assert _get(harness.client, harness.c, PROFILE_ADDRESS).status_code == NOT_FOUND_STATUS
     # B's rows are untouched by A's deletion, in every owner-filtered table.
     assert _owner_rows(harness.engine, B_OWNER) == b_rows_before
+
+
+def test_a_deletes_its_account_and_leaves_every_row_of_b_untouched(harness: Harness) -> None:
+    """A's account deletion removes its own data and no row of B's, in every counted table.
+
+    This runs last, after the adapter-driven journey proof, so the account it deletes still holds a
+    journey with a goal, a note and a source: a deletion of an empty account would prove nothing.
+    The evidence is per-family counts of A's own rows before and after, B's rows compared
+    byte for byte, and A's session proved to have stopped authenticating.
+
+    Args:
+        harness: The served application, the actors and A's material.
+    """
+    a_counts_before = _owner_counts(harness.engine, A_OWNER)
+    b_rows_before = _owner_rows(harness.engine, B_OWNER)
+    b_counts_before = _owner_counts(harness.engine, B_OWNER)
+    profile_before = _profile_document(harness.engine, A_OWNER)
+    assert profile_before != b"", "A must still hold a profile for its removal to be visible"
+    # A still holds material in the families this deletion is responsible for.
+    for family in ("journeys", "records", "goals", "skill_profiles", "notebooks", "sessions"):
+        assert a_counts_before[family] > 0, family
+    with read_transaction(harness.engine) as connection:
+        credentials = connection.execute(
+            select(func.count()).select_from(ACCOUNTS).where(ACCOUNTS.c.owner_id == A_OWNER)
+        ).scalar_one()
+    assert int(credentials) == 1
+
+    deleted = _delete(
+        harness.client,
+        harness.a,
+        ACCOUNT_ADDRESS,
+        {"expected_version": ACCOUNT_GENERATION, "confirmed": True},
+    )
+    assert deleted.status_code == 200, deleted.text
+    receipt = _result(deleted)
+    assert _text(receipt["target"]) == "account"
+    assert receipt["journey_id"] is None
+    counts = {
+        _text(_object(count)["table"]): _number(_object(count)["rows"])
+        for count in _items(receipt["counts"])
+    }
+    # The receipt states what the transaction measured, for the owner-scoped families too: only an
+    # account deletion reaches a profile, and it says how many versions it removed.
+    assert counts["skill_profiles"] == a_counts_before["skill_profiles"]
+    assert counts["journeys"] == a_counts_before["journeys"]
+    assert counts["goals"] == a_counts_before["goals"]
+    assert counts["sessions"] == a_counts_before["sessions"]
+
+    # A's own rows are gone from every family an account deletion owns.
+    a_counts_after = _owner_counts(harness.engine, A_OWNER)
+    for family in (
+        "journeys",
+        "records",
+        "goals",
+        "skill_profiles",
+        "notebooks",
+        "sessions",
+        "passages",
+        "projections",
+    ):
+        assert a_counts_after[family] == 0, family
+    # The credential row is removed too, and it is the one account-owned family the `owner_id`
+    # count above does not cover because it is keyed by the same column rather than a second one.
+    with read_transaction(harness.engine) as connection:
+        remaining = connection.execute(
+            select(func.count()).select_from(ACCOUNTS).where(ACCOUNTS.c.owner_id == A_OWNER)
+        ).scalar_one()
+    assert int(remaining) == 0
+    assert _profile_document(harness.engine, A_OWNER) == b""
+    # The `owners` anchor deliberately survives, because it is what scopes the receipt.
+    assert a_counts_after["owners"] == 1
+
+    # B's rows are untouched, in every counted table and byte for byte.
+    assert _owner_rows(harness.engine, B_OWNER) == b_rows_before
+    assert _owner_counts(harness.engine, B_OWNER) == b_counts_before
+    # A's session stopped authenticating, so the deletion reached the credential and the row behind
+    # the cookie rather than only the documents.
+    assert _get(harness.client, harness.a, PROFILE_ADDRESS).status_code == 401
+    # B's session still authenticates against its own journey, so the 401 above is about A's session
+    # rather than about the surface: B's journey exists and is readable after A's deletion.
+    assert _get(harness.client, harness.b, _notes_address(B_JOURNEY)).status_code == 200
+    assert _stored_note(harness.engine, B_OWNER, B_JOURNEY, B_NOTE) != b""
