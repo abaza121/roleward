@@ -811,7 +811,7 @@ def _composition(engine: Engine) -> EngineComposition:
             goals=SqliteGoalStore(engine, clock=fixed),
             profiles=SqliteSkillProfileStore(engine),
             catalog=catalog,
-            gaps=SqliteGoalGapStore(engine),
+            paths=SqliteSkillPathStore(engine),
             clock=fixed,
         ).handlers()
     )
@@ -1139,7 +1139,7 @@ def _seed_gap_and_path(
         goals=SqliteGoalStore(engine, clock=fixed),
         profiles=SqliteSkillProfileStore(engine),
         catalog=_catalog(),
-        gaps=SqliteGoalGapStore(engine),
+        paths=SqliteSkillPathStore(engine),
         clock=fixed,
     ).derive(scope, _derive_path_payload())
     stored = SqliteSkillPathStore(engine).store_path(
@@ -2538,7 +2538,7 @@ def _assert_service_denials(harness: Harness) -> int:
         goals=SqliteGoalStore(harness.engine, clock=fixed),
         profiles=SqliteSkillProfileStore(harness.engine),
         catalog=catalog,
-        gaps=SqliteGoalGapStore(harness.engine),
+        paths=SqliteSkillPathStore(harness.engine),
         clock=fixed,
     )
     change = PathChangeService(

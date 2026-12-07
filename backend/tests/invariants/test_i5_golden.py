@@ -42,23 +42,15 @@ they do not, and L5.06 authors them; that any model produces these proposals; or
 judgement is good. It proves the engine chain, its pins, its refusals and its determinism for three
 goal kinds.
 
-**One parked seam, reported instead of patched: F-I5-GOLDEN-01.** No registered operation files
-the first derived path version. `derive_learning_path` is a deterministic, clock-free derivation
-that returns version 1 without writing it, and the only writer of a `skill_path` row is
-`apply_path_change`, which itself first requires a stored current path. Four measured constraints
-stop this card from closing that inside its allowlist: the store the service would need lives in
-`path_change.py`, which imports `LearningPathService` at module scope, so naming it from
-`learning_path.py` is an import cycle; the services are constructed in seven places outside the
-allowlist that pass the gap store alone, so an unwired field would silently never file; filing there
-makes a read-only preview write a row (watermark 0 → 2) and read the clock once (0 → 1), failing the
-I5.06 invariants by the dozen; and `path_key` folds the version in, so a derivation at each new pin
-allocates a further row that again declares version 1, ordering unpredictably against the stored
-versions. Closing it is a design decision about where a first path version is allocated and how the
-store keys it, so it is parked with its evidence. What it means for the product today: a journey
-that has never had a change applied serves its derived path at `GET .../path` but cannot answer
-`GET .../path/progress`, because progress pins a stored version — so this test files the derived
-document through its own real adapter, `SqliteSkillPathStore.store_path`, and says so where it does
-it.
+**F-I5-GOLDEN-01 is closed: the current read files the version it derives.** `GET .../path` runs
+`derive_learning_path`, which derives the path and — when the caller pins nothing and the journey
+holds no stored version at those pins — files the derived document as the first stored version. A
+repeated read at the same pins returns that row unchanged, a *pinned* read (a review of a proposed
+derivation) files nothing, and a refusal raises before any write. A derivation at new pins is filed
+at `current.version + 1`, so two rows never both declare version 1. The filing lives in
+`LearningPathService.derive_and_file`, so `PathChangeService.preview` keeps calling the pure
+`derive` and still writes nothing. Consequently no store call of this module's own files a path any
+more: every path row in every journey below was written by a registered operation.
 
 **One other seam the chain cannot cross, still true.** *Planning does not read the goal gap or
 the learning path* (F-I5-GOLDEN-02): `PlanGenerator` freezes the reviewed analyses of the I1 gap
@@ -97,7 +89,8 @@ Everything below the mounted section walks the facade; the mounted section walks
 `create_app` publishes, because the exit criterion is what a learner reaches over HTTP. Each of the
 three goals is registered, created, walked to its gap and path, and compared after a restart; the
 role journey also approves a plan, applies one reviewed availability change, reads the progress
-document and downloads the export. Both deletions run against the same walked journey: the journey
+document and downloads the export. Every path row either section reaches was filed by the path read
+itself. Both deletions run against the same walked journey: the journey
 deletion is proved to remove the journey, its goal and its path while leaving the owner profile, and
 the account deletion to remove the profile with its goals and paths while leaving the shared
 catalogue byte-identical.
@@ -108,15 +101,14 @@ the planner's rendered request carries no goal identifier, so a per-goal proposa
 for those two. Their tests assert the template targets, the gap items and the path steps, and claim
 no plan.
 
-**F-I5-GOLDEN-01 still bounds the progress read, and `apply` does not close it.** A journey that has
-never had a path change applied serves its derived path at `GET .../path` but cannot answer
-`GET .../path/progress`: progress pins a *stored* path version, and only `apply_path_change` files
-one — while `apply`, like `preview`, requires a stored *current* path and answers `NOT_FOUND`
-without one, so it cannot file the first. The role journey therefore files that first version
-through the adapter (below) and then applies one reviewed availability change after reading the
-path, and only then reads progress; the project and new-stack journeys stop at the path read.
-Nothing here asserts that progress answers on a never-changed journey and nothing here fixes the
-filing.
+**The progress read is no longer blocked by a missing path version.** A journey that has never had a
+change applied now answers `GET .../path` *and* holds a stored path version, because that read files
+it; a first change can therefore be previewed and approved on a fresh journey. What still bounds the
+progress read is the *plan*: the fold reads the path version and the approved plan in one
+transaction, so a goal kind with no committed planner asset (F-I5-ASSETS-01) is refused because it
+holds no approved plan, not because it holds no path. The role journey approves a plan, applies one
+reviewed availability change and reads progress at the stored successor; the project and new-stack
+journeys stop at the path read and the tests assert that their path row *does* exist.
 
 Everything is synthetic and offline: the frozen `backend-01` advert and candidate texts, the
 committed `i2-i4` corpus sources, `example.invalid` locators, invented answer prose and a copy of
@@ -1082,6 +1074,7 @@ def _compose(
     goals = SqliteGoalStore(engine, clock=instant)
     profiles = SqliteSkillProfileStore(engine)
     gaps = SqliteGoalGapStore(engine)
+    paths = SqliteSkillPathStore(engine)
     handlers: dict[str, OperationHandler] = {}
     handlers.update(SkillProfileService(store=profiles, clock=instant).handlers())
     handlers.update(
@@ -1094,7 +1087,7 @@ def _compose(
     )
     handlers.update(
         LearningPathService(
-            goals=goals, catalog=catalog, profiles=profiles, gaps=gaps, clock=instant
+            goals=goals, catalog=catalog, profiles=profiles, paths=paths, clock=instant
         ).handlers()
     )
     handlers.update(
@@ -1489,15 +1482,12 @@ def _run_journey(engine: Engine, scenario: GoalScenario) -> ServedJourney:
     stated = _execute(composed, SET_GOAL, scope, _goal_payload(scenario), Goal)
     goal = _revise(composed, scenario, stated)
     gap = _execute(composed, DERIVE_GOAL_GAP, scope, DeriveGoalGapPayload(), GoalGap)
+    # The read files the version it derives, so this answer is already the stored version 1 and no
+    # adapter call outside a service is needed (the F-I5-GOLDEN-01 limitation is closed).
     path = _execute(
         composed, DERIVE_LEARNING_PATH, scope, DeriveLearningPathPayload(), SkillPathVersion
     )
-    # Finding F-I5-GOLDEN-01: the derivation returns version 1 without writing it, and no
-    # registered operation files a first path version, so the real adapter files it here. Every
-    # value the row contains was derived by the engine on the line above.
-    SqliteSkillPathStore(engine).store_path(
-        scope, path, watermark=gap.watermark, stored_at=FIRST_INSTANT
-    )
+    assert path.version == 1
     suffix = scenario.goal_type.value
     # The plan step is the registered operation's own answer, dispatched through the facade exactly
     # as the mounted route's client dispatches it (finding F-I5-GOLDEN-03).
@@ -1835,13 +1825,16 @@ def test_the_journey_reaches_every_stage_for_one_goal_kind(
     assert served.attempt.attempt_number == 1
     assert served.evaluation.attempt_id == served.attempt.id
     # The gap reports the four closed states with counts that describe its own item list, and the
-    # step fold reports one entry per step of the stored path.
+    # step fold reports one entry per step of the journey's *current* stored path. The settled
+    # derivation is that version: the first read filed version 1 and the re-derivation after the
+    # plan and the judgement filed its successor, so the fold pins the successor.
     assert served.settled_gap.target_count == len(served.goal.targets)
-    assert {step.step_key for step in served.progress_check.steps} >= {
-        step.step_key for step in served.path.steps
+    assert served.settled_path.version == served.path.version + 1
+    assert {step.step_key for step in served.progress_check.steps} == {
+        step.step_key for step in served.settled_path.steps
     }
     # Progress and export are non-empty documents at the approved plan version.
-    assert served.progress_check.path_version == served.path.version
+    assert served.progress_check.path_version == served.settled_path.version
     assert served.progress_report.plan_version == served.plan.version
     assert served.export.plan_version == served.plan.version
     assert served.export.content_hash
@@ -2157,8 +2150,8 @@ def test_the_committed_documents_are_accepted(engine: Engine) -> None:
 # the exit criterion is about what a learner reaches over HTTP: a goal stated, a gap, a path and a
 # progress read, a restart that serves the same bytes, and two deletions that remove exactly what
 # they promised. Every write and read below is a `TestClient` call carrying the session's cookie and
-# `X-CSRF-Token`; no test here calls a service or a composition. One stated exception remains: the
-# first derived path version, which no registered operation files (F-I5-GOLDEN-01).
+# `X-CSRF-Token`; no test here calls a service, a composition or an adapter to write: the path read
+# files the version it derives (F-I5-GOLDEN-01 is closed), so nothing has to be filed by hand.
 
 
 @dataclass(frozen=True, slots=True)
@@ -2820,47 +2813,21 @@ def _served_export(
     )
 
 
-def _filed_first_path(
-    engine: Engine, scope: Scope, path: httpx.Response, gap: httpx.Response
-) -> None:
-    """File the first derived path version, which no registered operation files.
-
-    Finding F-I5-GOLDEN-01, restated because this section otherwise reaches no service: the path
-    read answers the derived document at version 1 without storing it, `apply_path_change` requires
-    a stored current path, and the progress fold pins a stored version. This test therefore files
-    the document the route just answered, through the same adapter the composition binds, and every
-    value in that row was derived by the engine on the line above. It is not a repair: the defect is
-    parked with its own evidence and its own card, and this module does not fix it.
-
-    Args:
-        engine: The application's engine over the migrated database.
-        scope: Owner and journey the path belongs to.
-        path: The path read this version is filed from.
-        gap: The gap read whose watermark the path was ordered at.
-    """
-    SqliteSkillPathStore(engine).store_path(
-        scope,
-        SkillPathVersion.model_validate(path.json()["result"]),
-        watermark=GoalGap.model_validate(gap.json()["result"]).watermark,
-        stored_at=FIRST_INSTANT,
-    )
-
-
 def _walk_mounted_journey(
     client: httpx.Client, engine: Engine, scenario: GoalScenario
 ) -> MountedJourney:
     """Walk one goal kind through the mounted routes this card lists.
 
     The order is the learner's: register, create the journey, save the profile, state the goal and
-    its one revision, read the gap and the path. The role journey then approves a plan, files the
-    first path version (F-I5-GOLDEN-01), applies one reviewed availability change, reads the
-    progress document and renders the export. The project and new-stack journeys stop at the path
-    read: the planner's scripted selection cannot choose a per-goal proposal, so their journey
-    reaches the goal, the gap and the path and no plan (F-I5-ASSETS-01).
+    its one revision, read the gap and the path — which files the path version it derives. The role
+    journey then approves a plan, applies one reviewed availability change, reads the progress
+    document and renders the export. The project and new-stack journeys stop at the path read: the
+    planner's scripted selection cannot choose a per-goal proposal, so their journey reaches the
+    goal, the gap and the path and no plan (F-I5-ASSETS-01).
 
     Args:
         client: A client whose cookie jar is empty when this is called.
-        engine: The application's engine, used only for the two filings named above.
+        engine: The application's engine, read for the row counts a test asserts and never written.
         scenario: Goal kind the journey states.
 
     Returns:
@@ -2891,7 +2858,6 @@ def _walk_mounted_journey(
     plan_version: int | None = None
     if scenario.goal_type is GoalType.ROLE:
         plan_version = _generated_and_approved(client, csrf, token, journey, journey_version)
-        _filed_first_path(engine, Scope(owner_id=owner, journey_id=journey), path, gap)
         applied = _applied_change(
             client,
             csrf,
@@ -2907,6 +2873,9 @@ def _walk_mounted_journey(
         settled = client.get(_journey_address(journey, "/goal-gap"))
         assert settled.status_code == 200, settled.text
         documents["gap"] = settled.content
+        # The applied change stored the path's successor, so the document a restart reproduces is
+        # the one the route now answers rather than the version the learner first reviewed.
+        documents["path"] = client.get(_journey_address(journey, "/path")).content
         progress = client.get(_journey_address(journey, "/path/progress"))
         assert progress.status_code == 200, progress.text
         documents["progress"] = progress.content
@@ -3007,9 +2976,10 @@ def _receipt_counts(response: httpx.Response) -> Mapping[str, int]:
 def test_a_role_goal_completes_through_the_mounted_routes(migrated_db_path: Path) -> None:
     """A role goal states, reads its gap and path, approves a plan and reads progress.
 
-    Every stage is a route call with the session cookie and `X-CSRF-Token`. F-I5-GOLDEN-01 shapes
-    one step: the journey applies one reviewed availability change after reading the path, because
-    the progress fold pins a *stored* path version and only `apply_path_change` files one.
+    Every stage is a route call with the session cookie and `X-CSRF-Token`. The progress read needs
+    no prior write of its own: the path read filed version 1 and the journey then applies one
+    reviewed availability change, so the fold pins the stored successor rather than a version only
+    an adapter call could have written.
     """
     with _mounted(migrated_db_path) as (client, _engine):
         served = _walk_mounted_journey(client, _engine, SCENARIOS[0])
@@ -3048,7 +3018,8 @@ def test_a_role_goal_completes_through_the_mounted_routes(migrated_db_path: Path
     assert progress_read.status_code == 200, progress_read.text
     fold = cast("Mapping[str, object]", report["progress_check"])
     metrics = cast("Mapping[str, object]", report["progress_report"])
-    assert _as_int(fold["path_version"]) == path.version + 1
+    assert path.version == 2
+    assert _as_int(fold["path_version"]) == path.version
     assert _as_int(fold["goal_version"]) == goal.version
     assert _as_int(metrics["path_version"]) == _as_int(fold["path_version"])
     # Nothing has been attempted yet, so the report states zero minutes learned and no skill row
@@ -3074,15 +3045,18 @@ def test_a_project_goal_reads_its_template_targets_gap_and_path_through_the_moun
     """A project goal reaches its goal, gap and path over HTTP, and stops at the path read.
 
     The template's targets arrive labelled from the reviewed document, the gap reports one item per
-    target at the pins the goal states, and the path orders them. No plan is generated: the
-    planner's scripted selection cannot choose a per-goal proposal (F-I5-ASSETS-01), so this journey
-    proves the goal layer and states no plan claim.
+    target at the pins the goal states, and the path orders them and files the version it derived.
+    No plan is generated: the planner's scripted selection cannot choose a per-goal proposal
+    (F-I5-ASSETS-01), so this journey proves the goal layer and states no plan claim.
     """
     with _mounted(migrated_db_path) as (client, engine):
         served = _walk_mounted_journey(client, engine, SCENARIOS[1])
-        # The journey stops at the path read, so a progress read is refused rather than answered
-        # with an empty document: no plan was generated for it (F-I5-ASSETS-01) and no path version
-        # was filed, which are the two facts the fold needs (F-I5-GOLDEN-01).
+        # The path read filed its version, so the fold's path half is satisfied: only the approved
+        # plan is missing, which the committed prompt tree cannot serve for this goal kind
+        # (F-I5-ASSETS-01). The refusal is that one fact, not a missing path row.
+        filed = SqliteSkillPathStore(engine).current_path(
+            Scope(owner_id=served.owner, journey_id=served.journey)
+        )
         unplanned = client.get(
             _journey_address(served.journey, "/path/progress"),
             headers=_session_headers(served.token),
@@ -3108,9 +3082,15 @@ def test_a_project_goal_reads_its_template_targets_gap_and_path_through_the_moun
     assert path.profile_version == 1
     unearned = {item.skill_id for item in gap.items if item.state is not GoalGapState.EVIDENCED}
     assert {step.skill_id for step in path.steps} == unearned
-    # The journey holds no plan, so no progress read is claimed for it: the route answers the
-    # not-found an unknown identifier answers rather than an empty document, and the walk captured
-    # no progress answer to compare.
+    # The read materialised the journey's first path version, which is the change this card makes:
+    # before it, no `skill_path` row existed for a journey that had never had a change applied.
+    assert filed is not None
+    assert filed.path == path
+    assert filed.path.version == 1
+    # The journey still holds no approved plan, so the progress fold — which reads the path *and*
+    # the approved plan in one transaction — answers the not-found an unknown identifier answers
+    # rather than an empty document. That is F-I5-ASSETS-01's plan limitation, and it is now the
+    # only reason: the path half of the fold is satisfied above.
     assert unplanned.status_code == 404, unplanned.text
     assert "progress" not in served.documents
 
@@ -3126,6 +3106,9 @@ def test_a_new_stack_goal_reads_its_template_targets_gap_and_path_through_the_mo
     """
     with _mounted(migrated_db_path) as (client, engine):
         served = _walk_mounted_journey(client, engine, SCENARIOS[2])
+        filed = SqliteSkillPathStore(engine).current_path(
+            Scope(owner_id=served.owner, journey_id=served.journey)
+        )
         unplanned = client.get(
             _journey_address(served.journey, "/path/progress"),
             headers=_session_headers(served.token),
@@ -3151,7 +3134,10 @@ def test_a_new_stack_goal_reads_its_template_targets_gap_and_path_through_the_mo
     assert added_item.basis is TargetBasis.LEARNER_ADDED
     assert LEARNER_ADDED_SKILL in {step.skill_id for step in path.steps}
     assert path.goal_version == goal.version
-    # As with the project journey, the progress read is refused rather than answered empty.
+    # As with the project journey, the read filed the first path version and the progress read is
+    # refused for the one remaining fact: no approved plan exists for this goal kind.
+    assert filed is not None
+    assert filed.path.version == 1
     assert unplanned.status_code == 404, unplanned.text
     assert "progress" not in served.documents
 

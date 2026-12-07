@@ -4,7 +4,10 @@ This is the receipt for card **G5.03**. It records what
 `backend/tests/invariants/test_i5_golden.py` proves about the three golden journeys **through the
 routes `create_app` publishes**, plus the restart identity and both deletions.
 
-Head: `927997f` (`i5-a`), clean tree at the start of the card.
+Head: `927997f` (`i5-a`), clean tree at the start of the card. Updated by card **F-PATH-FILE-01**
+(lane `i5-e`), which closes the F-I5-GOLDEN-01 limitation recorded in section 5: the path read now
+files the version it derives, so no adapter call in this module writes a path row and the two
+template journeys' progress refusals are now the plan's, not the path's.
 
 The card's exit criterion is not "the engine can derive a path". It is that a learner with a role,
 project or new-stack goal can state it, read the gap, read the path, survive a restart, and see a
@@ -17,22 +20,23 @@ with the session cookie and `X-CSRF-Token`.
 | Test | What it proves | Result |
 | --- | --- | --- |
 | `test_a_role_goal_completes_through_the_mounted_routes` | Registration → journey → profile → goal → one target removal → gap → path → plan generation and approval → one reviewed availability change → progress → export → download, all over HTTP | passed |
-| `test_a_project_goal_reads_its_template_targets_gap_and_path_through_the_mounted_routes` | The reviewed project template's targets arrive labelled `project_template`; one gap item per target; the path covers exactly the non-evidenced items; the progress read is refused, because no plan and no filed path exist | passed |
-| `test_a_new_stack_goal_reads_its_template_targets_gap_and_path_through_the_mounted_routes` | The reviewed stack template's targets plus the one `learner_added` target reach the gap and the path; the progress read is refused for the same two reasons | passed |
+| `test_a_project_goal_reads_its_template_targets_gap_and_path_through_the_mounted_routes` | The reviewed project template's targets arrive labelled `project_template`; one gap item per target; the path covers exactly the non-evidenced items; the read filed that path as the journey's version 1; the progress read is refused because no approved plan exists | passed |
+| `test_a_new_stack_goal_reads_its_template_targets_gap_and_path_through_the_mounted_routes` | The reviewed stack template's targets plus the one `learner_added` target reach the gap and the path; the read filed version 1; the progress read is refused for the plan reason alone | passed |
 | `test_a_restart_returns_byte_identical_documents_for_every_goal` | A second `create_app` over the same migrated file, re-presenting the first session's cookie, answers the identical bytes for goal, gap and path of all three goals, and for the role journey's progress and filed export note | passed |
 | `test_journey_deletion_removes_the_goal_and_the_path_and_keeps_the_profile` | The receipt is the route's answer; the goal, path and record rows are gone; every journey read is the unknown-journey refusal; the owner profile reads back byte-identical | passed |
 | `test_account_deletion_removes_the_profile_and_leaves_the_shared_catalogue_unchanged` | The receipt names the account, states the profile count; profile, goal, journey and projection rows are gone; the shared catalogue is identical in rows and in bytes read by a second owner; the session stops authenticating | passed |
 | `test_the_golden_documents_carry_no_private_or_provider_text` | No served goal, gap, path, progress or export note carries the learner's address, provider prompt/model provenance, an operation-run identifier, a credential shape, the learner's own profile or change note, or the advert's prose | passed |
 
-Module total: **21 passed** (the fourteen I5.12 tests plus these seven).
+Module total: **24 passed** (seventeen facade-level tests plus these seven), re-measured at the
+F-PATH-FILE-01 head.
 
 ## 2. The three goals
 
 | Goal | Stated over | Reaches | Stops at |
 | --- | --- | --- | --- |
 | role — "Backend platform engineer" over the advert `backend-01` | `POST /goal` with the journey's saved job snapshot; targets derived from the advert's reviewed requirements, then one employer target removed | goal, gap, path, approved plan, progress, export, download | — |
-| project — `idempotent-write-endpoint` | `POST /goal` with the reviewed template slug | goal, gap, path | the path read (F-I5-ASSETS-01) |
-| new-stack — `csharp-background-service` plus one learner-added `skill:api-idempotency` | `POST /goal` with the reviewed template slug, then `PUT /goal-targets` | goal, gap, path | the path read (F-I5-ASSETS-01) |
+| project — `idempotent-write-endpoint` | `POST /goal` with the reviewed template slug | goal, gap, path (and the stored version it files) | the progress read (F-I5-ASSETS-01: no plan) |
+| new-stack — `csharp-background-service` plus one learner-added `skill:api-idempotency` | `POST /goal` with the reviewed template slug, then `PUT /goal-targets` | goal, gap, path (and the stored version it files) | the progress read (F-I5-ASSETS-01: no plan) |
 
 The role journey reaches the advert through the mounted routes rather than a seeded document:
 `POST /inputs` captures the frozen `backend-01` advert and candidate texts, `POST /analyses` runs
@@ -112,21 +116,29 @@ template slug. A per-goal proposal therefore cannot be selected. Those two journ
 the gap and the path and claim no plan; their progress read is refused, and the tests assert that
 refusal rather than an empty document. `gameplay-01` is not included (L5.05 is parked).
 
-**F-I5-GOLDEN-01 — a never-changed journey cannot answer the progress read.** `GET .../path` serves
-the derived document at version 1 without storing it, `GET .../path/progress` pins a **stored** path
-version, and `apply_path_change` is the only writer of a `skill_path` row — while `apply` itself
-requires a stored current path and answers `NOT_FOUND` without one. A journey that has never had a
-path change applied therefore cannot read progress. The role journey applies one reviewed
-availability change after reading the path and only then reads progress; the project and new-stack
-journeys stop at the path read. Nothing here asserts progress answers on a never-changed journey and
-nothing here fixes the filing — it is parked with its own evidence and its own card.
+**The path read files the version it derives (F-I5-GOLDEN-01, closed).** `GET .../path` runs
+`derive_learning_path`, which now materialises what it derives: when the caller pins nothing and the
+journey holds no stored version at those pins, the document is filed as the journey's first stored
+path version, at version 1. A repeated read at the same pins answers that row unchanged — same
+version, same bytes, no second row and no clock read — and a derivation at new pins is filed at
+`current.version + 1`, so two rows never both declare version 1. A **pinned** read reviews a proposed
+derivation rather than the current path and files nothing, a **refused** derivation (a gap item
+outside the reviewed catalogue, a cyclic graph, a missing row) raises before any write, and the
+injected commit clock is consulted only when a row is about to be written. The filing is
+`LearningPathService.derive_and_file`; `PathChangeService.preview` still calls the pure `derive`, so a
+preview writes nothing and the I5.06 invariants stay green.
 
-**One filing is the test's own, and only one.** `_filed_first_path` stores the derived path version
-through `SqliteSkillPathStore.store_path`, the adapter the composition binds, because no registered
-operation files a first version (F-I5-GOLDEN-01). Every value in that row was derived by the engine on
-the line above. No other write in the mounted section reaches a service, store or composition: the
-advert, its analyses, its reviews, the goal, the gap, the path, the plan, the change, the progress
-read, the export and both deletions are route calls.
+What that changes for a learner: a fresh journey can read its path *and* holds a stored version, so
+a first path change can be previewed and approved without any prior write, and the progress fold has
+a path version to pin. No write in this module reaches an adapter by hand any more: the advert, its
+analyses, its reviews, the goal, the gap, the path, the plan, the change, the progress read, the
+export and both deletions are all route calls.
+
+**What still bounds the progress read is the plan, not the path.** The fold reads the path version
+and the approved plan in one transaction. The role journey approves a plan, applies one reviewed
+availability change and reads progress at the stored successor; the project and new-stack journeys
+hold no plan because the committed prompt tree cannot serve a per-goal proposal (F-I5-ASSETS-01), so
+their progress read is still refused — but their path row now exists, and the tests assert it.
 
 **F-I5-GOLDEN-03 — the facade's `generate_plan` registration is still unsatisfied.** The catalogue
 registers `PlanGenerationResult` while the composed handler returns a bare `PlanVersion`, so the

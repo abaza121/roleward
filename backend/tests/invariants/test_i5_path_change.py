@@ -542,7 +542,7 @@ def _derive(engine: Engine, catalog: GoalCatalog | None = None) -> SkillPathVers
         goals=SqliteGoalStore(engine, clock=_FixedClock()),
         profiles=SqliteSkillProfileStore(engine),
         catalog=_catalog() if catalog is None else catalog,
-        gaps=SqliteGoalGapStore(engine),
+        paths=SqliteSkillPathStore(engine),
         clock=_UnreadClock(),
     ).derive(_scope(), DeriveLearningPathPayload())
 
@@ -1295,3 +1295,42 @@ def test_a_preview_over_a_cyclic_graph_is_refused_and_writes_nothing(engine: Eng
     assert _family_counts(engine) == before
     # The composed catalogue still previews the same change, so the cycle probe is what was refused.
     assert _preview(engine, _request(path, goal_version=2)).removed
+
+
+def test_a_preview_over_a_read_materialised_path_writes_nothing_beyond_that_row(
+    engine: Engine,
+) -> None:
+    """A journey whose only path was filed by its read gains no row from a preview or a decline.
+
+    The read materialises version 1, so the preview has a stored path to measure against — which is
+    the case this store has to keep pure. The preview writes nothing beyond the row the read filed,
+    reads no clock, and a caller that never approves writes nothing at all.
+    """
+    _seed_profile(engine)
+    _seed_goal(engine, _goal(_learner_target(FIRST), _learner_target(SECOND)))
+    _store_gap(engine)
+    # The read files version 1 through the service the composition binds, not through the adapter.
+    path = LearningPathService(
+        goals=SqliteGoalStore(engine, clock=_FixedClock()),
+        profiles=SqliteSkillProfileStore(engine),
+        catalog=_catalog(),
+        paths=SqliteSkillPathStore(engine),
+        clock=_FixedClock(),
+    ).derive_and_file(_scope(), DeriveLearningPathPayload())
+    assert path.version == 1
+    assert _projection_count(engine, SKILL_PATH_PROJECTION_KIND) == 1
+    before = _family_counts(engine)
+    clock = _CountingClock()
+
+    preview = _preview(engine, _request(path), clock=clock)
+
+    # The preview over a read-materialised path is empty in diff terms and moves nothing: the row
+    # the read filed is still the only one, and the clock the apply would read was never consulted.
+    assert preview.expected_path_version == 1
+    assert preview.added == () and preview.removed == () and preview.reordered == ()
+    assert clock.reads == 0
+    assert _family_counts(engine) == before
+    assert _projection_count(engine, SKILL_PATH_PROJECTION_KIND) == 1
+    current = SqliteSkillPathStore(engine).current_path(_scope())
+    assert current is not None
+    assert current.path == path
