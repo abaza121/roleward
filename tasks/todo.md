@@ -331,6 +331,7 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | INF-A03 | F `blobfish` | — | — | dispatched: queued job over HTTP |
 | INF-A08 | E `sandworm` | `de1857a` | `843a2e7` | merged; 62 reservations/live-budget/budget tests + 29 migration/work-item tests; migration head 0007 unchanged; ruff/format/mypy 193 files clean, pyright 0. Limitation: `call_kind` is validated but not stored, and a second settle answers unknown instead of repeating the first answer |
 | INF-C05 | C `skate` | `2f13e91` | `d654631` | merged; 66 focused + 40 telemetry/gateway tests; scripted low command 6 unmeasured rows, live low refused redacted with zero calls; ruff/format/mypy clean, pyright 0. Limitation: `live.py` has no extra request-body seam, so live low stays refused and unmeasured |
+| INF-D06 | D `comber` | `a121080` | `9c58c30` | merged; 89 compact/extraction tests; fixture-only compact advert proposal expands to the identical strict `JobAnalystProposal` and passes `job_task` span extraction; 1310 vs 1676 bytes (366 saved, `scripted_bytes`); section windows tile 158/158 code points; measured arm refused by design. Limitations: explicit-with-text reuses `unknown_passage`, fixture case id is not a registry id |
 | INF-B03 | G `prawn` | — | — | dispatched: goal advert progress from the durable contract, with the synchronous fallback |
 
 ### Repair cards
