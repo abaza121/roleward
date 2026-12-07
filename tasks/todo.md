@@ -33,8 +33,13 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   binding and regenerated artefacts; 97 tests in the three named modules, then 3131 backend and 536
   Vitest / 57 Playwright at the merged head. One accepted mechanical deviation: `test_i2_plans.py`
   route count and its `_Surface` double (boundary-change rule, `c935286` precedent).
-- [ ] **LIVE.07 · Bounded live golden-path harness** · lane D `ctx_1c7f3f12c08f` still in flight; the
-  orchestrator runs it once at the merged head with `DEPLOY_API_KEY` and the ledger copy.
+- [x] **LIVE.07 · Bounded live golden-path harness** · merged as `1df5079` (lane `0794026`) and run
+  once by the orchestrator at the merged head with `DEPLOY_API_KEY` and a copy of the shared ledger.
+  Receipt: `docs/evidence/i5/cp14/live-journey.{json,md}`. The live job analysis **committed**
+  (9,696/43,695 tokens, 7,914 micro-USD); the candidate analysis was **refused
+  `INVALID_MODEL_OUTPUT`**, so the journey stopped before plan/lesson/tutor/assessment. CP13
+  criterion 10 stays **partial** with named evidence. The first attempt exposed a harness defect
+  (a provider timeout recorded as `INVALID_DOCUMENT`), fixed before the recorded run.
 - [ ] **P.07 · Revision-diff UI** · queued behind `P.04-ROUTE`; `W5.08` reuses its component.
 - [x] **P.02 · `gameplay-01`** · parked by owner decision (F-GOLDEN-11); its still-live dispatch was
   stopped and the work belongs to `L5.05`. Not restarted.
@@ -92,7 +97,12 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `docs/evidence/i5/cp14/`; `eelgrass` and any owner-held lane-E worktree are untouched.
   Allowlist: `docs/evidence/i5/cp14/**`, `.orca/state.json`.
 
-- [ ] **X5.03 · Freeze the I5 contracts and publish `schema/v4/`** · lane A · est 1.5 · deps: X5.02
+- [x] **X5.03 · Freeze the I5 contracts and publish `schema/v4/`** · lane A · est 1.5 · deps: X5.02
+  <sub>Done at `1c524a7` (lane `52356cd`): five contract modules (23 new models/enums), the additive
+  `schema/v4/` set (23 files), `SCHEMA_I5_SET`, and 12 contract tests. `export-schemas` is
+  byte-idempotent and v1–v3 are untouched; 3200 backend tests at the merge. Accepted deviations: the
+  drift test's exported-enum filter narrowed to `enums.py` targets, a pure `path_content_hash`
+  helper so `SkillPathVersion.content_hash` is checkable, and no `contracts_manifest.json` exists.</sub>
   Add `engine/contracts/skill_profile.py`, `goal.py` and `path.py` with `SkillProfileVersion`,
   `ProfileSkill`, `SelfReportedLevel`, `GoalType`, `Goal`, `GoalTarget`, `TargetBasis`,
   `SkillPathVersion`, `PathStep`, `StepKind`, `StepState`, `ProgressCheck`, `PathChangeRequest`,
@@ -193,7 +203,11 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/roleward/engine/runtime/goal_templates.py`, `evaluations/manifests/**`,
   `backend/tests/invariants/test_i5_goal_templates.py`.
 
-- [ ] **L5.03 · Load, seed and pin the graph and templates** · lane B · est 0.8 · deps: L5.01, L5.02
+- [x] **L5.03 · Load, seed and pin the graph and templates** · lane B · est 0.8 · deps: L5.01, L5.02
+  <sub>Done at `9f1b3d1` (lane `cb685b8`): `runtime/goal_catalog.py` composes seed + graph + templates
+  read-only (`graph-v1+templates-v1`, composed digest `dbecedc5…`), delegates the vocabulary seed to
+  the existing catalog adapter (`WRITTEN` then `UNCHANGED`), and `check-fixtures` now verifies both
+  new manifests. 11 invariant tests; 3211 backend tests at the merge.</sub>
   Add `runtime/goal_catalog.py`: a pure loader that validates both documents against the accepted
   seed, exposes the graph version and template version, and seeds them idempotently through the
   existing catalog path. W5.09a wires the start-up seed; this card supplies the function and proves
@@ -389,7 +403,13 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
 
 ## Web
 
-- [ ] **W5.01 · Split the public landing route and the guarded workspace** · lane C · est 0.8 · deps: X5.02
+- [x] **W5.01 · Split the public landing route and the guarded workspace** · lane C · est 0.8 · deps: X5.02
+  <sub>Done at `292b1ba` (lane `c5098eb`): public tree at `/` (`PublicShell`, landing placeholder,
+  sign-in, register, not-found) and guarded tree at `/app` with every existing child; the session
+  read is lazy, so `GET /` issues **zero** `/api/` requests; the `/app` prefix swept 26 files. Full
+  gate green at the merge: typecheck, lint, 538 Vitest, build, `gen:api` no diff, 58 Playwright
+  (including the zero-request and unknown-`/app` tests). One mechanical out-of-allowlist line in
+  `SettingsDataPage.test.tsx` (the new required context member), recorded as Q-I5-002.</sub>
   Make `/` public and move the existing workspace routes under `/app`; keep the session guard's
   return-path behaviour, update the shell navigation, the not-found copy and the shell/e2e route
   table. The public route must not call `/auth/session`, a journey read or any owner-scoped query, so
@@ -604,7 +624,13 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/tests/adapters/test_i5_search_registry.py`,
   `backend/tests/invariants/test_i5_search_rights.py`.
 
-- [ ] **B5.08 · Add the local production shape** · lane E · est 1.0 · deps: X5.05 (stretch)
+- [x] **B5.08 · Add the local production shape** · lane E · est 1.0 · deps: X5.05 (stretch)
+  <sub>Done at `b32f7ad` (lane `0fde7c9`): multi-stage API `Dockerfile`, `web.Dockerfile` +
+  `nginx.conf`, `compose.yaml` (api, migrate, web, one volume), `/healthz` healthcheck,
+  `deploy/README.md` and three `ROLEWARD_DEPLOY_*` entries in `.env.example`. Proven without a
+  daemon: `docker compose config` resolves, `roleward.api --check` exits 0, `/healthz` answered 200,
+  `npm run build` + `vite preview` served the index. **No image was built** — the daemon is down,
+  and the README records that.</sub>
   Add `deploy/Dockerfile` (multi-stage API), `deploy/compose.yaml` (API, migrate, nginx-served
   `dist`), a `/healthz` health check, a `.env.example` and a documented run. No cloud, TLS, domain,
   Postgres or worker decision. If Docker is unavailable, the card proves the Dockerfile/compose
