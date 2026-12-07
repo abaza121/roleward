@@ -106,7 +106,7 @@ to implement.
 |---|---|---|
 | Journey content | 90 days after the last activity | Nothing. No purge job exists. |
 | Telemetry | 30 days | `purge_expired` exists in the local sink and deletes event files older than 30 days, but no scheduler or startup action calls it. |
-| Backups | 14 days | Nothing. The only documented backup is a manual `VACUUM INTO` command; there is no schedule and no expiry. |
+| Backups | 14 days | Backups are created by `python -m roleward.dev backup`, kept at most 14 days by the purge that applies this window, and a restore must be verified with `--restore-drill`; nothing schedules either command. |
 | Provider retention | None assumed | Nothing. Fixture mode makes no provider call; the opt-in live mode is implemented and was used for synthetic cases under the owner's ledger (LIVE.04/LIVE.05), so no provider-retention guarantee is relied on. |
 
 Three statements follow from that table, and a fourth covers the families D-09 does not name.

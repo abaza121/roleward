@@ -11,6 +11,8 @@ Usage:
     uv run python -m roleward.dev verify [--db PATH]
     uv run python -m roleward.dev purge-retention --db PATH [--storage PATH] [--backup-dir PATH]
         [--now ISO-8601] [--dry-run]
+    uv run python -m roleward.dev backup --db PATH [--backup-dir PATH] [--now ISO-8601]
+        [--restore-drill]
     uv run python -m roleward.dev live-smoke [--budget-usd AMOUNT] [--db PATH] [--report PATH]
     uv run python -m roleward.dev probe-provider --db PATH
     uv run python -m roleward.dev optimize-prompts --report PATH --decision TEXT
@@ -100,15 +102,28 @@ through the product's own journey-deletion path — the same one-transaction cas
 receipt a learner's delete writes — then removes telemetry event files older than
 `ROLEWARD_RETENTION_TELEMETRY_DAYS` and backup files older than `ROLEWARD_RETENTION_BACKUP_DAYS`.
 Every window is "older than", so a record exactly at its boundary is kept, and a backup is the file
-B5.03 writes: `<storage>/backups/roleward-YYYY-MM-DDTHHMMSSZ.sqlite3`. The command prints one
+`backup` writes: `<storage>/backups/roleward-YYYY-MM-DDTHHMMSSZ.sqlite3`. The command prints one
 summary line of counts and windows, never a journey identifier or stored text, and is safe to run
 repeatedly: a second run at the same instant purges nothing and reports zeros. `--dry-run` selects
 and reports exactly what a real run would remove and writes nothing at all, and `--now` fixes the
 instant so a dry run and the run that follows it describe the same selection.
 
+`backup` writes one verified backup and, with `--restore-drill`, proves it can be restored. It opens
+the live database read-only, so a backup can never write to the file it copies: `VACUUM INTO` writes
+the copy under a staging name inside the backup directory, `verify_backup` checks integrity, foreign
+keys, the recorded Alembic revision and one row count per inventory family, and only then is the
+file renamed to `roleward-YYYY-MM-DDTHHMMSSZ.sqlite3` — the name `purge-retention` recognises, so
+the 14-day window applies to it. A failed copy or a failed check leaves no file behind under any
+name. `--restore-drill` copies the new backup to a temporary path inside the backup directory,
+verifies the copy, reads one migrated fact from it through the engine the application uses, then
+deletes it; a drill never restores over the live path and never overwrites an existing file. `--now`
+fixes the name so a test can pin it, and a naive instant is refused. Both commands print one summary
+line of a file name, byte counts and row counts, never a path outside the configured root and never
+a stored value, and neither schedules anything.
+
 This is developer tooling only: it is not a learner interface. Only `verify`, the two passage
-commands, `live-smoke`, `probe-provider`, `purge-retention` and a live `optimize-prompts` open a
-database.
+commands, `live-smoke`, `probe-provider`, `purge-retention`, `backup` and a live `optimize-prompts`
+open a database.
 """
 
 from __future__ import annotations
@@ -176,6 +191,12 @@ from roleward.api.settings import (
     load_settings,
 )
 from roleward.dev import optimize, packs
+from roleward.dev.backup import (
+    backup_directory_for,
+    create_backup,
+    drill_destination,
+    restore_drill,
+)
 from roleward.dev.fixtures import check_fixtures
 from roleward.dev.live import (
     SMOKE_PROBE_CALLS,
@@ -1153,6 +1174,54 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="select and report exactly what a real run would remove, and delete nothing",
     )
+    backup_parser = subcommands.add_parser(
+        "backup",
+        help="write one verified backup and optionally prove it can be restored",
+        description=(
+            "Copy the database with VACUUM INTO over a read-only connection, verify the copy "
+            "(integrity, foreign keys, the recorded Alembic revision and one row count per "
+            "inventory family) and publish it as "
+            "roleward-YYYY-MM-DDTHHMMSSZ.sqlite3 in the backup directory. Nothing schedules this "
+            "command. --restore-drill restores the new copy to a temporary path, verifies it, "
+            "reads one migrated fact from it and deletes it; the live database is never the target "
+            "and an existing file is never overwritten."
+        ),
+    )
+    backup_parser.add_argument(
+        "--db",
+        metavar="PATH",
+        type=Path,
+        required=True,
+        help="database file to back up; required, so no configured path is copied by accident",
+    )
+    backup_parser.add_argument(
+        "--backup-dir",
+        metavar="PATH",
+        type=Path,
+        default=None,
+        help=(
+            "directory the backup is written into; defaults to <storage>/backups, the directory "
+            "purge-retention reads. It is created when absent"
+        ),
+    )
+    backup_parser.add_argument(
+        "--now",
+        metavar="ISO-8601",
+        type=_instant,
+        default=None,
+        help=(
+            "timezone-aware instant the backup is taken at, whose UTC seconds name the file; "
+            "defaults to the current UTC instant. A naive instant is refused"
+        ),
+    )
+    backup_parser.add_argument(
+        "--restore-drill",
+        action="store_true",
+        help=(
+            "restore the new backup to a temporary path, verify it, read one migrated fact from "
+            "it and delete it; the live database is never the target"
+        ),
+    )
     return parser
 
 
@@ -1673,6 +1742,92 @@ def _purge_retention(
         return EXIT_INTERNAL_ERROR
     print(report.summary_line())
     return EXIT_OK
+
+
+def _backup(
+    database: Path, backup_directory: Path | None, now: datetime | None, *, drill: bool
+) -> int:
+    """Run the `backup` subcommand and print its one or two summary lines.
+
+    Args:
+        database: Database file to back up. It is required, so no configured path is copied by
+            accident.
+        backup_directory: Directory the backup is written into, or `None` for `<storage>/backups`
+            from the configured settings.
+        now: Instant the backup is taken at, or `None` for the current UTC instant.
+        drill: Whether to prove the new backup by restoring it to a temporary path.
+
+    Returns:
+        `EXIT_OK` when the backup was published and, if asked, its drill passed, and
+        `EXIT_INTERNAL_ERROR` when the copy, the check or the drill failed.
+
+    Notes:
+        The failure message names the step and the path the caller supplied, never a value read from
+        the database or a stored row: a backup failure is exactly the moment a driver message could
+        quote content. Nothing is scheduled here and no thread is started; one invocation writes one
+        copy and, when asked, proves it. The expiry both receipts state is
+        `ROLEWARD_RETENTION_BACKUP_DAYS`, the same value `purge-retention` applies to the file, so a
+        receipt and the purge cannot disagree about how long a copy lives.
+    """
+    try:
+        settings = load_settings()
+    except SettingsError as error:
+        # The settings message names settings and never a configured value, so it is safe to print.
+        print(
+            json.dumps(
+                {"command": "backup", "problems": [str(error)], "status": "configuration"},
+                sort_keys=True,
+            )
+        )
+        return EXIT_INTERNAL_ERROR
+    directory = backup_directory_for(settings) if backup_directory is None else backup_directory
+    instant = utc_now() if now is None else now
+    try:
+        receipt = create_backup(
+            database, directory, now=instant, retention_days=settings.retention_backup_days
+        )
+    except (OSError, SQLAlchemyError, ValueError) as error:
+        print(json.dumps(_backup_problem("backup", database, error), sort_keys=True))
+        return EXIT_INTERNAL_ERROR
+    print(receipt.summary_line())
+    if not drill:
+        return EXIT_OK
+    try:
+        proved = restore_drill(
+            directory / receipt.name,
+            drill_destination(directory / receipt.name, directory, clock=instant),
+            clock=instant,
+            retention_days=receipt.retention_days,
+        )
+    except (OSError, SQLAlchemyError, ValueError) as error:
+        print(json.dumps(_backup_problem("restore-drill", database, error), sort_keys=True))
+        return EXIT_INTERNAL_ERROR
+    print(proved.summary_line())
+    return EXIT_OK
+
+
+def _backup_problem(command: str, database: Path, error: BaseException) -> dict[str, object]:
+    """Build the refusal a failed backup or drill prints instead of a summary line.
+
+    Args:
+        command: The step that failed, `backup` or `restore-drill`.
+        database: Database the caller named, so the message points at the input rather than a row.
+        error: The failure that stopped the step.
+
+    Returns:
+        One JSON object naming the command, the database and the failure class, and nothing else. A
+        driver message can quote a statement and its parameters and a validation message can quote a
+        stored identifier, so no exception text is repeated; the class name says which step failed
+        without carrying a value.
+    """
+    return {
+        "command": command,
+        "problems": [
+            f"the {command} could not complete against {database}: {type(error).__name__}, so no "
+            "unverified copy was published"
+        ],
+        "status": "incomplete",
+    }
 
 
 def _retention_problem(database: Path, error: BaseException) -> str:
@@ -2305,6 +2460,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             cast("Path | None", arguments.backup_dir),
             cast("datetime | None", arguments.now),
             dry_run=bool(arguments.dry_run),
+        )
+    if arguments.command == "backup":
+        return _backup(
+            cast("Path", arguments.db),
+            cast("Path | None", arguments.backup_dir),
+            cast("datetime | None", arguments.now),
+            drill=bool(arguments.restore_drill),
         )
     # `required=True` on the subparsers means no other command can reach this branch.
     raise AssertionError(f"unhandled developer command {arguments.command!r}")
