@@ -12,6 +12,11 @@
  * the criterion results; this page states that it is not a grade, that one judged attempt cannot
  * establish competency, and that competency state comes from evidence and projections rather than
  * from this panel. The learner reads the per-criterion detail instead.
+ *
+ * **The feedback belongs to one attempt.** The notice states that this feedback is on this attempt
+ * only and that a retry files a new attempt with its own identifier, so a retry can never read as an
+ * edit of the judgement on screen. The provenance names the judgement and the attempt it was made
+ * against as the filed record they already are.
  */
 import { useId } from "react";
 import type { JSX } from "react";
@@ -152,6 +157,11 @@ export function JudgementPanel({ evaluation, rubric }: JudgementPanelProps): JSX
           this page deliberately does not present that aggregate as a grade or an overall verdict.
           The criterion results below are the whole judgement you can read here.
         </p>
+        <p>
+          This feedback is on this attempt only: a retry submits a new attempt with its own
+          identifier, and this attempt and its judgement stay filed as separate records a retry
+          never overwrites.
+        </p>
       </div>
       <section aria-labelledby={feedbackTitleId}>
         <h3 className={styles.sectionTitle} id={feedbackTitleId}>
@@ -170,6 +180,13 @@ export function JudgementPanel({ evaluation, rubric }: JudgementPanelProps): JSX
           Where this judgement came from
         </h3>
         <dl className={styles.facts}>
+          <div className={styles.fact}>
+            <dt className={styles.factTerm}>Filed record</dt>
+            <dd className={styles.factValue}>
+              Judgement <code className={styles.code}>{evaluation.id}</code> on attempt{" "}
+              <code className={styles.code}>{evaluation.attempt_id}</code>
+            </dd>
+          </div>
           <div className={styles.fact}>
             <dt className={styles.factTerm}>Model</dt>
             <dd className={styles.factValue}>

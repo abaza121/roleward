@@ -611,12 +611,16 @@ function deferred(): { readonly promise: Promise<void>; readonly release: () => 
 }
 
 /**
- * Reads the value of one text control the test looked up by its label.
+ * Reads the value of one form control the test looked up by its label.
  * @param element Control the test looked up.
  * @returns The control's value, or the empty string for an element without one.
  */
 function valueOf(element: HTMLElement): string {
-  if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
+  if (
+    element instanceof HTMLTextAreaElement ||
+    element instanceof HTMLInputElement ||
+    element instanceof HTMLSelectElement
+  ) {
     return element.value;
   }
   return "";
@@ -1262,5 +1266,286 @@ describe("AssessmentPage", () => {
     await expectAnnouncement(/replayed/i);
     await screen.findByRole("region", { name: "The judgement of this attempt" });
     expect(recorder.submissions).toHaveLength(1);
+  });
+
+  it("states the five-step sequence once and adds no control to it", async () => {
+    // Arrange
+    serve();
+    renderAssessment(TARGET);
+
+    // Act: the ready view opens above the frozen target it describes.
+    await screen.findByRole("heading", { level: 1, name: "Assess your work" });
+    const sequence = screen.getByRole("region", { name: "How this works" });
+
+    // Assert: one ordered list states the five steps in the learner's words, in this order.
+    expect(within(sequence).getAllByRole("listitem").map((step) => step.textContent)).toEqual([
+      "Write your answer in your own words.",
+      "Read the criteria the answer is judged against.",
+      "Submit this attempt.",
+      "Read the rubric feedback on the attempt.",
+      "Choose whether to retry or to review what was filed.",
+    ]);
+    expect(screen.getAllByRole("region", { name: "How this works" })).toHaveLength(1);
+    expect(screen.getAllByText("Write your answer in your own words.")).toHaveLength(1);
+    const targetRegion = screen.getByRole("region", {
+      name: "The frozen material this attempt is judged against",
+    });
+    expect(
+      sequence.compareDocumentPosition(targetRegion) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Assert: the list names the order only, with no control, no score and no promise of a pass.
+    expect(within(sequence).queryAllByRole("button")).toHaveLength(0);
+    expect(within(sequence).queryAllByRole("link")).toHaveLength(0);
+    expect(within(sequence).queryAllByRole("textbox")).toHaveLength(0);
+    expect(within(sequence).queryAllByRole("combobox")).toHaveLength(0);
+    expect(sequence.querySelectorAll("a, button, input, select, textarea")).toHaveLength(0);
+    expect(sequence.textContent).not.toMatch(/pass|fail|score|grade|%/iu);
+  });
+
+  it("keeps the criteria reachable before the attempt form", async () => {
+    // Arrange
+    serve();
+    renderAssessment(TARGET);
+
+    // Act
+    await screen.findByRole("heading", { level: 1, name: "Assess your work" });
+    const rubric = screen.getByRole("region", {
+      name: "The rubric your response is judged against",
+    });
+    const attempt = screen.getByRole("region", { name: "Your attempt" });
+    const form = screen.getByRole("region", { name: "Your response" });
+
+    // Assert: the whole rubric is in document order before the attempt region and its form.
+    expect(
+      rubric.compareDocumentPosition(attempt) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      rubric.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(within(rubric).getAllByRole("listitem")).toHaveLength(CRITERIA.length);
+    // It stays inspectable rather than being moved behind a disclosure or a pointer-only panel.
+    expect(rubric.closest("details")).toBeNull();
+    expect(rubric.closest("[aria-expanded]")).toBeNull();
+  });
+
+  it("labels the attempt region and keeps the submit control's name", async () => {
+    // Arrange
+    serve();
+    renderAssessment(TARGET);
+
+    // Act
+    await screen.findByRole("heading", { level: 1, name: "Assess your work" });
+    const attempt = screen.getByRole("region", { name: "Your attempt" });
+
+    // Assert: the region carries the sequence's own words as its heading.
+    expect(within(attempt).getByRole("heading", { name: "Your attempt" })).toBeDefined();
+
+    // Assert: the submit control keeps its existing name and is the only control that sends.
+    const submit = within(attempt).getByRole("button", { name: "Submit this attempt" });
+    expect(submit.hasAttribute("disabled")).toBe(false);
+    expect(within(attempt).getAllByRole("button")).toHaveLength(1);
+
+    // Assert: the form fields and the four published assistance levels behave as before.
+    expect(within(attempt).getByRole("textbox", { name: "Your response" })).toBeDefined();
+    const assistance = within(attempt).getByRole("combobox", {
+      name: "Assistance you received",
+    });
+    expect(
+      Array.from(assistance.querySelectorAll("option")).map((option) => option.textContent),
+    ).toEqual([
+      "Choose how much help you had",
+      "No assistance: I worked this out independently",
+      "Hints or partial guidance",
+      "I was shown a direct solution",
+      "Not recorded: I cannot say how much help I had",
+    ]);
+  });
+
+  it("says the judgement is feedback on this attempt and that a retry keeps the earlier one inspectable", async () => {
+    // Arrange
+    serve();
+    renderAssessment(TARGET);
+    await screen.findByRole("region", { name: "Your attempt" });
+
+    // Act: one attempt is written and judged.
+    fillResponse(RESPONSE_TEXT);
+    submitAttempt();
+    const judgement = await screen.findByRole("region", {
+      name: "The judgement of this attempt",
+    });
+
+    // Assert: one sentence ties the feedback to this attempt and says a retry files a new record.
+    const sentence =
+      "This feedback is on this attempt only: a retry submits a new attempt with its own identifier, " +
+      "and this attempt and its judgement stay filed as separate records a retry never overwrites.";
+    expect(judgement.textContent).toContain(sentence);
+    expect(screen.getAllByText(/This feedback is on this attempt only/)).toHaveLength(1);
+
+    // Assert: the retry is the existing submit control, and no second retry was added.
+    const attempt = screen.getByRole("region", { name: "Your attempt" });
+    expect(within(attempt).getAllByRole("button", { name: "Submit this attempt" })).toHaveLength(
+      1,
+    );
+    expect(screen.queryByRole("button", { name: /retry/iu })).toBeNull();
+
+    // Act: the retry is submitted, which is a new attempt rather than an edit of the first.
+    submitAttempt();
+    await waitFor(() => {
+      expect(
+        screen.getByRole("region", { name: "The judgement of this attempt" }).textContent,
+      ).toContain("Attempt two");
+    });
+
+    // Assert: the guarantee is stated for the new attempt too, and still only once.
+    expect(
+      screen.getByRole("region", { name: "The judgement of this attempt" }).textContent,
+    ).toContain(sentence);
+    expect(screen.getAllByText(/This feedback is on this attempt only/)).toHaveLength(1);
+    expect(
+      within(screen.getByRole("region", { name: "Your attempt" })).getAllByRole("button", {
+        name: "Submit this attempt",
+      }),
+    ).toHaveLength(1);
+  });
+
+  it("keeps the learner's answer after a failed submission and offers the existing retry", async () => {
+    // Arrange: the submission route refuses the attempt with its documented code.
+    const recorder = serve({
+      submit: () =>
+        jsonResponse(
+          503,
+          failureBody("SOURCE_UNAVAILABLE", "The attempt could not be stored yet.", {
+            retryable: true,
+          }),
+        ),
+    });
+    renderAssessment(TARGET);
+    await screen.findByRole("region", { name: "Your attempt" });
+
+    // Act
+    fillResponse(RESPONSE_TEXT);
+    submitAttempt();
+    const alert = await screen.findByRole("alert");
+
+    // Assert: the alert keeps its own title, the published code and the recovery sentence.
+    await waitFor(() => {
+      expect(document.activeElement).toBe(alert);
+    });
+    expect(alert.textContent).toContain("Your attempt was not saved");
+    expect(within(alert).getByText(/SOURCE_UNAVAILABLE/)).toBeDefined();
+    expect(alert.textContent).toContain(
+      "Trying again sends the same attempt under the same replay key",
+    );
+
+    // Assert: the answer and the assistance choice stay exactly as the learner left them.
+    expect(valueOf(screen.getByRole("textbox", { name: "Your response" }))).toBe(RESPONSE_TEXT);
+    expect(valueOf(screen.getByRole("combobox", { name: "Assistance you received" }))).toBe(
+      "unassisted",
+    );
+
+    // Assert: every frozen reference stays on screen, unchanged by the failure.
+    const frozen = screen.getByRole("region", {
+      name: "The frozen material this attempt is judged against",
+    });
+    expect(within(frozen).getByText(PACK_ID)).toBeDefined();
+    expect(frozen.textContent).toContain(RUBRIC_ID);
+    expect(frozen.textContent).toContain(RUBRIC_VERSION);
+    expect(within(frozen).getByText(String(LESSON_VERSION))).toBeDefined();
+    expect(
+      within(screen.getByRole("region", { name: "The rubric your response is judged against" }))
+        .getAllByRole("listitem"),
+    ).toHaveLength(CRITERIA.length);
+
+    // Assert: the existing submit control is the offered retry, enabled and under its own name.
+    const attempt = screen.getByRole("region", { name: "Your attempt" });
+    const retry = within(attempt).getByRole("button", { name: "Submit this attempt" });
+    expect(retry.hasAttribute("disabled")).toBe(false);
+    expect(recorder.submissions).toHaveLength(1);
+  });
+
+  it("keeps every frozen reference and the rubric identifier verbatim", async () => {
+    // Arrange
+    serve();
+    renderAssessment(TARGET);
+
+    // Act
+    await screen.findByRole("heading", { level: 1, name: "Assess your work" });
+    const frozen = screen.getByRole("region", {
+      name: "The frozen material this attempt is judged against",
+    });
+
+    // Assert: every reference the lesson passed is printed as the lesson passed it, in order.
+    const facts = Array.from(frozen.querySelectorAll("dl > div")).map((row) => [
+      row.querySelector("dt")?.textContent ?? "",
+      row.querySelector("dd")?.textContent ?? "",
+    ]);
+    expect(facts).toEqual([
+      ["Journey", JOURNEY_ID],
+      ["Activity", ACTIVITY_ID],
+      ["Source pack", `${PACK_ID} at version 2`],
+      ["Lesson version", String(LESSON_VERSION)],
+      ["Rubric", `${RUBRIC_ID} at version ${RUBRIC_VERSION}`],
+    ]);
+    // The identifiers are printed as data, so no rendering can reword or abbreviate them.
+    expect(within(frozen).getByText(JOURNEY_ID).tagName).toBe("CODE");
+    expect(within(frozen).getByText(RUBRIC_ID).tagName).toBe("CODE");
+    expect(within(frozen).getByText(PACK_ID).tagName).toBe("CODE");
+
+    // Assert: the rubric keeps its own record and revision, with every criterion's identifier.
+    const rubric = screen.getByRole("region", {
+      name: "The rubric your response is judged against",
+    });
+    expect(rubric.textContent).toContain(`rubric version ${RUBRIC_VERSION}`);
+    for (const criterion of CRITERIA) {
+      expect(rubric.textContent).toContain(criterion.id);
+      expect(within(rubric).getByText(criterion.id).tagName).toBe("CODE");
+    }
+  });
+
+  it("keeps the filed attempts and assistance history keyboard reachable", async () => {
+    // Arrange: the feedback read lists the dispute already filed against the judgement.
+    serve({ feedback: (request) => feedbackDocument(request, null, [DISPUTE_REVIEW]) });
+    renderAssessment(TARGET);
+    await screen.findByRole("region", { name: "Your attempt" });
+
+    // Act: one attempt is judged, and its filed history is read back.
+    fillResponse(RESPONSE_TEXT);
+    submitAttempt();
+    const judgement = await screen.findByRole("region", {
+      name: "The judgement of this attempt",
+    });
+    await screen.findByText("Dispute");
+
+    // Assert: the judgement names the filed record with this attempt's own identifier.
+    const record = within(judgement).getByText("Filed record").closest("div");
+    expect(record?.textContent).toContain(EVALUATION_ID);
+    expect(record?.textContent).toContain(ATTEMPT_ID);
+    expect(judgement.querySelectorAll("[tabindex='-1']")).toHaveLength(0);
+
+    // Assert: the assistance history stays readable beside it and is not hidden from the keyboard.
+    const frozen = screen.getByRole("region", {
+      name: "The material this attempt is frozen against",
+    });
+    expect(within(frozen).getByText("Attempt 1")).toBeDefined();
+    expect(frozen.textContent).toContain("None: the answer was recorded as unassisted");
+    expect(frozen.querySelectorAll("[aria-hidden='true']")).toHaveLength(0);
+    expect(frozen.closest("[aria-hidden='true']")).toBeNull();
+
+    // Assert: every filed review is a list item with its own heading, in the accessibility tree.
+    const reviews = screen.getByRole("region", {
+      name: "Reviews filed against this judgement",
+    });
+    const filed = within(reviews).getByRole("listitem");
+    expect(within(filed).getByRole("heading", { name: "Dispute" })).toBeDefined();
+    expect(filed.textContent).toContain(DISPUTE_REVIEW.rationale);
+    expect(reviews.querySelectorAll("[aria-hidden='true']")).toHaveLength(0);
+    expect(reviews.closest("[aria-hidden='true']")).toBeNull();
+    expect(reviews.querySelectorAll("[tabindex='-1']")).toHaveLength(0);
+
+    // Assert: the filing controls that reach the history are enabled buttons, not pointer-only.
+    expect(screen.getByRole("button", { name: "File this review" }).hasAttribute("disabled")).toBe(
+      false,
+    );
   });
 });
