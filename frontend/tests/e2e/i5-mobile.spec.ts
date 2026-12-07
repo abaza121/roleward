@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base } from "@playwright/test";
-import type { ConsoleMessage, Page } from "@playwright/test";
+import type { ConsoleMessage, Locator, Page } from "@playwright/test";
 import { stubI5Api } from "./fixtures/i5Mobile";
 
 /**
@@ -59,6 +59,9 @@ const GOAL_HEADING = "Goal and gap";
 
 /** Heading of the gap editor region inside the goal page. */
 const GAP_EDITOR_HEADING = "Change what this goal asks for";
+
+/** Largest number of Tab presses a reachability walk in this file may take before it fails. */
+const TAB_REACHABILITY_BOUND = 10;
 
 /**
  * One surface this file measures.
@@ -282,6 +285,35 @@ async function widthOf(page: Page): Promise<number> {
 }
 
 /**
+ * Presses Tab until one control has focus, failing when it is unreachable.
+ *
+ * The bound is a reachability assertion, not a timing workaround: a control the shell's own focus
+ * order cannot reach is a keyboard defect, while a fixed number of presses fails on the shell's
+ * structure instead and would have to be re-counted whenever a stop is added in front of it.
+ * @param page The browser page under test.
+ * @param target Control that must receive focus.
+ * @param bound Largest number of presses attempted before the control is reported unreachable.
+ */
+async function tabUntilFocused(
+  page: Page,
+  target: Locator,
+  bound: number = TAB_REACHABILITY_BOUND,
+): Promise<void> {
+  // The check comes first and survives the last press, so a control that is already focused costs no
+  // press and one reachable on the bound-th press is still found rather than reported missing.
+  for (let presses = 0; presses <= bound; presses += 1) {
+    const focused = await target.evaluate((element) => element === document.activeElement);
+    if (focused) {
+      return;
+    }
+    if (presses < bound) {
+      await page.keyboard.press("Tab");
+    }
+  }
+  throw new Error(`the control was not reachable in ${String(bound)} presses`);
+}
+
+/**
  * Measures one rendered surface inside the browser.
  *
  * The measurement is explicit about what counts as a target. A control whose own box is smaller than
@@ -488,9 +520,11 @@ test("test_the_rail_is_usable_by_keyboard_at_375_px_and_survives_a_reload", asyn
   await page.keyboard.press("Tab");
   await expect(page.getByRole("link", { name: "Skip to main content" }).first()).toBeFocused();
 
-  // Assert: the next stop is the drawer's opener, which the rail puts before its own content.
-  await page.keyboard.press("Tab");
+  // Assert: the opener is reachable from the skip link with the Tab key alone. The banner's build
+  // metadata disclosure now sits between them, so the walk asserts the destination rather than
+  // counting the stops in front of it.
   const opener = navigation.getByRole("button", { name: OPENER_NAME });
+  await tabUntilFocused(page, opener);
   await expect(opener).toBeFocused();
 
   // Act: open the drawer, then close it with Escape without a pointer ever touching the page.
@@ -1016,8 +1050,11 @@ test("test_every_page_is_zoomable_to_200_percent_without_losing_content", async 
         await hasVisibleBox(page, "h1"),
         `${surface.name} lost its top-level heading at ${viewport.label}`,
       ).toBe(true);
+      // The section heading is read from the page's own landmark: the shell's navigation group
+      // labels sit inside the drawer's panel, which stays in the DOM while closed, so a
+      // document-order heading query finds a hidden one ahead of the page's.
       expect(
-        await hasVisibleBox(page, "h2"),
+        await hasVisibleBox(page, "main h2"),
         `${surface.name} lost its first section heading at ${viewport.label}`,
       ).toBe(true);
     }
