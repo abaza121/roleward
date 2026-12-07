@@ -41,17 +41,20 @@ filters on the same scope inside its own statements. A journey belonging to anot
 that does not exist and a journey this owner does not hold therefore produce the identical
 `NOT_FOUND` body, status and headers for every body alike (D-06/T22).
 
-The progress read publishes the fold, and one member is deferred
----------------------------------------------------------------
-`GET .../path/progress` answers `PathProgressResult`, carrying `progress_check` — the I5.07 fold:
-the pinned path and goal versions, the watermark, one state per step key, the next step and its
-reason. The US-14 metrics document (learning time, tasks completed and evidence-backed skill states
-as separate measures) is I5.08's and is not merged on this branch, so this route does not publish a
-member for it: a guessed shape would become a published contract no engine produces. When I5.08
-merges, its document joins the same result model as a **second member** beside `progress_check`, and
-nothing else about this route changes. The two stay separate members because a step state is not a
-skill state (D-29): a `done` step never demonstrates a skill, and no member of this document can be
-read as if it did.
+The progress read publishes two documents, and they stay apart
+-------------------------------------------------------------
+`GET .../path/progress` answers `PathProgressResult` with two members. `progress_check` is the I5.07
+fold: the pinned path and goal versions, the watermark, one state per step key, the next step and
+its reason. `progress_report` is the US-14 read (I5.08): the learning minutes, the planned and
+completed activity counts, the attempt and accepted-judgement counts, and one evidence-linked row
+per stored skill state with its `demonstrated`, `needs_review` and `not_assessed` totals.
+
+The two are separate members because a step state is not a skill state (D-29): `done` records that
+the step's own kind of work happened, and it never demonstrates the skill the step teaches. No
+member of this document therefore holds a step state and a skill state together, so a completed
+step cannot be read as a promoted skill. The optional `path_version` thread pins the fold alone;
+metrics always describe the journey's current path and approved plan, because they are a
+whole-journey statement rather than a per-version diff.
 
 The path-change pair is a preview and an approval
 -------------------------------------------------
@@ -107,7 +110,6 @@ from roleward.engine.contracts.ids import JourneyId
 from roleward.engine.contracts.path import (
     PathChangePreview,
     PathChangeRequest,
-    ProgressCheck,
     SkillPathVersion,
 )
 from roleward.engine.contracts.scope import Scope
@@ -842,9 +844,15 @@ def read_journey_path(
         "carries no percentage and no minutes arithmetic. A step state never promotes a skill: "
         "this read publishes no skill state, no evidence and no proficiency, so a completed step "
         "cannot be read as a demonstrated skill. A threaded path version that is not the current "
-        "one, a journey of another account and an unknown journey are answered identically. An "
-        "optional `path_version` and `plan_version` pin exactly the versions the caller reviewed, "
-        "so a state recorded against an earlier path stays readable after a change was applied."
+        "one, a journey of another account and an unknown journey are answered identically. The "
+        "result carries two documents that are never merged: the step fold above, and the US-14 "
+        "progress report — learning minutes as the approved plan's estimate rather than elapsed "
+        "time, planned and completed activity counts, attempt and accepted-judgement counts, and "
+        "one evidence-linked row per stored skill state with separate `demonstrated`, "
+        "`needs_review` and `not_assessed` totals. A `done` step never appears as a demonstrated "
+        "skill, because a step state and a skill state are different vocabularies. An optional "
+        "`path_version` and `plan_version` pin exactly the fold's versions, so a step state "
+        "recorded against an earlier path stays readable after a change was applied."
     ),
     responses={
         401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
@@ -862,11 +870,10 @@ def read_journey_path_progress(
     path_version: Annotated[RecordVersion | None, Query(ge=1)] = None,
     plan_version: Annotated[RecordVersion | None, Query(ge=1)] = None,
 ) -> PathProgressEnvelope:
-    """Fold the step progress inside the caller's owner and journey.
+    """Fold the step progress and report the US-14 metrics, as two separate documents.
 
-    The US-14 metrics document (I5.08) is not published here: it is not merged on this branch. When
-    it lands it joins `PathProgressResult` as a second member beside `progress_check`; the two stay
-    separate so a step state can never be read as a skill state.
+    Both members come from the one journey scope and neither is derived from the other, so a `done`
+    step is published as a step state and never as a skill state.
 
     Args:
         response: Response the no-store header is attached to.
@@ -887,11 +894,13 @@ def read_journey_path_progress(
         PermissionFailure: `UNAUTHENTICATED` (401) without a session, raised before this handler.
     """
     _require_journey(store, scope)
-    fold: ProgressCheck = surface.read_path_progress(
+    fold, report = surface.read_path_progress(
         scope, GetProgressPayload(path_version=path_version, plan_version=plan_version)
     )
     response.headers[CACHE_CONTROL_HEADER] = NO_STORE
-    return PathProgressEnvelope(result=PathProgressResult(progress_check=fold))
+    return PathProgressEnvelope(
+        result=PathProgressResult(progress_check=fold, progress_report=report)
+    )
 
 
 @router.post(

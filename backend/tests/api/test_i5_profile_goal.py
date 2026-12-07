@@ -47,7 +47,10 @@ from sqlalchemy import Engine, Table, func, select
 
 from roleward.adapters.persistence.goals import SqliteGoalStore
 from roleward.adapters.persistence.paths import SqliteGoalGapStore, SqliteSkillPathStore
-from roleward.adapters.persistence.projections import SqlitePathProgressStore
+from roleward.adapters.persistence.projections import (
+    SqlitePathProgressStore,
+    SqliteProjectionStore,
+)
 from roleward.adapters.persistence.skill_profile import SqliteSkillProfileStore
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import (
@@ -97,6 +100,7 @@ from roleward.engine.runtime.operation_registry import (
 )
 from roleward.engine.runtime.path_change import PathChangeService
 from roleward.engine.runtime.path_progress import PathProgressService
+from roleward.engine.runtime.progress import ProgressReportService
 from roleward.engine.runtime.skill_profile import SkillProfileService
 
 #: Environment the fixture application reports. `test` is not `dev`, so no dev route is mounted.
@@ -662,7 +666,17 @@ def _serve(
     application = _build_app(
         engine,
         settings,
-        surface=GoalSurface(facade=composition.facade) if surface is None else surface,
+        surface=(
+            GoalSurface(
+                facade=composition.facade,
+                progress=ProgressReportService(
+                    paths=SqlitePathProgressStore(engine),
+                    skills=SqliteProjectionStore(engine),
+                ),
+            )
+            if surface is None
+            else surface
+        ),
         profile=ProfileSurface(facade=composition.facade) if profile is None else profile,
     )
     _seed_account(engine, LEARNER)
@@ -1212,11 +1226,13 @@ def test_the_profile_and_goal_routes_are_not_mounted_on_create_app(tmp_path: Pat
         route.operation_id for route in profile_router.routes if isinstance(route, APIRoute)
     }
     assert profile_operation_ids == PROFILE_OPERATION_IDS
+    # `APIRoute.methods` is optional on the base class, so it is read through a default rather
+    # than assumed: every route this router declares states its methods.
     goal_routes_declared = {
         (method, route.path)
         for route in goal_router.routes
         if isinstance(route, APIRoute)
-        for method in route.methods
+        for method in (route.methods or ())
     }
     assert goal_routes_declared == {
         (method, _journey_path("{journey_id}", suffix)) for method, suffix in GOAL_ADDRESSES

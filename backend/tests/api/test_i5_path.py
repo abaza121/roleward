@@ -52,7 +52,10 @@ from sqlalchemy import Engine, func, select
 
 from roleward.adapters.persistence.goals import SqliteGoalStore
 from roleward.adapters.persistence.paths import SqliteGoalGapStore, SqliteSkillPathStore
-from roleward.adapters.persistence.projections import SqlitePathProgressStore
+from roleward.adapters.persistence.projections import (
+    SqlitePathProgressStore,
+    SqliteProjectionStore,
+)
 from roleward.adapters.persistence.skill_profile import SqliteSkillProfileStore
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import (
@@ -79,7 +82,7 @@ from roleward.api.routes.goal import router as goal_router
 from roleward.api.settings import LlmMode, Settings, TelemetryMode
 from roleward.api.telemetry import build_sink
 from roleward.dev import cli
-from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.contracts.enums import ErrorCode, SkillState
 from roleward.engine.contracts.path import (
     ProgressCheck,
     SkillPathVersion,
@@ -101,6 +104,12 @@ from roleward.engine.runtime.learning_path import LearningPathService
 from roleward.engine.runtime.operation_registry import OperationHandler, reviewed_skill_ids
 from roleward.engine.runtime.path_change import PathChangeService
 from roleward.engine.runtime.path_progress import PathProgressService
+from roleward.engine.runtime.progress import (
+    ProgressCounts,
+    ProgressReport,
+    ProgressReportService,
+    SkillEvidenceRow,
+)
 from roleward.engine.runtime.skill_profile import SkillProfileService
 
 #: Environment the fixture application reports. `test` is not `dev`, so no dev route is mounted.
@@ -161,10 +170,28 @@ PATH_OPERATION_IDS: Final[frozenset[str]] = frozenset(
 )
 
 #: The exact member set of the progress result document, excluding the contract's own
-#: `schema_version` that every `StrictModel` carries. Only `progress_check` is a result member: the
-#: US-14 metrics document is not published yet, so a second member would mean this card invented
-#: one.
-PROGRESS_RESULT_FIELDS: Final[frozenset[str]] = frozenset({"progress_check"})
+#: `schema_version` that every `StrictModel` carries.
+#:
+#: Both members are the engine's contracts, published unchanged: the step fold and the US-14 report.
+#: They stay separate members rather than one flattened document, so no member holds a step state
+#: and a skill state together.
+PROGRESS_RESULT_FIELDS: Final[frozenset[str]] = frozenset({"progress_check", "progress_report"})
+
+#: Members the US-14 report carries, so its three metric groups are asserted rather than sampled.
+PROGRESS_REPORT_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        "watermark",
+        "plan_version",
+        "path_version",
+        "counts",
+        "learned_minutes",
+        "planned_minutes",
+        "skills",
+        "demonstrated",
+        "needs_review",
+        "not_assessed",
+    }
+)
 
 #: Members the fold itself carries, so its shape is asserted rather than sampled.
 PROGRESS_CHECK_FIELDS: Final[frozenset[str]] = frozenset(
@@ -179,10 +206,11 @@ PROGRESS_CHECK_FIELDS: Final[frozenset[str]] = frozenset(
     }
 )
 
-#: Members that would betray a skill metric if one ever leaked onto the progress document. None of
-#: them belongs to a step fold, so their presence would be a state-promotion defect (D-29).
-SKILL_METRIC_FIELDS: Final[frozenset[str]] = frozenset(
-    {"skills", "state", "evidence_ids", "learning_time", "tasks_completed", "attempts"}
+#: Members that belong to the US-14 report and never to the step fold. Their presence on the fold
+#: would mean the two documents had been flattened, which is exactly what makes a step state
+#: readable as a skill state (D-29).
+REPORT_ONLY_FIELDS: Final[frozenset[str]] = frozenset(
+    {"skills", "state", "evidence_ids", "learned_minutes", "planned_minutes", "demonstrated"}
 )
 
 
@@ -529,7 +557,20 @@ def _serve(database_path: Path, *, surface: object | None = None) -> Generator[_
     settings = _settings(database_path)
     engine = create_sqlite_engine(database_path)
     composed = _composition(engine)
-    bound = GoalSurface(facade=composed.facade) if surface is None else surface
+    bound = (
+        GoalSurface(
+            facade=composed.facade,
+            # The US-14 read is not a catalogue operation: it reads the same path-progress store
+            # I5.07 folds and the journey's stored skill states, so both members come from one
+            # store rather than two adapters that could disagree.
+            progress=ProgressReportService(
+                paths=SqlitePathProgressStore(engine),
+                skills=SqliteProjectionStore(engine),
+            ),
+        )
+        if surface is None
+        else surface
+    )
     application = _build_app(engine, settings, surface=bound)
     _seed_account(engine, LEARNER)
     _seed_account(engine, STRANGER)
@@ -764,15 +805,16 @@ def test_the_path_read_answers_the_current_path_and_its_steps(harness: _Harness)
     assert response.headers["cache-control"] == "no-store"
 
 
-# --- The progress fold, and the deferral --------------------------------------------------------
+# --- The progress read: two documents -----------------------------------------------------------
 
 
-def test_the_progress_read_publishes_the_fold_and_no_skill_metric(harness: _Harness) -> None:
-    """The progress result carries the fold alone, and no member derived from a step state.
+def test_the_progress_read_carries_the_fold_and_the_us14_report_as_separate_members(
+    harness: _Harness,
+) -> None:
+    """The progress result carries the step fold and the US-14 report as two distinct members.
 
-    This is the substitute the coordinator authorised for the US-14 member: I5.08 is not merged on
-    this branch, so the route publishes `progress_check` and nothing else. The key set is asserted
-    exactly, so a second member cannot appear without this test failing.
+    Both are the engine's contracts published unchanged, and the key set is asserted exactly from
+    the router's own model, so a member cannot be added or merged without this test failing.
     """
     _seed_profile(harness.engine, _catalogued_skills()[0])
     _stated_goal(harness)
@@ -790,29 +832,32 @@ def test_the_progress_read_publishes_the_fold_and_no_skill_metric(harness: _Harn
     )
 
     # A journey whose active plan pointer names no approved version is a 404, identical to an
-    # unknown journey: this route does not invent a fold for a plan nobody approved.
+    # unknown journey: neither read invents a document for a plan nobody approved.
     assert response.status_code == 404, response.text
     assert _error_code(response) is ErrorCode.NOT_FOUND
 
-    # The published shape is asserted from the router's own model, so the allowlist is the contract
-    # rather than a copy of it.
+    # The published shape is the contract itself, so the allowlist cannot drift from it.
     result_fields = frozenset(PathProgressResult.model_fields) - {"schema_version"}
     assert result_fields == PROGRESS_RESULT_FIELDS
+    # Each member is its own contract document, published unchanged rather than re-declared.
+    assert PathProgressResult.model_fields["progress_check"].annotation is ProgressCheck
+    assert PathProgressResult.model_fields["progress_report"].annotation is ProgressReport
     assert frozenset(ProgressCheck.model_fields) == PROGRESS_CHECK_FIELDS
-    # And no skill metric is representable on either model.
-    assert result_fields & SKILL_METRIC_FIELDS == frozenset()
-    assert PROGRESS_CHECK_FIELDS & SKILL_METRIC_FIELDS == frozenset()
+    assert frozenset(ProgressReport.__dataclass_fields__) == PROGRESS_REPORT_FIELDS
+    # The two documents overlap only in the pins both must state, and never in a state, evidence or
+    # metric member: that is what keeps the step vocabulary and the skill vocabulary apart.
+    assert frozenset(ProgressCheck.model_fields) & PROGRESS_REPORT_FIELDS == {
+        "path_version",
+        "watermark",
+    }
+    assert PROGRESS_CHECK_FIELDS & REPORT_ONLY_FIELDS == frozenset()
 
 
 def test_a_step_state_is_never_reported_as_a_skill_state(migrated_db_path: Path) -> None:
-    """A stubbed fold of one `done` step is served with no skill, state or evidence member.
-
-    The served document is the real route's answer for a stubbed surface, so this proves the
-    transport publishes the fold exactly as the operation returned it and adds no skill metric of
-    its own.
-    """
+    """A `done` step's state appears only in the fold, never in the report's skill rows."""
     skill_id = _catalogued_skills()[0]
     key = step_key_for(skill_id, StepKind.LEARN)
+    other = _catalogued_skills(2)[1]
     fold = ProgressCheck(
         path_version=1,
         goal_version=1,
@@ -821,7 +866,18 @@ def test_a_step_state_is_never_reported_as_a_skill_state(migrated_db_path: Path)
         next_step=None,
         reason="Every step of this path is done.",
     )
-    stubbed = _StubProgressSurface(fold=fold)
+    report = _report(
+        skills=(
+            SkillEvidenceRow(
+                skill_id=other,
+                state=SkillState.NOT_ASSESSED,
+                evidence_ids=(),
+                objective_ids=(),
+                watermark=0,
+            ),
+        )
+    )
+    stubbed = _StubProgressSurface(fold=fold, report=report)
 
     with _serve(migrated_db_path, surface=stubbed) as served:
         response = served.client.get(
@@ -830,26 +886,36 @@ def test_a_step_state_is_never_reported_as_a_skill_state(migrated_db_path: Path)
 
     assert response.status_code == 200, response.text
     document = response.json()["result"]
-    # The result is the fold and nothing beside it: a US-14 member would appear here.
     assert set(document) - {"schema_version"} == PROGRESS_RESULT_FIELDS
-    assert cast("dict[str, object]", document["progress_check"])["steps"] == [
+
+    # The fold says the step is done, and it says nothing about the skill the step teaches.
+    check = cast("dict[str, object]", document["progress_check"])
+    assert check["steps"] == [
         {"schema_version": 1, "step_key": key, "state": StepState.DONE.value, "reason": None}
     ]
-    # A `done` step promotes no skill: neither the result nor the fold carries a skill member.
-    rendered = json.dumps(document)
-    for forbidden in ("skills", "evidence_ids", "learning_time", "tasks_completed"):
-        assert f'"{forbidden}"' not in rendered, forbidden
-    assert "demonstrated" not in rendered
-    # The fold still names its pins and its watermark, so a reader can tell what it describes.
-    check = cast("dict[str, object]", document["progress_check"])
     assert set(check) == PROGRESS_CHECK_FIELDS
+    # The fold carries no skill row, no evidence and no demonstrated count, so a done step has no
+    # member in which to be read as a promoted skill.
+    assert PROGRESS_CHECK_FIELDS & REPORT_ONLY_FIELDS == frozenset()
+
+    # The report's skill rows describe stored projections only: the done step's skill is absent,
+    # because a completion is not a skill state and no projection was written for it.
+    report_document = cast("dict[str, object]", document["progress_report"])
+    assert set(report_document) == PROGRESS_REPORT_FIELDS
+    rows = cast("list[dict[str, object]]", report_document["skills"])
+    assert [row["skill_id"] for row in rows] == [other]
+    assert SkillState.NOT_ASSESSED.value == rows[0]["state"]
+    # The step's skill appears nowhere in the report, and `demonstrated` is a report count only.
+    assert skill_id not in {cast("str", row["skill_id"]) for row in rows}
+    assert report_document["demonstrated"] == 0
+    assert "demonstrated" not in check
     assert stubbed.calls == ["read_path_progress"]
 
 
 def test_a_step_state_and_a_skill_state_are_reported_separately_for_the_same_skill(
     migrated_db_path: Path,
 ) -> None:
-    """For one skill, the step fold says `done` while the gap says the skill is not evidenced."""
+    """For one skill, the step fold says `done` while the report row says not assessed."""
     skill_id = _catalogued_skills()[0]
     key = step_key_for(skill_id, StepKind.LEARN)
     fold = ProgressCheck(
@@ -860,7 +926,18 @@ def test_a_step_state_and_a_skill_state_are_reported_separately_for_the_same_ski
         next_step=None,
         reason="Every step of this path is done.",
     )
-    stubbed = _StubProgressSurface(fold=fold)
+    report = _report(
+        skills=(
+            SkillEvidenceRow(
+                skill_id=skill_id,
+                state=SkillState.NOT_ASSESSED,
+                evidence_ids=(),
+                objective_ids=(),
+                watermark=0,
+            ),
+        )
+    )
+    stubbed = _StubProgressSurface(fold=fold, report=report)
 
     with _serve(migrated_db_path, surface=stubbed) as served:
         progress = served.client.get(
@@ -869,17 +946,19 @@ def test_a_step_state_and_a_skill_state_are_reported_separately_for_the_same_ski
 
     assert progress.status_code == 200, progress.text
     document = progress.json()["result"]
-    # The step for the skill is done, and the document says so without naming a skill state.
+    # The step for that skill is done.
     steps = cast("list[dict[str, object]]", document["progress_check"]["steps"])
     assert [step["state"] for step in steps] == [StepState.DONE.value]
     assert steps[0]["step_key"] == key
-    # The skill identifier appears only inside the step key, which is a path address rather than a
-    # skill claim, and no `state`, `skills` or `evidence_ids` member exists anywhere to hold one.
-    assert skill_id in cast("str", steps[0]["step_key"])
-    for member in SKILL_METRIC_FIELDS:
+    # And for the very same skill the report's row says the skill was never assessed: the two
+    # vocabularies answer different questions and neither is derived from the other.
+    rows = cast("list[dict[str, object]]", document["progress_report"]["skills"])
+    assert [row["skill_id"] for row in rows] == [skill_id]
+    assert rows[0]["state"] == SkillState.NOT_ASSESSED.value
+    # The step state appears only in the fold, and the skill state only in the report.
+    assert rows[0]["state"] != steps[0]["state"]
+    for member in REPORT_ONLY_FIELDS:
         assert member not in document["progress_check"]
-    # A completion is `done` and never `demonstrated`: the two vocabularies stay separate.
-    assert steps[0]["state"] != "demonstrated"
 
 
 def test_a_threaded_path_version_that_is_not_current_is_404_like_an_unknown_journey(
@@ -1176,7 +1255,7 @@ def test_an_oversize_change_body_is_refused_without_reaching_the_surface(
     migrated_db_path: Path,
 ) -> None:
     """A body past the cap is 413 and the surface is never dispatched to."""
-    stubbed = _StubProgressSurface(fold=_empty_fold())
+    stubbed = _StubProgressSurface(fold=_empty_fold(), report=_report())
     oversized = b'{"note": "' + b"x" * (MAX_GOAL_BODY_BYTES + 1024) + b'"}'
 
     with _serve(migrated_db_path, surface=stubbed) as served:
@@ -1209,11 +1288,13 @@ def test_the_path_routes_are_not_mounted_on_create_app(tmp_path: Path) -> None:
         assert operation_id not in rendered, operation_id
 
     # The router does declare its routes, so the surface exists and is merely not mounted.
+    # `APIRoute.methods` is optional on the base class, so it is read through a default rather
+    # than assumed: every route this router declares states its methods.
     declared = {
         (method, route.path)
         for route in goal_router.routes
         if isinstance(route, APIRoute)
-        for method in route.methods
+        for method in (route.methods or ())
     }
     assert addresses <= {path for _method, path in declared}
     assert {route.operation_id for route in goal_router.routes if isinstance(route, APIRoute)} == (
@@ -1257,6 +1338,35 @@ def _empty_fold() -> ProgressCheck:
     )
 
 
+def _report(*, skills: tuple[SkillEvidenceRow, ...] = ()) -> ProgressReport:
+    """Build one scripted US-14 report with no recorded work and the given skill rows.
+
+    Args:
+        skills: Skill-evidence rows the report carries, ordered by skill identifier.
+
+    Returns:
+        A validated `ProgressReport` whose three metric groups are separate members and whose
+        counts describe exactly the rows it was given.
+    """
+    return ProgressReport(
+        watermark=0,
+        plan_version=1,
+        path_version=1,
+        counts=ProgressCounts(
+            planned_activities=0,
+            completed_activities=0,
+            attempts=0,
+            accepted_evaluations=0,
+        ),
+        learned_minutes=0,
+        planned_minutes=0,
+        skills=skills,
+        demonstrated=sum(1 for row in skills if row.state is SkillState.DEMONSTRATED),
+        needs_review=sum(1 for row in skills if row.state is SkillState.NEEDS_REVIEW),
+        not_assessed=sum(1 for row in skills if row.state is SkillState.NOT_ASSESSED),
+    )
+
+
 @dataclass(slots=True)
 class _StubProgressSurface:
     """A surface stand-in that answers the progress read with one scripted fold.
@@ -1268,24 +1378,28 @@ class _StubProgressSurface:
 
     Attributes:
         fold: The `ProgressCheck` the progress read answers with.
+        report: The `ProgressReport` the progress read answers with beside the fold.
         calls: Names of the methods that were invoked, in order.
     """
 
     fold: ProgressCheck
+    report: ProgressReport
     calls: list[str] = field(default_factory=list[str])
 
-    def read_path_progress(self, scope: Scope, payload: object) -> ProgressCheck:
-        """Record the read and return the scripted fold.
+    def read_path_progress(
+        self, scope: Scope, payload: object
+    ) -> tuple[ProgressCheck, ProgressReport]:
+        """Record the read and return the two scripted documents.
 
         Args:
             scope: Journey-scoped authorisation the route bound.
             payload: The version pins; unused because the answer is scripted.
 
         Returns:
-            The scripted fold.
+            The scripted fold and report, as the surface's own contract states.
         """
         self.calls.append("read_path_progress")
-        return self.fold
+        return self.fold, self.report
 
     def __getattr__(self, name: str) -> object:
         """Refuse every method this stub does not implement.

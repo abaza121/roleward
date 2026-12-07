@@ -19,18 +19,19 @@ operations dispatch. This surface validates no payload of its own, writes no SQL
 transaction and reads no clock: it observes each operation's result document and reports the typed
 failure it raises, so the one central error mapper renders every refusal.
 
-**The progress read publishes the fold, and one member is deliberately not here yet.** The
-`get_progress` operation (I5.07) answers `ProgressCheck`: the pinned path and goal versions, the
-watermark, one state per step key, the next step and its reason. The US-14 metrics document
-(learning time, tasks completed, attempts and evidence-backed skill states as separate measures) is
-I5.08's, and it is not merged on this branch — `roleward.engine.runtime.progress` and its contract
-do not exist in this build. The `GET .../path/progress` route therefore publishes
-`PathProgressResult` carrying `progress_check` only. When I5.08 merges, its document joins this same
-result model as a **second member** beside `progress_check`, and nothing else about the route
-changes. The two stay separate members on purpose: a step state is not a skill state (D-29), so a
-reader can never mistake a `done` step for a demonstrated skill. This module names the deferral
-rather than inventing the missing shape, because a guessed contract here would become a published
-document no engine produces.
+**The progress read publishes two documents, and they stay apart.** `GET .../path/progress` answers
+`PathProgressResult` with two members. `progress_check` is the `get_progress` operation's fold
+(I5.07): the pinned path and goal versions, the watermark, one state per step key, the next step and
+its reason. `progress_report` is the US-14 read (I5.08): the learning time, the planned and
+completed activity counts, the attempt and accepted-judgement counts, and one evidence-linked row
+per stored skill-state projection with its `demonstrated`, `needs_review` and `not_assessed` totals.
+
+They are separate members on purpose, and that separation is the point of the read rather than a
+layout choice. A step state is not a skill state (D-29): `done` means the step's own kind of work
+was recorded, and it never demonstrates the skill the step teaches. A client therefore cannot read
+a completed step as a promoted skill, because no member of this document holds both vocabularies.
+The two documents are the engine's own contracts published unchanged — neither is re-declared here
+— so a client reads exactly what the operations validated.
 
 **The collaborator arrives through one documented seam.** `application_goal_surface` reads the
 application's instance from `app.state` under `GOAL_SURFACE_ATTRIBUTE`. `create_app` binds no
@@ -75,6 +76,7 @@ from roleward.engine.runtime.operation_registry import (
     GetProgressPayload,
     SetGoalPayload,
 )
+from roleward.engine.runtime.progress import ProgressReport, ProgressReportService
 
 #: Name the application's composed goal surface is stored under on `app.state`.
 GOAL_SURFACE_ATTRIBUTE: Final[str] = "goal_surface"
@@ -91,24 +93,27 @@ _NO_OPTIONS: Final[OperationOptions] = OperationOptions()
 
 
 class PathProgressResult(StrictModel):
-    """Result document of the path-progress read: the step fold, and no skill measure.
+    """Result document of the path-progress read: the step fold and the US-14 report.
 
-    The fold is `get_progress`'s own contract document, published unchanged so a client reads the
-    engine's answer rather than a re-derived second shape. It carries the pinned path and goal
-    versions, the event watermark it was folded at, one state per step key, the next step and the
-    reason — and no percentage, no minutes arithmetic and no skill state (D-29; ADR-014 §7).
+    Both members are the engine's own contract documents, published unchanged rather than
+    re-declared here, so a client reads exactly what the two operations validated.
 
-    The US-14 metrics document (I5.08) is not part of this model yet: it is not merged on this
-    branch, and inventing a member for it would publish a contract no engine produces. When it
-    lands it joins this model as a **second member** beside `progress_check`, which is why the two
-    are separate members rather than one flattened document: a step state can never be read as a
-    skill state.
+    They are deliberately not flattened into one document. `progress_check` reports what happened to
+    each *step* of the path, where `done` is defined by the step's kind; `progress_report` reports
+    the learner's *skill* evidence and their separate activity, attempt and minute metrics. A step
+    state never promotes a skill (D-29), so keeping the two members apart is what makes that
+    impossible to misread: no member of this document holds a step state and a skill state together.
 
     Attributes:
-        progress_check: The progress fold over one path version.
+        progress_check: The `get_progress` fold over one path version: its pins, its watermark, one
+            state per step key, the next step and the reason.
+        progress_report: The US-14 read: learning minutes, planned and completed activity counts,
+            attempt and accepted-judgement counts, and one evidence-linked row per skill state with
+            its `demonstrated`, `needs_review` and `not_assessed` totals.
     """
 
     progress_check: ProgressCheck
+    progress_report: ProgressReport
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,9 +129,15 @@ class GoalSurface:
             operation's own model, runs the handler with exactly the scope it was given and
             validates the handler's return value against the registered result model, so this
             surface never restates a boundary.
+        progress: The US-14 read, which is not a catalogue operation: it reports the metrics of one
+            journey's approved plan and stored skill states rather than one operation's result
+            document. It shares the journey-scoped read I5.07 folds, so the two members of
+            `PathProgressResult` are computed from one store rather than two adapters that could
+            disagree.
     """
 
     facade: OperationFacade
+    progress: ProgressReportService
 
     def read_goal(self, scope: Scope) -> Goal:
         """Read the journey's current goal version.
@@ -230,17 +241,29 @@ class GoalSurface:
         """
         return self._document(DERIVE_LEARNING_PATH, scope, payload, SkillPathVersion)
 
-    def read_path_progress(self, scope: Scope, payload: GetProgressPayload) -> ProgressCheck:
-        """Fold one journey's step progress at the versions the payload pins or the current ones.
+    def read_path_progress(
+        self, scope: Scope, payload: GetProgressPayload
+    ) -> tuple[ProgressCheck, ProgressReport]:
+        """Fold the step progress and report the US-14 metrics, as two separate documents.
+
+        The two answers are read from the same journey scope but describe different things, and
+        neither is derived from the other: the fold reads the recorded step facts, and the report
+        reads the approved plan's activities and the stored skill-state projections. Both are
+        returned rather than merged, so a caller cannot present a step state as a skill state.
 
         Args:
             scope: Journey-scoped authorisation; a path belongs to one journey.
             payload: The path and plan versions to fold, or `None` for the current path and the
-                active approved plan.
+                active approved plan. The report always describes the journey's current path and
+                approved plan, because US-14's metrics are a whole-journey statement; only the fold
+                honours a thread, so a step state recorded against an earlier path stays readable
+                without relabelling the metrics.
 
         Returns:
-            One `ProgressCheck`: the pinned path and goal versions, the event watermark, one entry
-            per step key, the next step and its reason. No step state promotes a skill.
+            The fold as `ProgressCheck` — the pinned path and goal versions, the watermark, one
+            entry per step key, the next step and its reason — and the report as `ProgressReport` —
+            the learning minutes, the activity and attempt counts, and one evidence-linked row per
+            stored skill state. No step state promotes a skill.
 
         Raises:
             NotFoundFailure: If the journey holds no such path or plan, identical for a foreign
@@ -248,7 +271,8 @@ class GoalSurface:
             ConflictFailure: `STALE_VERSION` if the plan version read is not an approved one.
             InvalidDocumentFailure: If a stored row no longer decodes.
         """
-        return self._document(GET_PROGRESS, scope, payload, ProgressCheck)
+        fold = self._document(GET_PROGRESS, scope, payload, ProgressCheck)
+        return fold, self.progress.read(scope)
 
     def preview_path_change(self, scope: Scope, request: PathChangeRequest) -> PathChangePreview:
         """Report what the requested path change would do, writing nothing.
