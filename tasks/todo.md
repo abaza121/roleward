@@ -159,11 +159,13 @@ Likely files — `src/features/onboarding/OnboardingRail.tsx`, `OnboardingRail.m
 
 ### LR-09 — Put the next activity on Journey
 
-- [ ] **A · 1.5–2 h · M · LR-04, LR-05.** Show the approved-plan recommendation as a title, planned time, concise reason and **Continue learning** action backed by the agreed handoff. Put the availability form behind **Edit study time**. Preserve the existing first-start approval and refusal behavior.
-- [ ] **Accept** when the first viewport at 375/1440 px shows the recommendation and one action opens the named activity. Missing/blocked recommendations offer a relevant existing destination and a fresh journey states the approval effect before activation.
-- [ ] **Verify** `npm run test -- --run src/features/journey src/features/notebook` and a browser walkthrough with approved, fresh and unavailable fixture states.
+- [x] **A · 1.5–2 h · M · LR-04, LR-05.** Show the approved-plan recommendation as a title, planned time, concise reason and **Continue learning** action backed by the agreed handoff. Put the availability form behind **Edit study time**. Preserve the existing first-start approval and refusal behavior.
+- [x] **Accept** when the first viewport at 375/1440 px shows the recommendation and one action opens the named activity. Missing/blocked recommendations offer a relevant existing destination and a fresh journey states the approval effect before activation.
+- [x] **Verify** `npm run test -- --run src/features/journey src/features/notebook` and a browser walkthrough with approved, fresh and unavailable fixture states.
 
 Likely files — `src/features/journey/JourneyPage.tsx`, `JourneyPage.module.css`, `JourneyPage.test.tsx` and a colocated recommendation component if needed.
+
+**Evidence.** Lane A `9a80f79`, merged `3b41784`. A saved journey reads progress; an approved plan leads with the next-activity card (eyebrow, title, minutes/type, verbatim reason, one filled action), the form sits behind **Edit study time**, a documented 404 keeps the StartLearning approval and open form, a null recommendation names the plan destination, and any other progress failure offers a retry without the approval card. Integration `npm run test -- --run src/features/journey src/features/notebook` → 13 files, 213 tests passed. Browser repair **LR-09R** is queued because the legacy shell/i2–i4 specs do not stub the new progress read (500 on the Vite proxy) and i2–i4's rubric assertion is fixed by LR-10R.
 
 ### LR-10 — Put the learning task at the top of Notebook
 
@@ -277,7 +279,8 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | Card | Lane | Worker commit | Merge commit | Status |
 | --- | --- | --- | --- | --- |
 | INF-A01 | F `blobfish` | — | — | dispatched |
-| INF-B01 | G `prawn` | — | — | dispatched |
+| INF-B01 | G `prawn` | `3033a08` | `45bc07b` | merged; 11 tests, full suite 760 |
+| INF-B02 | G `prawn` | — | — | dispatched |
 
 Checkpoints `CP-INFER-0`…`CP-INFER-3` are internal verifiable gates, not owner signoffs. The
 `CP-INFER-3` live disposition may be `unmeasured`; no live provider call is authorised by default.
