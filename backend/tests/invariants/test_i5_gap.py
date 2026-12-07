@@ -1,8 +1,9 @@
-"""I5 goal-layer invariants: the goal section of the shared gap suite (`-k goal`).
+"""I5 goal-layer invariants: the goal section of the shared gap suite (`-k goal`/`-k targets`).
 
 `test_i5_gap.py` is shared by I5.02 (the goal service and its adapter), I5.03 (`edit_goal_targets`)
 and I5.04 (`derive_goal_gap`). This module holds the **goal** section only, and the suite is run
-with `-k goal`, so each test below pins one clause of the I5.02 delivery card:
+with `-k goal` for the statement and `-k targets` for the revision, so each test below pins one
+clause of an I5.02 or I5.03 delivery card:
 
 * **The goal pins what it was built from.** `graph_version` comes from the composed catalogue, and a
   project or new-stack goal pins the reviewed template's own document version rather than a version
@@ -24,6 +25,25 @@ with `-k goal`, so each test below pins one clause of the I5.02 delivery card:
   argument-less `NOT_FOUND`, and one exact version cannot be read across journeys.
 * **One row family.** `set_goal` writes one `goals` row: no plan document, no projection, no journal
   event and no `records` row, and it reads neither the skill profile nor any evidence.
+
+I5.03 adds the revision clauses, in the `TestGoalTargets` group whose name is what `-k targets`
+selects:
+
+* **A revision is one auditable version.** `edit_goal_targets` appends exactly one goal version
+  carrying the previous statement and provenance unchanged, and the version it replaced stays byte
+  identical and readable.
+* **A learner-added target is labelled as one.** It carries the `learner_added` basis, no
+  requirement reference, the honest `uncertain` priority and the fixed "no depth stated" sentence,
+  because the revision states neither a priority nor a depth.
+* **Removing a target deletes no employer record.** A removed `job_requirement` target leaves its
+  requirement record and every evidence row exactly as stored; reporting the requirement as
+  uncovered is the gap's job (I5.04), not the goal edit's.
+* **Nothing is invented and nothing is dropped.** An uncatalogued added skill and a removal of a
+  target the goal does not carry are typed refusals that write nothing, a stale expectation is
+  `STALE_VERSION` with no clock read, and a foreign journey and an absent goal raise the identical
+  `NOT_FOUND`.
+* **One row family again.** A revision writes one `goals` row: no requirement, evidence, projection,
+  event, plan or catalogue row.
 
 Everything is synthetic and offline. The database is a real migrated SQLite file copied from the
 session template, so WAL, foreign keys, the busy timeout and the version check behave exactly as the
@@ -47,6 +67,8 @@ from sqlalchemy import Engine, Table, func, insert, select
 from roleward.adapters.persistence.goals import SqliteGoalStore
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import (
+    CANONICAL_ALIASES,
+    CANONICAL_ENTRIES,
     EVENTS,
     GOALS,
     JOURNEYS,
@@ -85,17 +107,25 @@ from roleward.engine.ports.store import (
     CapturedSourceRecord,
     ConflictFailure,
     NotFoundFailure,
+    RecordType,
 )
 from roleward.engine.runtime.errors import RolewardError, ValidationFailure
 from roleward.engine.runtime.facade import OperationOptions
-from roleward.engine.runtime.goal import UNSTATED_TARGET_DEPTH, GoalService
+from roleward.engine.runtime.goal import (
+    LEARNER_ADDED_PRIORITY,
+    LEARNER_UNSTATED_TARGET_DEPTH,
+    UNSTATED_TARGET_DEPTH,
+    GoalService,
+)
 from roleward.engine.runtime.goal_catalog import GoalCatalog, load_goal_catalog
 from roleward.engine.runtime.goal_templates import GoalTemplate, GoalTemplateType
 from roleward.engine.runtime.input_text import NormalisedText
 from roleward.engine.runtime.operation_registry import (
     DESCRIBE_CONTRACTS,
+    EDIT_GOAL_TARGETS,
     GET_GOAL,
     SET_GOAL,
+    EditGoalTargetsPayload,
     GetGoalPayload,
     SetGoalPayload,
     reviewed_skill_ids,
@@ -148,6 +178,15 @@ STATED_DEPTH: Final[str] = "apply and debug"
 
 #: A template slug no reviewed template carries, so a derivation cannot silently resolve it.
 UNKNOWN_SLUG: Final[str] = "no-reviewed-goal-template"
+
+#: A grammar-valid skill identifier no reviewed catalogue entry carries.
+#:
+#: `SkillId` accepts it, so it is refused by the catalogue rule rather than by the identifier
+#: grammar: the service's own membership proof is what these tests exercise.
+UNCATALOGUED_SKILL: Final[str] = "skill:no-reviewed-catalogue-entry"
+
+#: The learner's own wording for what an added target is demonstrated by.
+ADDED_ACTION: Final[str] = "Build one small service that uses it and explain the trade-offs."
 
 #: Tables a goal save must never add a row to: derived state, journal, plan and profile families.
 UNTOUCHED_FAMILIES: Final[dict[str, Table]] = {
@@ -239,6 +278,44 @@ def _role_payload(**overrides: object) -> SetGoalPayload:
     }
     fields.update(overrides)
     return SetGoalPayload.model_validate(fields)
+
+
+def _uncarried_skill(goal: Goal) -> str:
+    """Return the first catalogued skill one stored goal does not already target.
+
+    Args:
+        goal: The stored goal version a revision is asserted against.
+
+    Returns:
+        A canonical `skill:` identifier the reviewed catalogue holds and the goal does not carry,
+        so an addition is the only thing that could make the revision fail.
+    """
+    carried = {target.skill_id for target in goal.targets}
+    catalogue = sorted(
+        identifier for identifier in reviewed_skill_ids() if identifier.startswith("skill:")
+    )
+    return next(skill for skill in catalogue if skill not in carried)
+
+
+def _edit(expected_version: int, **overrides: object) -> EditGoalTargetsPayload:
+    """Build one valid `edit_goal_targets` payload against a stated goal version.
+
+    Args:
+        expected_version: Goal version the learner last saw. It is a positional argument because
+            the payload requires it: a revision without an expectation is not representable.
+        **overrides: Field values a test replaces on the empty example.
+
+    Returns:
+        The validated payload model the handler narrows to.
+    """
+    fields: dict[str, object] = {
+        "add_skill_ids": (),
+        "remove_skill_ids": (),
+        "learner_action": ADDED_ACTION,
+        "expected_version": expected_version,
+    }
+    fields.update(overrides)
+    return EditGoalTargetsPayload.model_validate(fields)
 
 
 class _Clock:
@@ -1006,9 +1083,9 @@ def test_a_foreign_journey_and_an_absent_goal_raise_the_identical_not_found(engi
 
 
 def test_the_goal_is_reachable_through_the_composition_seam(engine: Engine) -> None:
-    """Both handlers register through `i5_handlers` and answer through one facade dispatch."""
+    """All three handlers register through `i5_handlers` and answer through one dispatch."""
     _analyse(engine)
-    service = _service(engine, FIRST_INSTANT)
+    service = _service(engine, FIRST_INSTANT, FIRST_INSTANT + timedelta(hours=1))
     composition = EngineComposition(
         settings=_settings(), new_run_id=_RunIds(), i5_handlers=service.handlers()
     )
@@ -1024,8 +1101,23 @@ def test_the_goal_is_reachable_through_the_composition_seam(engine: Engine) -> N
     assert read_back.result == saved.result
     assert saved.result["version"] == 1
     assert Goal.model_validate(saved.result) == service.read(_scope())
-    # The registered surface is exactly the probe plus the two names this service implements.
-    assert set(composition.operation_names()) == {DESCRIBE_CONTRACTS, SET_GOAL, GET_GOAL}
+    # The registered surface is exactly the probe plus the three names this service implements: a
+    # revision is reached the same way the statement and the read are, never by a second entry.
+    assert set(composition.operation_names()) == {
+        DESCRIBE_CONTRACTS,
+        SET_GOAL,
+        EDIT_GOAL_TARGETS,
+        GET_GOAL,
+    }
+    revised = composition.facade.execute(
+        EDIT_GOAL_TARGETS,
+        _scope(),
+        _edit(1, add_skill_ids=(_uncarried_skill(service.read(_scope())),)).model_dump(mode="json"),
+        OperationOptions(),
+    )
+    assert revised.operation == EDIT_GOAL_TARGETS
+    assert revised.result is not None
+    assert Goal.model_validate(revised.result) == service.read_version(_scope(), 2)
     with pytest.raises(ConflictFailure) as raised:
         composition.facade.execute(
             SET_GOAL,
@@ -1034,7 +1126,7 @@ def test_the_goal_is_reachable_through_the_composition_seam(engine: Engine) -> N
             OperationOptions(),
         )
     assert raised.value.code is ErrorCode.STALE_VERSION
-    assert _goal_keys(engine) == ((JOURNEY, 1),)
+    assert _goal_keys(engine) == ((JOURNEY, 1), (JOURNEY, 2))
 
 
 # --- One row family -----------------------------------------------------------------------------
@@ -1065,3 +1157,338 @@ def test_setting_a_goal_writes_no_plan_path_gap_or_projection_row(engine: Engine
     # version.
     assert type(service.read(_scope())) is Goal
     assert "profile_version" not in Goal.model_fields
+
+
+# --- One revision of the target set --------------------------------------------------------------
+#
+# I5.03. The group is a class because `-k targets` selects it by name: pytest's `-k` does not match
+# the `test_` prefix, so a plain module-level function called `test_adding_a_canonical_skill_...`
+# would not be selected by the suite's own selector. The members are ordinary tests.
+
+
+class TestGoalTargets:
+    """`edit_goal_targets`: one goal version per target revision, and nothing else moves."""
+
+    def test_adding_a_canonical_skill_appends_a_learner_added_target(self, engine: Engine) -> None:
+        """An added catalogue skill becomes one `learner_added` target in the next version."""
+        _analyse(engine)
+        service = _service(engine, FIRST_INSTANT, FIRST_INSTANT + timedelta(hours=1))
+        stated = service.set(_scope(), _role_payload())
+        # A skill the goal does not already target, taken from the reviewed catalogue so the add is
+        # the only thing that could refuse it.
+        added = _uncarried_skill(stated)
+
+        revised = service.edit_targets(_scope(), _edit(1, add_skill_ids=(added,)))
+
+        assert revised.version == 2
+        # The revision is a fourth registered operation of this service, bound beside the statement
+        # and the read, and it widens the surface by exactly that one name.
+        assert set(service.handlers()) == {SET_GOAL, EDIT_GOAL_TARGETS, GET_GOAL}
+        added_target = next(target for target in revised.targets if target.skill_id == added)
+        assert added_target.basis is TargetBasis.LEARNER_ADDED
+        # A learner target has no requirement behind it, so it claims no employer provenance.
+        assert added_target.source_ref is None and added_target.source_version is None
+        # The skill the learner named is the skill that appears: the catalogue entry is not
+        # relabelled, renamed or replaced by a related one.
+        assert added_target.skill_id == added
+        assert added_target.learner_action == ADDED_ACTION
+        # The version it revised is untouched, and the new version carries everything it carried.
+        assert {target.skill_id for target in revised.targets} == (
+            {target.skill_id for target in stated.targets} | {added}
+        )
+        assert service.read_version(_scope(), 1) == stated
+        assert service.read(_scope()) == revised
+        assert _goal_keys(engine) == ((JOURNEY, 1), (JOURNEY, 2))
+
+    def test_the_added_target_carries_uncertain_priority_and_the_no_depth_sentence(
+        self, engine: Engine
+    ) -> None:
+        """An added target states the revision's own silence about priority and depth."""
+        _analyse(engine)
+        service = _service(engine, FIRST_INSTANT, FIRST_INSTANT + timedelta(hours=1))
+        stated = service.set(_scope(), _role_payload())
+        added = _uncarried_skill(stated)
+
+        revised = service.edit_targets(_scope(), _edit(1, add_skill_ids=(added,)))
+
+        added_target = next(target for target in revised.targets if target.skill_id == added)
+        # The payload carries neither a priority nor a depth, so neither is invented: `essential`
+        # would inflate the readiness denominator and `apply` would state a depth nobody stated.
+        assert added_target.priority is RequirementPriority.UNCERTAIN
+        assert added_target.priority is LEARNER_ADDED_PRIORITY
+        assert added_target.depth == LEARNER_UNSTATED_TARGET_DEPTH
+        # The fixed sentence is about the learner, not about a saved requirement, so it is not the
+        # job-derived one: an employer requirement's silence and a learner's silence are different
+        # facts and must not read identically.
+        assert added_target.depth != UNSTATED_TARGET_DEPTH
+        assert "learner stated no expected depth" in added_target.depth
+
+    def test_adding_an_uncatalogued_skill_is_refused_and_writes_nothing(
+        self, engine: Engine
+    ) -> None:
+        """A grammar-valid skill no reviewed entry carries is `UNKNOWN_REFERENCE`, not a target."""
+        _analyse(engine)
+        service = _service(engine, FIRST_INSTANT)
+        stated = service.set(_scope(), _role_payload())
+        # The payload's own validator resolves identifiers against the committed seed, so this
+        # identifier is refused before a handler runs; the service refuses it independently, which
+        # is what a handler reached with a payload built by other means still relies on.
+        with pytest.raises(ValidationError):
+            _edit(1, add_skill_ids=(UNCATALOGUED_SKILL,))
+        refused_clock = _Clock()
+        refused = GoalService(
+            goals=SqliteGoalStore(engine, clock=_FixedClock()),
+            catalog=_catalog(),
+            records=SqliteRecordStore(engine),
+            clock=refused_clock,
+        )
+        uncatalogued = EditGoalTargetsPayload.model_construct(
+            add_skill_ids=(UNCATALOGUED_SKILL,),
+            remove_skill_ids=(),
+            learner_action=ADDED_ACTION,
+            expected_version=1,
+        )
+
+        with pytest.raises(ValidationFailure) as raised:
+            refused.edit_targets(_scope(), uncatalogued)
+
+        assert raised.value.code is ErrorCode.UNKNOWN_REFERENCE
+        assert dict(raised.value.details) == {"field": "add_skill_ids"}
+        # The refusal writes nothing and reads no instant: the goal is exactly what it was.
+        assert refused_clock.calls == 0
+        assert _goal_keys(engine) == ((JOURNEY, 1),)
+        assert service.read(_scope()) == stated
+
+    def test_removing_an_employer_target_keeps_the_requirement_record_untouched(
+        self, engine: Engine
+    ) -> None:
+        """Dropping a `job_requirement` target leaves the requirement and its evidence stored."""
+        first_version, _second_version = _analyse(engine)
+        service = _service(engine, FIRST_INSTANT, FIRST_INSTANT + timedelta(hours=1))
+        stated = service.set(_scope(), _role_payload())
+        removed = stated.targets[0]
+        assert removed.basis is TargetBasis.JOB_REQUIREMENT
+        assert removed.source_ref == FIRST_REQUIREMENT
+        before = _requirements(engine).read(_scope(), FIRST_REQUIREMENT)
+        evidence_before = _row_count(engine, RECORDS)
+        requirements_before = len(_requirements(engine).list(_scope(), RecordType.REQUIREMENT))
+
+        revised = service.edit_targets(_scope(), _edit(1, remove_skill_ids=(removed.skill_id,)))
+
+        # The target is gone from the goal and the requirement it pointed at is not: the employer's
+        # record is the reviewer's, and the gap (I5.04) is what reports it uncovered by the
+        # learner's choice.
+        assert removed.skill_id not in {target.skill_id for target in revised.targets}
+        assert revised.version == 2
+        after = _requirements(engine).read(_scope(), FIRST_REQUIREMENT)
+        assert after.record_id == before.record_id
+        assert after.version == before.version == first_version
+        assert after.payload == before.payload
+        assert _row_count(engine, RECORDS) == evidence_before
+        assert len(_requirements(engine).list(_scope(), RecordType.REQUIREMENT)) == (
+            requirements_before
+        )
+        # The earlier goal version still carries the target it pinned, so the removal is a new
+        # version rather than a rewrite of the old one.
+        assert service.read_version(_scope(), 1) == stated
+        assert removed.skill_id in {target.skill_id for target in stated.targets}
+
+    def test_removing_a_template_target_keeps_the_template_and_its_version_pinned(
+        self, engine: Engine
+    ) -> None:
+        """Dropping a template target leaves the goal's template slug and version unchanged."""
+        catalog = _catalog()
+        template = _template_for(catalog, GoalType.PROJECT)
+        service = _service(engine, FIRST_INSTANT, FIRST_INSTANT + timedelta(hours=1))
+        stated = service.set(_scope(), _payload(template_slug=template.slug))
+        assert {target.basis for target in stated.targets} == {TargetBasis.PROJECT_TEMPLATE}
+        removed = stated.targets[0]
+        catalogue_before = (
+            _row_count(engine, CANONICAL_ENTRIES),
+            _row_count(engine, CANONICAL_ALIASES),
+        )
+
+        revised = service.edit_targets(_scope(), _edit(1, remove_skill_ids=(removed.skill_id,)))
+
+        assert revised.version == 2
+        # The goal was built from that template, so it still says so: the target set changed, the
+        # goal's provenance did not. The template document was never written either.
+        assert revised.template_slug == template.slug
+        assert revised.template_version == catalog.template_version()
+        assert revised.graph_version == catalog.graph_version()
+        assert revised.type is GoalType.PROJECT
+        assert revised.title == stated.title and revised.outcome == stated.outcome
+        assert removed.skill_id not in {target.skill_id for target in revised.targets}
+        assert {target.basis for target in revised.targets} == {TargetBasis.PROJECT_TEMPLATE}
+        # The reviewed catalogue a template comes from is shared knowledge, so a revision neither
+        # rewrote it nor wrote a template row: a target is goal data, never a new catalogue edge.
+        assert (_row_count(engine, CANONICAL_ENTRIES), _row_count(engine, CANONICAL_ALIASES)) == (
+            catalogue_before
+        )
+
+    def test_removing_a_target_the_goal_does_not_carry_is_refused_and_writes_nothing(
+        self, engine: Engine
+    ) -> None:
+        """A removal that names no target of this goal is `UNKNOWN_REFERENCE`, not a no-op."""
+        _analyse(engine)
+        service = _service(engine, FIRST_INSTANT)
+        stated = service.set(_scope(), _role_payload())
+        absent = _uncarried_skill(stated)
+        refused_clock = _Clock()
+        refused = GoalService(
+            goals=SqliteGoalStore(engine, clock=_FixedClock()),
+            catalog=_catalog(),
+            records=SqliteRecordStore(engine),
+            clock=refused_clock,
+        )
+
+        with pytest.raises(ValidationFailure) as raised:
+            refused.edit_targets(_scope(), _edit(1, remove_skill_ids=(absent,)))
+
+        # Silently writing a new version that changed nothing would report a revision that never
+        # happened, so the removal is refused with the field that carried it.
+        assert raised.value.code is ErrorCode.UNKNOWN_REFERENCE
+        assert dict(raised.value.details) == {"field": "remove_skill_ids"}
+        assert refused_clock.calls == 0
+        assert _goal_keys(engine) == ((JOURNEY, 1),)
+        assert service.read(_scope()) == stated
+
+    def test_one_revision_can_add_and_remove_in_the_same_version(self, engine: Engine) -> None:
+        """Both halves of a revision land in one new version, not two."""
+        _analyse(engine)
+        service = _service(engine, FIRST_INSTANT, FIRST_INSTANT + timedelta(hours=1))
+        stated = service.set(_scope(), _role_payload())
+        carried = {target.skill_id for target in stated.targets}
+        removed = stated.targets[0].skill_id
+        added = _uncarried_skill(stated)
+
+        revised = service.edit_targets(
+            _scope(), _edit(1, add_skill_ids=(added,), remove_skill_ids=(removed,))
+        )
+
+        # One decision, one version: the revision is not split into an addition and a removal, so a
+        # reader never sees a goal that briefly carries both or neither.
+        assert revised.version == 2
+        assert _goal_keys(engine) == ((JOURNEY, 1), (JOURNEY, 2))
+        rotated = [target.skill_id for target in revised.targets]
+        assert removed not in rotated and added in rotated
+        assert rotated == sorted(rotated)
+        assert set(rotated) == (carried - {removed}) | {added}
+
+    def test_a_removed_target_is_absent_from_the_new_version_and_present_in_the_old(
+        self, engine: Engine
+    ) -> None:
+        """The removed target disappears from the new version only; the old one keeps it."""
+        first_version, _second_version = _analyse(engine)
+        service = _service(engine, FIRST_INSTANT, FIRST_INSTANT + timedelta(hours=1))
+        stated = service.set(_scope(), _role_payload())
+        removed = stated.targets[0]
+
+        revised = service.edit_targets(_scope(), _edit(1, remove_skill_ids=(removed.skill_id,)))
+
+        old = service.read_version(_scope(), 1)
+        new = service.read_version(_scope(), 2)
+        assert old.version == 1 and new.version == revised.version == 2
+        assert removed.skill_id in {target.skill_id for target in old.targets}
+        assert removed.skill_id not in {target.skill_id for target in new.targets}
+        # The removed target the old version carries is the pinned employer target it always was,
+        # so a gap derived from version 1 still resolves the requirement behind it.
+        kept_target = next(target for target in old.targets if target.skill_id == removed.skill_id)
+        assert kept_target.source_ref == removed.source_ref
+        assert kept_target.source_version == removed.source_version == first_version
+        # The carried target of the new version is byte-identical to the old version's, because a
+        # revision only drops and adds targets.
+        survivor = old.targets[1]
+        assert survivor in new.targets
+
+    def test_a_stale_target_revision_writes_nothing(self, engine: Engine) -> None:
+        """An expectation behind the stored version is `STALE_VERSION`: no clock, no row."""
+        _analyse(engine)
+        service = _service(engine, FIRST_INSTANT, FIRST_INSTANT + timedelta(hours=1), FIRST_INSTANT)
+        first = service.set(_scope(), _role_payload())
+        stated = service.edit_targets(_scope(), _edit(1, add_skill_ids=(_uncarried_skill(first),)))
+        refused_clock = _Clock()
+        refused = GoalService(
+            goals=SqliteGoalStore(engine, clock=_FixedClock()),
+            catalog=_catalog(),
+            records=SqliteRecordStore(engine),
+            clock=refused_clock,
+        )
+
+        with pytest.raises(ConflictFailure) as raised:
+            refused.edit_targets(_scope(), _edit(1, add_skill_ids=_catalogued_skills(2)))
+
+        assert raised.value.code is ErrorCode.STALE_VERSION
+        assert dict(raised.value.details) == {"expected_version": 1, "actual_version": 2}
+        assert refused_clock.calls == 0
+        assert _goal_keys(engine) == ((JOURNEY, 1), (JOURNEY, 2))
+        assert service.read(_scope()) == stated
+
+    def test_a_foreign_journey_and_an_absent_goal_raise_the_identical_not_found(
+        self, engine: Engine
+    ) -> None:
+        """A journey with no goal and another owner's journey are indistinguishable refusals."""
+        _analyse(engine)
+        service = _service(engine, FIRST_INSTANT)
+        service.set(_scope(), _role_payload())
+        added = _catalogued_skills(1)
+
+        with pytest.raises(NotFoundFailure) as absent:
+            service.edit_targets(_scope(journey_id=EMPTY_JOURNEY), _edit(1, add_skill_ids=added))
+        with pytest.raises(NotFoundFailure) as foreign:
+            service.edit_targets(_scope(journey_id=FOREIGN_JOURNEY), _edit(1, add_skill_ids=added))
+
+        # A revision is read-then-append, so absence is the store's own not-found rather than an
+        # invented empty goal: there is no target set to revise, and the two cases cannot be told
+        # apart by class, code, message, details or `retryable`.
+        assert _failure_shape(absent.value) == _failure_shape(foreign.value)
+        assert absent.value.code is ErrorCode.NOT_FOUND
+        assert dict(absent.value.details) == {}
+        assert _goal_keys(engine) == ((JOURNEY, 1),)
+        # The revision names no journey itself, and an owner-scoped scope has no goal to revise.
+        with pytest.raises(ValidationError):
+            _edit(1, add_skill_ids=added).model_validate({"journey_id": JOURNEY})
+        with pytest.raises(ValueError):
+            service.edit_targets(_scope(journey_id=None), _edit(1, add_skill_ids=added))
+
+    def test_a_target_edit_writes_no_requirement_evidence_projection_or_catalogue_row(
+        self, engine: Engine
+    ) -> None:
+        """A revision writes exactly one `goals` row and no row of any other family."""
+        _analyse(engine)
+        service = _service(engine, FIRST_INSTANT, FIRST_INSTANT + timedelta(hours=1), FIRST_INSTANT)
+        stated = service.set(_scope(), _role_payload())
+        added = _uncarried_skill(stated)
+        before = (
+            tuple(_row_count(engine, table) for table in UNTOUCHED_FAMILIES.values()),
+            _row_count(engine, CANONICAL_ENTRIES),
+            _row_count(engine, CANONICAL_ALIASES),
+            _row_count(engine, GOALS),
+        )
+        catalogue_before = (
+            _row_count(engine, CANONICAL_ENTRIES),
+            _row_count(engine, CANONICAL_ALIASES),
+        )
+
+        service.edit_targets(
+            _scope(),
+            _edit(1, add_skill_ids=(added,), remove_skill_ids=(stated.targets[0].skill_id,)),
+        )
+
+        after = (
+            tuple(_row_count(engine, table) for table in UNTOUCHED_FAMILIES.values()),
+            _row_count(engine, CANONICAL_ENTRIES),
+            _row_count(engine, CANONICAL_ALIASES),
+            _row_count(engine, GOALS),
+        )
+        # The seeded advert, the CV source and the two requirement records are still the only
+        # records; the revision added no evidence, projection, journal event, plan document or
+        # profile version, and the shared reviewed catalogue is read-only at runtime (plan §7.4).
+        assert before[:1] == ((4, 0, 0, 0, 0),)
+        assert after[:1] == ((4, 0, 0, 0, 0),)
+        assert after[1:3] == catalogue_before == before[1:3]
+        assert before[3] == 1
+        assert after[3] == 2
+        # Nothing about the shared catalogue is writable from an operation at all, which is why the
+        # two counters above cannot move: the service holds no catalogue store.
+        assert not hasattr(service, "catalog_store")
