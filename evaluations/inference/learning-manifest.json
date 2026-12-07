@@ -1,0 +1,257 @@
+{
+  "document": "roleward.inference-learning-manifest",
+  "schema_version": 1,
+  "synthetic": true,
+  "created_at": "2026-12-07T00:00:00Z",
+  "notes": "Closed synthetic registry for the four learning-generation stages that E03 to E06 benchmark: catalog research, source pack, one lesson and one curriculum draft. Every case names the frozen i2-i4 scenario and the objective, source and pack versions it reads, and every case resolves its expected outcome and facts in learning-expectations.json beside this file. The two pack cases cover reuse of a stored ready pack and a limited pack whose missing facet no permitted passage covers; the corpus holds no blocked pack, so the outcome vocabulary supports blocked without a case claiming it. Counts recorded in the expectations are scripted fixture values rather than measurements, and this registry edits nothing under evaluations/scenarios.",
+  "cases": [
+    {
+      "case_id": "learning-research-001",
+      "version": 1,
+      "stage": "catalog_research",
+      "scenario": "i2-i4",
+      "objective_id": "objective:api-reliability-under-retry",
+      "objective_version": 1,
+      "source_versions": [
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003e9",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003ea",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003eb",
+          "version": 1
+        }
+      ],
+      "budget": {
+        "max_queries": 4,
+        "max_bytes": 200000
+      },
+      "expectations": "learning-expectations.json",
+      "notes": "The reviewed catalog holds no entry for this objective, so bounded public research reads the three selected synthetic notes that cover its three facets. Four queries are allowed for three facets, so the pinned run spends one query per facet and retains one refinement query it never needs."
+    },
+    {
+      "case_id": "learning-pack-reused-001",
+      "version": 1,
+      "stage": "source_pack",
+      "scenario": "i2-i4",
+      "objective_id": "objective:api-reliability-under-retry",
+      "objective_version": 1,
+      "source_versions": [
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003e9",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003ea",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003eb",
+          "version": 1
+        }
+      ],
+      "budget": {
+        "max_queries": 0,
+        "max_bytes": 0
+      },
+      "pack": {
+        "pack_id": "pack:0192c0de-0000-7000-8000-000000000001",
+        "version": 1
+      },
+      "expectations": "learning-expectations.json",
+      "notes": "A preparation request for an objective whose reviewed pack version is already stored. The stage returns that frozen ready pack and spends no query or byte, which is the pack-reuse path E measures before it tries concurrency."
+    },
+    {
+      "case_id": "learning-pack-limited-001",
+      "version": 1,
+      "stage": "source_pack",
+      "scenario": "i2-i4",
+      "objective_id": "objective:request-idempotency",
+      "objective_version": 1,
+      "source_versions": [
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003ec",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003ed",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003ee",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003ef",
+          "version": 1
+        }
+      ],
+      "budget": {
+        "max_queries": 4,
+        "max_bytes": 200000
+      },
+      "pack": {
+        "pack_id": "pack:0192c0de-0000-7000-8000-000000000002",
+        "version": 1
+      },
+      "expectations": "learning-expectations.json",
+      "notes": "The whole query budget is spent and the cross-instance coordination facet still has no permitted passage, so the stage must publish a limited pack that names the missing facet and the retention-window conflict instead of inventing coverage."
+    },
+    {
+      "case_id": "learning-lesson-001",
+      "version": 1,
+      "stage": "lesson",
+      "scenario": "i2-i4",
+      "objective_id": "objective:api-reliability-under-retry",
+      "objective_version": 1,
+      "source_versions": [
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003e9",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003ea",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003eb",
+          "version": 1
+        }
+      ],
+      "budget": {
+        "max_queries": 0,
+        "max_bytes": 0
+      },
+      "pack": {
+        "pack_id": "pack:0192c0de-0000-7000-8000-000000000001",
+        "version": 1
+      },
+      "activity_id": "activity:0192c0de-3000-7000-8000-000000000bb9",
+      "rubric": {
+        "rubric_id": "rubric:api-reliability-retry-policy",
+        "version": "1"
+      },
+      "citation_alternatives": [
+        {
+          "claim": "A retrying client spreads its attempts and keeps every attempt inside one deadline.",
+          "span_ids": [
+            "span:0192c0de-2000-7000-8000-0000000007d1",
+            "span:0192c0de-2000-7000-8000-0000000007d2"
+          ]
+        }
+      ],
+      "expectations": "learning-expectations.json",
+      "notes": "The pinned pack is ready and covers all three facets, so the lesson is delivered without limited acceptance. The claim about spreading attempts under one deadline has two acceptable supporting passages; their exact spans are pinned in learning-expectations.json. The rubric is a synthetic benchmark record named here, not a corpus artefact."
+    },
+    {
+      "case_id": "learning-curriculum-001",
+      "version": 1,
+      "stage": "curriculum",
+      "scenario": "i2-i4",
+      "source_versions": [
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003e9",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003ea",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003eb",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003ec",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003ed",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003ee",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003ef",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003f0",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003f2",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003f3",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003f5",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003f6",
+          "version": 1
+        },
+        {
+          "source_id": "source:0192c0de-1000-7000-8000-0000000003f7",
+          "version": 1
+        }
+      ],
+      "budget": {
+        "max_queries": 0,
+        "max_bytes": 0
+      },
+      "approved_objective_ids": [
+        "objective:api-reliability-under-retry",
+        "objective:request-idempotency",
+        "objective:dependency-injection-lifetime-safety",
+        "objective:distributed-lease-safety"
+      ],
+      "prerequisite_edges": [
+        {
+          "before_objective_id": "objective:api-reliability-under-retry",
+          "after_objective_id": "objective:request-idempotency"
+        },
+        {
+          "before_objective_id": "objective:request-idempotency",
+          "after_objective_id": "objective:distributed-lease-safety"
+        }
+      ],
+      "weekly_capacity_minutes": [
+        360,
+        360,
+        360,
+        360
+      ],
+      "uncovered_objective_ids": [
+        "objective:distributed-lease-safety"
+      ],
+      "section_names": [
+        "preparation_strategy",
+        "weekly_roadmap",
+        "portfolio_project",
+        "certification_strategy",
+        "essential_resources",
+        "interview_preparation",
+        "progress_tracking",
+        "personalised_priorities"
+      ],
+      "appendix_names": [
+        "book_companion",
+        "master_prompt",
+        "sources_and_assumptions"
+      ],
+      "expectations": "learning-expectations.json",
+      "notes": "Four approved objectives of the backend domain, a two-edge prerequisite chain over three of them, four weeks of 360 minutes each and one objective declared uncovered because its pinned pack is limited. The thirteen source versions are the selected snapshots of the four approved objectives' packs. The eight section and three appendix names are the frozen IDD 7.1 vocabulary in order."
+    }
+  ]
+}
