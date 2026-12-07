@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1024" viewBox="0 0 1440 1024" role="img" aria-labelledby="board-title board-desc">
+  <title id="board-title">Notebook concept board, 1440 by 1024</title>
+  <desc id="board-desc">Provisional Notebook direction: the eyebrow names the workspace and planned time, the h1 is the activity title, one line states the task, the single brick primary action opens the answer, the lesson body sits in a 68ch column, lesson details and rubric are a labelled disclosure, the composer is docked last and Sources and Your notes stay in a muted right rail.</desc>
+  <defs>
+    <style>
+      .serif { font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif; }
+      .sans { font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; }
+      .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+      .ink { fill: #331621; }
+      .muted { fill: #6B4A54; }
+      .action { fill: #A53529; }
+      .actionink { fill: #FFF8F1; }
+      .eyebrow { font-size: 10px; letter-spacing: 0.12em; font-weight: 700; }
+      .note { font-size: 11px; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1440" height="1024" fill="#F7F1E6"/>
+
+  <text x="32" y="24" class="sans muted" font-size="10" letter-spacing="0.06em">Provisional direction — internal review, not owner-approved</text>
+  <text x="1408" y="24" text-anchor="end" class="sans muted" font-size="10">Notebook · 1440 × 1024</text>
+  <line x1="32" y1="38" x2="1408" y2="38" stroke="#C4B3A2" stroke-width="1"/>
+
+  <text x="32" y="84" class="serif ink" font-size="22" font-weight="700">Roleward</text>
+  <text x="1408" y="84" text-anchor="end" class="sans muted" font-size="10" letter-spacing="0.06em">Synthetic fixture · i5 backend-01</text>
+  <line x1="32" y1="104" x2="1408" y2="104" stroke="#C4B3A2" stroke-width="1"/>
+
+  <!-- 1. Eyebrow, then the activity title as the page h1 -->
+  <text x="32" y="150" class="sans muted eyebrow">Notebook · 50 min planned</text>
+  <text x="32" y="194" class="serif ink" font-size="32" font-weight="700">Review one stored passage</text>
+  <text x="32" y="232" class="serif ink" font-size="32" font-weight="700">before publishing</text>
+
+  <!-- 2. The one task line, from published activity data -->
+  <text x="32" y="268" class="sans muted" font-size="15">Exercise · One paragraph that names the passage it rests on.</text>
+
+  <!-- 3. The only filled brick action, before the body -->
+  <rect x="32" y="286" width="252" height="44" rx="6" fill="#A53529"/>
+  <text x="158" y="313" text-anchor="middle" class="sans actionink" font-size="13" font-weight="600">Write an answer for this lesson</text>
+  <text x="304" y="313" class="sans action" font-size="13.5">Choose a plan activity</text>
+
+  <line x1="32" y1="352" x2="672" y2="352" stroke="#C4B3A2" stroke-width="1"/>
+
+  <!-- 4. Lesson body in a readable column -->
+  <text x="32" y="380" class="sans muted eyebrow">Lesson</text>
+  <text x="32" y="408" class="sans ink" font-size="16">The synthetic lesson explains how a record is kept and how a passage is</text>
+  <text x="32" y="434" class="sans ink" font-size="16">quoted from the stored index.</text>
+
+  <text x="32" y="472" class="sans muted eyebrow">Exercise</text>
+  <text x="32" y="500" class="sans ink" font-size="16">Write one paragraph that states a synthetic outcome and names the</text>
+  <text x="32" y="526" class="sans ink" font-size="16">passage it rests on.</text>
+  <text x="196" y="522" class="sans action" font-size="10">[1]</text>
+  <line x1="194" y1="525" x2="207" y2="525" stroke="#A53529" stroke-width="1"/>
+  <text x="32" y="552" class="sans muted" font-size="10">Citation marker — opens the exact stored passage; closing returns focus here.</text>
+
+  <!-- 5. Metadata recedes into a labelled disclosure -->
+  <polygon points="32,590 44,590 38,599" fill="#6B4A54"/>
+  <text x="52" y="599" class="sans ink" font-size="14" font-weight="600">Lesson details and rubric</text>
+  <text x="52" y="626" class="mono muted" font-size="10">lesson version 2 · pack:01a5b0c0-6000-7000-8000-000000000001 at version 1</text>
+  <text x="52" y="644" class="mono muted" font-size="10">rubric:fixture-review at rubric:v3</text>
+  <text x="52" y="662" class="mono muted" font-size="10">objective:01a5b0c0-5000-7000-8000-000000000001 at version 1</text>
+  <text x="32" y="692" class="sans muted" font-size="12.5">How the work will be judged · 2 criteria, available before submission.</text>
+
+  <!-- 6. Composer docked last; its send control is outlined, not the primary -->
+  <rect x="32" y="704" width="640" height="132" rx="8" fill="#FFFCF6" stroke="#8B6F5E" stroke-width="1"/>
+  <text x="52" y="732" class="sans muted eyebrow">Your message</text>
+  <line x1="52" y1="748" x2="652" y2="748" stroke="#C4B3A2" stroke-width="1"/>
+  <line x1="52" y1="766" x2="652" y2="766" stroke="#C4B3A2" stroke-width="1"/>
+  <rect x="52" y="776" width="168" height="44" rx="6" fill="#FFFCF6" stroke="#8B6F5E" stroke-width="1"/>
+  <text x="136" y="803" text-anchor="middle" class="sans ink" font-size="12">Send your message</text>
+
+  <!-- Right rail: Sources and Your notes -->
+  <rect x="1000" y="140" width="408" height="696" rx="8" fill="#EFE6D9"/>
+  <text x="1024" y="152" class="sans muted eyebrow">Right rail</text>
+  <text x="1024" y="180" class="serif ink" font-size="20" font-weight="700">Sources</text>
+  <text x="1024" y="212" class="sans muted eyebrow">Material for this activity</text>
+  <text x="1024" y="236" class="sans muted" font-size="12.5">The notebook lists no source yet. Adding a private</text>
+  <text x="1024" y="254" class="sans muted" font-size="12.5">source is the way to give this activity its first one.</text>
+  <text x="1024" y="284" class="sans action" font-size="13">Add a private source</text>
+
+  <text x="1024" y="322" class="sans muted eyebrow">Citations in this activity</text>
+  <text x="1024" y="346" class="sans muted" font-size="12.5">This lesson declares no citation.</text>
+
+  <rect x="1024" y="360" width="360" height="92" rx="6" fill="#FFFCF6" stroke="#C4B3A2" stroke-width="1"/>
+  <text x="1040" y="382" class="sans muted eyebrow">Citation detail · drawer</text>
+  <text x="1040" y="404" class="sans ink" font-size="11.5">Citation 1 — the exact stored passage, read at</text>
+  <text x="1040" y="420" class="sans ink" font-size="11.5">the version the lesson pinned.</text>
+  <text x="1040" y="440" class="sans muted" font-size="9.5">Marker opens it; closing returns focus to the marker.</text>
+
+  <text x="1024" y="486" class="sans muted eyebrow">Your notes</text>
+  <text x="1024" y="510" class="sans muted" font-size="12.5">Private preparation, never evidence. These notes</text>
+  <text x="1024" y="528" class="sans muted" font-size="12.5">are your own working text, kept with this journey</text>
+  <text x="1024" y="546" class="sans muted" font-size="12.5">for your preparation.</text>
+  <text x="1024" y="578" class="sans action" font-size="13">Write your first note</text>
+  <text x="1024" y="812" class="sans muted" font-size="9.5">Rail at 60rem and above; a labelled drawer below it.</text>
+
+  <!-- Region markers and notes -->
+  <g class="sans muted" font-size="9">
+    <circle cx="690" cy="158" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="690" y="161" text-anchor="middle">1</text>
+    <circle cx="690" cy="234" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="690" y="237" text-anchor="middle">2</text>
+    <circle cx="690" cy="306" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="690" y="309" text-anchor="middle">3</text>
+    <circle cx="690" cy="400" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="690" y="403" text-anchor="middle">4</text>
+    <circle cx="690" cy="494" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="690" y="497" text-anchor="middle">5</text>
+    <circle cx="690" cy="584" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="690" y="587" text-anchor="middle">6</text>
+    <circle cx="690" cy="680" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="690" y="683" text-anchor="middle">7</text>
+    <circle cx="690" cy="760" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="690" y="763" text-anchor="middle">8</text>
+  </g>
+  <g class="sans note" fill="#6B4A54">
+    <text x="712" y="150">1 · Eyebrow names the workspace and the planned</text>
+    <text x="712" y="166">time. h1 is the activity title, not the page name.</text>
+
+    <text x="712" y="226">2 · Task line: the stored activity type plus the</text>
+    <text x="712" y="242">published deliverable.</text>
+
+    <text x="712" y="298">3 · The view's only filled brick action, 44 px,</text>
+    <text x="712" y="314">and it is visible before any scrolling at 375 px.</text>
+
+    <text x="712" y="392">4 · Lesson body and conversation sit in a 68ch</text>
+    <text x="712" y="408">column; long Markdown caps at 72ch. Body</text>
+    <text x="712" y="424">line-height is 1.6.</text>
+
+    <text x="712" y="486">5 · Citation marker: the passage opens beside the</text>
+    <text x="712" y="502">reading. Closing preserves the scroll position</text>
+    <text x="712" y="518">and returns focus here.</text>
+
+    <text x="712" y="576">6 · Lesson details and rubric is a labelled</text>
+    <text x="712" y="592">disclosure. Version, pack, rubric and objective</text>
+    <text x="712" y="608">IDs live inside it; the criteria stay reachable</text>
+    <text x="712" y="624">before submission.</text>
+
+    <text x="712" y="672">7 · Composer docked last. Send is an outlined</text>
+    <text x="712" y="688">control: the primary action is the answer link,</text>
+    <text x="712" y="704">not the message box.</text>
+
+    <text x="712" y="752">8 · Sources and Your notes are a right rail at</text>
+    <text x="712" y="768">60rem and above, and a labelled drawer below.</text>
+  </g>
+
+  <line x1="32" y1="872" x2="1408" y2="872" stroke="#C4B3A2" stroke-width="1"/>
+  <text x="32" y="900" class="sans muted" font-size="10.5">Bands, not boxes: the rail is a muted surface and no region repeats a heading and an introduction.</text>
+  <text x="32" y="920" class="sans muted" font-size="10.5">Display Georgia 2rem · title 1.5rem · body Segoe UI 1rem at 1.6 · focus 2 px ring with 2 px offset.</text>
+  <text x="32" y="940" class="sans muted" font-size="10.5">The rubric stays reachable before submission; no version ID sits above the action.</text>
+  <text x="1408" y="940" text-anchor="end" class="sans muted" font-size="9.5">No image, font download or URL appears on this board.</text>
+</svg>
