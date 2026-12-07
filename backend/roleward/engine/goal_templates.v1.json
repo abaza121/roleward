@@ -3,7 +3,7 @@
   "version": 1,
   "seed_version": 1,
   "comment": "Version 1 of the reviewed goal templates over the canonical skill seed. A role goal needs a template when its advert has not been analysed yet, and a project or new-stack goal has no advert at all, so their target skills have to come from reviewed data rather than from a model or a guess. Every template says which kind of goal it serves, which seed entries its targets are built from and what the learner must be able to do with each skill; every target is a canonical identifier from knowledge_seed.v1.json, so no target can name knowledge the catalogue does not hold. The document carries no employer, person, company, salary or location: a template is authored preparation advice, and it is never presented as an employer requirement.",
-  "change_note": "First template version: nine templates over the 45 seed entries, three for each goal type and one per goal type in each of the three seeded domains, with 57 targets in total. Thirty-three targets are essential, twenty-two desirable and two uncertain, and every template carries at least one essential target. Each target names the seed entry it is taken from, and each template names the set of seed entries its targets resolve to, so a reviewer reads the delta against the seed rather than a restatement of it. Nothing here reproduces published text, so no excerpt and no citation is claimed; the seed entry a target names is the only provenance the template needs.",
+  "change_note": "First template version: nine templates over the 45 seed entries, three for each goal type and one per goal type in each of the three seeded domains, with 56 targets in total. Thirty-three targets are essential, twenty-one desirable and two uncertain, and every template carries at least one essential target. Each target names the seed entry it is taken from, and each template names the set of seed entries its targets resolve to, so a reviewer reads the delta against the seed rather than a restatement of it. This is a pre-CP14 correction to version 1, not a new document version: `csharp-background-service` carried a `concept:` target, and a goal target must be a skill that can become a path step, so that target was removed rather than re-pointed at a skill the template already required. Nothing here reproduces published text, so no excerpt and no citation is claimed; the seed entry a target names is the only provenance the template needs.",
   "review_status": "accepted",
   "templates": [
     {
@@ -527,11 +527,10 @@
           "skill:dependency-injection",
           "skill:constructor-injection",
           "skill:aspnet-core-dependency-injection",
-          "concept:dependency-inversion-principle",
           "skill:background-job-processing",
           "skill:structured-logging"
         ],
-        "note": "Built from the seven backend-engineering seed entries that describe entering this language and container, and it names the framework container separately so the technique is not confused with it."
+        "note": "Built from the six backend-engineering seed entries that describe entering this language and container, and it names the framework container separately so the technique is not confused with it."
       },
       "targets": [
         {
@@ -582,16 +581,6 @@
           "provenance": {
             "basis": "seed_entry",
             "seed_entry": "skill:aspnet-core-dependency-injection"
-          }
-        },
-        {
-          "skill_id": "concept:dependency-inversion-principle",
-          "priority": "desirable",
-          "depth": "explain",
-          "rationale": "The learner should be able to explain why a module depends on an abstraction here, so the container is a consequence rather than a ritual.",
-          "provenance": {
-            "basis": "seed_entry",
-            "seed_entry": "concept:dependency-inversion-principle"
           }
         },
         {
