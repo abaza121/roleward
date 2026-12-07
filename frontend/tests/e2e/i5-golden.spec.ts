@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
+  ACTIVITY,
   EMAIL,
   EVALUATION,
   JOURNEY_ID,
@@ -242,15 +243,17 @@ const OPENER_NAME = "Open the main menu";
 /**
  * One page of the journey, in the order the shell lists it and the order this run walks it.
  *
- * `heading` is the page's own `h1`, which is also the navigation entry's label, so arriving at the
- * page is proved by the same words the entry offered. `slug` names the screenshot.
+ * `heading` is the page's own `h1`, so arriving at the page is proved by the words it renders: for
+ * most pages that is the navigation entry's label, and for the ready notebook it is the activity the
+ * session started on, because LR-10 made the activity the page's top-level heading. `slug` names the
+ * screenshot.
  */
 type JourneyPage = {
   /** Short ASCII slug used in the capture file name and the manifest. */
   readonly slug: string;
   /** Address the page answers at. */
   readonly path: string;
-  /** Accessible name of the page's top-level heading, which is also its nav entry's label. */
+  /** Accessible name of the page's top-level heading, which the ready notebook takes from its activity. */
   readonly heading: string;
 };
 
@@ -269,7 +272,7 @@ const JOURNEY_PAGES: readonly JourneyPage[] = [
   { slug: "goal", path: "/app/journey/goal", heading: "Goal and gap" },
   { slug: "plan", path: "/app/journey/plan", heading: "Plan" },
   { slug: "path", path: "/app/journey/path", heading: "Your path and progress" },
-  { slug: "notebook", path: "/app/journey/notebook", heading: "Notebook and tutor" },
+  { slug: "notebook", path: "/app/journey/notebook", heading: ACTIVITY.title },
   { slug: "assessment", path: "/app/journey/assessment", heading: "Assess your work" },
   { slug: "progress", path: "/app/journey/progress", heading: "Progress" },
   { slug: "export", path: "/app/journey/export", heading: "Export" },
@@ -608,7 +611,7 @@ async function openAndEscapeDrawer(page: Page, misses: MissingIndicator[]): Prom
  */
 async function openAssessmentFromLesson(page: Page): Promise<void> {
   await page.goto("/app/journey/notebook");
-  await expect(page.getByRole("heading", { level: 1, name: "Notebook and tutor" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: ACTIVITY.title })).toBeVisible();
   await page.getByRole("link", { name: "Write an answer for this lesson" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Assess your work" })).toBeVisible();
 }
@@ -1027,7 +1030,7 @@ test("test_the_whole_journey_is_operable_with_the_keyboard_alone", async ({ page
   // its frozen target exists, so the journey's own route to it is followed rather than its address
   // typed — and its whole form is then answered by keypresses.
   await page.goto("/app/journey/notebook");
-  await expect(page.getByRole("heading", { level: 1, name: "Notebook and tutor" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: ACTIVITY.title })).toBeVisible();
   const assessmentAction = page.getByRole("link", { name: "Write an answer for this lesson" });
   await expect(assessmentAction).toBeVisible();
   await tabTo(page, assessmentAction);
@@ -1192,9 +1195,9 @@ test("test_every_page_in_the_journey_has_zero_axe_violations_at_every_impact", a
       },
     },
     {
-      label: "Notebook and tutor — the worked example open",
+      label: "Notebook — the worked example open",
       path: "/app/journey/notebook",
-      heading: "Notebook and tutor",
+      heading: ACTIVITY.title,
       reveal: async (target: Page): Promise<void> => {
         const worked = target.getByRole("button", { name: "Show the worked example" });
         await worked.click();
@@ -1290,7 +1293,7 @@ test("test_the_journey_still_reaches_assessment_export_and_deletion", async ({ p
 
   // Act: the assessment is opened from the lesson and answered.
   await page.setViewportSize(DESKTOP_VIEWPORT);
-  await expect(page.getByRole("heading", { level: 1, name: "Notebook and tutor" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: ACTIVITY.title })).toBeVisible();
   await openAssessmentFromLesson(page);
   await page.getByRole("textbox", { name: "Your response" }).fill(ATTEMPT_RESPONSE);
   await page
