@@ -754,6 +754,42 @@ def _validate[ProposalT: StrictModel](
         return "schema"
 
 
+def validate_completion_text[ProposalT: StrictModel](
+    output_schema: type[ProposalT], response_text: str
+) -> ProposalT | FailureKind:
+    """Run one response text through the documented JSON and strict-schema path.
+
+    This is the public name of the adapter's own validation for a caller that assembles a response
+    itself, such as the INF-C03 streaming diagnostic, which must not reimplement the rule. It adds
+    no behaviour: `_validate` is the one implementation, and the buffered path keeps calling it.
+
+    Args:
+        output_schema: Strict proposal model the response must satisfy.
+        response_text: Raw provider message content. Untrusted text.
+
+    Returns:
+        The validated proposal, or the kind of the first step that failed.
+    """
+    return _validate(output_schema, response_text)
+
+
+def reported_provider_usage(document: Mapping[str, object]) -> ProviderUsage | None:
+    """Read the usage record one Chat Completions document reported, if it reported one.
+
+    The public name of the adapter's own usage reader, for a caller that parses response bodies
+    itself, such as the INF-C03 streaming diagnostic's terminal chunk. It adds no behaviour: the
+    buffered path keeps reading usage through `_reported_usage`, so both transports extract the
+    same figures, cached tokens and provider-reported cost included.
+
+    Args:
+        document: Parsed provider response or stream chunk.
+
+    Returns:
+        The provider's figures, or `None` when the document carried no usage object.
+    """
+    return _reported_usage(document)
+
+
 def _require_strict_model_subclass(output_schema: object) -> None:
     """Reject an output schema that is not a `StrictModel` subclass at run time.
 
@@ -863,6 +899,28 @@ def _is_json_object(text: str) -> bool:
     except ValueError:
         return False
     return isinstance(payload, dict)
+
+
+@dataclass(frozen=True, slots=True)
+class DiagnosticStreamAttempt:
+    """One opened streaming response and the provenance its result would record.
+
+    INF-C03's diagnostic transport needs the provider's own first answer delta, which a buffered
+    response cannot show. This record is what `LiveGateway.open_diagnostic_stream` hands it: the
+    unread response, so the reader owns the read timeout and the delta loop, plus the two
+    identifiers a `ModelResult` needs. It exposes nothing else about the gateway, so a diagnostic
+    cannot read the credential, the prompt tree or the endpoint's configuration from it.
+
+    Attributes:
+        response: The unread 2xx response. The caller must close it, and only a documented
+            parsing path may turn its bytes into a value.
+        prompt_version: Prompt version directory the request's prompt was read from.
+        model_version: Configured provider model identifier recorded on every result.
+    """
+
+    response: httpx.Response
+    prompt_version: str
+    model_version: str
 
 
 class LiveTutorStream:
@@ -1112,6 +1170,85 @@ class LiveGateway:
             )
         result = self.generate(task, context, TutorProposal, limits)
         return LiveTutorStream(delta_text=result.output.answer_text, result=result)
+
+    def open_diagnostic_stream(
+        self, task: str, context: str, limits: GenerationLimits
+    ) -> DiagnosticStreamAttempt:
+        """Send the buffered generation request with two streaming members, leaving it unread.
+
+        INF-C03 measures the provider's own time to first answer delta, which the buffered call
+        cannot show. This method is that diagnostic transport's only seam into the adapter: it
+        applies the same probe gate, endpoint, headers, timeout, model, output ceiling and budget
+        check `generate` applies, builds the body with the same request builder and adds exactly
+        the two members an OpenAI-compatible stream needs (`stream` and
+        `stream_options.include_usage`). It makes no retry, because a diagnostic observes one
+        call and a retried call would misattribute the provider's latency. Nothing in `probe`,
+        `generate` or `stream` calls it, so the buffered path is unchanged.
+
+        Args:
+            task: Task slug selecting the versioned prompt asset.
+            context: Prompt-ready engine context. Untrusted data (T09): it becomes the same one
+                user message and is never parsed, logged or echoed.
+            limits: Generation budget. `max_output_tokens` becomes the request's `max_tokens`.
+
+        Returns:
+            The unread response and the provenance its result would record.
+
+        Raises:
+            LiveProviderError: When the probe has not run, the budget check refuses the call, the
+                transport fails, or the provider answers a non-2xx status. The failure carries the
+                same closed kind and status the buffered path would carry, without a retry.
+            ValueError: If `max_output_tokens` exceeds Deploy's documented completion ceiling.
+            MissingFixtureError: When the pinned prompt asset is absent.
+        """
+        probe = self._require_probe()
+        if not probe.supports_max_tokens:
+            raise LiveProviderError(
+                ErrorCode.PROVIDER_UNAVAILABLE,
+                "the capability probe recorded that the provider refuses max_tokens; an unbounded "
+                "completion is not allowed, so the diagnostic stream does not run",
+                kind=LiveFailureKind.PROBE_MISMATCH,
+            )
+        if limits.max_output_tokens > DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS:
+            raise ValueError(
+                f"max_output_tokens {limits.max_output_tokens} exceeds Deploy's documented "
+                f"{DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS}-token completion ceiling; a diagnostic "
+                "stream must ask for the same bounded completion the buffered call asks for."
+            )
+        body = self._request_body(self._prompt_text(task), context, limits, probe)
+        self._check_budget()
+        request = self._client.build_request(
+            "POST",
+            self._endpoint,
+            json={**body, "stream": True, "stream_options": {"include_usage": True}},
+            headers=self._headers(),
+        )
+        # The transport failures are mapped exactly as `_attempt` maps them, without a retry: a
+        # diagnostic reads one attempt, and `retryable` is cleared so no caller can repeat it.
+        try:
+            response = self._client.send(request, stream=True)
+        except httpx.ConnectTimeout as exc:
+            raise self._error(LiveFailureKind.CONNECTION, None, retryable=False) from exc
+        except httpx.ConnectError as exc:
+            raise self._error(LiveFailureKind.CONNECTION, None, retryable=False) from exc
+        except httpx.TimeoutException as exc:
+            raise self._error(LiveFailureKind.TIMEOUT, None, retryable=False) from exc
+        except httpx.TransportError as exc:
+            raise self._error(LiveFailureKind.CONNECTION, None, retryable=False) from exc
+        except httpx.HTTPError as exc:
+            raise self._error(LiveFailureKind.REQUEST_REJECTED, None, retryable=False) from exc
+        if not 200 <= response.status_code < 300:
+            status = response.status_code
+            # The body is never read, so the response is released here and the classified status
+            # is the whole outcome.
+            response.close()
+            status_kind, _, _ = _classify_status(status)
+            raise self._error(status_kind, status, retryable=False)
+        return DiagnosticStreamAttempt(
+            response=response,
+            prompt_version=self._prompt_version,
+            model_version=self._model,
+        )
 
     def generate[ProposalT: StrictModel](
         self,
