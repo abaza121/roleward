@@ -190,6 +190,7 @@ from roleward.api.profile import PROFILE_SURFACE_ATTRIBUTE, ProfileSurface
 from roleward.api.readiness import READINESS_SURFACE_ATTRIBUTE, ReadinessSurface
 from roleward.api.routes import (
     analysis,
+    analysis_operations,
     assessment,
     auth,
     catalog,
@@ -3731,6 +3732,15 @@ def create_app(settings: Settings) -> FastAPI:
     # committed scripted adapter.
     application.include_router(analysis.router)
     application.include_router(review.router)
+    # The additive analysis-operation router is mounted unconditionally beside them and after the
+    # journey router, for the same two reasons: its paths are deeper than `/journeys/{journey_id}`
+    # so the one journey pattern cannot shadow them, and it resolves the principal, the CSRF token
+    # and the journey scope through the session and the path before any data access. Its paths
+    # (`analysis-operations`, `analysis-operations/{run_id}`) share no segment with the
+    # synchronous `analyses` paths, so neither router can answer the other's request and the old
+    # contract is untouched. Mounting reaches no provider: the admission boundary this router
+    # builds holds no gateway at all.
+    application.include_router(analysis_operations.router)
     # The I2–I4 routers are mounted after the deeper journey-bound patterns and each is included
     # exactly once. Their paths are deeper than `/journeys/{journey_id}`, so neither the journey
     # router nor another version of these patterns can shadow them. The notebook preview routes are
