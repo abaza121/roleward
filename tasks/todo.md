@@ -756,7 +756,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   check-fixtures`.
   Allowlist: `backend/tests/invariants/test_i5_golden.py`, `docs/evidence/i5/cp14/**`.
 
-- [ ] **G5.04 · Run the browser golden, axe and 375** · lane E · est 1.0 · deps: W5.10
+- [x] **G5.04 · Run the browser golden, axe and 375** · lane C · est 1.0 · deps: W5.10
+  <sub>Done as `6ee7066` (lane `3928e6a`): five tests over the shared I5 fixture — a keyboard-only walk (36 stops, 0 missing focus indicators), 17 axe states at zero violations with no filter, the 375 px reduced-motion leg (14 states, scrollWidth = clientWidth = 375, 0 moving elements), the assessment/export/deletion legs, and a guard that proves the console gate by provoking a real console error, an uncaught error and a 501. An opt-in `E2E_CAPTURE=1` run wrote 24 PNGs (largest 71.0 KB, 1,050.5 KB total) plus `manifest.json` and `browser-golden.md`, with the tree unchanged on a plain run. Gate: 98 Playwright, 732 Vitest, typecheck/lint/build/`gen:api` clean. **Two defects found and reported, not fixed (outside the card's allowlist): F-I5-08** — heading-order (moderate) on the rail's skills step with one selected skill and on its review step, states no earlier axe test audited; **F-I5-09** — the journey form's native date input loses its focus ring on its fourth sub-field.</sub>
   The full browser journey with axe 0 at every impact, keyboard-only path, 375 px and reduced motion;
   landing, rail, goal, gap, path, change and deletion. Capture sanitised screenshots.
   Acceptance: `npm run test:e2e -- tests/e2e/i5-journey.spec.ts tests/e2e/i5-mobile.spec.ts && npm run build`.
