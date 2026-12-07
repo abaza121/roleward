@@ -146,11 +146,12 @@ function unusedSessionOperation(operation: string): never {
  * Builds the session services a page render is given.
  *
  * The page tests supply the session view in memory instead of mounting `SessionProvider`, which
- * would read the session route on mount. That keeps the page's own guarantee true in the test: the
+ * would read the session route. That keeps the page's own guarantee true in the test: the
  * disclosures and the mounted control render with no network answer, because the only reads the
- * control makes are the ones a reader requests by opening its confirmation. None of the five
- * operations below runs in a page render, so reaching one is a test mistake rather than a
- * behaviour to simulate.
+ * control makes are the ones a reader requests by opening its confirmation. `requestSessionCheck`
+ * is the one operation a render does call — the hook asks for the read whenever it is used — and it
+ * is a no-op here, because this provider owns no read to start. Every other operation is a test
+ * mistake rather than a behaviour to simulate.
  * @param session In-memory view the mounted control reads, or null for an anonymous visitor.
  * @returns The context value the page subtree reads.
  */
@@ -163,6 +164,7 @@ function pageSession(session: SessionView | null): SessionContextValue {
     signIn: () => unusedSessionOperation("sign in"),
     register: () => unusedSessionOperation("register"),
     signOut: () => unusedSessionOperation("sign out"),
+    requestSessionCheck: () => undefined,
     retrySessionCheck: () => unusedSessionOperation("retry the session check"),
     expireSession: () => unusedSessionOperation("expire a session"),
   };

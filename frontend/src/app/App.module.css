@@ -45,3 +45,107 @@
 .textLink:hover {
   text-decoration-thickness: 2px;
 }
+
+/*
+ * The public shell, which is the landmark contract of the workspace shell without any of its
+ * session-aware parts. It reuses the token set above and repeats only the three blocks a public
+ * page needs: a skip link that is out of the way until it is focused, a banner carrying the
+ * wordmark, and a main landmark that takes focus.
+ */
+.shell {
+  min-height: 100vh;
+  font-family: var(--roleward-font-sans);
+  color: var(--roleward-text);
+  background-color: var(--roleward-surface);
+}
+
+.skipLink {
+  position: absolute;
+  inset-block-start: 0.5rem;
+  inset-inline-start: 0.5rem;
+  z-index: 1;
+  /* A full 44px target even though it is only on screen once focused, like every other control. */
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
+  padding: 0.5rem 0.75rem;
+  border: 2px solid var(--roleward-focus);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+
+.skipLink:focus-visible {
+  transform: translateY(0);
+}
+
+.banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.5rem;
+  border-block-end: 1px solid var(--roleward-border);
+}
+
+.wordmark {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+/*
+ * The public wordmark is the way back to `/`, so it is a link. It is a whole 44px target and keeps
+ * the shell's focus treatment, while looking like the plain wordmark the workspace banner shows.
+ */
+.wordmarkLink {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
+  color: inherit;
+  text-decoration: none;
+}
+
+.wordmarkLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.main {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 64rem;
+  margin-inline: auto;
+  min-width: 0;
+  padding: 1.5rem;
+  padding-block-end: 3rem;
+}
+
+/* One visible focus treatment for every control on the public pages, including the programmatic main. */
+.shell :focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+/*
+ * The landing page's two calls to action. They are a flex row that wraps at a narrow width, so both
+ * stay reachable and no target shrinks below the 44px minimum the links carry themselves.
+ */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  margin-block: var(--roleward-space-block) 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .skipLink {
+    transition: transform 120ms ease-out;
+  }
+}

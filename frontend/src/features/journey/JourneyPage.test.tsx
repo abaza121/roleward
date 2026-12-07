@@ -337,7 +337,7 @@ describe("JourneyPage", () => {
     const server = serve(emptyServer());
 
     // Act
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
 
     // Assert: today's date, the default mode and horizon, and no invented numbers.
@@ -355,7 +355,7 @@ describe("JourneyPage", () => {
   it("offers the review page beside the intake link before anything is saved", async () => {
     // Arrange: a signed-in account with no journey, so nothing has been saved yet.
     serve(emptyServer());
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
 
     // Act
@@ -366,8 +366,8 @@ describe("JourneyPage", () => {
 
     // Assert: a real anchor at the review address, in the same paragraph as the intake link and
     // outside the form, so a keyboard user reaches it with Tab before saving anything.
-    expect(review.getAttribute("href")).toBe("/journey/review");
-    expect(intake.getAttribute("href")).toBe("/journey/inputs");
+    expect(review.getAttribute("href")).toBe("/app/journey/review");
+    expect(intake.getAttribute("href")).toBe("/app/journey/inputs");
     expect(review.parentElement).toBe(intake.parentElement);
     expect(review.closest("form")).toBeNull();
     review.focus();
@@ -377,7 +377,7 @@ describe("JourneyPage", () => {
   it("creates the journey once with an idempotency key and the session's CSRF token", async () => {
     // Arrange
     const server = serve(emptyServer());
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
 
     // Act
@@ -413,16 +413,16 @@ describe("JourneyPage", () => {
   it("reopens a newly created journey after navigating away and back", async () => {
     // Arrange
     serve(emptyServer());
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
     typeInto("Duration (weeks)", "6");
     typeInto("Hours per week", "4");
     fireEvent.click(screen.getByRole("button", { name: "Create journey" }));
     await screen.findByText(/Saved at .*\(version 1\)/);
 
-    // Act: keep the application and its query cache mounted during navigation.
-    fireEvent.click(screen.getByRole("link", { name: "Start" }));
-    await screen.findByRole("heading", { name: "Roleward foundation build" });
+    // Act: keep the workspace and its query cache mounted during navigation.
+    fireEvent.click(screen.getByRole("link", { name: "Contracts preview" }));
+    await screen.findByRole("heading", { name: "Contracts preview" });
     fireEvent.click(screen.getByRole("link", { name: "Journey" }));
 
     // Assert
@@ -450,7 +450,7 @@ describe("JourneyPage", () => {
         },
       }))),
     });
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     const create = await screen.findByRole("button", { name: "Create journey" });
     fireEvent.click(radio("End on a target date"));
     typeInto("Target date", "2026-12-12");
@@ -485,7 +485,7 @@ describe("JourneyPage", () => {
         },
       }))),
     });
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     const create = await screen.findByRole("button", { name: "Create journey" });
     fireEvent.click(radio("End on a target date"));
     typeInto("Target date", "2026-12-11");
@@ -512,7 +512,7 @@ describe("JourneyPage", () => {
     server.createResponseGate = new Promise<void>((resolve) => {
       finishCreate = resolve;
     });
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
     typeInto("Duration (weeks)", "6");
     typeInto("Hours per week", "4");
@@ -562,7 +562,7 @@ describe("JourneyPage", () => {
     });
 
     // Act
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     // Assert: every value came from the record, and the derived horizon is reported as server output.
@@ -589,7 +589,7 @@ describe("JourneyPage", () => {
       },
     });
     const server = serve({ ...saved, detail });
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     typeInto("Duration (weeks)", "8");
@@ -605,7 +605,7 @@ describe("JourneyPage", () => {
   it("autosaves one changed field after the debounce and reports the advanced version", async () => {
     // Arrange
     const server = serve(savedServer());
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     // Act
@@ -630,16 +630,16 @@ describe("JourneyPage", () => {
   it("reopens with the autosaved constraints and uses their version for the next edit", async () => {
     // Arrange: change fields supplied by the detail and the list respectively.
     const server = serve(savedServer());
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
     typeInto("Duration (weeks)", "8");
     typeInto("Hours per week", "5");
     await expectWrites(server, 1);
     await screen.findByText(/Saved at .*\(version 2\)/);
 
-    // Act
-    fireEvent.click(screen.getByRole("link", { name: "Start" }));
-    await screen.findByRole("heading", { name: "Roleward foundation build" });
+    // Act: navigate away and back inside the workspace, so the cache stays mounted.
+    fireEvent.click(screen.getByRole("link", { name: "Contracts preview" }));
+    await screen.findByRole("heading", { name: "Contracts preview" });
     fireEvent.click(screen.getByRole("link", { name: "Journey" }));
 
     // Assert: the reopened form can immediately build its next write from the saved version.
@@ -657,7 +657,7 @@ describe("JourneyPage", () => {
     server.patchAnswer = () =>
       jsonResponse(503, failureBody("PROVIDER_UNAVAILABLE", "The service is unavailable.", { retryable: true }));
     serve(server);
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     // Act
@@ -685,7 +685,7 @@ describe("JourneyPage", () => {
       throw new Error("the connection was reset");
     };
     serve(server);
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     // Act
@@ -736,7 +736,7 @@ describe("JourneyPage", () => {
       );
     };
     serve(server);
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     // Act
@@ -790,7 +790,7 @@ describe("JourneyPage", () => {
       );
     };
     serve(server);
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
     typeInto("Duration (weeks)", "6");
     typeInto("Hours per week", "4");
@@ -818,7 +818,7 @@ describe("JourneyPage", () => {
         failureBody("ACCESS_DENIED", "The request could not be verified."),
       );
     serve(server);
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     // Act
@@ -839,7 +839,7 @@ describe("JourneyPage", () => {
     server.patchAnswer = () =>
       jsonResponse(401, failureBody("UNAUTHENTICATED", "Authentication is required."));
     serve(server);
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByText(/Resuming your journey/);
 
     // Act
@@ -855,7 +855,7 @@ describe("JourneyPage", () => {
   it("announces every invalid field, focuses the summary and sends nothing", async () => {
     // Arrange
     const server = serve(emptyServer());
-    renderRoute("/journey");
+    renderRoute("/app/journey");
     await screen.findByRole("button", { name: "Create journey" });
 
     // Act

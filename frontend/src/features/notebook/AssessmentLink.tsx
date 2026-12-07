@@ -25,7 +25,7 @@ import { readAssessmentTarget } from "../assessment/assessmentTarget";
 import styles from "./NotebookPage.module.css";
 
 /** Address the assessment step will be mounted at once the shell wires that route. */
-const ASSESSMENT_PATH = "/journey/assessment";
+const ASSESSMENT_PATH = "/app/journey/assessment";
 
 /** What the action says it opens, so the destination is named before a click. */
 const ACTION_LABEL = "Write an answer for this lesson";

@@ -868,7 +868,7 @@ export function IntakePage(): JSX.Element {
         reports that journey for this session. Nothing was saved here.
       </p>
       <p>
-        <Link className={shellStyles.textLink} to="/journey">
+        <Link className={shellStyles.textLink} to="/app/journey">
           Open your journey
         </Link>
       </p>
@@ -1019,7 +1019,7 @@ export function IntakePage(): JSX.Element {
             Inputs belong to the one journey your account holds, and this account has none yet.
           </p>
           <p>
-            <Link className={shellStyles.textLink} to="/journey">
+            <Link className={shellStyles.textLink} to="/app/journey">
               Set up your journey
             </Link>
           </p>

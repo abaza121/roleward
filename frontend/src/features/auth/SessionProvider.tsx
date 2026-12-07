@@ -55,6 +55,12 @@ export type SessionProviderProps = {
  * visible, retryable state rather than an empty shell, because a network failure is not a sign-out.
  * A write that the server answers with 401 clears the view and leaves one fixed sentence on the
  * sign-in page, so an expired session is explained instead of looking like a broken form.
+ *
+ * The read itself is lazy: it starts when a component reads the session view through `useSession`,
+ * which every guard, the workspace shell and each page that needs the request token does, and not
+ * when the provider mounts. No public page reads the view, so a first visit to `/` issues no
+ * request and the shell stays in `loading` — a state no public page displays — until the visitor
+ * opens `/app`.
  * @param props The tree to provide the session to.
  * @returns The context provider element.
  */
@@ -63,6 +69,8 @@ export function SessionProvider({ children }: SessionProviderProps): JSX.Element
   const [state, setState] = useState<SessionState>(INITIAL_STATE);
   const [notice, setNotice] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // The read is lazy: a public page never asks who the visitor is, so it issues no request at all.
+  const [checkRequested, setCheckRequested] = useState(false);
   const ownerId = state.session?.owner_id ?? null;
 
   // Scope eviction to the outgoing owner. The next owner uses distinct keys even before cleanup.
@@ -75,9 +83,13 @@ export function SessionProvider({ children }: SessionProviderProps): JSX.Element
     };
   }, [ownerId, queryClient]);
 
-  // One session read per attempt. The cleanup flag keeps a slow response from writing state after
-  // the provider unmounted, and StrictMode's double mount stays harmless because the read is a GET.
+  // One session read per attempt, and only once a guarded route has asked for it. The cleanup flag
+  // keeps a slow response from writing state after the provider unmounted, and StrictMode's double
+  // mount stays harmless because the read is a GET.
   useEffect(() => {
+    if (!checkRequested) {
+      return;
+    }
     let active = true;
     getSession().then(
       (session) => {
@@ -103,12 +115,25 @@ export function SessionProvider({ children }: SessionProviderProps): JSX.Element
     return () => {
       active = false;
     };
-  }, [attempt]);
+  }, [attempt, checkRequested]);
+
+  /**
+   * Asks for the one session read, on behalf of a route that needs it.
+   *
+   * It is idempotent: the request is a flag, so a guarded route that mounts, remounts or renders
+   * inside the shell still produces exactly one read per attempt. Nothing else changes state here,
+   * so a route that never calls it — every public page — leaves the shell in `loading` and silent.
+   */
+  const requestSessionCheck = useCallback((): void => {
+    setCheckRequested(true);
+  }, []);
 
   const retrySessionCheck = useCallback((): void => {
     // The state is reset by the action rather than by the effect, so the effect only ever writes
-    // state from a resolved request and a retry shows its waiting state immediately.
+    // state from a resolved request and a retry shows its waiting state immediately. A retry is
+    // also the one other way to ask for the read, which keeps it working after a failed first one.
     setState(INITIAL_STATE);
+    setCheckRequested(true);
     setAttempt((previous) => previous + 1);
   }, []);
 
@@ -157,10 +182,20 @@ export function SessionProvider({ children }: SessionProviderProps): JSX.Element
       signIn,
       register,
       signOut,
+      requestSessionCheck,
       retrySessionCheck,
       expireSession,
     }),
-    [state, notice, signIn, register, signOut, retrySessionCheck, expireSession],
+    [
+      state,
+      notice,
+      signIn,
+      register,
+      signOut,
+      requestSessionCheck,
+      retrySessionCheck,
+      expireSession,
+    ],
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

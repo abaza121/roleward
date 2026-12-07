@@ -64,42 +64,46 @@ const SIGNED_IN_STUBS: readonly ApiStub[] = [
 
 /** Routes that answer without a session, each with the one heading it owns. */
 const PUBLIC_ROUTES: readonly { readonly path: string; readonly title: string }[] = [
-  { path: "/", title: "Roleward foundation build" },
-  { path: "/contracts", title: "Contracts preview" },
-  { path: "/settings/data", title: "Data and privacy" },
+  { path: "/", title: "Roleward" },
   { path: "/signin", title: "Sign in" },
   { path: "/register", title: "Create an account" },
 ];
 
+/** Workspace routes that answer without a session, each with the one heading it owns. */
+const WORKSPACE_ROUTES: readonly { readonly path: string; readonly title: string }[] = [
+  { path: "/app/contracts", title: "Contracts preview" },
+  { path: "/app/settings/data", title: "Data and privacy" },
+];
+
 /** Routes the shell keeps behind a confirmed session, each with the one heading it owns. */
 const GUARDED_ROUTES: readonly { readonly path: string; readonly title: string }[] = [
-  { path: "/journey", title: "Journey" },
-  { path: "/journey/inputs", title: "Job and experience" },
-  { path: "/journey/review", title: "Review the analysis" },
-  { path: "/journey/plan", title: "Plan" },
-  { path: "/journey/notebook", title: "Notebook and tutor" },
-  { path: "/journey/assessment", title: "Assess your work" },
-  { path: "/journey/progress", title: "Progress" },
-  { path: "/journey/readiness", title: "Readiness" },
-  { path: "/journey/export", title: "Export" },
+  { path: "/app/journey", title: "Journey" },
+  { path: "/app/journey/inputs", title: "Job and experience" },
+  { path: "/app/journey/review", title: "Review the analysis" },
+  { path: "/app/journey/plan", title: "Plan" },
+  { path: "/app/journey/notebook", title: "Notebook and tutor" },
+  { path: "/app/journey/assessment", title: "Assess your work" },
+  { path: "/app/journey/progress", title: "Progress" },
+  { path: "/app/journey/readiness", title: "Readiness" },
+  { path: "/app/journey/export", title: "Export" },
 ];
 
 /** The guarded pages a confirmed session reaches, each with the one heading it owns. */
 const CORE_ROUTES: readonly { readonly path: string; readonly title: string }[] = [
-  { path: "/journey/plan", title: "Plan" },
-  { path: "/journey/notebook", title: "Notebook and tutor" },
-  { path: "/journey/assessment", title: "Assess your work" },
-  { path: "/journey/progress", title: "Progress" },
-  { path: "/journey/readiness", title: "Readiness" },
-  { path: "/journey/export", title: "Export" },
+  { path: "/app/journey/plan", title: "Plan" },
+  { path: "/app/journey/notebook", title: "Notebook and tutor" },
+  { path: "/app/journey/assessment", title: "Assess your work" },
+  { path: "/app/journey/progress", title: "Progress" },
+  { path: "/app/journey/readiness", title: "Readiness" },
+  { path: "/app/journey/export", title: "Export" },
 ];
 
 /** Routes whose page is mounted by the shared journey resolver, each with the heading it owns. */
 const RESOLVED_ROUTES: readonly { readonly path: string; readonly title: string }[] = [
-  { path: "/journey/notebook", title: "Notebook and tutor" },
-  { path: "/journey/progress", title: "Progress" },
-  { path: "/journey/readiness", title: "Readiness" },
-  { path: "/journey/export", title: "Export" },
+  { path: "/app/journey/notebook", title: "Notebook and tutor" },
+  { path: "/app/journey/progress", title: "Progress" },
+  { path: "/app/journey/readiness", title: "Readiness" },
+  { path: "/app/journey/export", title: "Export" },
 ];
 
 /** The failure envelope a journey list that could not be read answers with. */
@@ -120,30 +124,20 @@ afterEach(() => {
 });
 
 describe("App", () => {
-  it("renders one top-level heading inside the main landmark", async () => {
-    // Arrange: the application root reads both the metadata and the session on mount.
-    vi.stubGlobal(
-      "fetch",
-      stubFetch([
-        { path: "/api/v1/meta", respond: metaResponse },
-        {
-          path: "/api/v1/auth/session",
-          respond: () => jsonResponse(401, failureBody("UNAUTHENTICATED", "Authentication is required.")),
-        },
-      ]),
-    );
+  it("renders the public landing page inside its own shell, with one top-level heading", async () => {
+    // Arrange: the public tree needs no session answer at all, which the stub table proves below.
+    const fetchMock = vi.fn(stubFetch(DEFAULT_STUBS));
+    vi.stubGlobal("fetch", fetchMock);
 
     // Act
     render(<App />);
-    await screen.findByRole("link", { name: "Sign in" });
+    await screen.findByRole("heading", { level: 1, name: "Roleward" });
 
-    // Assert
-    const headings = screen.getAllByRole("heading", { level: 1 });
-    const main = screen.getByRole("main");
-
-    expect(headings).toHaveLength(1);
-    expect(main.textContent).toContain("Roleward foundation build");
+    // Assert: one heading, both landmarks, and not one API request from the public address.
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole("main").textContent).toContain("timed learning plan");
     expect(screen.getByRole("banner")).toBeDefined();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each(PUBLIC_ROUTES)("serves $path with its own top-level heading", async ({ path, title }) => {
@@ -158,6 +152,35 @@ describe("App", () => {
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(screen.getByRole("main").textContent).toContain(heading.textContent);
   });
+
+  it("sends the workspace root to the journey page once the session is confirmed", async () => {
+    // Arrange: the account has no journey yet, so the destination states that rather than failing.
+    serve(SIGNED_IN_STUBS);
+
+    // Act
+    const router = renderRoute("/app");
+
+    // Assert: the index of the workspace tree names the journey address it redirects to.
+    await screen.findByRole("heading", { level: 1, name: "Journey" });
+    expect(router.state.location.pathname).toBe("/app/journey");
+  });
+
+  it.each(WORKSPACE_ROUTES)(
+    "serves $path inside the shell with its own top-level heading",
+    async ({ path, title }) => {
+      // Arrange
+      serve();
+
+      // Act
+      renderRoute(path);
+
+      // Assert: the workspace page is behind the shell's landmarks and owns the only heading.
+      const heading = await screen.findByRole("heading", { level: 1, name: title });
+      expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+      expect(screen.getByRole("main").textContent).toContain(heading.textContent);
+      expect(screen.getByRole("navigation", { name: "Main" })).toBeDefined();
+    },
+  );
 
   it.each(GUARDED_ROUTES)(
     "redirects an anonymous visit to $path to the sign-in page",
@@ -256,7 +279,7 @@ describe("App", () => {
       expect(await screen.findByRole("heading", { level: 2, name: "No journey yet" })).toBeDefined();
       expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
       expect(screen.getByRole("link", { name: "Open the journey form" }).getAttribute("href"))
-        .toBe("/journey");
+        .toBe("/app/journey");
       expect(screen.queryByRole("alert")).toBeNull();
     },
   );

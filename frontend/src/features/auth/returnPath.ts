@@ -5,9 +5,10 @@
 /**
  * Path a sign-in or registration returns to when the visitor arrived from nowhere in particular.
  *
- * `/journey` is the one protected page this build has, so it is where an account is most useful.
+ * The workspace lives under `/app` (ADR-016), and `/app/journey` is the first page a signed-in
+ * learner finds useful, so it is where an account is most useful.
  */
-const DEFAULT_RETURN_PATH = "/journey";
+const DEFAULT_RETURN_PATH = "/app/journey";
 
 /**
  * Reads the address a protected route recorded before it redirected here.

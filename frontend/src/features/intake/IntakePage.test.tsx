@@ -461,7 +461,7 @@ describe("IntakePage", () => {
     ];
 
     // Act
-    renderRoute("/journey/inputs");
+    renderRoute("/app/journey/inputs");
 
     // Assert: both entries' authoritative metadata is rendered, and no preview or text was fetched.
     await screen.findByRole("heading", { name: "Pasted experience" });
@@ -482,7 +482,7 @@ describe("IntakePage", () => {
     const server = serve(emptyServer());
 
     // Act
-    renderRoute("/journey/inputs");
+    renderRoute("/app/journey/inputs");
     await screen.findByRole("heading", { level: 2, name: "Your job and experience" });
     chooseJobPaste();
     typeJobText();
@@ -522,7 +522,7 @@ describe("IntakePage", () => {
     const server = serve(emptyServer());
 
     // Act
-    renderRoute("/journey/inputs");
+    renderRoute("/app/journey/inputs");
     await screen.findByRole("heading", { level: 2, name: "Your job and experience" });
     typeJobUrl();
     typeExperience();
@@ -551,7 +551,7 @@ describe("IntakePage", () => {
     );
 
     // Act
-    renderRoute("/journey/inputs");
+    renderRoute("/app/journey/inputs");
     await screen.findByRole("heading", { level: 2, name: "Your job and experience" });
     typeJobUrl();
     typeExperience();
@@ -591,7 +591,7 @@ describe("IntakePage", () => {
     server.dropJobOnce = true;
 
     // Act
-    renderRoute("/journey/inputs");
+    renderRoute("/app/journey/inputs");
     await screen.findByRole("heading", { level: 2, name: "Your job and experience" });
     chooseJobPaste();
     typeJobText();
@@ -629,7 +629,7 @@ describe("IntakePage", () => {
     const server = serve(emptyServer());
 
     // Act
-    renderRoute("/journey/inputs");
+    renderRoute("/app/journey/inputs");
     await screen.findByRole("heading", { level: 2, name: "Your job and experience" });
     chooseJobPaste();
     typeJobText();
@@ -689,7 +689,7 @@ describe("IntakePage", () => {
       );
 
     // Act
-    renderRoute("/journey/inputs");
+    renderRoute("/app/journey/inputs");
     await screen.findByRole("heading", { level: 2, name: "Your job and experience" });
     chooseJobPaste();
     typeJobText();
@@ -716,7 +716,7 @@ describe("IntakePage", () => {
     const server = serve(emptyServer());
 
     // Act
-    renderRoute("/journey/inputs");
+    renderRoute("/app/journey/inputs");
     await screen.findByRole("heading", { level: 2, name: "Your job and experience" });
     chooseJobPaste();
     typeJobText();
@@ -742,7 +742,7 @@ describe("IntakePage", () => {
     const server = serve(serverWithSavedInput());
 
     // Act
-    renderRoute("/journey/inputs");
+    renderRoute("/app/journey/inputs");
     const saved = await screen.findByRole("region", { name: "Saved inputs" });
     await within(saved).findByRole("heading", { name: "Pasted job advert" });
     expect(server.reads).toHaveLength(0);
@@ -769,7 +769,7 @@ describe("IntakePage", () => {
       jsonResponse(404, failureBody("NOT_FOUND", "The requested record is not available."));
 
     // Act
-    renderRoute("/journey/inputs");
+    renderRoute("/app/journey/inputs");
 
     // Assert: the page states the journey is gone, offers the way back, and renders no form.
     const missing = await screen.findByRole("alert");
@@ -793,7 +793,7 @@ describe("IntakePage", () => {
     );
 
     // Act
-    renderRoute("/journey/inputs");
+    renderRoute("/app/journey/inputs");
 
     // Assert: the guard replaces the page with the sign-in form and no intake control is rendered.
     await screen.findByRole("heading", { name: /sign in/i });
