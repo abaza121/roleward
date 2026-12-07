@@ -26,9 +26,13 @@ Five rules shape the adapter.
   records the actual spend, including cached prompt tokens. Unknown figures stay unknown, never zero
   (T30).
 * **The engine owns truth.** A response is parsed and strictly validated against the caller's
-  `StrictModel`; one repair is permitted when the caller's `GenerationLimits` allows it, and a
-  failure is the port's `ModelGatewayError` with `INVALID_MODEL_OUTPUT`. The proposal is still only
-  a proposal: this adapter has no commit path and the model never writes authoritative state.
+  `StrictModel`; one repair is permitted when the caller's `GenerationLimits` allows it. A refused
+  response is first reduced to a closed `RepairCategory`, so the one repair targets the rule that
+  failed — malformed JSON, a missing field, inverted span bounds, a basis and priority
+  disagreement, an identifier shape — instead of telling a model whose JSON decoded that it was
+  not JSON. A second refusal is the port's `ModelGatewayError` with `INVALID_MODEL_OUTPUT`. The
+  proposal is still only a proposal: this adapter has no commit path and the model never writes
+  authoritative state.
 * **Provisional streaming stays provisional.** The tutor stream replays one validated generation as
   provisional deltas and ends with the one terminal result (D-14). Provider SSE support is probed
   and recorded for the live transport work, but the tutor's single JSON response cannot be split
@@ -55,11 +59,12 @@ from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from pathlib import Path
 from threading import Lock
-from typing import Final, cast
+from types import MappingProxyType, UnionType
+from typing import Annotated, Final, Union, cast, get_args, get_origin
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import SecretStr, ValidationError
+from pydantic import BaseModel, SecretStr, ValidationError
 
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode
@@ -136,14 +141,81 @@ LOW_REASONING_EFFORT: Final[str] = "low"
 #: `low` sends it. A request member outside this tuple is refused before a request is built.
 REASONING_EFFORTS: Final[tuple[str, ...]] = ("default", LOW_REASONING_EFFORT)
 
-#: The static repair instruction appended after a response that failed validation.
+
+class RepairCategory(StrEnum):
+    """Closed classification of one response that failed the documented validation path.
+
+    The category selects the one repair instruction and is the only description of a refused
+    response that reaches a log record, so a later receipt can count failures by category without
+    reading content. It is derived from Pydantic's closed error `type` values and the field names
+    its `loc` path names in the caller's own schema, never from the error's `input`, `ctx`, message
+    text or a provider value, which is why the vocabulary is closed rather than free-form.
+
+    Attributes:
+        MALFORMED_JSON: The reply did not decode as JSON at all.
+        MISSING_FIELD: A required field the caller's schema declares was absent.
+        SPAN_BOUNDS: A span's offsets were negative or inverted, or its excerpt disagreed with the
+            width the offsets name.
+        BASIS_PRIORITY: A requirement's basis disagreed with its priority, its priority with the
+            wording it quotes, or an inferred item was not left uncertain with a labelled basis.
+        SKILL_IDENTIFIER: A `skill`-shaped value did not match the canonical identifier pattern.
+        GENERIC_SCHEMA: Valid JSON that failed a field or validator this adapter does not classify.
+    """
+
+    MALFORMED_JSON = "malformed_json"
+    MISSING_FIELD = "missing_field"
+    SPAN_BOUNDS = "span_bounds"
+    BASIS_PRIORITY = "basis_priority"
+    SKILL_IDENTIFIER = "skill_identifier"
+    GENERIC_SCHEMA = "generic_schema"
+
+
+#: Placeholder the missing-field instruction replaces with the omitted allowlisted field names.
+_MISSING_FIELD_PLACEHOLDER: Final[str] = "{fields}"
+
+#: The fixed, engine-authored repair instruction for each closed category.
 #:
-#: It is code-owned rather than model-derived so it can never quote untrusted text, and it changes
-#: neither the versioned prompt asset nor the caller's pinned prompt version. It names only the
-#: output rule the asset already states: one JSON object and nothing else.
-REPAIR_INSTRUCTION: Final[str] = (
-    "Your previous reply was not valid JSON for the required output schema. Reply with exactly one "
-    "JSON object that satisfies the schema in the system prompt, and nothing else."
+#: Every entry is code-owned, so it can never quote untrusted text and changes neither the versioned
+#: prompt asset nor the caller's pinned prompt version. The one value ever interpolated is a field
+#: name the caller's own schema declares, which `_missing_field_names` proves before it is used; the
+#: invalid response, an excerpt, a provider message, a learnt identifier and every validator `ctx`
+#: value stay out. Each instruction repeats the output rule the prompt asset already states: exactly
+#: one JSON object and nothing else.
+REPAIR_INSTRUCTIONS: Final[Mapping[RepairCategory, str]] = MappingProxyType(
+    {
+        RepairCategory.MALFORMED_JSON: (
+            "Your previous reply was not valid JSON. Reply with exactly one JSON object that "
+            "satisfies the schema in the system prompt, with no prose and no code fences."
+        ),
+        RepairCategory.MISSING_FIELD: (
+            "Your previous reply omitted the required field(s) {fields}. Reply with exactly one "
+            "JSON object that includes every required field of the schema in the system prompt, "
+            "with no prose and no code fences."
+        ),
+        RepairCategory.SPAN_BOUNDS: (
+            "One or more source spans are invalid. `start` must be the zero-based code-point index "
+            "of the first quoted character, `end` the exclusive end, and `excerpt` exactly "
+            "`source[start:end]` with `start < end`. Reply with exactly one corrected JSON object, "
+            "with no prose and no code fences."
+        ),
+        RepairCategory.BASIS_PRIORITY: (
+            "A requirement's basis and priority disagree with the evidence it quotes. An explicit "
+            "item must quote its evidence and its priority must match the quoted wording; an "
+            "inferred item quotes nothing, stays uncertain and carries a labelled basis. Reply "
+            "with exactly one corrected JSON object, with no prose and no code fences."
+        ),
+        RepairCategory.SKILL_IDENTIFIER: (
+            "A `skill` or concept value is not a canonical identifier. Use one exact canonical "
+            "`skill:<slug>` or `concept:<slug>` identifier from the reviewed catalogue the system "
+            "prompt lists. Reply with exactly one corrected JSON object, with no prose and no "
+            "code fences."
+        ),
+        RepairCategory.GENERIC_SCHEMA: (
+            "Your previous reply was valid JSON but did not satisfy the output schema. Satisfy "
+            "every field and validator in the schema in the system prompt. Reply with exactly one "
+            "JSON object, with no prose and no code fences."
+        ),
+    }
 )
 
 
@@ -748,31 +820,301 @@ def _parse_stream_probe(response: httpx.Response) -> _StreamProbe | None:
     )
 
 
+#: `skill`-shaped schema field names whose pattern names a canonical catalogue identifier.
+_IDENTIFIER_FIELDS: Final[frozenset[str]] = frozenset(
+    {"skill", "from_skill", "to_skill", "concept"}
+)
+
+#: The three fields a span or quote record declares; a model declaring all three is one.
+_SPAN_FIELDS: Final[frozenset[str]] = frozenset({"start", "end", "excerpt"})
+
+#: Pydantic error types that make one span field itself the failing value.
+#:
+#: Only the field-level codes a span bound or an excerpt width can produce are listed; a model-level
+#: `value_error` is classified from the model the error location points at instead.
+_SPAN_ERROR_TYPES: Final[frozenset[str]] = frozenset(
+    {
+        "greater_than",
+        "greater_than_equal",
+        "less_than",
+        "less_than_equal",
+        "int_type",
+        "int_parsing",
+        "string_too_short",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _InvalidOutput:
+    """One response the validation path refused, with its closed repair classification.
+
+    Attributes:
+        kind: The port's closed `FailureKind`; `json_syntax` for text that did not decode and
+            `schema` for JSON a validator refused.
+        category: Closed repair category that selects the one repair instruction and is logged.
+        missing_fields: Sorted, allowlisted schema field names the response omitted. Empty unless
+            the category is `MISSING_FIELD`.
+    """
+
+    kind: FailureKind
+    category: RepairCategory
+    missing_fields: tuple[str, ...] = ()
+
+
+def _strip_annotation(annotation: object) -> object | None:
+    """Unwrap `Annotated` and a one-member optional until a concrete type remains.
+
+    Args:
+        annotation: Type annotation read from a `StrictModel` field.
+
+    Returns:
+        The concrete type, `NoneType` included, or `None` when the annotation is a union of more
+        than one non-null member, which this classifier does not resolve.
+    """
+    while True:
+        origin = get_origin(annotation)
+        if origin is Annotated:
+            annotation = get_args(annotation)[0]
+            continue
+        if origin is UnionType or origin is Union:
+            members = [item for item in get_args(annotation) if item is not type(None)]
+            if len(members) != 1:
+                return None
+            annotation = members[0]
+            continue
+        return annotation
+
+
+def _sequence_item(annotation: object, index: int) -> object | None:
+    """Return the item annotation of a sequence field at one position.
+
+    Args:
+        annotation: Resolved annotation such as `tuple[Span, ...]` or `tuple[str, int]`.
+        index: Position the Pydantic error location names.
+
+    Returns:
+        The item annotation, or `None` when the annotation is not a sequence this adapter reads.
+    """
+    args: tuple[object, ...] = get_args(annotation)
+    items: tuple[object, ...] = tuple(argument for argument in args if argument is not Ellipsis)
+    if not items:
+        return None
+    if args[-1] is Ellipsis:
+        return items[0]
+    return items[index] if index < len(items) else items[-1]
+
+
+def _field_annotation(annotation: object, field: str) -> object | None:
+    """Return one declared model field's annotation.
+
+    Args:
+        annotation: Resolved annotation expected to be a strict model subclass.
+        field: Field name taken from a Pydantic error location.
+
+    Returns:
+        The field's annotation, or `None` when the annotation is not a model that declares it. Only
+        schema-declared names are followed, so a name the model invented resolves to nothing.
+    """
+    if not (isinstance(annotation, type) and issubclass(annotation, BaseModel)):
+        return None
+    declared = annotation.model_fields.get(field)
+    return None if declared is None else declared.annotation
+
+
+def _annotation_at(output_schema: type[StrictModel], loc: Sequence[str | int]) -> object | None:
+    """Resolve the annotation one Pydantic error location path names in a schema.
+
+    Args:
+        output_schema: Strict proposal model the response had to satisfy.
+        loc: Pydantic `loc` path of one reported error.
+
+    Returns:
+        The declared annotation at that path, unwrapped, or `None` when the path names nothing the
+        caller's schema declares.
+    """
+    annotation: object = output_schema
+    for step in loc:
+        resolved = _strip_annotation(annotation)
+        if resolved is None:
+            return None
+        annotation = (
+            _sequence_item(resolved, step)
+            if isinstance(step, int)
+            else _field_annotation(resolved, step)
+        )
+        if annotation is None:
+            return None
+    return _strip_annotation(annotation)
+
+
+def _model_at(output_schema: type[StrictModel], loc: Sequence[str | int]) -> type[BaseModel] | None:
+    """Return the model one error location points at, when it points at a model.
+
+    Args:
+        output_schema: Strict proposal model the response had to satisfy.
+        loc: Pydantic `loc` path; a field error's parent model is `loc[:-1]`.
+
+    Returns:
+        The declared model, or `None` when the path names a scalar or cannot be resolved.
+    """
+    annotation = _annotation_at(output_schema, loc)
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return annotation
+    return None
+
+
+def _last_field(loc: Sequence[str | int]) -> str | None:
+    """Return the final field name of one error location, ignoring a sequence index.
+
+    Args:
+        loc: Pydantic `loc` path.
+
+    Returns:
+        The last element when it is a field name, otherwise `None`.
+    """
+    if loc and isinstance(loc[-1], str):
+        return loc[-1]
+    return None
+
+
+def _category_of(
+    output_schema: type[StrictModel], error_type: str, loc: Sequence[str | int]
+) -> RepairCategory:
+    """Classify one Pydantic error from its closed type and its schema-declared field path.
+
+    Only the error `type`, its `loc` and the caller's own schema are read. The error's `input`,
+    `ctx`, message and URL are never inspected, because they can carry model or provider text.
+
+    Args:
+        output_schema: Strict proposal model the response had to satisfy.
+        error_type: Pydantic's closed error type, for example `missing` or `value_error`.
+        loc: Pydantic's location path for the error.
+
+    Returns:
+        The most specific category this error supports, otherwise `GENERIC_SCHEMA`.
+    """
+    if error_type == "missing":
+        return RepairCategory.MISSING_FIELD
+    field = _last_field(loc)
+    if error_type == "string_pattern_mismatch" and field in _IDENTIFIER_FIELDS:
+        return RepairCategory.SKILL_IDENTIFIER
+    failing = _model_at(output_schema, loc)
+    if failing is not None and error_type == "value_error":
+        declared = frozenset(failing.model_fields)
+        if _SPAN_FIELDS <= declared:
+            return RepairCategory.SPAN_BOUNDS
+        if "basis" in declared and "priority" in declared:
+            return RepairCategory.BASIS_PRIORITY
+    if field in _SPAN_FIELDS and error_type in _SPAN_ERROR_TYPES:
+        parent = _model_at(output_schema, loc[:-1])
+        if parent is not None and _SPAN_FIELDS <= frozenset(parent.model_fields):
+            return RepairCategory.SPAN_BOUNDS
+    return RepairCategory.GENERIC_SCHEMA
+
+
+def _missing_field_names(
+    output_schema: type[StrictModel], errors: Sequence[tuple[str, Sequence[str | int]]]
+) -> tuple[str, ...]:
+    """Collect the required schema fields one refused response omitted.
+
+    Args:
+        output_schema: Strict proposal model the response had to satisfy.
+        errors: Closed type and location of every reported error.
+
+    Returns:
+        Sorted, de-duplicated field names, each proved to be a field its parent model declares, so
+        the repair instruction can name it without quoting anything the model wrote.
+    """
+    names: set[str] = set()
+    for error_type, loc in errors:
+        if error_type != "missing" or not loc:
+            continue
+        field = loc[-1]
+        parent = _model_at(output_schema, loc[:-1])
+        if isinstance(field, str) and parent is not None and field in parent.model_fields:
+            names.add(field)
+    return tuple(sorted(names))
+
+
+def _classify_validation_failure(
+    output_schema: type[StrictModel], error: ValidationError
+) -> _InvalidOutput:
+    """Reduce one Pydantic `ValidationError` to the closed repair classification.
+
+    Args:
+        output_schema: Strict proposal model the response had to satisfy.
+        error: The validation failure. Its messages, inputs and contexts are never read.
+
+    Returns:
+        The invalid-output record carrying the category of the first error that classifies more
+        specifically than `GENERIC_SCHEMA`, in the order Pydantic reported the errors, so a
+        response with several failures is repaired against one deterministic instruction.
+    """
+    errors: list[tuple[str, Sequence[str | int]]] = [
+        (item["type"], item["loc"]) for item in error.errors()
+    ]
+    category = RepairCategory.GENERIC_SCHEMA
+    for error_type, loc in errors:
+        candidate = _category_of(output_schema, error_type, loc)
+        if candidate is not RepairCategory.GENERIC_SCHEMA:
+            category = candidate
+            break
+    missing = _missing_field_names(output_schema, errors)
+    if category is RepairCategory.MISSING_FIELD and not missing:
+        # A `missing` error whose parent could not be resolved names no allowlisted field, so the
+        # instruction would have nothing safe to say.
+        category = RepairCategory.GENERIC_SCHEMA
+    return _InvalidOutput(
+        kind="schema",
+        category=category,
+        missing_fields=missing if category is RepairCategory.MISSING_FIELD else (),
+    )
+
+
+def _repair_instruction(outcome: _InvalidOutput) -> str:
+    """Render the engine-authored repair instruction for one classified failure.
+
+    Args:
+        outcome: Classified refusal. Its category selects the template and only its allowlisted
+            missing field names are ever interpolated.
+
+    Returns:
+        Instruction text that names a rule or a schema field and nothing the model wrote.
+    """
+    template = REPAIR_INSTRUCTIONS[outcome.category]
+    if not outcome.missing_fields:
+        return template
+    names = ", ".join(f"`{name}`" for name in outcome.missing_fields)
+    return template.replace(_MISSING_FIELD_PLACEHOLDER, names)
+
+
 def _validate[ProposalT: StrictModel](
     output_schema: type[ProposalT], response_text: str
-) -> ProposalT | FailureKind:
+) -> ProposalT | _InvalidOutput:
     """Run one response text through the documented JSON and strict-schema path.
 
-    The path is parse JSON then validate the strict output model. Only a closed failure kind is
-    returned: the text is untrusted (T09), so no exception message derived from it may reach a
-    caller. Semantic and span validation belong to the engine runtime, which owns the source
-    snapshots and the citation rules, so this adapter adds no business rule of its own.
+    The path is parse JSON then validate the strict output model. A refusal is reduced to a closed
+    repair category: the text is untrusted (T09), so nothing derived from it — an error message, an
+    input value, a validator context — may reach a caller. Semantic and span validation belong to
+    the engine runtime, which owns the source snapshots and the citation rules, so this adapter
+    adds no business rule of its own; its proposal models' own validators are classified above.
 
     Args:
         output_schema: Strict proposal model the response must satisfy.
         response_text: Raw provider message content. Untrusted text.
 
     Returns:
-        The validated proposal, or the kind of the first step that failed.
+        The validated proposal, or the classified refusal of the first step that failed.
     """
     try:
         payload: object = json.loads(response_text)
     except ValueError:
-        return "json_syntax"
+        return _InvalidOutput(kind="json_syntax", category=RepairCategory.MALFORMED_JSON)
     try:
         return output_schema.model_validate(payload)
-    except ValidationError:
-        return "schema"
+    except ValidationError as error:
+        return _classify_validation_failure(output_schema, error)
 
 
 def validate_completion_text[ProposalT: StrictModel](
@@ -782,16 +1124,20 @@ def validate_completion_text[ProposalT: StrictModel](
 
     This is the public name of the adapter's own validation for a caller that assembles a response
     itself, such as the INF-C03 streaming diagnostic, which must not reimplement the rule. It adds
-    no behaviour: `_validate` is the one implementation, and the buffered path keeps calling it.
+    no validation of its own: `_validate` is the one implementation, and this name reports the
+    port's closed `FailureKind` rather than the buffered path's repair category.
 
     Args:
         output_schema: Strict proposal model the response must satisfy.
         response_text: Raw provider message content. Untrusted text.
 
     Returns:
-        The validated proposal, or the kind of the first step that failed.
+        The validated proposal, or the port failure kind of the first step that failed.
     """
-    return _validate(output_schema, response_text)
+    outcome = _validate(output_schema, response_text)
+    if isinstance(outcome, _InvalidOutput):
+        return outcome.kind
+    return outcome
 
 
 def reported_provider_usage(document: Mapping[str, object]) -> ProviderUsage | None:
@@ -1397,12 +1743,14 @@ class LiveGateway:
             )
         reported: list[ProviderUsage] = [completion.usage]
         first = _validate(output_schema, completion.content)
-        if not isinstance(first, str):
+        if not isinstance(first, _InvalidOutput):
             return self._result(task, output_schema, first, reported, repairs=0)
         if limits.max_repairs < 1:
             self._log_invalid(task, output_schema.__name__, [first])
             raise self._invalid_output(task, output_schema.__name__, [first])
-        repaired_completion = self._completion(self._repair_body(body, completion.content))
+        repaired_completion = self._completion(
+            self._repair_body(body, completion.content, _repair_instruction(first))
+        )
         if repaired_completion is None:
             raise LiveProviderError(
                 ErrorCode.PROVIDER_UNAVAILABLE,
@@ -1411,7 +1759,7 @@ class LiveGateway:
             )
         reported.append(repaired_completion.usage)
         repaired = _validate(output_schema, repaired_completion.content)
-        if isinstance(repaired, str):
+        if isinstance(repaired, _InvalidOutput):
             self._log_invalid(task, output_schema.__name__, [first, repaired])
             raise self._invalid_output(task, output_schema.__name__, [first, repaired])
         return self._result(task, output_schema, repaired, reported, repairs=1)
@@ -1559,22 +1907,27 @@ class LiveGateway:
             body["response_format"] = {"type": "json_object"}
         return body
 
-    def _repair_body(self, body: Mapping[str, object], previous: str) -> dict[str, object]:
+    def _repair_body(
+        self, body: Mapping[str, object], previous: str, instruction: str
+    ) -> dict[str, object]:
         """Build the one permitted repair request.
 
         Args:
             body: The first request body, already built.
             previous: The invalid assistant content. It is echoed to the provider as conversation
                 history, never to a log or an error.
+            instruction: Engine-authored repair instruction for the classified failure. It names a
+                rule or an allowlisted schema field and never the invalid response.
 
         Returns:
-            The same request with the invalid answer and the static repair instruction appended.
+            The same request with the invalid answer and the classified repair instruction
+            appended.
         """
         messages = body.get("messages")
         if not isinstance(messages, list):
             raise ValueError("a request body always carries a messages list")
         repaired: list[object] = [*messages, {"role": "assistant", "content": previous}]
-        repaired.append({"role": "user", "content": REPAIR_INSTRUCTION})
+        repaired.append({"role": "user", "content": instruction})
         return {**body, "messages": repaired}
 
     def _prompt_text(self, task: str) -> str:
@@ -1901,49 +2254,53 @@ class LiveGateway:
         )
 
     def _log_invalid(
-        self, task: str, output_schema: str, failure_kinds: Sequence[FailureKind]
+        self, task: str, output_schema: str, refusals: Sequence[_InvalidOutput]
     ) -> None:
         """Record one safe log line for a generation that exhausted its attempts.
 
         Args:
             task: Task slug.
             output_schema: Output model class name.
-            failure_kinds: Failure kind per attempt, in call order. Only these closed values are
-                logged; no prompt, context or model text is ever attached.
+            refusals: One classified refusal per attempt, in call order. Only the closed failure
+                kind and repair category are logged; no prompt, context, model text, field value or
+                allowlisted field name is ever attached.
         """
         _LOGGER.warning(
             "live_gateway.generate_invalid task=%s prompt_version=%s output_schema=%s attempts=%d "
-            "failure_kinds=%s",
+            "failure_kinds=%s repair_categories=%s",
             task,
             self._prompt_version,
             output_schema,
-            len(failure_kinds),
-            ",".join(failure_kinds),
+            len(refusals),
+            ",".join(refusal.kind for refusal in refusals),
+            ",".join(refusal.category.value for refusal in refusals),
         )
 
     def _invalid_output(
-        self, task: str, output_schema: str, failure_kinds: Sequence[FailureKind]
+        self, task: str, output_schema: str, refusals: Sequence[_InvalidOutput]
     ) -> ModelGatewayError:
         """Build the port's invalid-output failure after every permitted attempt failed.
 
         Args:
             task: Task slug.
             output_schema: Output model class name.
-            failure_kinds: Failure kind per attempt, in call order.
+            refusals: One classified refusal per attempt, in call order.
 
         Returns:
-            The typed failure with only the port's allowlisted, engine-chosen details.
+            The typed failure with only the port's allowlisted, engine-chosen details. The repair
+            category is the adapter's own refinement of `schema`, and the port's detail allowlist
+            is closed, so it travels in the log line rather than in this error.
         """
         return ModelGatewayError(
             ErrorCode.INVALID_MODEL_OUTPUT,
             f"model output for task {task!r} did not satisfy {output_schema} after "
-            f"{len(failure_kinds)} attempt(s) at prompt version {self._prompt_version!r}",
+            f"{len(refusals)} attempt(s) at prompt version {self._prompt_version!r}",
             details={
                 "task": task,
                 "prompt_version": self._prompt_version,
                 "output_schema": output_schema,
-                "attempts": len(failure_kinds),
-                "failure_kind": failure_kinds[-1],
+                "attempts": len(refusals),
+                "failure_kind": refusals[-1].kind,
             },
         )
 
