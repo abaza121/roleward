@@ -70,6 +70,7 @@ from datetime import datetime
 from typing import Final, Protocol
 
 from roleward.engine.contracts.deletion import (
+    DeleteSourceResult,
     DeletionCount,
     DeletionReceipt,
     DeletionTarget,
@@ -142,6 +143,15 @@ JOURNEY_DELETION_TARGET: Final[DeletionTarget] = DeletionTarget.JOURNEY
 
 #: The target an account deletion receipt must state.
 ACCOUNT_DELETION_TARGET: Final[DeletionTarget] = DeletionTarget.ACCOUNT
+
+#: Safe text a source receipt that does not describe the requested deletion carries.
+#:
+#: It names the field that disagreed and no row value, so a refusal never restates the source
+#: identifier or an identifier the caller did not send.
+INVALID_SOURCE_RECEIPT_MESSAGE: Final[str] = (
+    "the source deletion result does not describe the deletion this scope requested, so it cannot "
+    "be reported as evidence that the source was removed"
+)
 
 
 def receipt_counts(counts: Mapping[str, int]) -> tuple[DeletionCount, ...]:
@@ -391,6 +401,140 @@ def delete_account(
         )
     receipt = store.delete_account(scope, expected_version, deleted_at=deleted_at)
     return _require_account_receipt(receipt, deleted_at=deleted_at)
+
+
+class SourceDeletionStore(Protocol):
+    """The one transactional source-deletion seam (B5.04 implements it over storage).
+
+    The engine holds no SQL and no driver (ADR-001), so this protocol states only what the runtime
+    needs: one method that checks the expected version inside its own write transaction, removes the
+    source payload with its passages and its lexical index rows, and returns a content-free receipt.
+
+    Every implementation must apply the caller's `Scope` inside every statement, must delete all or
+    nothing, and must begin no transaction around an external call — a source deletion makes none.
+    It removes retrieval material and no evidence: an attempt, an evaluation, an observation and a
+    projection are outside this inventory.
+    """
+
+    def delete_source(
+        self, scope: Scope, source_id: str, expected_version: RecordVersion, *, deleted_at: datetime
+    ) -> DeleteSourceResult:
+        """Remove one source's payload, passages and index rows, then answer its receipt.
+
+        Args:
+            scope: Owner and journey authorisation. `scope.journey_id` is required and every
+                statement filters on it, so a source of another journey is invisible.
+            source_id: `source:<uuid7>` identifier of the captured source to remove.
+            expected_version: Version the learner last read. It is compared with the stored
+                `records.version` under the write lock, so a changed source is refused.
+            deleted_at: Commit instant supplied by the caller's clock; it must carry a timezone and
+                is the instant the receipt records.
+
+        Returns:
+            The content-free receipt written by the one transaction, with the echoed identifier and
+            the passage and record counts it removed.
+
+        Raises:
+            ValueError: If `scope.journey_id` is `None`, `expected_version` is not positive or
+                `deleted_at` is naive. All three are programmer errors, not domain outcomes.
+            NotFoundFailure: If the scope does not hold that source. A foreign source, a source of
+                another journey and an unknown identifier raise the identical argument-less
+                failure.
+            ConflictFailure: `STALE_VERSION` if the stored source version is not
+                `expected_version`; nothing is written.
+            ValidationFailure: If storage refused a row and rolled the transaction back; the source,
+                its passages and their index rows all remain.
+        """
+        ...
+
+
+def delete_source(
+    scope: Scope,
+    source_id: str,
+    expected_version: RecordVersion,
+    *,
+    store: SourceDeletionStore,
+    deleted_at: datetime,
+) -> DeleteSourceResult:
+    """Remove one source's retrieval material through the supplied store.
+
+    The journey comes from the authorisation scope and never from a payload, so this function cannot
+    be asked to delete a source of one journey while acting under another. The caller supplies the
+    commit instant and the store, which keeps the function a pure orchestration step: no clock, no
+    identifier, no connection and no SQL is created here.
+
+    The result is a receipt rather than a document of the removed content. A source deletion cannot
+    return the text it removed, because that would publish exactly what the deletion was asked to
+    take away, and historical citations become honestly unavailable instead of silently broken.
+
+    Args:
+        scope: Owner and journey authorisation. It must name a journey; an owner-scoped request has
+            no single source to address.
+        source_id: `source:<uuid7>` identifier of the captured source to remove.
+        expected_version: Version the learner last saw, compared with the stored source version.
+        store: Transactional source-deletion port, implemented by the SQLite deletion adapter.
+        deleted_at: Commit instant from the caller's clock; it must carry a timezone.
+
+    Returns:
+        The content-free receipt the store wrote, with the echoed identifier, the removed passage
+        and record counts and `citations_available=False`.
+
+    Raises:
+        ValueError: If the scope names no journey, `expected_version` is not positive, or
+            `deleted_at` is naive.
+        NotFoundFailure: If the scope does not hold that source. It is the same failure for a source
+            of another journey and for one that never existed.
+        ConflictFailure: `STALE_VERSION` if the stored source version is not `expected_version`;
+            the store writes nothing.
+        ValidationFailure: If the store refused a row and rolled back, or returned a receipt that
+            does not describe this requested deletion.
+    """
+    journey_id = scope.journey_id
+    if journey_id is None:
+        raise ValueError(
+            "a source deletion needs a journey-scoped authorisation; a source belongs to one "
+            "journey and an owner-scoped scope names no source to remove."
+        )
+    if expected_version < 1:
+        raise ValueError("a source version is positive; expected_version must be at least 1")
+    if deleted_at.utcoffset() is None:
+        raise ValueError(
+            "deleted_at must carry a timezone; a naive instant would be stored as local time on "
+            "one machine and UTC on another"
+        )
+    receipt = store.delete_source(scope, source_id, expected_version, deleted_at=deleted_at)
+    return _require_source_receipt(receipt, source_id=source_id, deleted_at=deleted_at)
+
+
+def _require_source_receipt(
+    receipt: DeleteSourceResult, *, source_id: str, deleted_at: datetime
+) -> DeleteSourceResult:
+    """Prove a returned receipt describes exactly the source deletion this call requested.
+
+    Args:
+        receipt: Receipt the store returned after committing the deletion.
+        source_id: Identifier taken from the caller's request.
+        deleted_at: Commit instant the caller supplied.
+
+    Returns:
+        The receipt unchanged, so the caller receives the value the store wrote.
+
+    Raises:
+        ValidationFailure: If the receipt names another source, claims citations are still
+            available, or records another instant. Each case is an adapter defect that must not be
+            reported as a successful deletion.
+    """
+    if (
+        receipt.source_id != source_id
+        or receipt.citations_available is not False
+        or receipt.deleted_at != deleted_at
+    ):
+        raise ValidationFailure(
+            ErrorCode.INVALID_DOCUMENT,
+            INVALID_SOURCE_RECEIPT_MESSAGE,
+            details={"field": "delete_source_result"},
+        )
+    return receipt
 
 
 def _require_account_receipt(receipt: DeletionReceipt, *, deleted_at: datetime) -> DeletionReceipt:

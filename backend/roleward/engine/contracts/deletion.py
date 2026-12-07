@@ -36,7 +36,7 @@ from pydantic import AwareDatetime, Field, StringConstraints, model_validator
 
 from .base import ContentHash, StrictModel, content_hash_of
 from .envelope import RecordVersion
-from .ids import JourneyId
+from .ids import JourneyId, SourceId
 
 #: Rows one family of stored data lost, never negative (I4.07 "one transaction deleting records").
 RowCount = Annotated[int, Field(ge=0, strict=True)]
@@ -120,6 +120,43 @@ class DeletionCount(StrictModel):
 
     table: TableName
     rows: RowCount
+
+
+class DeleteSourceResult(StrictModel):
+    """The content-free receipt one source deletion returns (plan §7.3; B5.04).
+
+    A source deletion removes retrieval material, not what the learner proved. It deletes the
+    stored source payload, its passages and their lexical index rows, and it leaves every evidence,
+    attempt and evaluation row untouched. The passages a historical citation quoted are then gone,
+    so the citation can no longer be resolved — this document states that honestly in
+    `citations_available` instead of letting a reader discover it from a broken reference.
+
+    It is a receipt and not a payload: it echoes the identifier the caller asked to remove and
+    reports two row counts. It has no field for a title, a locator, an excerpt, a passage or a
+    claim, and `extra="forbid"` refuses one added by mistake, so it can be kept and rendered after
+    the source it describes is gone. It carries the instant the transaction committed so a reader
+    can place the deletion in time without reading a log.
+
+    Attributes:
+        source_id: `source:<uuid7>` identifier the deletion removed, echoed so a caller confirms
+            the target it asked for rather than trusting the request it just sent.
+        removed_passages: Passage rows the transaction removed. The `passages_fts_*` trigger removes
+            their index rows in the same transaction, so this count is also the retrieval material
+            that is no longer reachable.
+        removed_records: `records` row versions the transaction removed. A captured source has
+            exactly one immutable version (D-04), so a stored source states `1`; the field is
+            counted rather than assumed, so a row that was already gone states `0`.
+        citations_available: Always `False`. A citation that quoted a removed passage cannot be
+            resolved afterwards, and a receipt claiming otherwise would promise text this deletion
+            made unreachable.
+        deleted_at: Instant the deletion committed, supplied by the caller's clock.
+    """
+
+    source_id: SourceId
+    removed_passages: RowCount
+    removed_records: RowCount
+    citations_available: Literal[False] = False
+    deleted_at: AwareDatetime
 
 
 def deletion_receipt_hash(

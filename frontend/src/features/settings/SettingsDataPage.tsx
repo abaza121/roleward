@@ -1,5 +1,6 @@
 import type { JSX } from "react";
 import { AccountData } from "./AccountData";
+import { JourneyData } from "./JourneyData";
 import styles from "./SettingsDataPage.module.css";
 
 /**
@@ -13,13 +14,15 @@ import styles from "./SettingsDataPage.module.css";
  * character-for-character by the component test; only the availability sections name the controls
  * this build now has, and they link to the account deletion region that `AccountData` mounts
  * directly below this page's region in the same main landmark, so the anchor resolves to the
- * control the copy names instead of to nothing. The page itself is still the static part: it reads
- * nothing, and the mounted control performs its own session and journey reads. Nothing here is a
- * legal claim, the page never offers a control it cannot honour, and a route or feature it does not
- * have is still named as missing. The telemetry bullet restates the sink's own allowlist, because
- * local mode writes that file today, and the retention paragraph separates the 30-day helper from
- * a scheduled job that does not exist.
- * @returns The five-disclosure region and the account deletion region mounted below it.
+ * control the copy names instead of to nothing. The journey danger zone is mounted for the same
+ * reason: deleting one journey and deleting one source are controls this build now has, so the copy
+ * that names them and the anchor that reaches them both exist. The page itself is still the static
+ * part: it reads nothing, and the mounted controls perform their own session and journey reads.
+ * Nothing here is a legal claim, the page never offers a control it cannot honour, and a route or
+ * feature it does not have is still named as missing. The telemetry bullet restates the sink's own
+ * allowlist, because local mode writes that file today, and the retention paragraph separates the
+ * 30-day helper from a scheduled job that does not exist.
+ * @returns The five-disclosure region and the two deletion regions mounted below it.
  */
 export function SettingsDataPage(): JSX.Element {
   return (
@@ -32,8 +35,8 @@ export function SettingsDataPage(): JSX.Element {
         </p>
         <p className={styles.notice}>
           <strong>No real personal data yet.</strong> Do not enter a real CV, a real job advert or
-          anything about a real person. Account deletion and the journey export exist; deleting one
-          journey from the interface does not.
+          anything about a real person. Account deletion, deleting one journey and deleting one
+          source exist; the journey export exists as well.
         </p>
 
         <section className={styles.panel} aria-labelledby="stored-title">
@@ -61,7 +64,8 @@ export function SettingsDataPage(): JSX.Element {
                 resume it later. This build stores its title, its mode, its start date with either a
                 duration in weeks or a target date, the weekly hours declared and the weekly capacity
                 derived from them, and its status. A journey&rsquo;s approved plan version can be
-                exported as a Markdown note; deleting one journey from the interface is not available.
+                exported as a Markdown note; deleting one journey, and deleting one source of it,
+                are both available from the controls below.
               </li>
               <li>
                 Request log lines on the server: a request identifier, the method, the path, the
@@ -178,9 +182,20 @@ export function SettingsDataPage(): JSX.Element {
               .
             </p>
             <p>
-              Deleting one journey from the interface is not available. The account deletion above
-              removes all of them at once, and the <em>Asking for removal today</em> section names the
-              operator-only route that remains.
+              Deleting one journey is available. The journey danger zone below removes the journey,
+              its goal, its learning path and everything derived from them, and it keeps your skill
+              profile, because the profile belongs to your account rather than to one journey. It
+              asks you to type the journey title and it refuses a confirmation that is out of date.{" "}
+              <a className={styles.link} href="#journey-deletion">
+                Go to the journey deletion control
+              </a>
+              .
+            </p>
+            <p>
+              Deleting one source of a journey is also available there. It removes that source&rsquo;s
+              stored text, the passages cut from it and their search index rows, so a citation that
+              quoted one of those passages becomes unavailable; what you proved in an attempt or an
+              evaluation is not removed.
             </p>
           </div>
         </section>
@@ -211,6 +226,7 @@ export function SettingsDataPage(): JSX.Element {
           </div>
         </section>
       </section>
+      <JourneyData />
       <AccountData />
     </>
   );

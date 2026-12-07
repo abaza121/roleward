@@ -96,15 +96,17 @@ from __future__ import annotations
 import logging
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import aclosing, contextmanager
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Self, cast
 
 from fastapi import APIRouter, Depends, Request, Response, status
-from pydantic import AwareDatetime, Field, ValidationError, model_validator
+from pydantic import AwareDatetime, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import Engine
 from starlette.concurrency import run_in_threadpool
 
 from roleward.adapters.pdf_preview import FixturePdfPreview
+from roleward.adapters.persistence.deletion import SqliteJourneyDeletionStore
 from roleward.adapters.persistence.sqlite.commit import SqliteCommitter
 from roleward.adapters.persistence.sqlite.store import SqliteRecordStore
 from roleward.adapters.source_fixtures import FixtureSourceAcquisition
@@ -129,7 +131,9 @@ from roleward.api.middleware import ensure_request_id
 from roleward.api.routes.auth import CACHE_CONTROL_HEADER, NO_STORE
 from roleward.api.routes.journeys import IdempotencyKeyHeader
 from roleward.engine.contracts.base import StrictModel
+from roleward.engine.contracts.deletion import DeleteSourceResult
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
+from roleward.engine.contracts.envelope import RecordVersion
 from roleward.engine.contracts.ids import JourneyId, RunId, SourceId
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
@@ -165,6 +169,7 @@ from roleward.engine.runtime.errors import ErrorDetails, RolewardError, Validati
 from roleward.engine.runtime.facade import SAFE_FIELD_PATTERN
 from roleward.engine.runtime.ingestion import SourceIngestionService, mint_run_id
 from roleward.engine.runtime.input_text import MAX_INPUT_TEXT_BYTES, verify_text_hash
+from roleward.engine.runtime.operation_registry import DELETE_SOURCE
 
 #: Prefix every input route carries. It is a path fragment of the journey collection rather than a
 #: second `/api/v1` root, so the published document has one spelling of the journey resource.
@@ -301,6 +306,40 @@ _AUDIT_LOGGER: Final[logging.Logger] = logging.getLogger(AUDIT_LOGGER_NAME)
 
 router = APIRouter(prefix=ROUTER_PREFIX, tags=[ROUTER_TAG])
 
+#: Prefix the **unmounted** source-deletion route carries.
+#:
+#: The four routes above are mounted by `create_app` and published in `openapi.json`. The source
+#: deletion is deliberately not: it is defined on `source_deletion_router`, which the factory does
+#: not include, so the committed document and the generated client stay byte-identical and the
+#: surface is W5.09a's to mount. Mounting it is one `include_router` call in that card; nothing in
+#: this module has to move for it.
+UNMOUNTED_ROUTER_TAG: Final[str] = "inputs-unmounted"
+
+#: Path the source-deletion route carries inside the journey-bound collection.
+#:
+#: It is stated once here so the unmounted route and any later mount card agree on one spelling, and
+#: so `frontend/src/api/journeyData.ts`'s provisional constant can be reconciled against it.
+SOURCE_DELETION_PATH: Final[str] = "/{journey_id}/sources/{source_id}"
+
+#: Router the source-deletion route lives on. It is **not** mounted by `create_app`.
+source_deletion_router = APIRouter(prefix=ROUTER_PREFIX, tags=[UNMOUNTED_ROUTER_TAG])
+
+#: Largest JSON body one source deletion accepts, in bytes.
+#:
+#: A source deletion states one positive version and one flag, so 4 KiB covers the JSON envelope
+#: with room to spare while keeping the read bounded, as the journey-deletion body is bounded.
+MAX_SOURCE_DELETION_BODY_BYTES: Final[int] = 4 * 1024
+
+#: Status one committed source deletion answers with: `200`, because the transaction committed and
+#: returned its result rather than creating a resource a `201` would name.
+SOURCE_DELETED_STATUS: Final[int] = status.HTTP_200_OK
+
+#: Safe message the source-deletion route carries when the body is over its cap.
+SOURCE_DELETION_OVERSIZE_MESSAGE: Final[str] = (
+    f"the source deletion request is larger than the {MAX_SOURCE_DELETION_BODY_BYTES}-byte body "
+    "limit; it states one expected version and one confirmation flag"
+)
+
 
 def configure_audit_delivery() -> None:
     """Make the audit record observable under the default logging configuration.
@@ -352,14 +391,20 @@ def _delivering_handler(logger: logging.Logger) -> logging.Handler | None:
 class InputAuditAction(StrEnum):
     """The unsafe action one audit record reports.
 
-    Members are the two unsafe requests this boundary audits: a save, which stores a paste, resolves
-    a fixture URL or confirms a preview, and a PDF upload. The read routes are deliberately absent:
-    PRD US-03 AC3 asks for upload and deletion actions to be auditable, and the request's own
-    telemetry event already reports that a read happened, on which route, and with which status.
+    Members are the unsafe requests this boundary audits: a save, which stores a paste, resolves a
+    fixture URL or confirms a preview; a PDF upload; and one source deletion. The read routes are
+    deliberately absent: PRD US-03 AC3 asks for upload and deletion actions to be auditable, and the
+    request's own telemetry event already reports that a read happened, on which route, and with
+    which status.
+
+    `DELETE_SOURCE` is listed although its route is unmounted: the action vocabulary is the closed
+    set a sink selects on, and the action is the same one whether the route is served by this build
+    or by the card that mounts it.
     """
 
     SAVE_INPUT = "save_input"  # A text submission was accepted for storage or replayed.
     PREVIEW_PDF = "preview_pdf"  # A PDF upload was previewed, or refused by a gate.
+    DELETE_SOURCE = "delete_source"  # One captured source was removed, or a refusal answered.
 
 
 class InputAuditOutcome(StrEnum):
@@ -557,6 +602,76 @@ class InputReadEnvelope(StrictModel):
     result: StoredInputResult
 
 
+class SourceDeletionRequest(StrictModel):
+    """One confirmed source deletion: the version the learner saw and the confirmation flag.
+
+    The model carries no journey, source, owner or replay-key member. The journey and the source are
+    the ones the path and the session bound, so a caller cannot widen its own scope or choose which
+    row is removed, and `StrictModel` refuses an unknown key outright.
+
+    Attributes:
+        expected_version: Source version the learner last saw. A different stored version is
+            `STALE_VERSION` with both versions and nothing is removed.
+        confirmed: Always true. A missing flag and a `false` one are refused by this model before
+            the service is reached, so an unconfirmed deletion is not representable.
+    """
+
+    expected_version: RecordVersion
+    confirmed: Literal[True]
+
+    @field_validator("expected_version", mode="before")
+    @classmethod
+    def _version_is_an_integer(cls, value: object) -> object:
+        """Refuse a boolean where a record version belongs.
+
+        Args:
+            value: Candidate version exactly as the request body carried it.
+
+        Returns:
+            The value unchanged, for the version field to validate.
+
+        Raises:
+            ValueError: If the value is a boolean, because `true` would otherwise be read as the
+                expected version one.
+        """
+        if isinstance(value, bool):
+            raise ValueError("a record version is a positive integer")
+        return value
+
+
+class SourceDeletionEnvelope(StrictModel):
+    """Success envelope of one source deletion.
+
+    Attributes:
+        operation: Registered operation that committed the deletion, `delete_source`.
+        run_id: Operation run identifier this attempt belongs to.
+        source_id: Source the result removed, so a caller confirms the target it asked for without
+            reading the counts.
+        status: Always `complete`; a client reads the failure envelope instead on a failure.
+        result: The content-free receipt: two row counts and `citations_available: false`.
+    """
+
+    operation: NonBlankText
+    run_id: RunId
+    source_id: SourceId
+    status: Literal[OperationStatus.COMPLETE] = OperationStatus.COMPLETE
+    result: DeleteSourceResult
+
+
+#: OpenAPI request body of the source-deletion route.
+#:
+#: The body is read by hand so the journey's ownership resolves before a byte is decoded, so the
+#: document states the body here rather than through a declared parameter.
+SOURCE_DELETION_REQUEST_BODY: Final[dict[str, object]] = {
+    "required": True,
+    "description": (
+        "The source version the learner last saw and the explicit confirmation. The journey and "
+        "the source are the ones the path and the session bound, and no member names an owner, a "
+        "journey, a source or a replay key."
+    ),
+    "content": {JSON_MEDIA_TYPE: {"schema": SourceDeletionRequest.model_json_schema()}},
+}
+
 #: OpenAPI request body of the PDF preview route. The body is read by hand rather than declared, so
 #: the document states it here.
 PDF_PREVIEW_REQUEST_BODY: Final[dict[str, object]] = {
@@ -620,8 +735,14 @@ def intake_service(
 ) -> IntakeService:
     """Provide one intake service per request over the application's engine and ports.
 
+    The source-deletion seam is the SQLite deletion adapter over this request's engine, so
+    `delete_source` runs its one transaction on the same database the reads use and writes no
+    second cascade. The clock is the application's own UTC instant source, not a value a caller
+    can supply.
+
     Args:
-        engine: The application's engine; the commit path borrows its connections.
+        engine: The application's engine; the commit path and the deletion transaction borrow its
+            connections.
         store: Scope-filtered store the service's journey guard reads.
         preview: PDF preview port, resolved by `input_preview_port`.
         acquisition: URL acquisition port, resolved by `input_acquisition_port`.
@@ -636,6 +757,8 @@ def intake_service(
         new_run_id=mint_run_id,
         acquisition=acquisition,
         preview=preview,
+        deletion=SqliteJourneyDeletionStore(engine),
+        clock=_utc_now,
     )
 
 
@@ -940,6 +1063,164 @@ async def preview_journey_input_pdf(
     _audit_previewed(request, journey)
     response.headers[CACHE_CONTROL_HEADER] = NO_STORE
     return _preview_envelope(outcome)
+
+
+def _utc_now() -> datetime:
+    """Return the current instant with a timezone, the clock this router's deletion seam uses.
+
+    Returns:
+        A timezone-aware UTC timestamp; no receipt instant is ever naive.
+    """
+    return datetime.now(UTC)
+
+
+@source_deletion_router.delete(
+    SOURCE_DELETION_PATH,
+    response_model=SourceDeletionEnvelope,
+    status_code=SOURCE_DELETED_STATUS,
+    operation_id="deleteJourneySource",
+    summary="Delete one source of a journey",
+    description=(
+        "Remove one captured source of this journey in one transaction: its stored payload record,"
+        " every passage cut from it and those passages' lexical index rows. Future retrieval cannot"
+        " reach it afterwards, and a historical citation that quoted one of its passages is"
+        " honestly unavailable rather than silently broken. Nothing the learner proved is removed:"
+        " attempts, evaluations, observations and projections stay. The request states the source"
+        " version the learner saw and an explicit confirmation; a stale version, a missing"
+        " confirmation, and a source of another journey or account are all refused and nothing is"
+        " removed. The answer is the content-free result: the echoed identifier, the passage and"
+        " record counts and `citations_available: false`. **This route is not mounted by"
+        " `create_app`**; it is published here for W5.09a to mount."
+    ),
+    openapi_extra={"requestBody": SOURCE_DELETION_REQUEST_BODY},
+    responses={
+        401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
+        403: {"model": FailureEnvelope, "description": CSRF_RESPONSE_DESCRIPTION},
+        404: {"model": FailureEnvelope, "description": NOT_FOUND_RESPONSE_DESCRIPTION},
+        409: {"model": FailureEnvelope, "description": CONFLICT_RESPONSE_DESCRIPTION},
+        413: {"model": FailureEnvelope, "description": CONTENT_TOO_LARGE_RESPONSE_DESCRIPTION},
+        415: {"model": FailureEnvelope, "description": UNSUPPORTED_MEDIA_TYPE_RESPONSE_DESCRIPTION},
+        422: {"model": FailureEnvelope, "description": REJECTED_REQUEST_RESPONSE_DESCRIPTION},
+    },
+)
+async def delete_journey_source(
+    request: Request,
+    response: Response,
+    source_id: SourceId,
+    scope: Annotated[Scope, Depends(journey_scope)],
+    store: Annotated[RecordStore, Depends(record_store)],
+    service: Annotated[IntakeService, Depends(intake_service)],
+) -> SourceDeletionEnvelope:
+    """Delete one source of the authenticated owner's journey.
+
+    The journey is proved first, so a foreign or unknown journey is one `NOT_FOUND` for every body
+    alike and no byte of the request is decoded for it. The body is then read here, bounded, and
+    validated into the request model, and the deletion runs off the event loop because it opens a
+    write transaction.
+
+    Args:
+        request: Request whose body is read once, bounded and never logged or echoed.
+        response: Response the no-store header is attached to.
+        source_id: Source to remove, from the path, validated as a `source:<uuid7>` value.
+        scope: Owner and journey the session and the path prove.
+        store: Scope-filtered record store the journey guard reads.
+        service: Intake service whose `delete_source` runs the one transaction.
+
+    Returns:
+        The success envelope with the content-free result, uncacheable.
+
+    Raises:
+        NotFoundFailure: `NOT_FOUND` (404) if the journey or the source is not visible in the
+            caller's scope. A source of another journey and an unknown identifier are answered
+            identically.
+        ConflictFailure: `STALE_VERSION` (409) when the source changed since the stated version;
+            nothing was removed.
+        ValidationFailure: `UNSUPPORTED_MEDIA_TYPE` (415), `PAYLOAD_TOO_LARGE` (413) or
+            `INVALID_DOCUMENT` (422) for a request that does not satisfy the contract, including a
+            missing or false confirmation and a rolled-back transaction. Nothing is removed.
+        PermissionFailure: `UNAUTHENTICATED` (401) without a session or `ACCESS_DENIED` (403)
+            without the session's `X-CSRF-Token`; both are raised before this handler runs.
+    """
+    journey = _bound_journey(scope)
+    with _audited(request, InputAuditAction.DELETE_SOURCE, journey):
+        # Ownership first: the journey guard runs before the media-type check and before a byte of
+        # the body is read, so a foreign journey learns nothing about its body.
+        _require_journey(store, scope)
+        confirmation = _source_deletion_body(
+            await _bounded_body(request, MAX_SOURCE_DELETION_BODY_BYTES)
+        )
+        # The deletion commits in one write transaction; the threadpool keeps the loop serving.
+        result = await run_in_threadpool(
+            service.delete_source, scope, source_id, confirmation.expected_version
+        )
+    _audit_deleted_source(request, journey, result)
+    response.headers[CACHE_CONTROL_HEADER] = NO_STORE
+    return SourceDeletionEnvelope(
+        operation=DELETE_SOURCE,
+        run_id=mint_run_id(),
+        source_id=result.source_id,
+        result=result,
+    )
+
+
+def source_deletion_status() -> int:
+    """Return the status one committed source deletion answers with.
+
+    Returns:
+        `200`, because the transaction committed and returned its result rather than creating a
+        resource a `201` would name.
+    """
+    return status.HTTP_200_OK
+
+
+def _source_deletion_body(body: bytes | None) -> SourceDeletionRequest:
+    """Validate one bounded source-deletion body into its request document.
+
+    Args:
+        body: Body already read and bounded, or `None` when it exceeded the cap.
+
+    Returns:
+        The validated request document.
+
+    Raises:
+        ValidationFailure: `PAYLOAD_TOO_LARGE` (413) when the body exceeded its cap, or
+            `INVALID_DOCUMENT` (422) when it is not a JSON document, does not match the model, or
+            carries no true confirmation. The details name the rejected field and never a
+            submitted value.
+    """
+    if body is None:
+        raise ValidationFailure(
+            ErrorCode.PAYLOAD_TOO_LARGE,
+            SOURCE_DELETION_OVERSIZE_MESSAGE,
+            details={"field": "body", "limit": MAX_SOURCE_DELETION_BODY_BYTES},
+        )
+    try:
+        return SourceDeletionRequest.model_validate_json(body)
+    except ValidationError as error:
+        raise ValidationFailure(
+            ErrorCode.INVALID_DOCUMENT,
+            INVALID_REQUEST_MESSAGE,
+            details=_rejected_field(error),
+        ) from error
+
+
+def _audit_deleted_source(
+    request: Request, journey_id: JourneyId, result: DeleteSourceResult
+) -> None:
+    """Audit one committed source deletion with its identifiers and no document text.
+
+    Args:
+        request: Request that performed the deletion; only its correlation identifier is recorded.
+        journey_id: Journey the removed source belonged to.
+        result: The content-free result the transaction returned.
+    """
+    _audit(
+        request,
+        action=InputAuditAction.DELETE_SOURCE,
+        outcome=InputAuditOutcome.SUCCEEDED,
+        journey_id=journey_id,
+        input_id=result.source_id,
+    )
 
 
 def _media_type(request: Request) -> str:

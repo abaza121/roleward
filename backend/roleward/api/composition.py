@@ -2326,6 +2326,7 @@ def compose_i2_i4(
     clock: Clock,
     new_run_id: Callable[[], RunId],
     fixture_research: PackResearch | None = None,
+    i5_handlers: Mapping[str, OperationHandler] = NO_HANDLERS,
 ) -> BoundI2I4Composition:
     """Compose the engine and bind every I2–I4 catalogue operation over the SQLite stores.
 
@@ -2341,6 +2342,10 @@ def compose_i2_i4(
             search mode, for example `build_fixture_research()`. It is never built implicitly here:
             a composition without one still refuses a fixture preparation with a typed policy
             failure, so a caller decides where its corpus comes from.
+        i5_handlers: Handler per I5 goal-layer catalogue name. They are threaded into the engine
+            composition unchanged, so a goal-layer handler — `delete_source` is the first — reaches
+            the live facade through this one seam. A partial mapping leaves the remaining I5 entries
+            unregistered for their own cards.
 
     Returns:
         The composed engine and the services behind its handlers. The runner the generation claims
@@ -2383,6 +2388,7 @@ def compose_i2_i4(
         settings=settings,
         new_run_id=new_run_id,
         handlers=services.handlers,
+        i5_handlers=i5_handlers,
         gateway_factory=gateway_factory,
     )
     services.attach_runner(
