@@ -34,6 +34,24 @@ validated limits and binds it to a caller-supplied `RunRepository` and clock. It
 and imports no storage adapter, so the lease length and attempt cap have one derivation from
 `Settings` and X.09 adds no second configuration layer; X.11 supplies the per-owner run budget
 through the same method.
+
+The I5 goal layer adds three composition members and no handler (card X5.05). `goal_catalog` is the
+merged L5.03 `load_goal_catalog()` result, built once per composition and read lazily so composing
+still opens no file; `list_skill_catalog`, `list_goal_templates`, `derive_goal_gap` and
+`derive_learning_path` read it from here rather than parsing a committed JSON document themselves.
+`I2I4Stores` gains protocol-typed `profiles` and `goals` members, so I5.01 and I5.02 supply the two
+SQL adapters without editing this module again; both default to `None` because the adapters do not
+exist yet and a placeholder adapter is exactly the silent default this codebase refuses.
+
+**Where a write commits, and where a model call sits.** No operation is ever dispatched inside a
+write transaction. A handler prepares its validated payload, its timestamp and its expected version
+first; the adapter that owns the commit (`store.write_transaction`, the plan draft committer, the
+profile and goal stores) then opens the one short transaction that checks the expected version and
+writes the row, and closes it again. A model call therefore sits strictly *between* two
+transactions: read and prepare, call the model outside any transaction, validate the proposal, then
+commit. Holding a write transaction across a provider or search round trip would pin the database's
+single writer for the whole network latency (ADR-002; plan §6.6), which is the rule every handler
+below keeps and the goal-layer handlers must keep too.
 """
 
 from __future__ import annotations
@@ -131,9 +149,11 @@ from roleward.engine.contracts.sources import (
 )
 from roleward.engine.ports.model_gateway import ModelGateway
 from roleward.engine.ports.store import (
+    GoalStore,
     InvalidDocumentFailure,
     NotFoundFailure,
     RecordType,
+    SkillProfileStore,
     payload_content_hash,
 )
 from roleward.engine.runtime.assessment import assess_attempt, submit_attempt
@@ -151,6 +171,7 @@ from roleward.engine.runtime.evidence import (
 )
 from roleward.engine.runtime.export import export_journey
 from roleward.engine.runtime.facade import OperationFacade
+from roleward.engine.runtime.goal_catalog import GoalCatalog, load_goal_catalog
 from roleward.engine.runtime.knowledge_seed import load_committed_seed
 from roleward.engine.runtime.lesson import LessonMaterialisationRequest, materialise_lesson
 from roleward.engine.runtime.notebook import (
@@ -176,6 +197,7 @@ from roleward.engine.runtime.operation_registry import (
     GET_NEXT_ACTION,
     GET_READINESS,
     I2_I4_OPERATIONS,
+    I5_OPERATIONS,
     INTERNAL_OPERATIONS,
     MATERIALISE_LESSON,
     PREPARE_SOURCE_PACK,
@@ -207,6 +229,7 @@ from roleward.engine.runtime.operation_registry import (
     SubmitAttemptPayload,
     TutorTurnPayload,
     bind_i2_i4_operations,
+    bind_i5_operations,
 )
 from roleward.engine.runtime.plan_projection import persist_plan_document
 from roleward.engine.runtime.planning import (
@@ -422,6 +445,7 @@ class EngineComposition:
         settings: Settings,
         new_run_id: Callable[[], RunId],
         handlers: Mapping[str, OperationHandler] = NO_HANDLERS,
+        i5_handlers: Mapping[str, OperationHandler] = NO_HANDLERS,
         gateway_factory: ModelGatewayFactory | None = None,
     ) -> None:
         """Compose the engine from one validated configuration and its collaborators.
@@ -432,6 +456,9 @@ class EngineComposition:
                 an injected authority, so the composition never generates one itself.
             handlers: Handler per I2–I4 catalogue name. A partial mapping is accepted: an entry
                 without a handler stays unregistered, and `unbound_operations` names it.
+            i5_handlers: Handler per I5 goal-layer catalogue name. The two catalogues are bound
+                separately so a goal-layer handler cannot be passed under an I2–I4 name, and a
+                partial mapping leaves the remaining I5 entries unregistered for their own cards.
             gateway_factory: Factory for the mode's gateway. It is required in live mode, so a live
                 deployment cannot start without an adapter, and optional in fixture mode, where a
                 read-only composition may serve no gateway yet.
@@ -457,10 +484,14 @@ class EngineComposition:
                 "factory or use ROLEWARD_LLM_MODE=fixture"
             )
         bound = bind_i2_i4_operations(handlers)
-        self._registry: OperationRegistry = INTERNAL_OPERATIONS.with_operations(bound)
+        bound_i5 = bind_i5_operations(i5_handlers)
+        self._registry: OperationRegistry = INTERNAL_OPERATIONS.with_operations((*bound, *bound_i5))
         self._facade: OperationFacade = OperationFacade(
             new_run_id=new_run_id, registry=self._registry
         )
+        # The goal catalogue is read on first use, not here: composing still opens no file, and a
+        # composition that never serves a goal-layer read never parses a document (X5.05).
+        self._goal_catalog: GoalCatalog | None = None
         self._gateway: ModelGateway | None = (
             gateway_factory(live_model=self._live_model, limits=self._limits)
             if gateway_factory is not None
@@ -537,19 +568,51 @@ class EngineComposition:
         """Return every registered operation name, in registration order.
 
         Returns:
-            The probe first, then the bound I2–I4 entries in catalogue order.
+            The probe first, then the bound I2–I4 entries in catalogue order, then the bound I5
+            entries in theirs.
         """
         return self._registry.names()
+
+    @property
+    def goal_catalog(self) -> GoalCatalog:
+        """Return the composed, read-only goal catalogue this build serves.
+
+        One instance per composition and one parse on first use. The four operations that read it —
+        `list_skill_catalog`, `list_goal_templates`, `derive_goal_gap` and `derive_learning_path` —
+        therefore answer from the merged L5.03 loader's view rather than from a second read of the
+        committed JSON documents.
+
+        Returns:
+            The seed, graph and template documents composed by `load_goal_catalog()`, carrying the
+            versions and digests `describe`-style reads report.
+
+        Raises:
+            KnowledgeSeedError: If the committed seed is missing, unreadable or invalid.
+            KnowledgeGraphError: If the committed graph is missing, unreadable or invalid.
+            GoalTemplatesError: If the committed templates are missing, unreadable or invalid.
+            GoalCatalogError: If the graph or the templates declare another seed version. Every one
+                of these is a defect in this repository, so it surfaces rather than being
+                defaulted: a half-composed catalogue would serve one document's identifiers to
+                another document's rules.
+        """
+        if self._goal_catalog is None:
+            self._goal_catalog = load_goal_catalog()
+        return self._goal_catalog
 
     def unbound_operations(self) -> tuple[str, ...]:
         """Return the catalogue names this composition has no handler for.
 
+        Both catalogues are reported, in their own registration order, so the goal layer's gap is
+        as visible as the I2–I4 gap was: an I5 name stays a `POLICY_REJECTED` until I5.01–I5.08 and
+        I5.13 register its handler.
+
         Returns:
-            Names in catalogue order. Each is a `POLICY_REJECTED` until its vertical registers a
-            handler; X.10 can assert this is empty before mounting a surface that claims to serve
-            them.
+            The unbound I2–I4 names followed by the unbound I5 names. A composition with every
+            handler of both catalogues returns an empty tuple.
         """
-        return tuple(name for name in I2_I4_OPERATIONS if name not in self._registry)
+        return tuple(
+            name for name in (*I2_I4_OPERATIONS, *I5_OPERATIONS) if name not in self._registry
+        )
 
     @property
     def operation_ledger(self) -> OwnerOperationLedger:
@@ -729,6 +792,11 @@ class I2I4Stores:
         exports: Filed export notes.
         deletions: Journey deletion.
         accounts: Account deletion.
+        profiles: The owner-scoped, versioned skill-profile store, or `None` until I5.01 supplies
+            its SQL adapter. It is typed as the engine protocol, so this module names no class the
+            card has not written yet.
+        goals: The journey-scoped, versioned goal store, or `None` until I5.02 supplies its SQL
+            adapter, for the same reason and under the same protocol.
     """
 
     engine: Engine
@@ -751,6 +819,12 @@ class I2I4Stores:
     exports: SqliteExportStore
     deletions: SqliteJourneyDeletionStore
     accounts: SqliteAccountDeletionStore
+    # The two I5 stores are protocol-typed and default to `None`: X5.04 froze the ports and the
+    # tables, while I5.01 and I5.02 own the adapters, so nothing here can name a class that does not
+    # exist yet and no placeholder adapter silently answers for one. A handler needing one refuses
+    # with a typed composition failure rather than an `AttributeError`, exactly as `gateway` does.
+    profiles: SkillProfileStore | None = None
+    goals: GoalStore | None = None
 
     @classmethod
     def over(cls, engine: Engine, *, clock: Clock) -> I2I4Stores:
