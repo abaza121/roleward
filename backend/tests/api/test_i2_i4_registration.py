@@ -38,13 +38,16 @@ from roleward.api.routes import (
     analysis,
     assessment,
     auth,
+    catalog,
     deletion,
     export,
+    goal,
     health,
     inputs,
     journeys,
     notebook,
     plans,
+    profile,
     readiness,
     review,
     sessions,
@@ -112,7 +115,7 @@ PRIVATE_MARKERS: Final[tuple[str, ...]] = (
     "PRIVATE_SOURCE_SENTINEL",
 )
 
-#: Routers this card mounts plus the ones mounted before it, each declaring a plain path prefix.
+#: Routers the mounted table declares, including the three the I5 mount card adds.
 #:
 #: The meta route is built inline by `create_app` rather than declared by a router module, so it is
 #: added to the expected table explicitly below.
@@ -130,6 +133,9 @@ MOUNTED_ROUTERS: Final[tuple[APIRouter, ...]] = (
     readiness.router,
     export.router,
     deletion.router,
+    profile.router,
+    goal.router,
+    catalog.router,
 )
 
 #: Routers whose every operation is authenticated and journey-bound.
@@ -145,6 +151,11 @@ PROTECTED_ROUTERS: Final[tuple[APIRouter, ...]] = (
     readiness.router,
     export.router,
     deletion.router,
+    # The I5 routers resolve the session through the same dependency every other mounted router
+    # uses, so an unauthenticated request reaches each route and is refused there.
+    profile.router,
+    goal.router,
+    catalog.router,
 )
 
 #: Substitute value per path parameter, so a probe request reaches the route rather than failing

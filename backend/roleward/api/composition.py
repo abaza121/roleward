@@ -39,9 +39,14 @@ The I5 goal layer adds three composition members and no handler (card X5.05). `g
 merged L5.03 `load_goal_catalog()` result, built once per composition and read lazily so composing
 still opens no file; `list_skill_catalog`, `list_goal_templates`, `derive_goal_gap` and
 `derive_learning_path` read it from here rather than parsing a committed JSON document themselves.
+The mount card (W5.09a) supplies that catalogue to `compose_i2_i4` instead of leaving it lazy, so
+the handlers the application binds and the `CatalogService` it publishes project the one loaded
+document rather than two parses of the same committed bytes.
 `I2I4Stores` gains protocol-typed `profiles` and `goals` members, so I5.01 and I5.02 supply the two
-SQL adapters without editing this module again; both default to `None` because the adapters do not
-exist yet and a placeholder adapter is exactly the silent default this codebase refuses.
+SQL adapters without editing this module again; both default to `None` because composing here binds
+no goal-layer handler of its own, and a placeholder adapter is exactly the silent default this
+codebase refuses. The mount card (W5.09a) fills both with the SQL adapters before composing, which
+is what gives the I5 handlers one store set shared with every mounted surface.
 
 **Where a write commits, and where a model call sits.** No operation is ever dispatched inside a
 write transaction. A handler prepares its validated payload, its timestamp and its expected version
@@ -447,6 +452,7 @@ class EngineComposition:
         handlers: Mapping[str, OperationHandler] = NO_HANDLERS,
         i5_handlers: Mapping[str, OperationHandler] = NO_HANDLERS,
         gateway_factory: ModelGatewayFactory | None = None,
+        goal_catalog: GoalCatalog | None = None,
     ) -> None:
         """Compose the engine from one validated configuration and its collaborators.
 
@@ -462,6 +468,11 @@ class EngineComposition:
             gateway_factory: Factory for the mode's gateway. It is required in live mode, so a live
                 deployment cannot start without an adapter, and optional in fixture mode, where a
                 read-only composition may serve no gateway yet.
+            goal_catalog: The already-loaded reviewed catalogue this composition serves, or `None`
+                to load it on first use. A caller that binds goal-layer handlers supplies the
+                instance those handlers were built over, so one composition cannot serve one
+                catalogue to its handlers and parse a second one for a reader. Supplying it does
+                not change the lazy default: composing opens no file either way.
 
         Raises:
             CompositionError: If the mode is live and no gateway factory was supplied.
@@ -489,9 +500,10 @@ class EngineComposition:
         self._facade: OperationFacade = OperationFacade(
             new_run_id=new_run_id, registry=self._registry
         )
-        # The goal catalogue is read on first use, not here: composing still opens no file, and a
-        # composition that never serves a goal-layer read never parses a document (X5.05).
-        self._goal_catalog: GoalCatalog | None = None
+        # The goal catalogue is read on first use unless the caller supplied the instance its own
+        # handlers were built over: composing still opens no file, and a composition that never
+        # serves a goal-layer read never parses a document (X5.05; W5.09a).
+        self._goal_catalog: GoalCatalog | None = goal_catalog
         self._gateway: ModelGateway | None = (
             gateway_factory(live_model=self._live_model, limits=self._limits)
             if gateway_factory is not None
@@ -2332,6 +2344,8 @@ def compose_i2_i4(
     new_run_id: Callable[[], RunId],
     fixture_research: PackResearch | None = None,
     i5_handlers: Mapping[str, OperationHandler] = NO_HANDLERS,
+    goal_catalog: GoalCatalog | None = None,
+    stores: I2I4Stores | None = None,
 ) -> BoundI2I4Composition:
     """Compose the engine and bind every I2–I4 catalogue operation over the SQLite stores.
 
@@ -2351,6 +2365,14 @@ def compose_i2_i4(
             composition unchanged, so a goal-layer handler — `delete_source` is the first — reaches
             the live facade through this one seam. A partial mapping leaves the remaining I5 entries
             unregistered for their own cards.
+        goal_catalog: The reviewed catalogue the supplied I5 handlers were built over. It is
+            published on the composition so `CatalogService` and the handlers project the same
+            loaded document, and `None` keeps the lazy default of a composition that serves the
+            goal layer from a document it loads itself.
+        stores: The store set the supplied I5 handlers were built over, or `None` to build one
+            here. The application supplies its own set — the two X5.04 protocol members filled with
+            the SQL profile and goal adapters — so one adapter set serves both catalogues and a
+            handler cannot read a different view of the same database than the mounted surfaces.
 
     Returns:
         The composed engine and the services behind its handlers. The runner the generation claims
@@ -2362,7 +2384,7 @@ def compose_i2_i4(
             refuses at construction.
     """
     services = I2I4Services(
-        stores=I2I4Stores.over(engine, clock=clock),
+        stores=I2I4Stores.over(engine, clock=clock) if stores is None else stores,
         gateway=gateway,
         clock=clock,
         limits=RuntimeLimits.from_settings(settings),
@@ -2395,6 +2417,7 @@ def compose_i2_i4(
         handlers=services.handlers,
         i5_handlers=i5_handlers,
         gateway_factory=gateway_factory,
+        goal_catalog=goal_catalog,
     )
     services.attach_runner(
         composition.build_operation_runner(

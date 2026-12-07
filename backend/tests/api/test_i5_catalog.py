@@ -1,9 +1,9 @@
-"""I5.13 acceptance tests for the unmounted skill and goal-template catalogue reads.
+"""I5.13 acceptance tests for the mounted skill and goal-template catalogue reads.
 
 The onboarding picker and the goal page read the reviewed shared vocabulary and the reviewed goal
-templates as documents, and no route published either. This module proves the two reads the card
-specifies, against the application's own composition and the committed review documents, and proves
-that neither surface is published yet:
+templates as documents. This module proves the two reads the card specifies, against the
+application's own composition and the committed review documents, and proves that both surfaces are
+published:
 
 * **Every reviewed entry, with its domain and status.** `GET /api/v1/skills` answers one entry per
   reviewed seed entry, each with the canonical identifier, label, definition, domain, applicability
@@ -18,8 +18,8 @@ that neither surface is published yet:
 * **Both reads require a session, and neither touches learner data.** A request without a cookie is
   the shared `401` envelope raised before the handler, the same document is answered to two
   different owners, and no response or log line carries an owner, journey, profile, goal or note
-* **Neither route is published.** The two paths are absent from the exported OpenAPI document and
-  from the application `create_app` builds, so the committed client surface does not move.
+* **Both routes are published.** The two paths appear in the exported OpenAPI document and are
+  answered by the application `create_app` builds, so the committed client surface moved with them.
 
 The service is the application's own `CatalogService` over the committed review documents, so the
 documents these tests assert are the ones a client would actually receive. Two tests stand an
@@ -243,9 +243,9 @@ def _settings(database_path: Path) -> Settings:
 def _build_app(engine: Engine, settings: Settings, service: object) -> FastAPI:
     """Build the minimal application these tests drive.
 
-    The router is included here and nowhere else: `create_app` mounts none of its paths, which is
-    what the unmounted-surface test proves. The middleware, the error handlers and the throttle are
-    the application's own, so a refusal is rendered by the one mapper rather than by FastAPI's
+    The router is included here as well as by `create_app`, so this harness proves the same two
+    routes the mounted factory serves. The middleware, the error handlers and the throttle are the
+    application's own, so a refusal is rendered by the one mapper rather than by FastAPI's
     default `{"detail": ...}` body.
 
     Args:
@@ -621,17 +621,17 @@ def _document_fields(value: object) -> frozenset[str]:
 # --- Neither route is published ------------------------------------------------------------------
 
 
-def test_the_two_routes_are_not_in_the_exported_openapi(harness: _Harness) -> None:
-    """Neither path appears in the committed OpenAPI document, which this card may not move."""
+def test_the_two_routes_are_in_the_exported_openapi(harness: _Harness) -> None:
+    """Both paths appear in the committed OpenAPI document, which the mount card regenerates."""
     committed = json.loads(cli.OPENAPI_PATH.read_text(encoding="utf-8"))
     published = set(cast("Mapping[str, object]", committed["paths"]))
 
     for path in (SKILLS_PATH, GOAL_TEMPLATES_PATH):
-        assert path not in published
-    # And no operation identifier leaked into the document, however it were spelled.
-    assert SKILL_OPERATION_ID not in json.dumps(committed)
-    assert TEMPLATE_OPERATION_ID not in json.dumps(committed)
-    # The router itself does declare both, so the surface exists and is merely not mounted.
+        assert path in published
+    # Each operation identifier is published beside its path, however it were spelled.
+    assert SKILL_OPERATION_ID in json.dumps(committed)
+    assert TEMPLATE_OPERATION_ID in json.dumps(committed)
+    # The router declares both, and the mount table publishes exactly that declaration.
     declared = sorted(
         route.path for route in catalog_routes.router.routes if isinstance(route, APIRoute)
     )
@@ -643,25 +643,26 @@ def test_the_two_routes_are_not_in_the_exported_openapi(harness: _Harness) -> No
             assert route.response_model is not None
 
 
-def test_create_app_still_does_not_serve_either_path(tmp_path: Path) -> None:
-    """The real application factory answers neither path, so nothing is mounted by this card."""
+def test_create_app_serves_both_paths_from_its_own_service(migrated_db_path: Path) -> None:
+    """The real factory answers both reads, so the mount card published what it composed."""
     from roleward.api.app import create_app
 
-    settings = _settings(tmp_path / "catalog-unmounted.sqlite3")
+    settings = _settings(migrated_db_path)
     application = create_app(settings)
     try:
         with TestClient(application, base_url=BASE_URL) as client:
             typed = cast("httpx.Client", client)
             for path in (SKILLS_PATH, GOAL_TEMPLATES_PATH):
+                # The route resolved: a session is the whole requirement of a catalogue read, so
+                # an anonymous request is the shared 401 envelope and never the framework's
+                # unknown-route `404`. A `404` here would mean the mount card published nothing.
                 response = typed.get(path, headers=LEARNER.headers())
-                # An unknown route, rendered by the one mapper as the shared failure envelope.
-                assert response.status_code == 404, (path, response.text)
-                assert _error_code(response) is ErrorCode.NOT_FOUND
-        # The application publishes no catalogue path either, so the client surface cannot move.
+                assert response.status_code != 404, (path, response.text)
+        # The application publishes both catalogue paths, so the client surface moved with it.
         document = application.openapi()
         published = set(cast("Mapping[str, object]", document["paths"]))
-        assert SKILLS_PATH not in published
-        assert GOAL_TEMPLATES_PATH not in published
+        assert SKILLS_PATH in published
+        assert GOAL_TEMPLATES_PATH in published
     finally:
         application.state.engine.dispose()
 
