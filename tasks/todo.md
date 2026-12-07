@@ -559,7 +559,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Acceptance: `npm run test -- --run src/features/notebook/NotesPanel.test.tsx && npm run typecheck`.
   Allowlist: `frontend/src/features/notebook/**`, `frontend/src/api/notebook.ts`.
 
-- [ ] **W5.14 · Add one-click Start learning after journey setup** · lane C · est 1.2 · deps: W5.12, W5.03, I5.10, L5.06
+- [x] **W5.14 · Add one-click Start learning after journey setup** · lane C · est 1.2 · deps: W5.12, W5.03, I5.10, L5.06
+  <sub>Done as `ded4845` (lane `bd23cb3`): one card on the journey page, mounted from the detail it already read, enabled only for a role goal (project/new-stack state the L5.06 limit); its click generates a starter plan from that journey version and approves the returned draft with `acknowledge_uncovered: false` under two fresh keys, then opens the notebook. A policy refusal, stale outcome or failure announces its code and opens the plan page with nothing further written or retried. 9 card tests; the goal-kind read needed the pre-authorised stub update in `shell.spec.ts`, `i1-journey.spec.ts` and `i2-i4-journey.spec.ts` (no assertion changed). Gate: 732 Vitest (46 files), 85 Playwright, typecheck/lint/build/`gen:api` clean.</sub>
   After the rail's step 5 or a saved journey, show one explicit `Start learning` action. It generates
   a starter plan for the current goal, polls the existing operation, approves the plan under the
   click, and routes to the notebook with the first assessable activity. The click is the approval;
