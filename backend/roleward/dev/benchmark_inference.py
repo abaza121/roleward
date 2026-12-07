@@ -104,7 +104,7 @@ from enum import StrEnum
 from functools import cache
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Final, Literal, Protocol, TypeGuard, cast
+from typing import TYPE_CHECKING, Final, Literal, Protocol, TypeGuard, cast
 
 from pydantic import model_validator
 
@@ -154,6 +154,11 @@ from roleward.engine.ports.model_gateway import (
 )
 from roleward.engine.runtime.errors import BudgetFailure, ProviderFailure
 from roleward.engine.runtime.live_budget import CallCeiling
+
+if TYPE_CHECKING:
+    # The composition imports this module's document function, so its label model is a
+    # type-checking reference here and the one runtime import stays inside that function.
+    from roleward.dev.inference_learning import LearningComparison
 
 #: Directory under the evaluations root that holds the inference cases and their gold labels.
 INFERENCE_DIRECTORY: Final[str] = "inference"
@@ -2027,6 +2032,41 @@ def comparison_document(assessment: PromotionAssessment) -> JsonObject:
         "reasons": [reason.value for reason in assessment.reasons],
         "required_completed_samples": assessment.required_completed_samples,
         "variant": assessment.variant.to_dict(),
+    }
+
+
+def learning_evidence_document(run: BenchmarkRun, comparison: LearningComparison) -> JsonObject:
+    """Join one learning run's rows to the composed comparison as one closed document.
+
+    The learning scenario reports one row per case and the comparison reports the observations the
+    same cases substantiate, so a receipt is only honest when the two name the same cases. This
+    function is additive: it adds no CLI flag, changes no row shape and changes no exit code.
+
+    Args:
+        run: Completed learning run whose rows name the cases the receipt may speak about.
+        comparison: Comparison composed from the same registry cases; expected to come from
+            `roleward.dev.inference_learning.compose_learning_comparison`.
+
+    Returns:
+        A mapping with `case_count`, the run's canonical `report` and the comparison's closed
+        `comparison` document. Every value is an identifier, a count, a closed label or `None`, so
+        no prompt, excerpt, URL, credential or learner datum has a slot to occupy.
+
+    Raises:
+        ValueError: If the rows and the comparison name different cases, which would let a receipt
+            claim evidence its run did not produce.
+    """
+    # Imported here because the composition module refers back to this module's `LearningReplay`
+    # label model; a module-level import either way would be a cycle.
+    from roleward.dev.inference_learning import learning_comparison_document
+
+    row_case_ids = {row.case_id for row in run.rows}
+    if row_case_ids != set(comparison.case_ids):
+        raise ValueError("a learning receipt joins the rows and the comparison of the same cases")
+    return {
+        "case_count": len(comparison.case_ids),
+        "comparison": learning_comparison_document(comparison),
+        "report": dict(run.document),
     }
 
 
