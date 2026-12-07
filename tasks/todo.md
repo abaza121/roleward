@@ -282,8 +282,11 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | INF-A02 | F `blobfish` | — | — | dispatched |
 | INF-B01 | G `prawn` | `3033a08` | `45bc07b` | merged; 11 tests, full suite 760 |
 | INF-B02 | G `prawn` | — | — | dispatched |
+| INF-C01 | D `comber` | `d4b8c20` | `6ee0986` | merged; 8 invariant tests, fixtures clean |
+| INF-C02 | D `comber` | — | — | dispatched |
 | INF-D01 | E `sandworm` | `19e4cdc` | `3432bbc` | merged; 111 focused tests, ruff/mypy clean |
 | INF-D02 | E `sandworm` | — | — | dispatched |
+| INF-D03 | A `oystercatcher` | — | — | dispatched |
 
 Checkpoints `CP-INFER-0`…`CP-INFER-3` are internal verifiable gates, not owner signoffs. The
 `CP-INFER-3` live disposition may be `unmeasured`; no live provider call is authorised by default.
