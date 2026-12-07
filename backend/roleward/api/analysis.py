@@ -150,6 +150,7 @@ from roleward.adapters.persistence.sqlite.analysis_runs import (
     SqliteAnalysisRuns,
     StoredAnalysisRun,
 )
+from roleward.adapters.persistence.sqlite.commit import AnalysisInputPin
 from roleward.adapters.topic_fixtures import FixtureTopicAcquisition
 from roleward.api.intake import IdempotencyKey
 from roleward.engine.contracts.base import StrictModel
@@ -217,6 +218,7 @@ from roleward.engine.ports.topic_research import (
     TopicDomain,
 )
 from roleward.engine.runtime import candidate_analysis, gap_analysis, job_analysis
+from roleward.engine.runtime.analysis_reuse import CompatibilityPins
 from roleward.engine.runtime.candidate_analysis import (
     ANALYSE_CANDIDATE,
     ANALYSIS_POLICY_VERSION,
@@ -381,6 +383,18 @@ type PinnedPhase = Literal["requesting_model", "validating", "committing"]
 #: the way the run was admitted differs, so refusing it here would queue work no worker could claim.
 _PINNED_JOB_OPERATIONS: Final[frozenset[str]] = frozenset(
     {ANALYSE_JOB, "analysis_operation:job", "analysis_operation:retry"}
+)
+
+#: Operation names a review parent's run may carry when its children are judged against it.
+#:
+#: `analysis_operation:review` is the name admission records for a review start, and
+#: `analysis_operation:retry` is the name an explicit retry reserves: a retried review runs the same
+#: three children over the same pins, and only the way the parent was admitted differs, so refusing
+#: it here would leave admitted work nobody could run. The literals are repeated rather than
+#: imported because `analysis_operations` imports this module; a test compares them with the
+#: admitted rows so the two cannot drift apart silently.
+_PINNED_REVIEW_OPERATIONS: Final[frozenset[str]] = frozenset(
+    {"analysis_operation:review", "analysis_operation:retry"}
 )
 
 #: Safe text an extraction read from a research run whose pinned passages changed carries.
@@ -1422,6 +1436,32 @@ class ServedResult[DocumentT: StrictModel]:
     document: DocumentT
 
 
+@dataclass(frozen=True, slots=True)
+class ReviewSignature:
+    """The pins one admitted review's child stages are judged against, and what it may still read.
+
+    The value is what a review executor reads before it runs a single child: the same pins both
+    extractions share, the two saved inputs each child reads, and the authoritative statement that
+    a pinned input may no longer be used. It carries identifiers, versions and hashes only, so it
+    can be compared, logged and stored beside a run without reproducing the material it describes.
+
+    Attributes:
+        pins: Compatibility signature of the review: owner, journey, kind, the exact pinned source
+            versions and the catalog version they were mapped against. A child committed under any
+            other signature is refused by `assess_reuse` rather than adopted.
+        job_source_id: Snapshot the advert child reads, exactly as the review's admission pinned it.
+        candidate_source_id: Snapshot the candidate child reads, exactly as the admission pinned it.
+        revoked_source_ids: Pinned sources whose authoritative access state is no longer available,
+            in pin order. A child that read or excluded one of them is not reusable, so the work is
+            redone under whatever the caller may read now.
+    """
+
+    pins: CompatibilityPins
+    job_source_id: SourceId
+    candidate_source_id: SourceId
+    revoked_source_ids: tuple[str, ...] = ()
+
+
 class _CommittedGateway:
     """Replays one committed analysis proposal as a model result, without contacting a provider.
 
@@ -2370,6 +2410,99 @@ class AnalysisService:
                 else payload.idempotency_key
             ),
             replay=opened.phase is AnalysisRunPhase.RENDER,
+        )
+
+    def review_signature(self, scope: Scope, *, run_id: RunId) -> ReviewSignature:
+        """Read the compatibility signature one admitted review's children are judged against.
+
+        This is the review executor's one pinned entry point: it states, from the parent run's own
+        admission document, which two saved inputs the review pinned at which exact version, the
+        catalog version it was mapped against, and whether an authoritative read still finds those
+        sources available. Nothing here resolves a current version, mints an identifier or calls a
+        provider, so a signature read can never start work; and nothing here is source text, so the
+        value can be compared and logged without a redaction pass.
+
+        The signature is the one `compatibility_pins` builds, so a child committed by this review is
+        reusable exactly when it shares these pins, and one committed under another source version,
+        another content hash or another catalog version is refused rather than adopted.
+
+        Args:
+            scope: Authenticated owner and journey the parent run is scoped to.
+            run_id: Reserved `run:<uuid7>` identifier of the review parent's admission.
+
+        Returns:
+            The review's pins, the two saved inputs its children read, and the pinned sources an
+            authoritative read reports as no longer available.
+
+        Raises:
+            NotFoundFailure: If the run, its journey or a pinned snapshot is not visible in this
+                scope, or the run was deleted in flight.
+            ValidationFailure: `INVALID_DOCUMENT` when the run is not an admitted review, or its
+                pins are not one advert and one candidate.
+            InvalidDocumentFailure: If the run recorded no pins, a stored snapshot no longer holds
+                the pinned version, or a stored document cannot be decoded.
+        """
+        self._require_journey(scope)
+        run = self._runs.stored_run(scope, run_id)
+        if run.operation not in _PINNED_REVIEW_OPERATIONS:
+            raise ValidationFailure(ErrorCode.INVALID_DOCUMENT, WRONG_OPERATION_MESSAGE)
+        if len(run.inputs) != 2:
+            raise ValidationFailure(
+                ErrorCode.INVALID_DOCUMENT, PINNED_INPUTS_MESSAGE, details={"field": "inputs"}
+            )
+        resolved = tuple(self._review_pin(scope, pin) for pin in run.inputs)
+        # The run records its pins keyed by snapshot, so a reader identifies the advert and the
+        # candidate by the document kind each one carries rather than by the order the row stored.
+        by_kind = {pin.kind: pin for pin in resolved}
+        job = by_kind.get(JOB_TEXT_KIND)
+        candidate = by_kind.get(CANDIDATE_TEXT_KIND)
+        if len(resolved) != 2 or job is None or candidate is None:
+            raise ValidationFailure(
+                ErrorCode.INVALID_DOCUMENT, PINNED_INPUTS_MESSAGE, details={"field": "inputs"}
+            )
+        pins = (job, candidate)
+        revoked = tuple(
+            pin.source_id
+            for pin in pins
+            if self._captured_source(scope, pin.source_id)[0].snapshot.access_state
+            is not SourceAccessState.AVAILABLE
+        )
+        return ReviewSignature(
+            pins=_pinned_signature(scope, pins, catalog_version=self._pinned_catalog_version()),
+            job_source_id=job.source_id,
+            candidate_source_id=candidate.source_id,
+            revoked_source_ids=revoked,
+        )
+
+    def _review_pin(self, scope: Scope, pin: InputPin) -> AnalysisInputPin:
+        """Re-read one pinned review input and state its exact identity as a pin.
+
+        The snapshot is read through the same scope-filtered captured-source path the attempt uses,
+        so a withdrawn, foreign or deleted input is discovered before a child is dispatched, and a
+        snapshot that no longer holds the version the review reserved is refused rather than
+        analysed at whatever it holds now.
+
+        Args:
+            scope: Authenticated owner and journey the read filters on.
+            pin: Input version the parent run's admission recorded.
+
+        Returns:
+            The pin with the document kind the snapshot carries and the text hash the stored text
+            really has.
+
+        Raises:
+            NotFoundFailure: If the snapshot is not visible in this scope.
+            InvalidDocumentFailure: If the snapshot no longer holds the pinned version, or the
+                stored document cannot be decoded.
+        """
+        captured = self._pinned_source(scope, pin.source_id)
+        if captured.version != pin.version:
+            raise InvalidDocumentFailure(PINNED_SOURCE_MOVED_MESSAGE, field="source_id")
+        return AnalysisInputPin(
+            kind=self._captured_source(scope, pin.source_id)[0].snapshot.kind,
+            source_id=captured.source_id,
+            version=captured.version,
+            content_hash=captured.content_hash,
         )
 
     def run_pinned_job(
@@ -4969,6 +5102,35 @@ def _single_pin(run: StoredAnalysisRun) -> InputPin:
     if len(run.inputs) != 1:
         raise InvalidDocumentFailure(NO_RESULT_MESSAGE, field=INPUTS_KEY)
     return run.inputs[0]
+
+
+def _pinned_signature(
+    scope: Scope, pins: tuple[AnalysisInputPin, ...], *, catalog_version: int
+) -> CompatibilityPins:
+    """Build the compatibility signature a review's children are judged against.
+
+    The signature is `analysis_operations.compatibility_pins`, which is the one construction the
+    repository reconciles its minimal admission digest with INF-D03's full reuse signature. It lives
+    beside the admission that writes the minimal digest, so a review child is compared with the
+    review by the same rule a retry compares two attempts by, and no third digest exists.
+
+    Args:
+        scope: Authenticated owner and journey; the review signature is scoped to both.
+        pins: The review's pinned inputs, in the order its admission recorded them.
+        catalog_version: Reviewed catalog version the review was mapped against.
+
+    Returns:
+        The signature value `assess_reuse` hashes and compares.
+
+    Raises:
+        ValueError: If the scope names no journey. A review is journey-scoped, so that is a caller
+            defect rather than a domain outcome.
+    """
+    # `analysis_operations` imports this module, so the shared builder is imported at the call site
+    # rather than at module load; the import runs once per review, never inside a loop over rows.
+    from roleward.api.analysis_operations import compatibility_pins
+
+    return compatibility_pins(scope, kind="review", pins=pins, catalog_version=catalog_version)
 
 
 def _required_text(value: str | None, *, field: str) -> str:

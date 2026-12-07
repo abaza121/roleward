@@ -70,6 +70,17 @@ caller's holder before they touch the database, and the statement then refuses a
 token or generation has moved on. Publishing a terminal state clears the lease, because a finished
 row holds no claim; a row that is still in flight keeps it, because that row is what the fence
 protects.
+
+A workflow's children are claimed by name, not by a poll
+-------------------------------------------------------
+A review parent's three child rows are not independent queue members: the parent attempt that runs
+the workflow knows which child it is about to execute, so `claim_child` takes exactly that one,
+conditional on the attempt generation the parent read and refusing a child that already holds a
+result. That is the same fence `claim_next` applies to a queue row, reached from the other side:
+`claim_next` chooses the row, and `claim_child` is given it. `publish` states one member neither
+claim can: the `run_id` a child's attempt commits through. A child row is appended before that run
+exists, so the durable result identifier is recorded when the attempt settles — it is what a reader
+addresses and what a later gap join is given, so it travels with the outcome.
 """
 
 from __future__ import annotations
@@ -89,6 +100,7 @@ from sqlalchemy import (
     and_,
     case,
     insert,
+    not_,
     or_,
     select,
     update,
@@ -765,6 +777,84 @@ class AnalysisWorkItemStore:
             },
         )
 
+    def claim_child(
+        self,
+        item: AnalysisWorkItem,
+        *,
+        holder: str,
+        now: datetime,
+        lease_seconds: int,
+    ) -> AnalysisWorkItem:
+        """Claim one named child row so its own attempt can publish under that claim.
+
+        A child of a workflow is claimed by the workflow attempt that runs it, not by an idle poll,
+        so there is no "oldest eligible row" to choose: the parent names the child it is about to
+        execute and this claim takes exactly that one. The write is conditional on the attempt
+        generation the caller read, so two attempts cannot both claim one child, and the row is
+        eligible while no other claim is live on it. The workflow that claims it has already decided
+        that this stage must run, so a row that still holds an earlier result is re-claimable too:
+        the stage's replay key, not a state check, is what keeps an unchanged result from being paid
+        for twice.
+
+        Only a row that names a stage is claimable this way, which is what keeps a parent row out
+        of a child claim even when a caller passes its identifier. A fresh attempt also clears a
+        dispatch marker the previous attempt left behind: the marker states "a call may have been
+        made for the attempt now running", and this claim is a new attempt whose own mark is
+        written by `begin_dispatch`.
+
+        Args:
+            item: The child row this caller read and is about to execute.
+            holder: Claimant identity the row's new token records.
+            now: Claim instant supplied by the caller's clock; the lease expires from it.
+            lease_seconds: How long the claim is live, in whole seconds; at least one.
+
+        Returns:
+            The claimed row, decoded from the same transaction.
+
+        Raises:
+            ValueError: If `lease_seconds` is not positive, or `now` is naive.
+            StaleLeaseFailure: If the row is no longer claimable — it moved on, another attempt
+                holds a live claim, or it already committed a result; nothing is written.
+            InvalidDocumentFailure: If a stored column cannot be decoded.
+        """
+        if lease_seconds < 1:
+            raise ValueError("a work item lease lasts at least one second")
+        expires_at = now + timedelta(seconds=lease_seconds)
+        claimed = replace(
+            item,
+            state=WorkItemState.RUNNING,
+            phase=WorkItemPhase.QUEUED,
+            revision=item.revision + 1,
+            attempt_generation=item.attempt_generation + 1,
+            lease_token=_lease_token(holder),
+            lease_expires_at=expires_at,
+            dispatch_started_at=None,
+            updated_at=now,
+        )
+        changes = _written_columns(claimed, now=now)
+        # The hold columns belong to the reservation port, exactly as `publish` documents: a claim
+        # that restated them would re-open or close a hold nobody decided about.
+        del changes["reservation_id"]
+        del changes["reserved_cost_micros"]
+        with write_transaction(self._engine) as connection:
+            changed = connection.execute(
+                update(ANALYSIS_WORK_ITEMS)
+                .where(
+                    ANALYSIS_WORK_ITEMS.c.work_item_id == item.work_item_id,
+                    ANALYSIS_WORK_ITEMS.c.owner_id == item.owner_id,
+                    ANALYSIS_WORK_ITEMS.c.journey_id == item.journey_id,
+                    ANALYSIS_WORK_ITEMS.c.attempt_generation == item.attempt_generation,
+                    _child_claimable(now),
+                )
+                .values(**changes)
+            ).rowcount
+            if changed != 1:
+                raise StaleLeaseFailure(operation=item.kind.value)
+            written = _row_for(connection, item.work_item_id)
+        if written is None:
+            raise StaleLeaseFailure(operation=item.kind.value)
+        return _decoded(written)
+
     def publish(
         self,
         item: AnalysisWorkItem,
@@ -791,7 +881,7 @@ class AnalysisWorkItemStore:
         Args:
             item: The claimed row read by this claim.
             holder: Claimant identity the row's token must name.
-            generation: Attempt generation this claim was given by `claim_next`.
+            generation: Attempt generation this claim was given by `claim_next` or `claim_child`.
             now: Publication instant supplied by the caller's clock.
             state: State to publish, or `None` to leave the stored one.
             phase: Execution marker to publish, or `None` to leave the stored one.
@@ -832,6 +922,50 @@ class AnalysisWorkItemStore:
             holder=holder,
             generation=generation,
             changes=changes,
+        )
+
+    def attach_run(
+        self,
+        item: AnalysisWorkItem,
+        *,
+        holder: str,
+        generation: int,
+        now: datetime,
+        run_id: str,
+    ) -> AnalysisWorkItem:
+        """Record the run one child's attempt commits through, on that claim's own row.
+
+        A child row is appended before the attempt that will commit through its own run identifier
+        exists, so the identifier cannot be written at append time. It is written here, when the
+        attempt settles: it is the durable result identifier a status read addresses and the one a
+        later gap join is given, so a reader never has to guess which run a step produced.
+
+        The write is fenced exactly like `publish`: the claim's work item, owner, journey,
+        generation and token. A claimant whose lease lapsed or whose row was reclaimed records
+        nothing.
+
+        Args:
+            item: The claimed child row.
+            holder: Claimant identity the row's token must name.
+            generation: Attempt generation this claim was given by `claim_child`.
+            now: Instant the row's last change records.
+            run_id: `run:<uuid7>` identifier the attempt committed through; non-blank.
+
+        Returns:
+            The stored row, decoded from the same transaction.
+
+        Raises:
+            ValidationFailure: `INVALID_DOCUMENT` if the run identifier is blank.
+            StaleLeaseFailure: If the claim is no longer live; nothing is written.
+            ValueError: If `now` is naive.
+            InvalidDocumentFailure: If a stored column cannot be decoded.
+        """
+        updated = replace(item, run_id=run_id, revision=item.revision + 1, updated_at=now)
+        return self._write_claim(
+            item,
+            holder=holder,
+            generation=generation,
+            changes=_written_columns(updated, now=now),
         )
 
     def begin_dispatch(
@@ -1096,11 +1230,15 @@ def _claimable(now: datetime) -> ColumnElement[bool]:
     so that row is abandoned execution rather than live work. Every other state is terminal or a
     step that no executor of this registry owns, so it is never claimed.
 
+    A row that names a stage is a workflow's child, and the workflow attempt that runs it names it
+    with `claim_child`; a poll never takes one, because a child claimed here would be executed as
+    if it were the top-level operation it belongs to.
+
     Args:
         now: Claim instant supplied by the caller's clock; compared with the stored expiry text.
 
     Returns:
-        The eligibility disjunction, ready to be ANDed with the kind filter inside one statement.
+        The eligibility conjunction, ready to be ANDed with the kind filter inside one statement.
 
     Raises:
         ValueError: If `now` is naive, which `_timestamp_text` refuses.
@@ -1111,7 +1249,36 @@ def _claimable(now: datetime) -> ColumnElement[bool]:
         ANALYSIS_WORK_ITEMS.c.lease_expires_at.is_(None),
         ANALYSIS_WORK_ITEMS.c.lease_expires_at <= _timestamp_text(now),
     )
-    return or_(queued, and_(running, lapsed))
+    return and_(or_(queued, and_(running, lapsed)), ANALYSIS_WORK_ITEMS.c.stage.is_(None))
+
+
+def _child_claimable(now: datetime) -> ColumnElement[bool]:
+    """Return the predicate one named child claim applies to decide whether it may take the row.
+
+    The workflow that claims a child has already decided that this stage must run — it consulted the
+    compatibility decision before it handed the callable over — so the claim states only what the
+    registry can prove: the row names a stage, and no other attempt's claim is live on it. A result
+    the row already holds is therefore re-claimable here, because a stage whose stored result no
+    longer answers the attempt (a stale pin, or a gap whose two inputs changed) runs again under the
+    same workflow; the stage's own replay key is what keeps an unchanged result from being paid for
+    twice, not a state check the registry cannot see the reason for. An adoption never claims: a
+    child that is reused is read, and the outcome is published without a second attempt.
+
+    Args:
+        now: Claim instant supplied by the caller's clock; compared with the stored expiry text.
+
+    Returns:
+        The eligibility conjunction, ready to be ANDed with the row's own identity and generation.
+
+    Raises:
+        ValueError: If `now` is naive, which `_timestamp_text` refuses.
+    """
+    live_claim = and_(
+        ANALYSIS_WORK_ITEMS.c.state == WorkItemState.RUNNING.value,
+        ANALYSIS_WORK_ITEMS.c.lease_expires_at.is_not(None),
+        ANALYSIS_WORK_ITEMS.c.lease_expires_at > _timestamp_text(now),
+    )
+    return and_(ANALYSIS_WORK_ITEMS.c.stage.is_not(None), not_(live_claim))
 
 
 def _claim_filters(item: AnalysisWorkItem, generation: int) -> tuple[ColumnElement[bool], ...]:

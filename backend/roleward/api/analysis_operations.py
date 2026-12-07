@@ -80,8 +80,14 @@ typed conflict, and nothing is queued in either case. A catalog that changed sin
 is deliberately *not* a reason to re-pin — the retry continues the work the learner already
 reserved, which is what makes its answer comparable with the attempt it replaces.
 
-A review parent is refused here: its children have no executor until INF-A06 wires the review
-strategy, so a retry would queue work nobody can claim.
+A review parent is continued like a job attempt, and its children are not re-paid for
+The retry's rules are the same for both families: only a `failed` or `interrupted` row is
+continued, the key decides whether this call does anything, and a compatible committed result is
+adopted instead of bought. What differs is where the adopted work lives. A job retry adopts one
+committed job result; a review retry queues a new parent over the same pins and lets the review
+executor's own recovery adopt whichever of its children already committed, so the second attempt
+pays only for the stages that did not. A review in any other state keeps the refusal INF-A05
+published for it, so the refused shape its clients decode is unchanged.
 """
 
 from __future__ import annotations
@@ -165,10 +171,17 @@ RETRY_INELIGIBLE_MESSAGE: Final[str] = (
     "operation waits for the caller's input rather than for another dispatch."
 )
 
-#: Safe text a retry of a review parent carries until the review executor lands.
+#: Safe text a retry of a review parent whose own attempt cannot be continued carries.
+#:
+#: A review is continued only from a failed or interrupted parent, and its committed children are
+#: then adopted rather than paid for again. The refusal keeps the `kind` detail INF-A05 published
+#: for a review, so the transport contract its clients decode does not change; the message names
+#: the state rule the refusal really applies, because the executor that the earlier message waited
+#: for now exists (INF-A06).
 REVIEW_RETRY_MESSAGE: Final[str] = (
-    "A review operation cannot be retried yet: its child stages have no executor until the review "
-    "strategy lands, so a retry would queue work no worker can claim."
+    "A review operation is continued only from a failed or interrupted attempt, and its committed "
+    "child stages are then adopted instead of analysed again; a queued, running or finished review "
+    "keeps the outcome it already reports."
 )
 
 #: Safe text a retry whose pinned snapshot moved on carries.
@@ -1162,25 +1175,93 @@ def compatibility_digest(
     )
 
 
+def compatibility_pins(
+    scope: Scope,
+    *,
+    kind: AnalysisOperationKind,
+    pins: tuple[AnalysisInputPin, ...],
+    catalog_version: int = 0,
+) -> CompatibilityPins:
+    """Build the compatibility signature one set of admission pins produces.
+
+    This is the one place the repository reconciles its two digests: the minimal signature
+    `compatibility_digest` computes from the same pins decides whether two starts may *share* a run,
+    while this full signature decides whether one request may *reuse* committed work (INF-D03). Both
+    are built from the authorised scope, the kind and the exact pinned input versions, so neither
+    can admit a different request's answer, and the remaining members are stated once here and used
+    identically on both sides of a comparison.
+
+    A retry compares the prior operation against a candidate under this signature, and a review's
+    children are judged against it too, so a child committed under another source version, another
+    content hash or another catalog version is refused rather than adopted.
+
+    Args:
+        scope: Authenticated owner and journey the work is scoped to; the journey must be bound.
+        kind: Operation family the signature belongs to, so a job and a review of the same inputs
+            can never answer for each other.
+        pins: Pins recorded by the work whose signature is built.
+        catalog_version: Reviewed catalog version the work was mapped against, or `0` for a
+            signature that predates the catalog (a job admission pins none).
+
+    Returns:
+        The signature value `assess_reuse` hashes and compares.
+
+    Raises:
+        ValueError: If the scope names no journey. A signature without a journey could not be
+            compared with anything, so that is a composition defect.
+    """
+    journey_id = scope.journey_id
+    if journey_id is None:
+        raise ValueError("a compatibility signature is journey-scoped")
+    return CompatibilityPins(
+        owner_id=scope.owner_id,
+        journey_id=journey_id,
+        kind=kind,
+        input_pins=tuple(
+            SourcePin(
+                # An admission pins the snapshot identifier a saved source resolves to; the snapshot
+                # *is* the immutable version, so the two members name the same record.
+                source_id=pin.source_id,
+                snapshot_id=pin.source_id,
+                version=pin.version,
+                content_hash=pin.content_hash,
+            )
+            for pin in pins
+        ),
+        requirement_scope_digest=NO_REQUIREMENT_SCOPE_DIGEST,
+        catalog_version=catalog_version,
+        prompt_version=None,
+        schema_version=0,
+        policy_version=None,
+        model_profile=UNPINNED_MODEL_PROFILE,
+    )
+
+
 def _continuable_kind(prior: AnalysisWorkItem) -> AnalysisOperationKind:
-    """Prove one prior operation is a job attempt an explicit retry may continue.
+    """Prove one prior operation is an attempt an explicit retry may continue.
+
+    A job attempt and a review parent are both continuable from a failed or interrupted row. A
+    review is continued as a new parent over the same pins: its committed children are adopted
+    through the review executor's own recovery rather than analysed again, which is what makes the
+    second attempt cost only the work that did not commit.
 
     Args:
         prior: Stored row of the operation a caller asked to retry.
 
     Returns:
-        The operation family the retry reserves, which is `job` when this returns.
+        The operation family the retry reserves, which is the prior row's own kind.
 
     Raises:
-        ValidationFailure: `INVALID_DOCUMENT` when the prior row is a review parent — its children
-            have no executor until INF-A06 wires the review strategy — or when its state is not a
-            continuable failure (see `RETRYABLE_WORK_STATES`). Nothing is queued either way.
+        ValidationFailure: `INVALID_DOCUMENT` when the prior row's state is not a continuable
+            failure (see `RETRYABLE_WORK_STATES`). A review keeps the `kind` detail INF-A05
+            published for it, so the refused shape its clients decode is unchanged; the message
+            names the state rule. Nothing is queued either way.
     """
-    if prior.kind is WorkItemKind.REVIEW:
-        raise ValidationFailure(
-            ErrorCode.INVALID_DOCUMENT, REVIEW_RETRY_MESSAGE, details={"field": "kind"}
-        )
     if prior.state not in RETRYABLE_WORK_STATES:
+        if prior.kind is WorkItemKind.REVIEW:
+            raise ValidationFailure(
+                ErrorCode.INVALID_DOCUMENT, REVIEW_RETRY_MESSAGE, details={"field": "kind"}
+            )
         raise ValidationFailure(
             ErrorCode.INVALID_DOCUMENT, RETRY_INELIGIBLE_MESSAGE, details={"field": "state"}
         )
@@ -1221,43 +1302,26 @@ def _retry_signature(
 ) -> CompatibilityPins:
     """Build the compatibility signature one retry compares prior and candidate work under.
 
-    The signature is stated from facts both sides already recorded: the authorised scope, the kind
-    and each pin's exact source version and content hash. The remaining members belong to the full
-    version and policy signature INF-D03 owns, and a job admission pins none of them yet, so they
-    are stated once here and used identically on both sides of the comparison: they can neither
-    admit nor refuse a candidate, and only the exact source pins decide compatibility.
+    The signature is the one `compatibility_pins` builds from the same pins, so a retry and a review
+    judge compatible work by one rule rather than by two that could drift apart.
 
     Args:
         scope: Authenticated owner the pins belong to.
-        journey_id: Journey the work is scoped to, already proved to be this owner's.
+        journey_id: Journey the work is scoped to, already proved to be this owner's. It is compared
+            with the scope's own journey so a caller cannot sign work for another journey.
         kind: Operation family the retry continues.
         pins: Pins recorded by the run whose signature is built.
 
     Returns:
         The signature value `assess_reuse` hashes and compares.
+
+    Raises:
+        ValueError: If the scope names another journey than `journey_id`. That is a composition
+            defect: the pins were read inside one journey and would be signed for another.
     """
-    return CompatibilityPins(
-        owner_id=scope.owner_id,
-        journey_id=journey_id,
-        kind=kind,
-        input_pins=tuple(
-            SourcePin(
-                # A job admission pins the snapshot identifier a saved source resolves to; the
-                # snapshot *is* the immutable version, so the two members name the same record.
-                source_id=pin.source_id,
-                snapshot_id=pin.source_id,
-                version=pin.version,
-                content_hash=pin.content_hash,
-            )
-            for pin in pins
-        ),
-        requirement_scope_digest=NO_REQUIREMENT_SCOPE_DIGEST,
-        catalog_version=0,
-        prompt_version=None,
-        schema_version=0,
-        policy_version=None,
-        model_profile=UNPINNED_MODEL_PROFILE,
-    )
+    if scope.journey_id != journey_id:
+        raise ValueError("a retry signature is built inside the journey its pins were read in")
+    return compatibility_pins(scope, kind=kind, pins=pins)
 
 
 def _reuse_status(state: WorkItemState) -> ExistingWorkStatus:
