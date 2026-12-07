@@ -22,7 +22,10 @@ The proofs, in the order the acceptance criteria ask for them:
 * `purge_expired` deletes only the files outside D-09's 30-day telemetry window, and leaves every
   other name alone;
 * a sink that raises `OSError` leaves the response untouched and logs fixed text that names only the
-  event, with no path and no exception text.
+  event, with no path and no exception text;
+* the nine I5 domain events (onboarding, skill profile, goal, learning path and path change) are in
+  the enum, `DOMAIN_EVENTS` and the allowlist, carry exactly the route template and the status, and
+  refuse a skill identifier, a goal title, note text and a profile level.
 
 The database is a real file copied from the migrated session template, and every client is entered
 as a context manager so the application lifespan disposes its engine and Windows releases the file.
@@ -121,6 +124,29 @@ FAILED_EVENT_KEYS: Final[frozenset[str]] = (
 #: Exact key set of a domain event.
 DOMAIN_EVENT_KEYS: Final[frozenset[str]] = (
     REQUIRED_KEYS | ALLOWED_FIELDS[TelemetryEvent.ACCOUNT_REGISTERED]
+)
+
+#: The I5 domain actions (card X5.07), in the order plan §7.4 lists them. Each is emitted after its
+#: operation committed; a read that changes nothing emits none of them.
+I5_DOMAIN_EVENTS: Final[tuple[TelemetryEvent, ...]] = (
+    TelemetryEvent.ONBOARDING_STEP_REACHED,
+    TelemetryEvent.ONBOARDING_STEP_COMPLETED,
+    TelemetryEvent.SKILL_PROFILE_SAVED,
+    TelemetryEvent.GOAL_SAVED,
+    TelemetryEvent.GOAL_TARGETS_REVISED,
+    TelemetryEvent.LEARNING_PATH_DERIVED,
+    TelemetryEvent.PATH_CHANGE_PREVIEWED,
+    TelemetryEvent.PATH_CHANGE_APPLIED,
+    TelemetryEvent.PATH_STEP_SKIPPED,
+)
+
+#: Learner-content keys an I5 event must refuse. None is a field the allowlist grants, so the closed
+#: shape is what refuses them, not each call site's own care.
+LEARNER_CONTENT_KEYS: Final[tuple[str, ...]] = (
+    "skill_id",
+    "goal_title",
+    "note",
+    "profile_level",
 )
 
 
@@ -406,6 +432,79 @@ def _log_record_text(record: logging.LogRecord) -> str:
     formatted = logging.Formatter().format(record)
     fields = "\n".join(f"{name}={value!r}" for name, value in sorted(record.__dict__.items()))
     return f"{formatted}\n{fields}"
+
+
+def test_the_i5_domain_events_are_closed_and_allowlisted() -> None:
+    """Each I5 action is a closed event that carries the route template and the status only."""
+    assert {event.value for event in I5_DOMAIN_EVENTS} == {
+        "onboarding_step_reached",
+        "onboarding_step_completed",
+        "skill_profile_saved",
+        "goal_saved",
+        "goal_targets_revised",
+        "learning_path_derived",
+        "path_change_previewed",
+        "path_change_applied",
+        "path_step_skipped",
+    }
+    for event in I5_DOMAIN_EVENTS:
+        # Exactly the two server-chosen facts: no operation name and no count either, so nothing a
+        # later card would have to justify can be smuggled in under an existing key.
+        assert ALLOWED_FIELDS[event] == {"route", "status_code"}, event
+        record = TelemetryRecord(
+            event=event,
+            occurred_at=datetime(2026, 12, 7, 9, 30, tzinfo=UTC),
+            request_id="probe-i5-0001",
+            route="/api/v1/goals/{goal_id}",
+            status_code=200,
+        )
+        assert set(record.model_dump(exclude_none=True)) == (
+            REQUIRED_KEYS | {"route", "status_code"}
+        )
+        # The rendered line holds exactly the allowlisted keys: serialisation adds nothing.
+        assert set(json.loads(canonical_json(record))) == REQUIRED_KEYS | {
+            "route",
+            "status_code",
+        }
+
+
+def test_an_i5_event_refuses_a_skill_goal_or_note_field() -> None:
+    """No I5 event can carry learner content: the model refuses the key at construction."""
+    identity: dict[str, object] = {
+        "occurred_at": datetime(2026, 12, 7, 9, 30, tzinfo=UTC),
+        "request_id": "probe-i5-0002",
+        "route": "/api/v1/paths/{journey_id}",
+        "status_code": 200,
+    }
+
+    for event in I5_DOMAIN_EVENTS:
+        for key in LEARNER_CONTENT_KEYS:
+            with pytest.raises(ValidationError) as raised:
+                TelemetryRecord.model_validate({**identity, "event": event.value, key: "value"})
+            # The refusal is the closed shape, not an unrelated validation failure.
+            assert any(error["type"] == "extra_forbidden" for error in raised.value.errors()), (
+                event,
+                key,
+            )
+        # The identical payload without the extra key is accepted, so the loop is not vacuous.
+        assert TelemetryRecord.model_validate({**identity, "event": event.value})
+
+
+def test_every_i5_domain_event_is_in_domain_events_and_the_allowlist() -> None:
+    """The enum, the domain set and the allowlist cannot drift apart for the I5 actions."""
+    members = set(TelemetryEvent)
+
+    for event in I5_DOMAIN_EVENTS:
+        assert event in members
+        assert event in DOMAIN_EVENTS
+        assert event in ALLOWED_FIELDS
+    # The nine I5 actions are domain events, and no request event ever is.
+    assert set(I5_DOMAIN_EVENTS) <= DOMAIN_EVENTS
+    assert DOMAIN_EVENTS.isdisjoint(
+        {TelemetryEvent.REQUEST_COMPLETED, TelemetryEvent.REQUEST_FAILED}
+    )
+    assert set(ALLOWED_FIELDS) == members
+    assert len(set(I5_DOMAIN_EVENTS)) == len(I5_DOMAIN_EVENTS) == 9
 
 
 def test_the_allowlist_covers_every_event_with_the_documented_rows() -> None:
