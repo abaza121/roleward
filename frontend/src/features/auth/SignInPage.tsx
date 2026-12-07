@@ -9,9 +9,10 @@ import styles from "./AuthPage.module.css";
  * Sign-in page.
  *
  * It is public: an anonymous visitor sees the form, and a visitor who was redirected here from a
- * protected page is returned to that page once the server accepts the credentials. The page never
+ * protected page is returned to that page once the server accepts the credentials. The lede states
+ * what the form does and what the session is; it carries no build or fixture wording. The page never
  * claims a sign-in happened — `SessionProvider` holds the session only after the server answered
- * with a session view.
+ * with a session view, and the notice it writes is rendered as written.
  * @returns The sign-in page.
  */
 export function SignInPage(): JSX.Element {
@@ -24,8 +25,8 @@ export function SignInPage(): JSX.Element {
     <section className={styles.page} aria-labelledby="signin-title">
       <h1 id="signin-title">Sign in</h1>
       <p className={styles.lede}>
-        Sign in with the account you registered on this build. The session lasts until it expires
-        or you sign out, and the browser holds its cookie where the page cannot read it.
+        This form signs you in to a session on this device and returns you to the page you came
+        from. The session lasts until it expires or you sign out.
       </p>
       {session.notice === null ? null : (
         <div className={styles.notice} role="alert">
