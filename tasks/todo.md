@@ -131,19 +131,23 @@ Likely files — `src/features/path/PathPage.tsx`, `PathPage.module.css`, `PathP
 
 ### LR-07 — Move skill review ahead of input forms
 
-- [ ] **D · 1–2 h · M · LR-01, LR-04 at integration.** Put goal and skill review before advert/CV intake. Use human-readable catalogue names where the read provides them. Keep target basis, capability state and evidence distinct. Put add/remove and intake near their relevant entries or behind labelled disclosures.
-- [ ] **Accept** when a mobile learner can tell whether a target comes from an employer, template or personal choice, inspect the supporting record and see the employer coverage consequence before removing a target. Preserve unknown, not covered and self-reported states with their own labels.
-- [ ] **Verify** `npm run test -- --run src/features/goal` and the goal scenario in `i5-mobile.spec.ts`. Check a failed save with the entered text retained where supported.
+- [x] **D · 1–2 h · M · LR-01, LR-04 at integration.** Put goal and skill review before advert/CV intake. Use human-readable catalogue names where the read provides them. Keep target basis, capability state and evidence distinct. Put add/remove and intake near their relevant entries or behind labelled disclosures.
+- [x] **Accept** when a mobile learner can tell whether a target comes from an employer, template or personal choice, inspect the supporting record and see the employer coverage consequence before removing a target. Preserve unknown, not covered and self-reported states with their own labels.
+- [x] **Verify** `npm run test -- --run src/features/goal` and the goal scenario in `i5-mobile.spec.ts`. Check a failed save with the entered text retained where supported.
 
 Likely files — `src/features/goal/GoalPage.tsx`, `GoalPage.module.css`, `GoalPage.test.tsx`, `GapEditor.tsx`, `GapEditor.test.tsx`.
 
+**Evidence.** Lane D `9479556`, merged `b221a6b`. Stored-goal order is now goal statement → targets → gap → removal → add search disclosure → one intake disclosure; **Send this revision** is secondary. Integration `npm run test -- --run src/features/goal` → 2 files, 25 tests passed (21 existing + 4 new). Playwright deferred: lane C held the browser port; the coordinator runs the extended goal scenario in the merged tree. Known limitations: `RoleIntake.tsx` is untouched, so a template-only role goal still lists template suggestions inside the folded intake as well as in the authoritative target list; the add search starts expanded to keep the unchanged gap-editor browser scenario working.
+
 ### LR-08 — Put the current onboarding step first
 
-- [ ] **E · 1–1.5 h · M · LR-01, LR-04 at integration.** Compact the mobile rail with the step count and current task above its navigation. Keep earlier completed steps reachable and preserve the five-step flow, device-local draft and linked errors.
-- [ ] **Accept** when a learner at 375 px can reach the current form without scrolling through future steps. Back preserves answers and errors take focus after invalid Continue. The final create step remains explicit.
-- [ ] **Verify** `npm run test -- --run src/features/onboarding` and the rail scenario in `i5-mobile.spec.ts`, including narrow touch targets and keyboard flow.
+- [x] **E · 1–1.5 h · M · LR-01, LR-04 at integration.** Compact the mobile rail with the step count and current task above its navigation. Keep earlier completed steps reachable and preserve the five-step flow, device-local draft and linked errors.
+- [x] **Accept** when a learner at 375 px can reach the current form without scrolling through future steps. Back preserves answers and errors take focus after invalid Continue. The final create step remains explicit.
+- [x] **Verify** `npm run test -- --run src/features/onboarding` and the rail scenario in `i5-mobile.spec.ts`, including narrow touch targets and keyboard flow.
 
 Likely files — `src/features/onboarding/OnboardingRail.tsx`, `OnboardingRail.module.css`, `OnboardingRail.test.tsx`.
+
+**Evidence.** Lane E `f6172f5`, merged `19f8e47`. Narrow render shows `Step n of 5 · <label>` above the panel and keeps the five-step list behind a collapsed **Show all five steps** disclosure; wide render is unchanged. Integration `npm run test -- --run src/features/onboarding` → 2 files, 42 tests passed (26 rail tests incl. 4 new). One existing corrupted-draft assertion moved to read storage at restore time, strength unchanged. Playwright rail scenario deferred to the merged-tree run.
 
 ### R2 — Foundations checkpoint
 
