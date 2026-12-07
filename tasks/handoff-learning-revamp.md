@@ -183,76 +183,80 @@ and commit the docs change on the revamp branch.
    notes with no commits and no invented cards, then end your turn. Do not design in the reply.
 
 
-## 11. Current state (2026-12-07, wave 3 closing, coordinator `term_3839503b-376d-4f64-96ce-1fa9ac9769dd`)
+## 11. Current state (2026-12-07, milestone complete, head `97597b4`)
 
-**Run and binding.** `run_d2eb6be282d8`; integration checkout `C:/Python Projects/roleward`, branch
+**Run:** `run_d2eb6be282d8`; integration checkout `C:/Python Projects/roleward`, branch
 `milestone-learning-revamp`. Bind a shell with
-`orca orchestration run-use --id run_d2eb6be282d8 --json` before its orchestration commands. The
-binding is stored server-side, so `check` works afterwards from another shell.
+`orca orchestration run-use --id run_d2eb6be282d8 --json` before orchestration commands.
 
-**Integration head:** `8757e67`. Branch clean. `.orca/state.json` key `learning-revamp` mirrors every
-card, lane and dispatch id; `tasks/todo.md` and `tasks/todo-infer.md` are the ledgers.
+**Status: the plan is complete except one parked card and the owner-only closeout.** Every LR card
+from LR-01 to LR-20 is merged except **LR-18** (public landing), which is parked because ADR-016's
+visual/content reference does not exist. **R5** is the owner walkthrough/decision and has not been
+claimed. **R1, R2, R3 and R4** are recorded internal reviews. The inference workstream's cards
+A01–A08, B01–B06, C01–C07, D01–D06 and E01–E06 are merged, and **CP-INFER-0/1/2/3** are recorded
+internally. No CP14/CP15 signoff, no CP-INFER signoff, no beta readiness and no live speed-up is
+claimed.
 
-**Checkpoints recorded (internal, never owner signoffs).** R1 recorded; R2 at `bb73e58` on a
-101-passed serial browser receipt; **CP-INFER-0** at `ccfd59d`; **R3** is still pending LR-19's
-evidence — LR-19 is now merged (`3a80ce6`), and its `docs/evidence/learning-revamp/browser.md` is the
-receipt, so R3 can be recorded after LR-20 runs the full gate. **R4**, **R5** pending.
+**Final gates at the integrated head (`51494f0`, verified in `docs/evidence/learning-revamp/verification.md`; merge `97597b4`):**
+backend **4155 passed / 1 platform skip / 4 deselected**, ruff and format clean (424 files), mypy 200
+files, pyright **0**; `check-migrations` 7 revisions/head 0007, `export-schemas --check`,
+`export-openapi --check`, `check-fixtures` (3 scenarios) and `verify --db` all clean; frontend
+typecheck, lint and build exit 0, **890 Vitest**, `gen:api` no diff; the **serial** browser gate
+`CI=1 npm run test:e2e` is **121 passed**. The browser evidence is fixture-backed/mounted-fixture
+only; no live provider, production authorization or latency claim.
 
-**Merged this session (worker → merge).** INF-D05 `ff1ae6c` → `24dc8f8`; LR-19 `64a3e03` → `3a80ce6`;
-INF-C05 `2f13e91` → `d654631`. Earlier cards are unchanged: LR-01…LR-17 (except LR-18), LR-10R,
-LR-BR-01/02/03, LR-09R/09S, INF-A01/A02, INF-B01/B02, INF-C01…C04, INF-D01…D04, INF-E01…E04. The
-orchestrator repairs are `4296c04`, `80f01c1`, `7c48cbf`.
+**Inference scope and disposition.** `docs/evidence/inference/offline-scope.md` records the delivered
+scope, compatibility/recovery, settings, variant dispositions and rollback. The durable worker and
+two-way Review remain **off** by default; the v3 analyst prompts are pinned (v2 assets/results stay
+readable); the repair now names a closed failure category. The live analysis comparison is
+`unmeasured` (`analysis-comparison.md`); the learning comparison is scripted/unmeasured
+(`learning-comparison.md`); the owner-approved $2 prompt/reasoning experiment spent **33,889 µUSD**
+of 2,000,000 (`live-prompt-experiment.md`) and is explicitly not a promotion.
 
-**In flight — adopt, do not redispatch:**
-| Lane | Card | Task | Dispatch | Terminal |
-| --- | --- | --- | --- | --- |
-| A `oystercatcher` | INF-E05 curriculum partitions | `task_d20980a80227` | `ctx_96ab85d68052` | `term_013ba2df-7f85-43cb-a9f3-18d03c8efa87` |
-| B `terrapin` | INF-A03 queued job over HTTP | `task_f3e13b0172bd` | `ctx_e7e6c014676c` | `term_015a83eb-9a8d-4eaa-b3e9-a373403ec9e8` |
-| C `skate` | INF-C06 score comparisons | `task_b813cab54cb5` | `ctx_1fff92b5b6fb` | `term_15a68efc-3eeb-4edf-987b-160f80b31a20` |
-| D `comber` | INF-D06 compact extraction | `task_210d55b5b2c4` | `ctx_6dcaeddfd8e4` | `term_d68fa2e3-5c1a-43ef-8704-0f43af00edb6` |
-| E `sandworm` | INF-A08 spend reservations | `task_f9fecae99842` | `ctx_5143251a327d` | `term_c34e35aa-59ab-430f-8179-0c6c765d3383` |
-| G `prawn` | INF-B03 goal advert progress | `task_a5682b1ca7e1` | `ctx_6b12782f9e6e` | `term_860ca354-a2b0-4c40-b6a0-addd6d2bf47b` |
+**Open owner decisions (`.orca/owner-questions.md`):**
+- **Q-LR-007** — the retention label (approved vs provisional) is still unresolved across the page,
+  inventory, ADR-007 and CP15. LR-17 deliberately left it unchanged.
+- **Q-LR-008** — the owner-added agent lanes F/G cannot authenticate to the Deploy provider
+  (`401 Invalid or expired token`); both are parked, and their cards were re-dispatched on lanes B/C
+  with the OpenCode model. The product's `DEPLOY_API_KEY` is a different credential and was not
+  proved in this run.
+- **Q-LR-009** — the owner approved the 2 USD live experiment; 33,889 µUSD was spent and the receipt
+  is recorded.
 
-**Lane F `blobfish` is parked, not deleted.** Both INF-A03 attempts ended on
-`401 Invalid or expired token` from the Deploy provider with no file changed. `Q-LR-008` records the
-options and the recommendation; do not silently change F's model. A03 moved to B and is a new task;
-the old task `task_12b43af34bf2` is `failed: cancelled`.
+**Side repair plan.** `tasks/live-analysis-repair-plan.md` and `tasks/todo-live-repair.md`: steps 1–3
+are merged (validated v3 analyst prompts with an exact-span regression; classified repair
+diagnostics); steps 4–5 are deferred because they need the active build revision identified at
+rollout and an owner-approved full-flow live smoke. The untracked
+`tasks/prompt-allowlist-reachability.md` (a Brave-search proposal) appeared during the run, was not
+adopted as a card and was left untouched.
 
-**Specs written and ready:** `.orca/specs/INF-E05.md`, `INF-C06.md`, `INF-D06.md`, `INF-A03.md`
-(retargeted to B). **Next ready cards:** INF-A04 after A03; INF-B04 after B03; INF-D06 is in flight;
-INF-E06 after E05 + C04 (C04 merged); INF-B05 after A07+B04; INF-A05 after A04+A08; INF-A06 after
-A05+D05; INF-C07 after C06+A06; **LR-20** after LR-19 (lane A, runs the milestone gates and writes
-`docs/evidence/learning-revamp/verification.md`). **LR-18 remains parked** until ADR-016's
-visual/content reference exists; never claim CP14/CP15 signoff or beta readiness.
+**Key repairs and deviations (all recorded in the ledgers):** `a444790` published the additive
+OpenAPI/client after A03 and listed the moved route boundary; `e059a5b` moved pricing to a pure
+module after A05R broke the offline-import invariant; `d6cb159` records one ledger row per settled
+dispatch; `7bd9659` repaired the legacy browser fixtures for the additive probe; the LIVE-01
+experiment prompts were renamed v5/v6 to leave v3 for production; A05R2's `_reported_micro_usd`
+duplicates a two-line conversion that could move into `llm_pricing`; `scope_is_serial` takes no hold
+and cached tokens are not stored on a run (estimates overstate).
 
-**Validation receipts this session.** D05: 140 split/reuse/gap + 49 scope/journey/budget, ruff/format
-clean, mypy 192 files, pyright 0. LR-19: learning-revamp 8/8, i5 regression 20/20, vitest 862,
-typecheck/lint/build/gen:api clean. C05: 66 + 40 tests, scripted low exit 0 (6 rows), live low exit 1
-(redacted, zero calls), ruff/format/mypy/pyright clean.
-
-**Gate commands (authoritative).** Frontend: `npm run typecheck`, `npm run lint`, `npm run test --
---run`, `npm run build`, `npm run gen:api` (no diff), and the **serial** browser gate
-`CI=1 npm run test:e2e`. Backend, with `PYTHONIOENCODING=utf-8`: `uv run pytest -q -p no:randomly`,
-`uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy roleward`,
-`npx --no-install pyright` (**must be 0 errors**), `check-migrations`, `export-schemas --check`,
-`export-openapi --check`, `check-fixtures`, `verify --db <temporary migrated database>`.
-
-**Owner questions.** Q-LR-001…008. Q-LR-007 (retention label) is still open; Q-LR-008 is the Deploy
-credential and lane F. No CP14/CP15 approval and no beta readiness may be claimed.
+**Gate commands (authoritative).** Backend from `backend/` with `PYTHONIOENCODING=utf-8`:
+`uv run pytest -q -p no:randomly`, `uv run ruff check .`, `uv run ruff format --check .`,
+`uv run mypy roleward`, `npx --no-install pyright`, `check-migrations`, `export-schemas --check`,
+`export-openapi --check`, `check-fixtures`, `verify --db <freshly migrated database>`. Frontend from
+`frontend/`: `npm run typecheck`, `npm run lint`, `npm run test -- --run`, `npm run build`,
+`npm run gen:api` (no diff), and the **serial** `CI=1 npm run test:e2e`. Check port 8000 before the
+serial gate; report a foreign listener, never kill it.
 
 **Traps paid for (append, never replace):**
-- One browser suite at a time; the full gate is serial. A foreign listener is reported, never killed.
-- Lane worktrees carry no `.orca/`; a spec must be self-contained and name its first file to read.
-- Measure a claimed baseline yourself: "70 pyright errors" was 4; "0 errors" was 0 only after a repair.
-- A new read breaks every legacy fixture server; sweep the whole browser suite in the same wave.
-- Playwright name matching is substring; use `exact: true` only where a collision is real.
-- A documented-but-visible 404 always logs a console error: name it with one narrow predicate.
-- A reorder can orphan a module; remove it in its own commit.
-- **Check the `model` field in every `worker-start` result.** A missing `.1` silently changes model.
-- Spec symbols can be wrong: read the module before naming its classes.
-- INF-A06 must reconcile A02's admission digest with `analysis_reuse.compatibility_digest`; no third.
-- LR-17 must not change the retention label or `docs/evidence/i5/cp15/**`.
-- A worker turn can end without `worker_done`; check `worker-show`/`worker-read` before assuming a
-  stall. A genuine provider 401 needs a fresh dispatch or a recorded park, not an endless retry.
-- `task-update --status failed` needs the supervised dispatch stopped first.
-- A task's dependency list cannot be edited; create the corrected task and cancel the wrong one.
+- One browser suite at a time; the full gate is serial. The focused suites can pass while the serial
+  suite fails on legacy fixtures — always sweep the whole suite in the wave.
+- A new read breaks every legacy fixture server: answer the probe with the documented 404 in each
+  stub (i1/i5/i5Mobile) and add one exact-prefix tolerance per gate, never a blanket 404 allowance.
+- A mounted-app suite needs the worker enabled for a durable review; enable it only in that suite's
+  process, never in the product default.
+- A lane worktree carries no `.orca/`; a spec must be self-contained and name its first file to read.
+- A worker turn can end without `worker_done`; check `worker-show`/`worker-read` before calling it a
+  stall. A genuine provider 401 needs a fresh dispatch or a recorded park.
+- `task-update --status failed` needs the supervised dispatch stopped first; a task's dependency list
+  cannot be edited (create the corrected task and cancel the wrong one).
+- A first version of a worker spec can be wrong about symbols; read the module before naming classes.
+- Measure a claimed baseline yourself; a stale test can pass once and fail in the serial gate.
