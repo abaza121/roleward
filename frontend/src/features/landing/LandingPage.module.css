@@ -1,0 +1,184 @@
+/*
+ * Public landing page: one column of prose, two calls to action, no decoration.
+ *
+ * Every colour, space and target size comes from the shell's tokens in `src/app/App.module.css`, so
+ * the page carries no literal colour and contrast stays in one place. The layout is mobile-first:
+ * the base rules are the 375 px case, and the only media queries widen the column or add motion,
+ * never remove a control or hide content. Movement is opt-in through `prefers-reduced-motion`, so a
+ * visitor who asked for less motion gets a page with no transition at all.
+ */
+.page {
+  /* One readable measure, centred inside the shell's main landmark. */
+  width: 100%;
+  max-width: 48rem;
+  margin-inline: auto;
+}
+
+.intro {
+  margin-block-end: var(--roleward-space-block);
+}
+
+.title {
+  margin-block: 0;
+  font-size: clamp(1.75rem, 6vw, 2.5rem);
+  line-height: 1.2;
+}
+
+/*
+ * The sections are a single column at phone width and stay one column at every width: the page is a
+ * short read, and a second column would tempt a visual order that disagrees with the heading order.
+ */
+.sections {
+  display: grid;
+  gap: var(--roleward-space-block);
+  margin: 0;
+}
+
+.section {
+  min-inline-size: 0;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--roleward-border);
+}
+
+.heading {
+  margin-block: 0 0.75rem;
+  font-size: 1.25rem;
+  line-height: 1.3;
+}
+
+/* Prose measure: a line a reader can follow without tracking back to the start of it. */
+.lede,
+.section p {
+  max-inline-size: 42rem;
+  margin-block: 0 0.75rem;
+  line-height: 1.6;
+}
+
+.section p:last-child {
+  margin-block-end: 0;
+}
+
+.lede {
+  color: var(--roleward-text-muted);
+}
+
+.list {
+  max-inline-size: 42rem;
+  margin-block: 0;
+  padding-inline-start: 1.25rem;
+  line-height: 1.6;
+}
+
+.list li {
+  margin-block-end: 0.5rem;
+}
+
+.list li:last-child {
+  margin-block-end: 0;
+}
+
+/* The two calls to action wrap instead of shrinking, so neither target drops below the minimum. */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: stretch;
+  margin-block: 0;
+}
+
+/*
+ * Both calls to action are whole targets: the minimum block size comes from the token, and the
+ * inline padding keeps the inline size above the same 44 CSS pixels on a narrow screen.
+ */
+.primaryAction,
+.secondaryAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-inline-size: var(--roleward-target-min);
+  min-block-size: var(--roleward-target-min);
+  padding-block: 0.5rem;
+  padding-inline: 1rem;
+  border: 2px solid transparent;
+  border-radius: var(--roleward-radius);
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+}
+
+/* The primary action is the filled one; its label carries the meaning, not the colour. */
+.primaryAction {
+  border-color: var(--roleward-focus);
+  background-color: var(--roleward-focus);
+  color: var(--roleward-surface);
+}
+
+/* The secondary action is outlined, so the two remain distinguishable without colour alone. */
+.secondaryAction {
+  border-color: var(--roleward-border);
+  background-color: var(--roleward-surface);
+  color: var(--roleward-text);
+}
+
+/* Hover adds weight as well as colour, so the change survives a monochrome rendering. */
+.primaryAction:hover {
+  border-color: var(--roleward-text);
+  background-color: var(--roleward-text);
+}
+
+.secondaryAction:hover {
+  border-color: var(--roleward-text);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+/* One visible focus ring for both actions, drawn outside the border and never clipped. */
+.primaryAction:focus-visible,
+.secondaryAction:focus-visible {
+  outline: 3px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+/* An action that is not currently available still reads as a control and still shows focus. */
+.primaryAction[aria-disabled="true"],
+.secondaryAction[aria-disabled="true"] {
+  border-color: var(--roleward-border);
+  background-color: var(--roleward-surface-muted);
+  color: var(--roleward-text-muted);
+  text-decoration: line-through;
+  cursor: not-allowed;
+}
+
+/* Wider screens only add breathing room; no control appears, moves or changes order. */
+@media (min-width: 40rem) {
+  .intro {
+    margin-block-end: 2.5rem;
+  }
+
+  .sections {
+    gap: 2.5rem;
+  }
+
+  .section {
+    padding-block-start: 1.5rem;
+  }
+
+  .actions {
+    gap: 1rem;
+  }
+}
+
+/*
+ * Movement is opt-in: without a preference for motion the page is static, which is what a visitor
+ * who set `reduce` receives. Nothing here animates on load, so there is no entry animation to skip.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  .primaryAction,
+  .secondaryAction {
+    transition:
+      background-color 120ms ease-out,
+      border-color 120ms ease-out,
+      color 120ms ease-out;
+  }
+}
