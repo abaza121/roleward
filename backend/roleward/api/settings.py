@@ -78,11 +78,10 @@ INF-A04 adds two settings that gate the queue executor and fence its claims:
 * **`ROLEWARD_ANALYSIS_WORKER_LEASE_SECONDS`** fences one claimed work item. It is separate from
   `ROLEWARD_OPERATION_LEASE_SECONDS` because the two fence different rows.
 
-The two names are deliberately not added to `SETTING_NAMES` or `.env.example` by this change: the
-contract test beside the environment example compares those two surfaces line for line, and both
-belong to the card that publishes the new configuration surface. Until that card lands, the example
-file documents every setting except these two, and `SETTING_NAMES` likewise lists every name except
-these two; the fields themselves are read from the environment like every other setting.
+Both names are published through `SETTING_NAMES` and `.env.example`, immediately after the
+operation-lease pair: the worker's lease fences a claimed work item the way the run's lease fences a
+claimed run, so an operator reads the two together, and the queue stays opt-in because the enabled
+flag defaults to `False`.
 """
 
 from __future__ import annotations
@@ -304,9 +303,10 @@ MAX_SEARCH_MAX_SOURCE_BYTES: Final[int] = 8 * 1024 * 1024
 MAX_SEARCH_MAX_RETRIES: Final[int] = 3
 MAX_SEARCH_API_KEY_LENGTH: Final[int] = 512
 
-#: Setting variables in the order plan section 7 lists them, with H5's telemetry mode last, used
-#: in failure messages and documentation. The secret's value is never part of any message built
-#: from this tuple.
+#: Setting variables in the order plan section 7 lists them, used in failure messages and
+#: documentation. The analysis-worker pair follows the operation-lease pair because the two leases
+#: fence a claim of a different row and an operator reads them together. The secret's value is never
+#: part of any message built from this tuple.
 SETTING_NAMES: Final[tuple[str, ...]] = (
     "ROLEWARD_ENV",
     "ROLEWARD_LLM_MODE",
@@ -323,6 +323,8 @@ SETTING_NAMES: Final[tuple[str, ...]] = (
     "ROLEWARD_AUTH_LOCKOUT_SECONDS",
     "ROLEWARD_OPERATION_LEASE_SECONDS",
     "ROLEWARD_OPERATION_MAX_ATTEMPTS",
+    "ROLEWARD_ANALYSIS_WORKER_ENABLED",
+    "ROLEWARD_ANALYSIS_WORKER_LEASE_SECONDS",
     "ROLEWARD_RETRIEVAL_CEILING",
     "ROLEWARD_OWNER_PLAN_GENERATION_LIMIT",
     "ROLEWARD_OWNER_RESEARCH_RUN_LIMIT",
