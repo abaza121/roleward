@@ -259,6 +259,29 @@ function isProvokedPageRefusal(message: ConsoleMessage): boolean {
 }
 
 /**
+ * Reports the analysis-operation probe the mounted application answers, which has no record yet.
+ *
+ * The goal layer probes the additive analysis-operation collection once on mount, and a journey that
+ * holds no operation of that kind earns the contract's scoped `404 NOT_FOUND`. That absence is what
+ * keeps the page on its existing analysis path, so the browser's resource log is expected; only a
+ * `404` on that exact route is named here.
+ * @param message Console message the page reported.
+ * @returns True when the message is the collection read's documented absence.
+ */
+function isMissingOperationsLog(message: ConsoleMessage): boolean {
+  const location = message.location().url;
+  return (
+    location !== "" &&
+    message.type() === "error" &&
+    message.text().startsWith(RESOURCE_FAILURE_PREFIX) &&
+    message.text().includes("404 (Not Found)") &&
+    /\/api\/v1\/journeys\/[^/]+\/analysis-operations(?:\/|$)/u.test(
+      new URL(location).pathname,
+    )
+  );
+}
+
+/**
  * Attaches the console gate before a test's page is used.
  *
  * A message is collected unless it is a refusal this suite names. The collected list is asserted
@@ -278,6 +301,7 @@ async function preparePage(
       !isPlanlessResourceLog(message) &&
       !isAnonymousSessionLog(message) &&
       !isGoalAbsentResourceLog(message) &&
+      !isMissingOperationsLog(message) &&
       !isProvokedPageRefusal(message)
     ) {
       gate.errors.push(`console: ${message.text()} (${message.location().url})`);
@@ -527,6 +551,7 @@ async function prepareSuite(browser: Browser): Promise<void> {
       !isPlanlessResourceLog(message) &&
       !isAnonymousSessionLog(message) &&
       !isGoalAbsentResourceLog(message) &&
+      !isMissingOperationsLog(message) &&
       !isProvokedPageRefusal(message)
     ) {
       errors.push(`console: ${message.text()} (${message.location().url})`);
@@ -994,8 +1019,12 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   await expect(
     progress.getByRole("status"),
     "the analyses finish in the page's own words",
-  ).toContainText("All three analyses finished. The results are below.", { timeout: 120_000 });
-  await expect(progress.getByText("The analysis finished.")).toHaveCount(3);
+  ).toContainText("The review has finished.", { timeout: 120_000 });
+  // The durable review publishes one row per stage, in its fixed order, and a completed operation
+  // states each one finished rather than a fraction of the work.
+  const steps = progress.getByRole("listitem");
+  await expect(steps).toHaveCount(3);
+  await expect(steps.filter({ hasText: "has finished" })).toHaveCount(3);
 
   // Step 3: read the gap the analysis published, state the acceptance and commit it.
   const decisions = page.getByRole("region", { name: "Review decisions" });

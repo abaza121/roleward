@@ -92,6 +92,19 @@ const MISSING_PROFILE = {
 } as const;
 
 /**
+ * The analysis-operation probe's documented absence.
+ *
+ * The stubs model a build that predates the additive analysis-operation routes, so the goal page's
+ * one probe is answered the contract's own scoped `404` and the page keeps its existing analysis
+ * path. Only that status on that exact path prefix is tolerated, so a `404` anywhere else still
+ * fails the run.
+ */
+const MISSING_OPERATIONS = {
+  status: "404",
+  path: /^\/api\/v1\/journeys\/[^/]+\/analysis-operations(?:\/|$)/u,
+} as const;
+
+/**
  * The anonymous session read every leg provokes by arriving signed out.
  *
  * The session route answers an unauthenticated visitor `401` by design, and that answer is what sends
@@ -109,11 +122,20 @@ type ConsoleGate = {
   readonly errors: string[];
 };
 
+/** Every status-and-path pair this suite tolerates, so both gates read the same one rule. */
+const TOLERATED_REFUSALS = [
+  PROVOKED_REFUSAL,
+  ANONYMOUS_SESSION,
+  MISSING_GOAL,
+  MISSING_PROFILE,
+  MISSING_OPERATIONS,
+] as const;
+
 /**
  * Reports whether one console message is an answer this suite expects rather than a defect.
  * @param text Message text the browser reported.
  * @param url Location the message points at, or an empty string when it names none.
- * @returns True when the message is one of the four tolerated status-and-path pairs.
+ * @returns True when the message is one of the five tolerated status-and-path pairs.
  */
 function isProvokedRefusal(text: string, url: string): boolean {
   const match = RESOURCE_FAILURE_PATTERN.exec(text);
@@ -122,7 +144,7 @@ function isProvokedRefusal(text: string, url: string): boolean {
   }
   const path = new URL(url).pathname;
   const status = match[1];
-  return [PROVOKED_REFUSAL, ANONYMOUS_SESSION, MISSING_GOAL, MISSING_PROFILE].some(
+  return TOLERATED_REFUSALS.some(
     (expected) => status === expected.status && expected.path.test(path),
   );
 }
@@ -166,7 +188,7 @@ async function preparePage(
     .filter((entry) => entry.status >= 400)
     .filter((entry) => {
       const status = String(entry.status);
-      return ![PROVOKED_REFUSAL, ANONYMOUS_SESSION, MISSING_GOAL, MISSING_PROFILE].some(
+      return !TOLERATED_REFUSALS.some(
         (expected) => status === expected.status && expected.path.test(entry.path),
       );
     })

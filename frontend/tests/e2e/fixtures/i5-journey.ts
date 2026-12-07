@@ -1218,6 +1218,15 @@ export const I5_PATHS = {
   attemptFeedback: `/api/v1/journeys/${JOURNEY_ID}/attempts/${ATTEMPT_ID}/feedback`,
 } as const;
 
+/**
+ * The additive analysis-operation collection, which the build this table models predates.
+ *
+ * The client probes this route once when the goal page mounts and starts a durable job through it;
+ * a build that predates the additive routes answers both with the contract's own scoped `404`, which
+ * is exactly what makes the client fall back to the legacy synchronous analysis path.
+ */
+const OPERATIONS_PATH = `/api/v1/journeys/${JOURNEY_ID}/analysis-operations`;
+
 /** One request the page sent, with the status the table answered it with. */
 export type RecordedRequest = {
   /** Upper-case HTTP method. */
@@ -1979,6 +1988,18 @@ export async function dispatch(route: Route, server: I5Server): Promise<void> {
   }
   if (path === `/api/v1/journeys/${JOURNEY_ID}/sessions` && method === "POST") {
     await answer(route, server, method, path, { json: envelope(SESSION_START) });
+    return;
+  }
+
+  if (path === OPERATIONS_PATH || path.startsWith(`${OPERATIONS_PATH}/`)) {
+    // The additive analysis-operation routes are not part of the build these stubs model, so every
+    // one of them answers the contract's scoped `404` for a record that is not there. That absence is
+    // what makes the client's one-probe fallback run; it is a described answer, not an unexpected
+    // request, and the console gate still fails on any answer the flow did not provoke.
+    await answer(route, server, method, path, {
+      status: 404,
+      json: failure("NOT_FOUND", "The requested record is not available."),
+    });
     return;
   }
 

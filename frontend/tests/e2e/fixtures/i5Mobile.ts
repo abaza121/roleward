@@ -420,6 +420,15 @@ export const ROUTES = {
 } as const satisfies Readonly<Record<string, StubRoute>>;
 
 /**
+ * The additive analysis-operation collection, which the build these stubs model predates.
+ *
+ * Every surface that mounts the goal layer probes it once, and a build without the additive routes
+ * answers the contract's own scoped `404`; the pages then keep their existing reads. The prefix is
+ * answered below so the probe is a described answer rather than a route this module did not foresee.
+ */
+const OPERATIONS_PATH = `/api/v1/journeys/${JOURNEY_SEGMENT}/analysis-operations`;
+
+/**
  * Wraps a payload in the success envelope every operation route answers with.
  * @param result Payload the route documents.
  * @returns The enveloped document.
@@ -522,6 +531,16 @@ export async function stubI5Api(page: Page, problems: string[]): Promise<void> {
         await route.fulfill({ json: envelope(payload) });
         return;
       }
+    }
+    if (path === OPERATIONS_PATH || path.startsWith(`${OPERATIONS_PATH}/`)) {
+      // The additive analysis-operation routes are not part of the build these stubs model, so every
+      // one of them answers the contract's scoped `404` for a record that is not there. It is a
+      // described answer, not an unstubbed request, and the console gate still names any other 404.
+      await route.fulfill({
+        status: 404,
+        json: failure("NOT_FOUND", "No record with that identifier is visible."),
+      });
+      return;
     }
     // A read this module did not foresee is recorded rather than answered with a convincing document,
     // so a new route cannot quietly be proven by a placeholder that renders as an empty state.
