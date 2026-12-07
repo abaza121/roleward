@@ -39,6 +39,17 @@ stored row unchanged, and an identifier already held outside the caller's scope 
 The adapter never reads a wall clock: the caller supplies `now`, and an item that states its own
 `created_at`/`updated_at` keeps them. Every write is one short `BEGIN IMMEDIATE` that never spans a
 model, search or HTTP call, because nothing here calls one.
+
+Two seams admission uses
+-------------------------
+`append` owns its transaction, which is right for a row written on its own. Admission has to write
+the queue membership inside the same transaction as the replay-key row and the reserved operation
+run, so `write_work_item` is the same insert on a connection the caller already holds; only the
+transaction boundary differs, and `decoded_work_item` lets that caller read the row back on the same
+connection. `for_run` and `active_with_digest` are the two reads admission needs after that: the
+membership of one reserved run, and the in-flight work one compatibility digest already describes.
+Neither decides admission: whether a candidate may be joined is decided by the write transaction
+that records the alias, so this module still owns membership only.
 """
 
 from __future__ import annotations
@@ -74,6 +85,18 @@ INVALID_WORK_ITEM_MESSAGE: Final[str] = (
 STORED_WORK_ITEM_MESSAGE: Final[str] = (
     "The stored analysis work item does not satisfy the shape this adapter writes; a work item is "
     "read back through the row it was appended with."
+)
+
+#: Safe text an append refused by a constraint the guarded read did not explain carries.
+WORK_ITEM_WRITE_DEFECT_MESSAGE: Final[str] = (
+    "The analysis work item could not be written; every reference it names must exist in the same "
+    "scope, and its closed values must satisfy the registry's constraints."
+)
+
+#: Safe text a run that already holds more than one work item carries.
+AMBIGUOUS_RUN_MESSAGE: Final[str] = (
+    "The analysis run is named by more than one work item in this scope; admission writes exactly "
+    "one queue membership per reserved run, so a second row is a registry defect."
 )
 
 
@@ -158,6 +181,14 @@ class WorkItemPhase(StrEnum):
 _STAGE_ORDER: Final[dict[str, int]] = {
     stage.value: position for position, stage in enumerate(WorkItemStage)
 }
+
+#: The states of work that is still in flight, and therefore still joinable by a compatible start.
+#:
+#: A second replay key may join a run only while its queue row is in one of these states: a terminal
+#: row reports a result or a failure that the new key would otherwise claim to have started.
+ACTIVE_WORK_STATES: Final[frozenset[WorkItemState]] = frozenset(
+    {WorkItemState.QUEUED, WorkItemState.RUNNING}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -404,6 +435,82 @@ class AnalysisWorkItemStore:
             ).all()
         return tuple(_decoded(row) for row in rows)
 
+    def for_run(self, scope: Scope, run_id: str) -> AnalysisWorkItem:
+        """Read the one work item that carries the work of a reserved operation run.
+
+        This is the read admission and a status route perform after a start: the run identifier is
+        the handle a caller holds, and the queue row is where its state, revision and progress live.
+
+        Args:
+            scope: Authenticated owner and journey; the statement filters on both.
+            run_id: `run:<uuid7>` identifier of the reserved operation run.
+
+        Returns:
+            The stored row that names that run.
+
+        Raises:
+            NotFoundFailure: If no row of this scope names the run. A foreign row, a foreign run
+                and an unknown run raise the identical failure with no details (D-06).
+            InvalidDocumentFailure: If a stored column cannot be decoded.
+            RuntimeError: If the scope holds more than one row for the run, which admission never
+                writes; a second row would make "the work of this run" ambiguous.
+        """
+        with read_transaction(self._engine) as connection:
+            rows = connection.execute(
+                select(ANALYSIS_WORK_ITEMS)
+                .where(*_scope_filters(scope), ANALYSIS_WORK_ITEMS.c.run_id == run_id)
+                .order_by(ANALYSIS_WORK_ITEMS.c.work_item_id)
+            ).all()
+        if not rows:
+            raise NotFoundFailure()
+        if len(rows) > 1:
+            raise RuntimeError(AMBIGUOUS_RUN_MESSAGE)
+        return _decoded(rows[0])
+
+    def active_with_digest(
+        self, scope: Scope, kind: str, digest: str
+    ) -> tuple[AnalysisWorkItem, ...]:
+        """Read the in-flight work one compatibility digest already describes.
+
+        This is the single-flight lookup admission performs before it reserves anything: the answer
+        is candidate work only. Whether a candidate may really be joined is decided by the write
+        transaction that would record the alias, because only there is the row's state still true.
+
+        Args:
+            scope: Authenticated owner and journey; the statement filters on both.
+            kind: Operation family to narrow to, one of `WorkItemKind`'s values.
+            digest: Compatibility digest this start computed from its own pins.
+
+        Returns:
+            The rows of this scope and family that carry that digest and are still queued or
+            running, newest first, with the identifier breaking a tie. The index on
+            `compatibility_digest` serves the read; the state filter is applied in the statement so
+            a terminal row is never even a candidate.
+
+        Raises:
+            ValidationFailure: `INVALID_DOCUMENT` with `field="kind"` when the kind is outside the
+                closed vocabulary.
+            InvalidDocumentFailure: If a stored column cannot be decoded.
+        """
+        family = _kind(kind)
+        with read_transaction(self._engine) as connection:
+            rows = connection.execute(
+                select(ANALYSIS_WORK_ITEMS)
+                .where(
+                    *_scope_filters(scope),
+                    ANALYSIS_WORK_ITEMS.c.kind == family.value,
+                    ANALYSIS_WORK_ITEMS.c.compatibility_digest == digest,
+                    ANALYSIS_WORK_ITEMS.c.state.in_(
+                        sorted(state.value for state in ACTIVE_WORK_STATES)
+                    ),
+                )
+                .order_by(
+                    ANALYSIS_WORK_ITEMS.c.created_at.desc(),
+                    ANALYSIS_WORK_ITEMS.c.work_item_id.desc(),
+                )
+            ).all()
+        return tuple(_decoded(row) for row in rows)
+
 
 def _column_values(
     item: AnalysisWorkItem, *, created_at: datetime, updated_at: datetime
@@ -463,6 +570,59 @@ def _optional_timestamp(value: datetime | None) -> str | None:
     return None if value is None else _timestamp_text(value)
 
 
+def write_work_item(
+    connection: Connection, item: AnalysisWorkItem, *, now: datetime
+) -> AnalysisWorkItem:
+    """Insert one work item on a connection the caller already holds, inside its transaction.
+
+    This is the admission path's writer. The admission commits one change set — the replay key row,
+    the reserved operation run and this queue membership — inside one `BEGIN IMMEDIATE`, so the row
+    has to be written on that transaction's connection rather than through `append`, which owns a
+    transaction of its own. Everything `append` decides about the row (the rendered columns, the
+    instant defaults, the decode-back check) is reused here; only the transaction boundary differs.
+
+    Args:
+        connection: Connection inside the caller's `BEGIN IMMEDIATE` write transaction.
+        item: Registry row to insert; its scope columns, closed values and counters are already
+            validated by the record itself.
+        now: Commit instant supplied by the caller's clock, used for `created_at` and `updated_at`
+            when the item states neither.
+
+    Returns:
+        The stored row, decoded from the same connection.
+
+    Raises:
+        NotFoundFailure: If the identifier, its owner or its journey is not visible in this
+            transaction; the row is refused rather than written against a missing reference. A
+            foreign row and a missing one raise the identical failure.
+        RuntimeError: If the insert is refused for a reason the guarded read does not explain. The
+            write lock makes a lost race impossible, so that is a defect rather than a domain
+            outcome.
+    """
+    created_at = item.created_at if item.created_at is not None else now
+    updated_at = item.updated_at if item.updated_at is not None else now
+    stored = _row_for(connection, item.work_item_id)
+    if stored is not None:
+        if not _matches_scope(stored, item):
+            raise NotFoundFailure()
+        return _decoded(stored)
+    try:
+        connection.execute(
+            insert(ANALYSIS_WORK_ITEMS).values(
+                **_column_values(item, created_at=created_at, updated_at=updated_at)
+            )
+        )
+    except IntegrityError as error:
+        # The caller's transaction holds the write lock, so this cannot be a lost race: it is a
+        # missing reference or a value the registry does not admit, and neither driver message may
+        # reach a caller.
+        raise RuntimeError(WORK_ITEM_WRITE_DEFECT_MESSAGE) from error
+    written = _row_for(connection, item.work_item_id)
+    if written is None:
+        raise RuntimeError(WORK_ITEM_WRITE_DEFECT_MESSAGE)
+    return _decoded(written)
+
+
 def _scope_filters(scope: Scope) -> tuple[ColumnElement[bool], ...]:
     """Return the predicates that confine a statement to one authorised scope.
 
@@ -512,6 +672,27 @@ def _matches_scope(row: Row[tuple[object, ...]], item: AnalysisWorkItem) -> bool
         an idempotent no-op rather than a foreign-row read.
     """
     return str(row.owner_id) == item.owner_id and str(row.journey_id) == item.journey_id
+
+
+def decoded_work_item(row: Row[tuple[object, ...]]) -> AnalysisWorkItem:
+    """Decode one stored row of the registry, for a caller that already holds the connection.
+
+    The admission path writes the queue membership inside the commit's one transaction, so it reads
+    the row back on that connection rather than opening a second one. Everything this module decides
+    about a stored row — the closed vocabularies, the counters, the instants — is reused; only the
+    transaction boundary differs from `read`.
+
+    Args:
+        row: Raw row read from `analysis_work_items`.
+
+    Returns:
+        The decoded work item.
+
+    Raises:
+        InvalidDocumentFailure: If a column is not the shape this adapter writes, naming the column
+            and never the stored value.
+    """
+    return _decoded(row)
 
 
 def _decoded(row: Row[tuple[object, ...]]) -> AnalysisWorkItem:
