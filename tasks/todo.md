@@ -312,7 +312,7 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | Card | Lane | Worker commit | Merge commit | Status |
 | --- | --- | --- | --- | --- |
 | INF-A01 | F `blobfish` | `076e99f` | `6e975dd` | merged; 54 focused tests, migrations/ruff/mypy clean |
-| INF-A02 | F `blobfish` | — | — | dispatched 2026-12-07 (run handover) |
+| INF-A02 | F `blobfish` | `b81a6c7` | `ccfd59d` | merged; 64 focused + 10 admission tests; one BEGIN IMMEDIATE commits key, reserved run and queued work item; intent digest excludes key/clock/provider, and the alias join deliberately ignores catalog/prompt/model/policy so A06 must narrow it |
 | INF-B01 | G `prawn` | `3033a08` | `45bc07b` | merged; 11 tests, full suite 760 |
 | INF-B02 | G `prawn` | `fbbec36` | `89e474b` | merged; 22 analysis tests; start/latest/retry/poll with injected wait, stale-run rejection and one result read |
 | INF-C01 | D `comber` | `d4b8c20` | `6ee0986` | merged; 8 invariant tests, fixtures clean |
@@ -324,8 +324,10 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | INF-E02 | A `oystercatcher` | `13984db` | `857e987` | merged; 105 focused tests; 11 closed scope samples over the lesson case and its two pinned passages |
 | INF-C03 | E `sandworm` | `c2cf26a` | `50df146` | merged; 53 adapter+telemetry tests; stream observation with TTFT None when no content delta, usage None when unreported, assembled text through the same strict validation |
 | INF-C04 | E `sandworm` | `58ddd05` | `8bdd57e` | merged; 20 benchmark+report tests; `analysis` 6/6 and `learning` 5/5 scripted rows, live refused with zero calls |
-| INF-E04 | A `oystercatcher` | — | — | dispatched: pack-to-lesson arrangement benchmark |
+| INF-E04 | A `oystercatcher` | `a6c8b83` | `46a427f` | merged; 55 lesson/pack tests; both arrangements identical outcome signatures, peak 1 vs 2, a blocked pack records only `pack_decision` |
 | INF-D05 | B `terrapin` | — | — | dispatched: resume from committed child work |
+| INF-A03 | F `blobfish` | — | — | dispatched: queued job over HTTP |
+| INF-A08 | E `sandworm` | — | — | dispatched: spend reservations for overlapping dispatches |
 | INF-C05 | C `skate` | — | — | dispatched: opt-in low reasoning profile |
 | INF-B03 | G `prawn` | — | — | dispatched: goal advert progress from the durable contract, with the synchronous fallback |
 
