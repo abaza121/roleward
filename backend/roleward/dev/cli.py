@@ -18,6 +18,10 @@ Usage:
     uv run python -m roleward.dev optimize-prompts --report PATH --decision TEXT
         [--budget-usd AMOUNT] [--cases-root PATH] [--db PATH] [--baseline LABEL]
         [--candidate LABEL] [--promote LABEL] [--live]
+    uv run python -m roleward.dev benchmark-inference [--scenario analysis|learning]
+        [--mode scripted|live] [--variant baseline|streaming|two_way]
+        [--transport buffered|diagnostic] [--report PATH] [--max-calls N]
+        [--max-spend-micros N] [--i-approve-live-spend]
 
 `export-schemas` regenerates `roleward/engine/contracts/schema/v1/` and
 `roleward/engine/contracts/schema/v2/` from the authoritative manifest; `--check` writes nothing and
@@ -94,6 +98,18 @@ then probes the provider and reads the shared ledger before every call. `--basel
 `--candidate` select variants from the set's manifest, `--promote` names the variant the run
 promotes and `--decision` is the paragraph recording why a variant was or was not promoted. The
 command prints one content-free JSON summary line and writes no key, prompt text or response text.
+
+`benchmark-inference` runs one inference arm over the labelled cases under
+`evaluations/inference/` and emits the report contract's rows through
+`roleward.dev.inference_report`. Without `--mode` the run is scripted: it replays the reviewed
+expectation entries through the gateway seam and the adapter's own validation path, so every row is
+`scripted` and `unmeasured` and no figure is a provider measurement. `--mode live` is refused before
+any call unless `--i-approve-live-spend` is given with positive `--max-calls` and
+`--max-spend-micros` ceilings, and an approved live run is itself refused at this base because the
+benchmark has no provider-bound task asset yet, so this command makes no live call. Without
+`--report` it writes nothing and prints one summary line of counts; `--report PATH` writes the
+canonical document atomically and refuses a path inside `.git`, a test fixture or an existing
+directory.
 
 `purge-retention` applies the three retention windows X5.07 published, once, and nothing schedules
 it: there is no cron entry, timer, thread or startup action behind it, and this card adds none. One
@@ -190,7 +206,7 @@ from roleward.api.settings import (
     SettingsError,
     load_settings,
 )
-from roleward.dev import optimize, packs
+from roleward.dev import benchmark_inference, optimize, packs
 from roleward.dev.backup import (
     backup_directory_for,
     create_backup,
@@ -961,6 +977,21 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="evaluations root to read; defaults to this checkout's evaluations directory",
     )
+    benchmark_parser = subcommands.add_parser(
+        "benchmark-inference",
+        help="run one inference arm over the labelled cases and emit redacted rows",
+        description=(
+            "Run one arm over the labelled cases under evaluations/inference/ and emit the report "
+            "contract's rows. Without --mode the run is scripted: it replays the reviewed "
+            "expectation entries through the gateway seam and the adapter's own validation path, "
+            "so every row is scripted and unmeasured and no configuration can be promoted from it. "
+            "--mode live is refused before any call unless --i-approve-live-spend is given with "
+            "positive --max-calls and --max-spend-micros ceilings. Without --report nothing is "
+            "written; --report PATH writes the canonical document atomically and refuses a path "
+            "inside .git, a test fixture or an existing directory."
+        ),
+    )
+    benchmark_inference.add_arguments(benchmark_parser)
     verify_parser = subcommands.add_parser(
         "verify",
         help="probe migration head, stale-version rejection and receipt replay",
@@ -2393,6 +2424,27 @@ def _optimization_summary(
     }
 
 
+def _command_arguments(argv: Sequence[str] | None, command: str) -> list[str]:
+    """Return the arguments that follow one subcommand's name.
+
+    Args:
+        argv: Arguments this process was called with, or `None` to read `sys.argv[1:]`.
+        command: Subcommand whose options are wanted.
+
+    Returns:
+        Everything after the first occurrence of `command`. The benchmark registers its options on
+        this parser so one function defines them, and parses them itself, so the dispatch hands it
+        the same argument vector rather than translating a namespace into a request.
+    """
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    try:
+        index = arguments.index(command)
+    except ValueError:
+        # argparse already matched the subcommand, so this branch is unreachable in practice.
+        return arguments
+    return arguments[index + 1 :]
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one developer command and return its process exit code.
 
@@ -2413,6 +2465,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _check_migrations()
     if arguments.command == "check-fixtures":
         return _check_fixtures(cast("Path | None", arguments.evaluations_root))
+    if arguments.command == "benchmark-inference":
+        return benchmark_inference.main(_command_arguments(argv, "benchmark-inference"))
     if arguments.command == "hash-pack":
         return _hash_pack(
             cast("str", arguments.scenario), cast("Path | None", arguments.evaluations_root)

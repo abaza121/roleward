@@ -247,3 +247,16 @@ The second command is the offline benchmark INF-C04 adds; it produces the rows a
 scripted replay and writes them to an isolated report path. Until a live run is separately approved
 with a budget cap, every live row in a report carries `"live_disposition": "unmeasured"` and the
 reason it was not measured, and no figure here becomes a promotion claim (plan §4).
+
+## Scripted benchmark entry point
+
+Run both labelled case families offline, without a provider, credential or network call:
+
+```bash
+cd backend
+uv run python -m roleward.dev benchmark-inference --scenario analysis --mode scripted
+uv run python -m roleward.dev benchmark-inference --scenario learning --mode scripted
+```
+
+Scripted output is synthetic: it is unmeasured for live latency, every row is `"scripted": true` and
+`"live_disposition": "unmeasured"`, and no configuration can be promoted from it.
