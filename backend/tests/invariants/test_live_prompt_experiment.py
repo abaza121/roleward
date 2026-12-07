@@ -693,7 +693,8 @@ def test_the_experimental_prompts_are_unregistered_and_versioned() -> None:
     registered = {
         entry.prompt_version for entry in manifest.entries if entry.task == job_analysis.TASK
     }
-    assert registered == {"v1", "v2"}
+    # LAR-01 published v3 as the active analyst prompt; v5/v6 stay experimental and unregistered.
+    assert registered == {"v1", "v2", "v3"}
 
     for version in ("v5", "v6"):
         assert version not in registered
