@@ -2,15 +2,14 @@
  * Typed same-origin seam over the journey's goal, its labelled targets and the reviewed goal
  * templates (ADR-014 §1–§2; D-27).
  *
- * Four operations, none of them published by `generated.d.ts` yet: the goal read
+ * Four operations, all read from the generated document `generated.d.ts`: the goal read
  * (`GET /api/v1/journeys/{journey_id}/goal`), the goal write
  * (`POST /api/v1/journeys/{journey_id}/goal`), the target revision
  * (`PUT /api/v1/journeys/{journey_id}/goal-targets`) and the template catalogue read
  * (`GET /api/v1/goal-templates`). I5.10 publishes the three journey routes and I5.13 publishes the
- * catalogue read, so each path is a typed constant below naming its publisher instead of a string
- * invented at the call site. W5.09b replaces these constants with the generated templates and
- * proves there is no drift; until then the types here are a **provisional seam, not a contract**,
- * hand-mirrored from the frozen v4 documents rather than generated from them.
+ * catalogue read, so each path below is the generated template and each document type is the
+ * generated schema rather than a hand-mirrored copy: a route the server stops publishing, or a
+ * member it renames, fails `npm run typecheck` instead of becoming a 404 or a blank row at runtime.
  *
  * **A goal is versioned, not edited.** Every write asserts the version the caller last read and
  * lands as a new immutable version, so a plan, a path or a gap derived from version 2 keeps reading
@@ -40,110 +39,49 @@
  * credential.
  */
 import { ApiError } from "./client";
-import type { components } from "./generated";
+import type { components, paths } from "./generated";
 
-/** The closed kind of goal a learner may state; mirrors `schema/v4/GoalType.json`. */
-export type GoalType = "role" | "project" | "new_stack";
+/** The closed kind of goal a learner may state, exactly as the generated document names it. */
+export type GoalType = components["schemas"]["GoalType"];
 
-/** Where one goal target came from; mirrors `schema/v4/TargetBasis.json`. */
-export type TargetBasis =
-  | "job_requirement"
-  | "role_template"
-  | "project_template"
-  | "stack_template"
-  | "learner_added";
+/** Where one goal target came from, exactly as the generated document names it. */
+export type TargetBasis = components["schemas"]["TargetBasis"];
 
 /**
- * One skill a goal requires, with the provenance of that requirement; mirrors
- * `schema/v4/GoalTarget.json`.
+ * One skill a goal requires, with the provenance of that requirement, as the generated document
+ * publishes it.
  *
- * `priority` is the contract's own closed `RequirementPriority` vocabulary, inlined here because
- * the frozen document declares it inside `Goal.json`'s `$defs` rather than as its own file.
+ * `priority` is the contract's own closed `RequirementPriority` vocabulary, and only
+ * `job_requirement` is ever an employer requirement.
  */
-export type GoalTarget = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** Canonical `skill:<slug>` identifier the goal requires. */
-  readonly skill_id: string;
-  /** Where the target came from; only `job_requirement` is an employer requirement. */
-  readonly basis: TargetBasis;
-  /** Essential, desirable or uncertain, reusing the requirement vocabulary. */
-  readonly priority: "essential" | "desirable" | "uncertain";
-  /** Depth of knowledge the target asks for, in the objective vocabulary's own words. */
-  readonly depth: string;
-  /** What the learner does to demonstrate the target, when the template or learner states it. */
-  readonly learner_action: string | null;
-  /** `requirement:<uuid7>` of the employer requirement, present exactly for a job requirement. */
-  readonly source_ref: string | null;
-  /** Record version of that requirement, present exactly with `source_ref`. */
-  readonly source_version: number | null;
-};
+export type GoalTarget = components["schemas"]["GoalTarget"];
 
-/** One immutable goal version; mirrors `schema/v4/Goal.json`. */
-export type Goal = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** Closed goal kind. */
-  readonly type: GoalType;
-  /** Short title shown in the rail and the goal header. */
-  readonly title: string;
-  /** What reaching the goal looks like; the statement a path is aimed at. */
-  readonly outcome: string;
+/**
+ * One immutable goal version, as this client reads it from the generated document.
+ *
+ * The three provenance members are optional on the wire, and the contract declares them with `null`
+ * defaults that the server always serialises. The guard below refuses a goal that omits one rather
+ * than reading the absence as an answer, so the type states the members the guard proves: a page
+ * reads "this goal names no template" from a `null` and never from an `undefined` it has to
+ * distinguish.
+ */
+export type Goal = components["schemas"]["Goal"] & {
   /** The journey's saved job-text snapshot for a role goal, or null before an analysis ran. */
   readonly job_snapshot_ref: string | null;
   /** Slug of the reviewed template a `project` or `new_stack` goal was built from, or null. */
   readonly template_slug: string | null;
   /** Document version of that template, present exactly with `template_slug`. */
   readonly template_version: number | null;
-  /** Version of the reviewed graph document the targets were resolved against. */
-  readonly graph_version: string;
-  /** Monotonic version of this goal for its journey, assigned by the commit that stored it. */
-  readonly version: number;
-  /** The goal's targets, each skill once. */
-  readonly targets: readonly GoalTarget[];
 };
 
-/** One canonical skill a reviewed template asks for; mirrors `schema/v4/GoalTemplateTarget.json`. */
-export type GoalTemplateTarget = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** Canonical `skill:<slug>` identifier the template targets. */
-  readonly skill_id: string;
-  /** Essential, desirable or uncertain, reusing the requirement vocabulary. */
-  readonly priority: "essential" | "desirable" | "uncertain";
-  /** Depth of knowledge the template asks for. */
-  readonly depth: string;
-  /** Why this skill is a target of this template, in one reviewable paragraph. */
-  readonly rationale: string;
-};
+/** One canonical skill a reviewed template asks for, as the generated document publishes it. */
+export type GoalTemplateTarget = components["schemas"]["GoalTemplateTarget"];
 
-/** One reviewed goal template; mirrors `schema/v4/GoalTemplate.json`. */
-export type GoalTemplate = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** Stable slug a goal's `template_slug` references. */
-  readonly slug: string;
-  /** Which kind of goal the template builds. */
-  readonly type: GoalType;
-  /** Short title shown in the template picker. */
-  readonly title: string;
-  /** What the template prepares the learner for, in one reviewable paragraph. */
-  readonly summary: string;
-  /** Version of the reviewed template document this template was read from. */
-  readonly document_version: number;
-  /** The canonical skills the template asks for, each once. */
-  readonly targets: readonly GoalTemplateTarget[];
-};
+/** One reviewed goal template, exactly as the generated document publishes it. */
+export type GoalTemplate = components["schemas"]["GoalTemplate"];
 
-/** One version of the reviewed template catalogue; mirrors `schema/v4/GoalTemplateCatalog.json`. */
-export type GoalTemplateCatalog = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** Version of the reviewed template document these templates were read from. */
-  readonly document_version: number;
-  /** The reviewed templates, each slug once. */
-  readonly templates: readonly GoalTemplate[];
-};
+/** One version of the reviewed template catalogue, exactly as the generated document publishes it. */
+export type GoalTemplateCatalog = components["schemas"]["GoalTemplateCatalog"];
 
 /**
  * What the goal resource answers: its current version, or the explicit not-covered state.
@@ -297,14 +235,15 @@ type PublishedRoute = {
 /** Path template parameter the routes use for one journey segment. */
 const JOURNEY_PARAM = "{journey_id}";
 
-/** Path template of one journey's goal read and write, published by I5.10. */
-const GOAL_PATH = `/api/v1/journeys/${JOURNEY_PARAM}/goal`;
+/** Path template of one journey's goal read and write, as the generated document publishes it. */
+const GOAL_PATH = `/api/v1/journeys/${JOURNEY_PARAM}/goal` satisfies keyof paths;
 
-/** Path template of one journey's target revision, published by I5.10. */
-const GOAL_TARGETS_PATH = `/api/v1/journeys/${JOURNEY_PARAM}/goal-targets`;
+/** Path template of one journey's target revision, as the generated document publishes it. */
+const GOAL_TARGETS_PATH =
+  `/api/v1/journeys/${JOURNEY_PARAM}/goal-targets` satisfies keyof paths;
 
-/** Path of the reviewed goal-template catalogue read, published by I5.13. */
-const GOAL_TEMPLATES_PATH = "/api/v1/goal-templates";
+/** Path of the reviewed goal-template catalogue read, as the generated document publishes it. */
+const GOAL_TEMPLATES_PATH = "/api/v1/goal-templates" satisfies keyof paths;
 
 /**
  * The method-and-path pair of every operation this module publishes.

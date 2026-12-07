@@ -27,12 +27,17 @@ type NavDestination = {
  *
  * The label is the page's own `h1` so a reader who follows an entry is named the same thing by the
  * page they reach. The journey form comes first, because every other destination reports on the
- * journey it saves. Every address is under `/app`, which is where this shell is mounted: `/` itself
- * is the public landing page and is reachable from the "Start" entry instead.
+ * journey it saves. Each page then follows the order it is worked through: the goal and gap it is
+ * aimed at, the plan that schedules it, the notebook, the assessment, the path that orders the
+ * work, its progress, its readiness and the export. Every address is under `/app`, which is where
+ * this shell is mounted: `/` itself is the public landing page and is reachable from the "Start"
+ * entry instead.
  */
 const JOURNEY_DESTINATIONS: readonly NavDestination[] = [
   { to: "/app/journey", label: "Journey" },
+  { to: "/app/journey/goal", label: "Goal and gap" },
   { to: "/app/journey/plan", label: "Plan" },
+  { to: "/app/journey/path", label: "Your path and progress" },
   { to: "/app/journey/notebook", label: "Notebook and tutor" },
   { to: "/app/journey/assessment", label: "Assess your work" },
   { to: "/app/journey/progress", label: "Progress" },

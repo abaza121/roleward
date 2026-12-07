@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useMemo, useRef } from "react";
 import type { ComponentType, JSX, MouseEvent } from "react";
-import { Link, Navigate, Outlet } from "react-router";
+import { Link, Navigate, Outlet, useNavigate } from "react-router";
 import type { RouteObject } from "react-router";
 import { listJourneys } from "../api/client";
 import { privateQueryKey } from "../api/queryKeys";
@@ -17,10 +17,13 @@ import { useSession } from "../features/auth/sessionContext";
 import { AssessmentPage } from "../features/assessment/AssessmentPage";
 import { ContractsPreviewPage } from "../features/contracts/ContractsPreviewPage";
 import { ExportPage } from "../features/export/ExportPage";
+import { GoalPage } from "../features/goal/GoalPage";
 import { IntakePage } from "../features/intake/IntakePage";
 import { JourneyPage } from "../features/journey/JourneyPage";
 import { LandingPage } from "../features/landing/LandingPage";
 import { NotebookPage } from "../features/notebook/NotebookPage";
+import { OnboardingRail } from "../features/onboarding/OnboardingRail";
+import { PathPage } from "../features/path/PathPage";
 import { PlanPage } from "../features/plan/PlanPage";
 import { ProgressPage } from "../features/progress/ProgressPage";
 import { ReadinessPage } from "../features/readiness/ReadinessPage";
@@ -80,6 +83,15 @@ const READINESS_TITLE = "Readiness";
 
 /** Top-level heading of the export route before its page, and of the page itself. */
 const EXPORT_TITLE = "Export";
+
+/** Top-level heading of the onboarding route before its rail, and of the rail itself. */
+const ONBOARDING_TITLE = "Set up your preparation";
+
+/** Top-level heading of the goal route before its page, and of the page itself. */
+const GOAL_TITLE = "Goal and gap";
+
+/** Top-level heading of the path route before its page, and of the page itself. */
+const PATH_TITLE = "Your path and progress";
 
 /** Props every journey page mounted by {@link JourneyRoute} receives. */
 type JourneyPageProps = {
@@ -220,6 +232,37 @@ function JourneyRoute({ title, page: Page }: JourneyRouteProps): JSX.Element {
 }
 
 /**
+ * Mounts the onboarding rail and decides what a created journey means for the address.
+ *
+ * The rail navigates nowhere of its own: it reports the journey the server committed, and this
+ * route replaces the address with the journey page, which then reads that journey from the
+ * account's own list like every other journey page. The replacement carries no query string and
+ * leaves no rail entry in the history, so Back from the journey page does not return to a rail that
+ * would create the journey a second time.
+ *
+ * Like `JourneyRoute`, it is defined here rather than in a module of its own: this file exports the
+ * route array rather than a component, so it is never a Fast Refresh boundary and a second module
+ * would only add a seam the route table already owns.
+ * @returns The onboarding rail, wired to the address that follows a created journey.
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- the route table cannot be a Fast Refresh boundary
+function OnboardingRoute(): JSX.Element {
+  const navigate = useNavigate();
+
+  /**
+   * Leaves the rail for the journey page once the server has committed the journey.
+   *
+   * The journey is not passed on: the destination reads it from the account's own list, which is
+   * the same read every other journey page performs, so no identifier travels in the address.
+   */
+  const handleComplete = useCallback((): void => {
+    navigate("/app/journey", { replace: true });
+  }, [navigate]);
+
+  return <OnboardingRail onComplete={handleComplete} />;
+}
+
+/**
  * Shell around the public pages: skip link, banner and main landmark.
  *
  * It carries exactly the landmark contract `Layout` provides, so a keyboard user meets the same
@@ -307,6 +350,18 @@ export const APP_ROUTES: RouteObject[] = [
         errorElement: <RouteErrorBoundary />,
       },
       {
+        // The rail is the first thing a new account sees: it states the goal, the skills and the
+        // weekly availability, and the route that hosts it owns the address a created journey
+        // lands on rather than the rail navigating there itself.
+        path: "onboarding",
+        element: (
+          <RequireSession title={ONBOARDING_TITLE}>
+            <OnboardingRoute />
+          </RequireSession>
+        ),
+        errorElement: <RouteErrorBoundary />,
+      },
+      {
         path: "journey",
         element: (
           <RequireSession title="Journey">
@@ -333,6 +388,28 @@ export const APP_ROUTES: RouteObject[] = [
         element: (
           <RequireSession title="Review the analysis">
             <AnalysisReviewPage />
+          </RequireSession>
+        ),
+        errorElement: <RouteErrorBoundary />,
+      },
+      {
+        // The goal page reads and states one goal and derives its gap, so the journey it belongs to
+        // is the one the server reports for this session, never one the address supplies.
+        path: "journey/goal",
+        element: (
+          <RequireSession title={GOAL_TITLE}>
+            <JourneyRoute page={GoalPage} title={GOAL_TITLE} />
+          </RequireSession>
+        ),
+        errorElement: <RouteErrorBoundary />,
+      },
+      {
+        // The path page shows the derived path and the recorded progress of one journey, which the
+        // resolver reads from the account's own list: the address names no journey and no version.
+        path: "journey/path",
+        element: (
+          <RequireSession title={PATH_TITLE}>
+            <JourneyRoute page={PathPage} title={PATH_TITLE} />
           </RequireSession>
         ),
         errorElement: <RouteErrorBoundary />,

@@ -479,7 +479,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Acceptance: `npm run test -- --run src/features/path/PathPage.test.tsx && npm run typecheck`.
   Allowlist: `frontend/src/features/path/**`.
 
-- [ ] **W5.08 · Build the path-change preview and approval** · lane E · est 1.0 · deps: W5.07, I5.06, P.07 (or a shared component when P1 is still open)
+- [x] **W5.08 · Build the path-change preview and approval** · lane D · est 1.0 · deps: W5.07, I5.06, P.07 (or a shared component when P1 is still open)
+  <sub>Done as `87986ac` (lane `93fe9df` + `e534b6c`): the panel previews a new weekly availability against the path's own pinned versions, renders added/removed/reordered steps, the minutes delta and the affected evidence and rubrics through one shared `DiffReview` (props documented for P.07 to adopt), and approves exactly the preview it showed; a `STALE_VERSION` at either stage is terminal for that diff, keeps it on screen, disables approval and offers only a re-read, and a decline sends nothing. 10 tests including axe at zero. The skip seam was reconciled to the published operation and **found the provisional seam wrong twice over**: the body omitted `path_version` (every skip would have been a 422) and it expected an event receipt where the route answers the refreshed `ProgressCheck` (every success would have thrown `INTERNAL`) — both fixed in `e534b6c`. Gate: 703 Vitest, 76 Playwright, 3761 backend, typecheck/lint/build/`gen:api` clean. **F-I5-06**: `SkillProfileStep.test.tsx::test_an_unreadable_profile_is_a_failure_with_retry_that_blocks_the_save` flaked 1 in 6 full runs and passed 12/12 isolated — a latent timing flake in an untouched feature; G5.01 watches it.</sub>
   Preview added/removed/reordered steps, minutes delta and affected evidence/rubrics; approve or
   decline; a stale expected version keeps the preview and sends nothing; declining leaves the active
   path untouched. Reuse `features/plan/RevisionDiff` from P.07 when it exists; otherwise build one
@@ -503,7 +504,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `frontend/src/api/generated.d.ts`, `backend/tests/api/test_openapi.py`,
   `backend/tests/api/test_i5_registration.py`.
 
-- [ ] **W5.09b · Wire the I5 web routes and reconcile the client** · lane C · est 0.7 · deps: W5.09a, W5.03, W5.05, W5.07
+- [x] **W5.09b · Wire the I5 web routes and reconcile the client** · lane A · est 0.7 · deps: W5.09a, W5.03, W5.05, W5.07
+  <sub>Done as `3206583` (lane `f777c57`, merged `5c795f9` first) with the repair `ddb505e`: `/app/onboarding` (session-guarded, `onComplete` → `/app/journey`), `/app/journey/goal` and `/app/journey/path` are mounted, the shell lists both new destinations, and `path.ts`, `pathProgress.ts`, `goal.ts`, `goalGap.ts`, `skillProfile.ts` take every document type from `operations[...]`/`components["schemas"]` with each path constant `satisfies keyof paths`; `progress.ts` loses only the provisional `getProgress` fold read (the fold is published at `.../path/progress`), and the API table tests gained a runtime assertion that each declared path is in the committed document. Two generated optionals are narrowed where the guards already prove them (`ProgressCheck.next_step`/`reason`, `StepProgress.reason`); `ddb505e` adds the third (`PathChangePreview.minutes_delta`) after the merge with W5.08 failed typecheck — the one semantic conflict of the wave. Gate: typecheck, lint, 711 Vitest (44 files), 76 Playwright, build, `gen:api` no diff. **F-I5-07**: `GapEditor.test.tsx::test_a_stale_revision_keeps_the_pending_edit_and_states_the_server_version` failed once under the full parallel run, then passed 9/9 isolated and on a 711/711 rerun — a latent order/timing flake; G5.01 watches it.</sub>
   Add the onboarding, goal and path routes to the guarded workspace, replace the hand-written client
   seams with the generated types where they now exist, and prove the client drift gate is clean.
   Acceptance: `npm run typecheck && npm run test -- --run src/app && npm run gen:api && git diff
@@ -679,7 +681,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `backend/roleward/dev/benchmark.py`, `evaluations/benchmark/**`,
   `backend/tests/invariants/test_i5_benchmark.py`.
 
-- [ ] **B5.11 · Run the benchmark and record the report** · lane B · est 1.0 · deps: B5.10
+- [x] **B5.11 · Run the benchmark and record the report** · lane B · est 1.0 · deps: B5.10
+  <sub>Done as `ef4bb6f`: `docs/evidence/i5/cp14/grounding.{json,md}` record the fixture-corpus run with reviewed and pending labels separated, every measured metric with its denominator, `citation.support` honestly unmeasured, and the sample's limits; F-I5-BENCH-01/-02 are carried in the report. Re-run in the final gate by `tests/invariants/test_i5_benchmark.py`.</sub>
   Run the harness over the fixture corpus and write `docs/evidence/i5/cp14/grounding.json` plus a
   readable summary: scope, counts, reviewed vs pending labels, every metric with its denominator,
   failures, cost/latency where measured, and the limits of the sample. If L5.04 is incomplete, run
@@ -689,7 +692,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   and the report exists with no secret or private text.
   Allowlist: `docs/evidence/i5/cp14/**`, `evaluations/benchmark/**`.
 
-- [ ] **B5.12 · Run the bounded live grounding smoke** · lane B · est 0.8 · deps: B5.11 (opt-in)
+- [x] **B5.12 · Run the bounded live grounding smoke** · lane B · est 0.8 · deps: B5.11 (opt-in)
+  <sub>Done as `d24063c` (lane `63b7feb`): one opt-in journey record, `provider_family: free` with `configured_family: brave` beside it because no Brave credential was present; one search answered 10 hits (19 dropped, `mdn:malformed_response`), one extraction gave 16 passages, the answer committed with 3/3 citations resolved, spend 70 + 5,829 = 5,899 µUSD and the ledger left at 29,982,997. The receipt carries no key, prompt or answer text and its own sanitiser scan passes. The root `.env` is absent here, so the run supplied the five documented variables explicitly; **the Brave arm stays unproved** and the default 1,500-token completion ceiling for some tasks is recorded for CP14 (Q-I5-029). Gate: 3761 backend passed, 1 skipped, 4 deselected (the two live tests are opt-in); ruff, mypy, pyright and the drift gates clean.</sub>
   One opt-in live run with the configured family (Brave when the key is present, otherwise the free
   composite): one goal with a missing facet, one search, one extraction and one cited answer, plus a
   model smoke if the ledger permits. Record `provider_family`, queries, source snapshots, rights,

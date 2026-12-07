@@ -11,6 +11,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { failureBody, jsonResponse, successBody } from "../../test/apiStubs";
+import rawGenerated from "../generated.d.ts?raw";
 import { ApiError } from "../client";
 import {
   getSkillProfile,
@@ -326,6 +327,27 @@ describe("the reviewed catalogue read", () => {
   });
 });
 
+/**
+ * Reads every path template the committed generated document publishes.
+ *
+ * The document is read as text rather than through its types, because the claim under test is about
+ * the document as it was generated: a route removed from `openapi.json` and regenerated leaves the
+ * `paths` block without it, and this reader then reports it absent. The member lines are the
+ * generator's own shape — four spaces, a quoted template and an opening brace — so nothing here
+ * restates a route by hand.
+ * @returns The published path templates, in the order the document lists them.
+ */
+function publishedPaths(): readonly string[] {
+  const templates: string[] = [];
+  for (const line of rawGenerated.split("\n")) {
+    const match = /^ {4}"(\/api\/[^"]+)": \{$/.exec(line);
+    if (match !== null && match[1] !== undefined) {
+      templates.push(match[1]);
+    }
+  }
+  return templates;
+}
+
 describe("the routes this module publishes", () => {
   it("names exactly the method-and-path pairs the technical design publishes", () => {
     // Arrange: the rows `docs/roleward-technical-design.md` §5 and I5.10/I5.13 publish, verbatim.
@@ -344,5 +366,19 @@ describe("the routes this module publishes", () => {
     // Assert: a typo in a path or a method is a failing assertion here, not a 404 at runtime.
     expect(declared).toEqual(published);
     expect(SKILL_PROFILE_ROUTES.catalog.path).toBe("/api/v1/skills");
+  });
+
+  it("addresses only paths the committed generated document publishes", () => {
+    // Arrange: each constant is also declared `satisfies keyof paths`, which is the compile-time
+    // half of this claim; this is the runtime half, so the document is read as it was generated.
+    const generated = publishedPaths();
+
+    // Act
+    const declared = Object.values(SKILL_PROFILE_ROUTES).map((route) => route.path);
+
+    // Assert: every path this module calls is one the committed document names.
+    for (const path of declared) {
+      expect(generated).toContain(path);
+    }
   });
 });

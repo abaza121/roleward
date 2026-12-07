@@ -13,6 +13,7 @@ import {
   successBody,
 } from "../../test/apiStubs";
 import type { ApiStub, StubbedRequest } from "../../test/apiStubs";
+import { renderRoute } from "../../test/renderRoute";
 import { SessionProvider } from "../auth/SessionProvider";
 import { PathPage } from "./PathPage";
 
@@ -216,8 +217,8 @@ type PageAnswers = {
   readonly path?: () => Response;
   /** Replaces the first progress answer; the fixture fold and report by default. */
   readonly progress?: (call: number, request: StubbedRequest) => Response | Promise<Response>;
-  /** Replaces the skip write's answer; a committed receipt by default. */
-  readonly skip?: (request: StubbedRequest) => Response;
+  /** Replaces the skip write's answer with its own fold; the fixture's skipped fold by default. */
+  readonly skipFold?: () => Response;
 };
 
 /** One mounted page and the record of what it asked for. */
@@ -281,17 +282,29 @@ function pageStubs(answers: PageAnswers & { requests: StubbedRequest[] }): ApiSt
       method: "POST",
       respond: (request) => {
         answers.requests.push(request);
-        return (
-          answers.skip?.(request) ??
-          jsonResponse(
-            201,
-            successBody({
-              schema_version: 1,
-              event_id: "event:0190f420-9000-7000-8000-abcdefabcdef",
-              step_key: STEP_RETRY,
-              reason: "I have used retries in production and cannot show it here.",
-            }),
-          )
+        const skipped = answers.skipFold?.();
+        if (skipped !== undefined) {
+          return skipped;
+        }
+        // The route answers the refreshed fold, not a receipt of the write: the page renders the
+        // server's own answer and the fixture states the step as the fold recorded it.
+        return jsonResponse(
+          200,
+          successBody({
+            ...fixtureFold(),
+            steps: fixtureFold().steps.map((entry) =>
+              entry.step_key === STEP_RETRY
+                ? {
+                    ...entry,
+                    state: "skipped",
+                    reason: "I have used retries in production and cannot show it here.",
+                  }
+                : entry,
+            ),
+            next_step: null,
+            reason:
+              "every step of this path is either done, skipped or blocked, so nothing is actionable.",
+          }),
         );
       },
     },
@@ -302,8 +315,9 @@ function pageStubs(answers: PageAnswers & { requests: StubbedRequest[] }): ApiSt
  * Mounts the page inside the shell's real providers with one stubbed fetch table.
  *
  * The page takes the journey identifier as a prop and reads no router state for it, so a test renders
- * it inside a memory router instead of editing the application's route table (W5.09a/W5.09b wire that
- * route); the router exists only because the page's two states link to the goal and plan pages.
+ * it inside a memory router rather than through the application's route table, which one case below
+ * does assert; the router here exists only because the page's two states link to the goal and plan
+ * pages.
  * @param answers Overrides for the routes a test varies.
  * @returns The recorder and the container the page rendered into.
  */
@@ -662,6 +676,7 @@ describe("the path and progress page", () => {
     );
     expect(write?.body).toEqual({
       schema_version: 1,
+      path_version: 3,
       reason: "I have used retries in production and cannot show it here.",
     });
     expect(write?.headers.get("X-CSRF-Token")).toBe("csrf-synthetic-token");
@@ -699,6 +714,7 @@ describe("the path and progress page", () => {
     const [write] = page.requests.filter((request) => request.method === "POST");
     expect(write?.body).toEqual({
       schema_version: 1,
+      path_version: 3,
       reason: "The learner skipped this step without stating a reason.",
     });
   });
@@ -871,5 +887,20 @@ describe("the path and progress page", () => {
     // The two columns sit side by side only where there is room, so a 375 px viewport reads the base
     // one-column rules and the phone case is the unqualified one.
     expect(text).toMatch(/@media \(min-width: 48rem\)/u);
+  });
+
+  it("test_the_page_is_reached_at_the_address_the_route_table_publishes", async () => {
+    // Arrange: the page mounted through the application's own route table rather than directly, so
+    // the address, the session guard and the journey resolver are all the shipped ones.
+    vi.stubGlobal("fetch", stubFetch(pageStubs({ requests: [] })));
+    const router = renderRoute("/app/journey/path");
+
+    // Act
+    const heading = await screen.findByRole("heading", { level: 1, name: "Your path and progress" });
+
+    // Assert: the address resolves this page and is not redirected elsewhere.
+    expect(router.state.location.pathname).toBe("/app/journey/path");
+    expect(heading).toBeDefined();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 });

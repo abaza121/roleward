@@ -13,6 +13,7 @@ import {
   successBody,
 } from "../../test/apiStubs";
 import type { ApiStub, StubbedRequest } from "../../test/apiStubs";
+import { renderRoute } from "../../test/renderRoute";
 import { SessionProvider } from "../auth/SessionProvider";
 import { GoalPage } from "./GoalPage";
 import { evidenceAnchorId } from "./goalView";
@@ -373,7 +374,7 @@ type Mounted = {
  * Mounts the page inside the shell's real providers with one stubbed fetch table.
  *
  * The page takes the journey identifier as a prop and reads no router state, so a test renders it
- * directly instead of editing the application's route table (W5.09b wires that route).
+ * directly rather than through the application's route table, which one case below does assert.
  * @param answers Overrides for the routes a test varies.
  * @returns The recorder and the container the page rendered into.
  */
@@ -967,5 +968,20 @@ describe("the goal and gap page", () => {
     expect(text).toMatch(/\.choiceRow \{[^}]*min-block-size: var\(--roleward-target-min\)/u);
     // The one column layout is the base rule, so a 375 px viewport reads the unqualified rules.
     expect(text).toMatch(/@media \(min-width: 48rem\)/u);
+  });
+
+  it("test_the_page_is_reached_at_the_address_the_route_table_publishes", async () => {
+    // Arrange: the page mounted through the application's own route table rather than directly, so
+    // the address, the session guard and the journey resolver are all the shipped ones.
+    vi.stubGlobal("fetch", stubFetch(pageStubs({ requests: [] })));
+    const router = renderRoute("/app/journey/goal");
+
+    // Act
+    const heading = await screen.findByRole("heading", { level: 1, name: "Goal and gap" });
+
+    // Assert: the address resolves this page and is not redirected elsewhere.
+    expect(router.state.location.pathname).toBe("/app/journey/goal");
+    expect(heading).toBeDefined();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 });

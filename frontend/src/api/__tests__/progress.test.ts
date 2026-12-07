@@ -1,27 +1,21 @@
 /**
- * Contract tests for `api/progress.ts`: the published next-action read, the step-progress fold
- * beside it, and the guarantee that adding the fold left the existing read's behaviour unchanged.
+ * Contract tests for `api/progress.ts`: the published next-action read.
  *
- * The route publishes one document today — `NextActionReport` — and I5.08/I5.10 extend it with the
- * fold the frozen contract defines. Both reads are proved here against the house envelope builders,
- * so the tests state what the seam accepts and refuses rather than what the server will eventually
- * publish. Every identifier is synthetic and no test reaches the network.
+ * The route publishes one document — `NextActionReport` — and the step-progress fold beside it is
+ * published by `GET .../path/progress`, which `api/pathProgress.ts` reads and `pathProgress`'s own
+ * tests prove; this card removed the duplicate fold read that asked this route for a document it
+ * does not answer with. The tests below state what the next-action read accepts and refuses rather
+ * than what the server will eventually publish. Every identifier is synthetic and no test reaches
+ * the network.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { failureBody, jsonResponse, successBody } from "../../test/apiStubs";
 import { ApiError } from "../client";
-import { getProgress, readJourneyProgress } from "../progress";
+import { readJourneyProgress } from "../progress";
 import type { NextActionReport } from "../progress";
 import { installFetch, rejectionOf } from "./fixtures/fetchSeam";
 import type { FetchSeam } from "./fixtures/fetchSeam";
-import {
-  EVIDENCE_ID,
-  JOURNEY_ID,
-  progressCheck,
-  REQUIRED_SKILL_ID,
-  stepProgress,
-  TYPED_SKILL_ID,
-} from "./fixtures/goalLayer";
+import { EVIDENCE_ID, JOURNEY_ID } from "./fixtures/goalLayer";
 
 /** The concrete progress path the seam is expected to address for the fixture journey. */
 const PROGRESS_PATH = `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}/progress`;
@@ -138,126 +132,5 @@ describe("the published next-action read", () => {
     // Assert
     expect(error.status).toBe(409);
     expect(error.code).toBe("STALE_VERSION");
-  });
-});
-
-describe("the step-progress fold", () => {
-  it("reads the fold from the same published route with no write header", async () => {
-    // Arrange
-    const fold = progressCheck();
-    const seam: FetchSeam = installFetch(jsonResponse(200, successBody(fold)));
-
-    // Act
-    const result = await getProgress({ journeyId: JOURNEY_ID });
-
-    // Assert
-    expect(result).toEqual(fold);
-    expect(seam.requests).toHaveLength(1);
-    expect(seam.requestAt(0).url).toBe(PROGRESS_PATH);
-    expect(seam.requestAt(0).method).toBe("GET");
-    expect(seam.requestAt(0).headers.get("X-CSRF-Token")).toBeNull();
-    expect(seam.requestAt(0).body).toBeUndefined();
-  });
-
-  it("keeps one state per step key with the reason a blocked step states", async () => {
-    // Arrange
-    installFetch(jsonResponse(200, successBody(progressCheck())));
-
-    // Act
-    const fold = await getProgress({ journeyId: JOURNEY_ID });
-
-    // Assert
-    expect(fold.steps.map((entry) => [entry.step_key, entry.state])).toEqual([
-      [`${TYPED_SKILL_ID}:validate`, "done"],
-      [`${REQUIRED_SKILL_ID}:learn`, "blocked"],
-    ]);
-    expect(fold.steps[1]?.reason).toBe("The plan that schedules this step is not approved yet.");
-    expect(fold.next_step).toBe(`${REQUIRED_SKILL_ID}:learn`);
-  });
-
-  it("keeps a fold that names no next step as an answer rather than an empty recommendation", async () => {
-    // Arrange
-    installFetch(
-      jsonResponse(200, successBody(progressCheck({ next_step: null, reason: null }))),
-    );
-
-    // Act
-    const fold = await getProgress({ journeyId: JOURNEY_ID });
-
-    // Assert
-    expect(fold.next_step).toBeNull();
-    expect(fold.reason).toBeNull();
-  });
-
-  it("refuses a step state outside the five published states", async () => {
-    // Arrange: a sixth state would be a skill claim the contract does not publish (D-29).
-    installFetch(
-      jsonResponse(
-        200,
-        successBody({
-          ...progressCheck(),
-          steps: [{ ...stepProgress(), state: "mastered" }],
-        }),
-      ),
-    );
-
-    // Act
-    const error = asApiError(await rejectionOf(getProgress({ journeyId: JOURNEY_ID })));
-
-    // Assert
-    expect(error.code).toBe("INTERNAL");
-    expect(error.message).toBe("The server returned a response this client cannot read.");
-  });
-
-  it("refuses a fold without a watermark", async () => {
-    // Arrange
-    const fold = progressCheck();
-    installFetch(
-      jsonResponse(
-        200,
-        successBody({
-          schema_version: fold.schema_version,
-          path_version: fold.path_version,
-          goal_version: fold.goal_version,
-          steps: fold.steps,
-          next_step: fold.next_step,
-          reason: fold.reason,
-        }),
-      ),
-    );
-
-    // Act
-    const error = asApiError(await rejectionOf(getProgress({ journeyId: JOURNEY_ID })));
-
-    // Assert
-    expect(error.code).toBe("INTERNAL");
-    expect(error.status).toBe(200);
-  });
-
-  it("reports the next-action document as unreadable until the route publishes the fold", async () => {
-    // Arrange: the only document the route publishes today is the recommendation, whose members a
-    // fold does not carry; the seam refuses it instead of inventing step states (I5.08, I5.10).
-    installFetch(jsonResponse(200, successBody(NEXT_ACTION_REPORT)));
-
-    // Act
-    const error = asApiError(await rejectionOf(getProgress({ journeyId: JOURNEY_ID })));
-
-    // Assert
-    expect(error.code).toBe("INTERNAL");
-    expect(error.details).toEqual({});
-  });
-});
-
-describe("the route this module publishes", () => {
-  it("reads exactly one route, unchanged from the one the technical design names", async () => {
-    // Arrange
-    const seam = installFetch(jsonResponse(200, successBody(progressCheck())));
-
-    // Act
-    await getProgress({ journeyId: JOURNEY_ID });
-
-    // Assert: the fold and the recommendation are one route, not a second path invented here.
-    expect(seam.requests).toHaveLength(1);
-    expect(seam.requestAt(0).url).toBe(PROGRESS_PATH);
   });
 });

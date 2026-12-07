@@ -69,7 +69,9 @@ const SIGNED_IN_STUBS: readonly ApiStub[] = [
  */
 const JOURNEY_PAGES: readonly { readonly path: string; readonly title: string }[] = [
   { path: "/app/journey", title: "Journey" },
+  { path: "/app/journey/goal", title: "Goal and gap" },
   { path: "/app/journey/plan", title: "Plan" },
+  { path: "/app/journey/path", title: "Your path and progress" },
   { path: "/app/journey/notebook", title: "Notebook and tutor" },
   { path: "/app/journey/assessment", title: "Assess your work" },
   { path: "/app/journey/progress", title: "Progress" },
