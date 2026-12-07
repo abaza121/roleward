@@ -321,11 +321,29 @@ Likely files — `tests/e2e/i5-journey.spec.ts`, `tests/e2e/i5-mobile.spec.ts` o
 
 ### LR-20 — Verify the integrated milestone
 
-- [ ] **A · 1–1.5 h · S · LR-16–LR-19.** Run the milestone gates on the integration head. Reconcile decisions, open defects and task evidence with the backlog. Review the branch for unrelated dependency, contract or policy changes.
-- [ ] **Accept** when the integration evidence maps each checked criterion to a receipt and identifies remaining limitations. Archive or amend milestone status through the repository’s normal review, keeping I5 release decisions in their existing records.
-- [ ] **Verify** `npm run typecheck`, `npm run lint`, `npm run test -- --run`, `npm run build` and `npm run test:e2e`, then review CI client drift and the bundle scan.
+- [x] **A · 1–1.5 h · S · LR-16–LR-19.** Run the milestone gates on the integration head. Reconcile decisions, open defects and task evidence with the backlog. Review the branch for unrelated dependency, contract or policy changes.
+- [x] **Accept** when the integration evidence maps each checked criterion to a receipt and identifies remaining limitations. Archive or amend milestone status through the repository’s normal review, keeping I5 release decisions in their existing records.
+- [x] **Verify** `npm run typecheck`, `npm run lint`, `npm run test -- --run`, `npm run build` and `npm run test:e2e`, then review CI client drift and the bundle scan.
 
 Likely files — `docs/evidence/learning-revamp/verification.md`, `docs/backlog-status.md`.
+
+**Evidence.** Recorded 2026-12-07 on integrated head `51494f0` ("Record the inference offline
+closeout"), clean tree before and after. `docs/evidence/learning-revamp/verification.md` maps each
+plan §5 criterion (Resume, Learn, See progress and decide, Visual review, Build and verify) to its
+receipt, the head and the open limitations, and copies every gate result verbatim. Backend: 4155
+passed, 1 skipped (Windows symlink exclusion), 4 `live` deselected, 13 warnings in 204.22s; ruff
+check/format clean (424 files); mypy 200 files; pyright `0 errors`; `check-migrations` 7 clean,
+`export-schemas`/`export-openapi`/`check-fixtures` clean; a fresh `0007` database answered `verify`
+3/3 clean. Frontend: typecheck and lint exit 0, **890 Vitest / 55 files**, build 1,183.25 kB
+(333.04 kB gzip) exit 0, `gen:api` no diff, and the serial `CI=1 npm run test:e2e` **121 passed
+(2.8m)**; the workflow's bundle scan found no credential shape or configuration term in three dist
+files. Branch review: no dependency or policy commit between the LR-03 baseline `fbe7e09` and this
+head, and the only contract commits are the approved additive inference artefacts, whose drift gates
+are clean. Open items recorded, not hidden: **LR-18's landing slice is parked on ADR-016**, Q-LR-007's
+retention label stays open (and `.orca/owner-questions.md` is not in this checkout), CP14/CP15 remain
+owner reviews, no beta readiness, the browser evidence is fixture-backed, there is no live analysis
+comparison, the agent Deploy 401 stands, the captures pin `8bdd57e` and the 1440 px pass is a
+measurement, and no GitHub Actions run exists for this head.
 
 ### R5 — Owner closeout
 
