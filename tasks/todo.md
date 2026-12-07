@@ -153,7 +153,17 @@ Likely files — `src/features/onboarding/OnboardingRail.tsx`, `OnboardingRail.m
 
 ### R2 — Foundations checkpoint
 
-- [ ] Integrate the tokens and exact Notebook launch. Smoke-test Path, Goal and onboarding on the shared branch. Run typecheck and the focused suites. Publish any vocabulary or token changes for the remaining lanes.
+- [x] Integrate the tokens and exact Notebook launch. Smoke-test Path, Goal and onboarding on the shared branch. Run typecheck and the focused suites. Publish any vocabulary or token changes for the remaining lanes.
+
+**Evidence (recorded 2026-12-07, internal review).** Tokens (LR-04), the exact launch (LR-05),
+Journey's recommendation (LR-09), Notebook's hierarchy (LR-10), the Path list (LR-06), Goal's review
+order (LR-07) and onboarding's rail (LR-08) are all merged. The **serial** browser gate,
+`CI=1 npm run test:e2e`, is **101 passed** at `bb73e58`; the four suites that were red through wave 2
+(`shell` 17, `i5-mobile` 11, `i2-i4-journey` 10, `i5-golden` 5) are green after LR-BR-01/02/03, and
+`i1-journey` is green after LR-09S. Backend gates: pyright **0 errors**, mypy clean (187 files), ruff
+and format clean, `check-fixtures` clean. Published for the remaining lanes: the semantic tokens
+(`--rw-*`), the launch shape (server-validated activity + plan version, no silent fall-through), and
+the rule that a new page read needs its stub plus a narrow named console-gate predicate.
 
 ## Learning flow
 
@@ -302,7 +312,7 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | Card | Lane | Worker commit | Merge commit | Status |
 | --- | --- | --- | --- | --- |
 | INF-A01 | F `blobfish` | `076e99f` | `6e975dd` | merged; 54 focused tests, migrations/ruff/mypy clean |
-| INF-A02 | F `blobfish` | — | — | dispatched 2026-12-07 (run handover) |
+| INF-A02 | F `blobfish` | `b81a6c7` | `ccfd59d` | merged; 64 focused + 10 admission tests; one BEGIN IMMEDIATE commits key, reserved run and queued work item; intent digest excludes key/clock/provider, and the alias join deliberately ignores catalog/prompt/model/policy so A06 must narrow it |
 | INF-B01 | G `prawn` | `3033a08` | `45bc07b` | merged; 11 tests, full suite 760 |
 | INF-B02 | G `prawn` | `fbbec36` | `89e474b` | merged; 22 analysis tests; start/latest/retry/poll with injected wait, stale-run rejection and one result read |
 | INF-C01 | D `comber` | `d4b8c20` | `6ee0986` | merged; 8 invariant tests, fixtures clean |
@@ -313,8 +323,12 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | INF-E01 | C `skate` | `98498ab` | `3729899` | merged; 57 focused tests, fixtures clean; five scripted stage cases |
 | INF-E02 | A `oystercatcher` | `13984db` | `857e987` | merged; 105 focused tests; 11 closed scope samples over the lesson case and its two pinned passages |
 | INF-C03 | E `sandworm` | `c2cf26a` | `50df146` | merged; 53 adapter+telemetry tests; stream observation with TTFT None when no content delta, usage None when unreported, assembled text through the same strict validation |
-| INF-C04 | E `sandworm` | — | — | dispatched: scripted benchmark CLI |
-| INF-E04 | A `oystercatcher` | — | — | dispatched: pack-to-lesson arrangement benchmark |
+| INF-C04 | E `sandworm` | `58ddd05` | `8bdd57e` | merged; 20 benchmark+report tests; `analysis` 6/6 and `learning` 5/5 scripted rows, live refused with zero calls |
+| INF-E04 | A `oystercatcher` | `a6c8b83` | `46a427f` | merged; 55 lesson/pack tests; both arrangements identical outcome signatures, peak 1 vs 2, a blocked pack records only `pack_decision` |
+| INF-D05 | B `terrapin` | — | — | dispatched: resume from committed child work |
+| INF-A03 | F `blobfish` | — | — | dispatched: queued job over HTTP |
+| INF-A08 | E `sandworm` | — | — | dispatched: spend reservations for overlapping dispatches |
+| INF-C05 | C `skate` | — | — | dispatched: opt-in low reasoning profile |
 | INF-B03 | G `prawn` | — | — | dispatched: goal advert progress from the durable contract, with the synchronous fallback |
 
 ### Repair cards
@@ -327,7 +341,7 @@ not a new feature and it never weakens a check.
 | LR-09R | B `terrapin` | `37f675a` | `9c64d24` | merged; shell 17/17, i2-i4-journey 10/10, i5-journey+i5-golden 14/14. One narrow named gate predicate (`isPlanlessProgressResourceLog`) for the documented absence; one `STUB_NOT_FOUND` constant |
 | LR-09S | B `terrapin` | `0c1c3c8` | `(see log)` | merged; i1-journey 10/10, shell 17/17 |
 | LR-BR-02 | B `terrapin` | `483be1c` | `(see log)` | merged; shell 17/17, i5-mobile 11/11, i2-i4-journey 10/10, i5-golden 5/5. Six assertions: two reachability walks, the metadata stop, main-scoped h2 count, drawer walk, data-route `firstControl`, and the 200% zoom heading scoped to `main` |
-| LR-BR-03 | B `terrapin` | — | — | dispatched: `i5-journey:385` names the onboarding heading `exact` — "Site and account" now also matched `name: "Account"` |
+| LR-BR-03 | B `terrapin` | `bb73e58` | `(see log)` | merged; one locator made `exact`; i5-journey 9/9 and the serial suite 101/101 |
 | LR-10R | B `terrapin` | `35dfa49` | `2ab75df` | merged; `notebook-layout` 10/10, `i2-i4-journey` 10/10 |
 | LR-BR-01 | B `terrapin` | `c7c8725` | `18a6a95` | merged; integration `i5-journey` 9/9 and `i5-golden` 5/5 (14 passed) |
 
