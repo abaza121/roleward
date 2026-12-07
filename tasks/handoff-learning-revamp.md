@@ -183,42 +183,81 @@ and commit the docs change on the revamp branch.
    notes with no commits and no invented cards, then end your turn. Do not design in the reply.
 
 
-## 11. Current state (2026-12-07, mid-run)
+## 11. Current state (2026-12-07, handover at ~50% context)
 
-**Owner addition.** The inference and prompt-optimisation workstream is now part of this milestone on
-the same branch. Its authoritative plan and cards are `tasks/plan-infer.md` and
-`tasks/todo-infer.md`; the idea is `docs/ideas/analysis-progress-and-inference-latency.md`. The
-owner's message is the approval the inference plan asks for. Inference lanes A–E are ownership
-areas; only F and G are new worktrees. Existing lanes take INF-C/D/E cards when free and when files
-do not overlap.
+**Run and binding.** `run_d2eb6be282d8`; integration checkout `C:/Python Projects/roleward`, branch
+`milestone-learning-revamp`. Bind every shell invocation with
+`orca orchestration run-use --id run_d2eb6be282d8 --json` before a scoped command. Coordinator
+terminal that is handing over: `term_c2e32839-7932-4c1c-a3fa-6fe2139ec86f`.
 
-**Merged on `milestone-learning-revamp`.** LR-01 `04b677a`→`608dcbd`; LR-02 `8fda8bf`→`0168122`;
-LR-03 `9c19022`→`6c23e98`; LR-04 `892977e`→`2153b6d`; LR-05 `af87369`→`c168149`; checklist
-commit `b1ad653`. R1 recorded internally.
+**Integration head at handover:** `9dc5813` (docs/ledger commit after INF-C01). Refresh with
+`git rev-parse HEAD`; the branch is clean apart from nothing expected.
 
-**Merged since.** LR-06 `2320b95`→`66b8a36`; LR-07 `9479556`→`b221a6b`; LR-08 `f6172f5`→`19f8e47`;
-LR-10 `5d35945`→`a0ca866`. Integration `i5-mobile` run passed 11 tests including the new Path no-pan,
-goal-order, rail, keyboard-disclosure and decline cases. LR-10's browser specs needed a repair
-(LR-10R) because the ready-state `h1` and rubric moved by design; `notebook-layout` failed one stale
-assertion before repair.
+**Merged cards (worker → merge):**
+- LR-01 visual direction `04b677a`→`608dcbd`; LR-02 launch boundary `8fda8bf`→`0168122`;
+  LR-03 baseline `9c19022`→`6c23e98`; LR-04 tokens `892977e`→`2153b6d`;
+  LR-05 named launch `af87369`→`c168149`; LR-06 mobile Path `2320b95`→`66b8a36`;
+  LR-07 goal review `9479556`→`b221a6b`; LR-08 onboarding rail `f6172f5`→`19f8e47`;
+  LR-09 Journey recommendation `9a80f79`→`3b41784`; LR-10 Notebook hierarchy `5d35945`→`a0ca866`.
+- INF-A01 registry `076e99f`→`6e975dd`; INF-B01 progress model `3033a08`→`45bc07b`;
+  INF-C01 analysis cases `d4b8c20`→`6ee0986`; INF-D01 inference scope `19e4cdc`→`3432bbc`.
+- R1 is recorded internally; R2/R3 are not yet recorded.
+- Verified in integration: `i5-mobile` 11 passed (Path no-pan, goal order, rail, keyboard,
+  decline); notebook/assessment 152 passed; journey/notebook 213 passed; INF foundations as listed
+  in the ledger in `tasks/todo.md`.
 
-**In flight at this writing.** LR-09 (A, Journey recommendation), LR-10R (B, browser-spec repair),
-INF-E01 (C, learning stage fixtures), INF-C01 (D, analysis cases), INF-D01 (E, inference scope),
-INF-A01 (F, work registry), INF-B01 (G, progress model). Every lane is occupied.
+**In flight at handover — adopt, do not redispatch:**
+| Lane | Card | Dispatch | Branch/worktree |
+| --- | --- | --- | --- |
+| A | INF-D03 reuse signatures | `ctx_175156904038` | `lr-a` / `oystercatcher` |
+| B | LR-10R browser-spec repair | `ctx_a64a4d5164e4` | `lr-b` / `terrapin` |
+| C | INF-E01 learning benchmark stages | `ctx_4fc360ffeb87` | `lr-c` / `skate` |
+| D | INF-C02 timing report | `ctx_28aa35bdba95` | `lr-d` / `comber` |
+| E | INF-D02 gap scope | `ctx_041c943c76b7` | `lr-e` / `sandworm` |
+| F | INF-A02 replay-intent admission | `ctx_8bbb7431bc27` | `lr-f` / `blobfish` |
+| G | INF-B02 reconnecting client | `ctx_433ad173de1d` | `lr-g` / `prawn` |
 
-**Inference cards and physical lanes.** INF-A01→F `blobfish`; INF-B01→G `prawn`; INF-C01→D
-`comber`; INF-D01→E `sandworm`; INF-E01→C `skate`. Existing revamp lanes keep their letters; the
-inference plan's A–E are ownership roles, not worktree letters. When a lane frees, take the next
-ready INF card in dependency order (A02, B02, C02, D02, E02 after their foundations).
+**Queued repair, no dispatch yet:** **LR-09R** — the new progress read makes legacy
+`frontend/tests/e2e/shell.spec.ts` fail with proxy 500s (axe, keyboard, navigation, sign-out tests)
+and the i2–i4 rubric assertion is handled by LR-10R. Add a local `page.route` for
+`**/api/v1/journeys/*/progress` answering the documented `404` in `shell.spec.ts` so the no-plan
+Journey layout (StartLearning + open form) is what the tests see; run shell, i2–i4-journey,
+i5-journey and i5-golden and fix only direct assertions. Dispatch it to the first lane that frees
+after LR-10R merges, and do not run it concurrently with another browser suite.
 
-**Rule additions from the owner.** The inference plan and checklist are now committed and part of
-this milestone. The two new lanes use `deploy/deepseek-ai/deepseek-v4.1-flash-1017` at effort max;
-all other lanes keep `opencode-go/deepseek-v4.1-flash`. New worktrees had no `backend/.venv` or
-`frontend/node_modules`; workers were told to `uv sync --frozen` / `npm ci` without changing
-lockfiles.
+**Merged-tree browser gate still owed:** after LR-10R merges, rerun
+`tests/e2e/notebook-layout.spec.ts` (one stale rubric-location assertion failed before repair) and
+then the full `npm run test:e2e`. After LR-09R, rerun shell/i2–i4/i5 journey specs. Browser suites
+serialise on `127.0.0.1:5173`; the known foreign Vite listener is IPv6-only and is never killed.
 
-**Model settings.** Existing lanes and orchestrator: `opencode-go/deepseek-v4.1-flash`, effort max,
-1M/384K. New lanes F/G: `deploy/deepseek-ai/deepseek-v4.1-flash-1017`, effort max, 1M/65.5K.
+**Model settings.** Existing lanes A–E and the coordinator:
+`opencode-go/deepseek-v4.1-flash --effort max` (1M/384K, verified). New lanes F/G:
+`deploy/deepseek-ai/deepseek-v4.1-flash-1017 --effort max` (1M/65.5K, verified). New worktrees
+needed `uv sync --frozen` (F) and `npm ci` (G); both were instructed. Do not change either model
+without the owner.
 
-**Owner files.** The owner added the inference plan while the run was live; they were committed as
-part of the milestone after the owner's instruction. Do not treat them as out of scope any more.
+**Next ready cards when lanes free (dependency order):**
+- INF-A03 (after A02), INF-B03 (after B02), INF-C03 (after C02), INF-D04 (after D02; D03 in flight),
+  INF-E02 (after E01). CP-INFER-0 after A02/B02/C02/D02/E02.
+- Revamp: LR-11 (C), LR-12 (D), LR-13 (E), LR-14 (A), LR-15 (B), LR-16 (C), LR-17 (D, use the 10 stale
+  privacy claims from `docs/evidence/learning-revamp/baseline.md`), LR-18 (E; park the landing slice
+  until ADR-016's reference exists), LR-19 (E), LR-20 (A). R3 after the Journey→Notebook flow is
+  browser-verified; R2 before expanding shared navigation.
+
+**Owner questions:** `.orca/owner-questions.md` holds Q-LR-001…005 (visual direction, non-blocking,
+recommendations taken) and Q-LR-006 (inference plan). Q-LR-006 is **resolved by the owner's later
+instruction**: the inference workstream is part of this milestone, its plan/checklist/idea are
+committed at `f159c84`, and lanes F/G were added with the deploy model. Do not treat the inference
+files as out of scope. No CP14/CP15 approval or beta readiness may be claimed.
+
+**Traps paid for this run:**
+- New worktrees have no venv/node_modules; bootstrap without touching lockfiles.
+- A new read on a page breaks every legacy browser spec that stubs the API: update the stub and the
+  direct assertions, never the console gate. LR-09 exposed the progress read; LR-10 exposed the h1
+  and rubric location.
+- The i5 fixture returns an approved plan, so Journey's form is behind **Edit study time**; the
+  no-plan shell/i2–i4 specs need the 404 progress stub.
+- A worker's allowlist can be too narrow for the head/object-set assertions a migration moves;
+  widening it is correct when only the boundary's direct assertions change.
+- Do not commit the owner's inference files as if they were the old revamp plan: they are now part
+  of the milestone, but `plan-infer.md`/`todo-infer.md` remain the inference authority.
