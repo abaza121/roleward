@@ -40,8 +40,8 @@
 .sessionFailure {
   flex-basis: 100%;
   padding: 0.75rem 1rem;
-  border: 1px solid var(--roleward-border);
-  border-inline-start: 4px solid #a40e26;
+  border: 1px solid var(--rw-color-border);
+  border-inline-start: 4px solid var(--rw-color-danger);
   border-radius: var(--roleward-radius);
   background-color: var(--roleward-surface-muted);
   line-height: 1.5;
@@ -57,7 +57,7 @@
   box-sizing: border-box;
   min-block-size: 2.75rem;
   padding: 0.375rem 0.75rem;
-  border: 1px solid var(--roleward-text);
+  border: 1px solid var(--rw-color-border-strong);
   border-radius: 0.25rem;
   background-color: var(--roleward-surface);
   color: var(--roleward-text);
@@ -65,7 +65,8 @@
   cursor: pointer;
 }
 
+/* The hover fill is ink and its label is the action ink, so the label keeps its contrast on hover. */
 .retryButton:hover {
-  background-color: var(--roleward-text);
-  color: var(--roleward-surface);
+  background-color: var(--rw-color-ink);
+  color: var(--rw-color-action-ink);
 }
