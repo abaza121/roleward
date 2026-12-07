@@ -180,6 +180,21 @@ function renderChat(): void {
 }
 
 /**
+ * Opens one extra mode from the chat's compact action strip.
+ *
+ * The two modes are disclosures now, so a test that reads a mode's panel opens it the way a learner
+ * does instead of reaching for a region that is deliberately not rendered while it is closed.
+ * Opening composes nothing and sends nothing.
+ * @param label Accessible name of the control that opens the mode.
+ */
+function openMode(label: string): void {
+  const control = screen.getByRole("button", { name: label });
+  expect(control.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(control);
+  expect(control.getAttribute("aria-expanded")).toBe("true");
+}
+
+/**
  * Reads the message box the modes compose into.
  * @returns The composer textarea element.
  */
@@ -228,6 +243,7 @@ describe("worked example", () => {
   it("puts the exact request in the composer and sends that text with the direct solution", async () => {
     const recorded = serve();
     renderChat();
+    openMode("Show the worked example");
 
     // The control shows the whole message before anything is composed, character for character.
     const panel = screen.getByRole("region", { name: "Worked example" });
@@ -268,6 +284,7 @@ describe("worked example", () => {
   it("refuses to overwrite a message the learner already wrote", () => {
     serve();
     renderChat();
+    openMode("Show the worked example");
     fireEvent.change(composer(), { target: { value: "A message I wrote myself." } });
 
     expect(
@@ -284,6 +301,7 @@ describe("worked example", () => {
   it("stops calling the message the control's own text once the learner edits it", () => {
     serve();
     renderChat();
+    openMode("Show the worked example");
     fireEvent.click(
       screen.getByRole("button", { name: "Put the worked-example request in your message box" }),
     );
@@ -303,6 +321,7 @@ describe("timed text mock interview", () => {
     vi.useFakeTimers();
     const recorded = serve();
     renderChat();
+    openMode("Show the mock interview");
     const panel = screen.getByRole("region", { name: "Timed text mock interview" });
     const start = screen.getByRole("button", { name: "Start the mock interview" });
     const stop = screen.getByRole("button", { name: "Stop the mock interview" });
@@ -353,6 +372,7 @@ describe("timed text mock interview", () => {
     vi.useFakeTimers();
     const recorded = serve();
     renderChat();
+    openMode("Show the mock interview");
     fireEvent.click(screen.getByRole("button", { name: "Start the mock interview" }));
     act(() => {
       vi.advanceTimersByTime(MOCK_INTERVIEW_SECONDS * 1_000);
@@ -371,6 +391,7 @@ describe("timed text mock interview", () => {
   it("composes the question request without sending it and without arming assistance", async () => {
     const recorded = serve();
     renderChat();
+    openMode("Show the mock interview");
     fireEvent.click(
       screen.getByRole("button", { name: "Put the mock-question request in the message box" }),
     );
@@ -398,6 +419,7 @@ describe("timed text mock interview", () => {
   it("offers the question request only while the message box is empty", () => {
     serve();
     renderChat();
+    openMode("Show the mock interview");
     fireEvent.change(composer(), { target: { value: "Half an answer I am drafting." } });
     expect(
       screen

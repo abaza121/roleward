@@ -1106,7 +1106,14 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   expect(firstChain.reused, "the first prepare researches a new pack").toBe(false);
   expect(firstChain.lessonReplayed, "the first lesson materialises a new version").toBe(false);
   expect(firstChain.resumed, "the first load starts a new session").toBe(false);
-  const activities = page.getByRole("region", { name: "Plan activities" });
+  const lesson = page.getByRole("region", { name: "Lesson" });
+  await expect(lesson).toBeVisible();
+  // The plan's activity list is a drawer opened from the lesson's own context line, so the same
+  // list is read inside its labelled dialog rather than from a region stacked under the lesson.
+  await lesson.getByRole("button", { name: "Choose a plan activity" }).click();
+  const activityDrawer = page.getByRole("dialog", { name: "Plan activities" });
+  await expect(activityDrawer).toBeVisible();
+  const activities = activityDrawer.getByRole("region", { name: "Plan activities" });
   await expect(activities).toBeVisible();
   const recommended = activities
     .locator("li")
@@ -1124,7 +1131,9 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
     .filter({ has: page.getByText("This page teaches it", { exact: true }) });
   await expect(taught, "exactly one activity is taught").toHaveCount(1);
   await expect(taught.getByText("Assessable", { exact: true })).toBeVisible();
-  const lesson = page.getByRole("region", { name: "Lesson" });
+  // The drawer closes with Escape and leaves the lesson it was opened from on screen.
+  await page.keyboard.press("Escape");
+  await expect(activityDrawer).toHaveCount(0);
   await expect(lesson.getByRole("region", { name: "Reading" })).toBeVisible();
   await expect(lesson.getByRole("region", { name: "Exercise" })).toBeVisible();
   await expect(lesson.getByRole("region", { name: "How the work will be judged" })).toBeVisible();
@@ -1132,9 +1141,15 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   await expect(page.getByRole("region", { name: "Tutor conversation" })).toBeVisible();
 
   // Step 7: open a citation marker and read the stored passage it quotes.
-  const reading = lesson.getByRole("region", { name: "Reading" });
-  await reading.getByRole("button", { name: /Source [0-9]+:/ }).first().click();
-  const inspector = page.getByRole("region", { name: "Source inspector" });
+  // The lesson card prints no inline marker, so the marker is the rail's own entry for the same
+  // validated citation, and the inspector it opens is a dialog over the page.
+  const rail = page.getByRole("complementary", { name: "Sources and your notes" });
+  const railCitations = rail.getByRole("region", { name: "Citations in this activity" });
+  await expect(lesson.getByRole("button", { name: /Source [0-9]+:/ })).toHaveCount(0);
+  await railCitations.getByRole("button", { name: /Source [0-9]+:/ }).first().click();
+  const inspectorDrawer = page.getByRole("dialog", { name: "Source inspector" });
+  await expect(inspectorDrawer).toBeVisible();
+  const inspector = inspectorDrawer.getByRole("region", { name: "Source inspector" });
   await expect(inspector).toBeVisible();
   const excerpt = inspector.locator("blockquote");
   await expect(excerpt).toBeVisible({ timeout: 60_000 });
@@ -1156,6 +1171,10 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   expect(show(shownPassage), "the inspector renders the exact stored passage").toBe(
     show(passage["text"]),
   );
+  // Closing the dialog leaves the page it covered, and the lesson card is still what it was.
+  await inspectorDrawer.getByRole("button", { name: "Close the source inspector drawer" }).click();
+  await expect(inspectorDrawer).toHaveCount(0);
+  await expect(lesson.getByRole("region", { name: "Reading" })).toBeVisible();
 
   // A tutor exchange is committed before the reload, so the session has a last turn to resume.
   const chat = page.getByRole("region", { name: "Tutor conversation" });
@@ -1299,7 +1318,11 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   expect(reloadedChain.resumed, "the session start reports a resumed session").toBe(true);
   expect(reloadedChain.lastTurnIndex, "the resumed session carries its last turn").not.toBeNull();
   // The page states the versions the responses carried, and renders the restored exchange.
-  const reloadedLesson = page.getByRole("region", { name: "Lesson" });
+  // The card now sits in the chat column rather than beside it, so its context line is read from
+  // inside that column while it still names the same two published pins.
+  const reloadedChat = page.getByRole("region", { name: "Tutor chat" });
+  await expect(reloadedChat.getByRole("region", { name: "Lesson" })).toBeVisible();
+  const reloadedLesson = reloadedChat.getByRole("region", { name: "Lesson" });
   expect(await factOf(reloadedLesson, "Lesson version")).toBe(
     String(firstChain.lessonVersion),
   );
