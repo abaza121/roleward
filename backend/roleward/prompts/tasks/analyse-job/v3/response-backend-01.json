@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "requirements": [
+    {
+      "temporary_id": "r1",
+      "text": "Design reliable HTTP APIs that other teams can depend on.",
+      "skill": "skill:rest-resource-modelling",
+      "mapping_rationale": "The duty is to design the HTTP APIs other teams depend on, which is choosing addressable resources whose methods carry HTTP's own safety and repeatability.",
+      "basis": "explicit",
+      "priority": "uncertain",
+      "spans": [
+        {
+          "start": 739,
+          "end": 796,
+          "excerpt": "Design reliable HTTP APIs that other teams can depend on."
+        }
+      ],
+      "basis_note": null,
+      "uncertainty": "The advert states the responsibility but never says the API design work is required or preferred."
+    },
+    {
+      "temporary_id": "r2",
+      "text": "C# experience required: our services are written in C# on .NET.",
+      "skill": "skill:csharp",
+      "mapping_rationale": "The requirement names C# experience for services written in C#, which is reading and writing C# code on the language's own terms.",
+      "basis": "explicit",
+      "priority": "essential",
+      "spans": [
+        {
+          "start": 799,
+          "end": 821,
+          "excerpt": "C# experience required"
+        }
+      ],
+      "basis_note": null,
+      "uncertainty": null
+    },
+    {
+      "temporary_id": "r3",
+      "text": "Experience with distributed systems is desirable, not essential.",
+      "skill": "skill:distributed-systems",
+      "mapping_rationale": "The requirement names experience with distributed systems, which is reasoning about parts of a program that run on separate machines and fail independently.",
+      "basis": "explicit",
+      "priority": "desirable",
+      "spans": [
+        {
+          "start": 1017,
+          "end": 1065,
+          "excerpt": "Experience with distributed systems is desirable"
+        }
+      ],
+      "basis_note": null,
+      "uncertainty": "The advert does not say which distributed-systems problems the platform team handles."
+    },
+    {
+      "temporary_id": "r4",
+      "text": "Retried write requests should be handled idempotently.",
+      "skill": "skill:api-idempotency",
+      "mapping_rationale": "The inference is that an HTTP API other teams depend on survives a retried write, which is designing a write so a repeat leaves one application of it.",
+      "basis": "inferred",
+      "priority": "uncertain",
+      "spans": [],
+      "basis_note": "implied by the requirement to design reliable HTTP APIs that other teams can depend on",
+      "uncertainty": "The advert never names idempotency, retries or duplicate-write handling."
+    }
+  ],
+  "unknowns": [
+    "The advert does not state the interview format.",
+    "The advert names .NET but not the .NET version."
+  ]
+}
