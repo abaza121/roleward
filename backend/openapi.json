@@ -285,6 +285,166 @@
         "title": "AnalysisKind",
         "type": "string"
       },
+      "AnalysisOperationDocument": {
+        "additionalProperties": false,
+        "description": "The closed summary of one admitted operation.\n\nEvery member is an identifier, a version, an instant, a closed vocabulary value or a boolean, so\nthe document can be persisted, logged and returned without redaction. It deliberately holds no\nsource text, prompt, model answer or provider payload; `result_run_id` only points at a run one\nof the existing detail routes serves.\n\nAttributes:\n    run_id: Reserved run identifier of the operation, which the status route addresses.\n    kind: Operation family the operation belongs to.\n    state: Closed state of the operation's queue row.\n    revision: Monotonic revision of that row, the only ordering authority a client compares.\n    updated_at: Last-change instant of the row, as display text.\n    inputs: Exact saved input versions the admitted run pinned, in the start's order.\n    steps: Stages the operation publishes, keyed by `job`, `candidate` or `gaps`; a stage is\n        present only when it applies.\n    retryable: True when the queue row states that a new attempt may continue the work.\n    error_code: Closed failure code the row records, or `None` while it records none.\n    result_run_id: Run whose authoritative result the existing detail route can read, or `None`\n        until a stage committed one.",
+        "properties": {
+          "error_code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/InputVersionDocument"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AnalysisOperationKind"
+          },
+          "result_run_id": {
+            "anyOf": [
+              {
+                "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Run Id"
+          },
+          "retryable": {
+            "title": "Retryable",
+            "type": "boolean"
+          },
+          "revision": {
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "run_id": {
+            "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/WorkItemState"
+          },
+          "steps": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AnalysisOperationStep"
+            },
+            "title": "Steps",
+            "type": "object"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "kind",
+          "state",
+          "revision",
+          "updated_at",
+          "inputs",
+          "steps",
+          "retryable"
+        ],
+        "title": "AnalysisOperationDocument",
+        "type": "object"
+      },
+      "AnalysisOperationEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of an operation start or read.\n\nAttributes:\n    status: Always `complete`; the read or the admission completed, while the operation's own\n        state is `result.state`. A refused request answers the shared failure envelope.\n    result: The operation summary.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/AnalysisOperationDocument"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "AnalysisOperationEnvelope",
+        "type": "object"
+      },
+      "AnalysisOperationKind": {
+        "enum": [
+          "job",
+          "review"
+        ],
+        "type": "string"
+      },
+      "AnalysisOperationStep": {
+        "additionalProperties": false,
+        "description": "One applicable stage of an operation, as the registry records it.\n\nAttributes:\n    state: Closed state the stage row reports, including the two child-only states `pending`\n        and `skipped`.\n    phase: Closed execution marker the stage recorded, or `None` before it recorded one.\n    run_id: Run identifier of the attempt that carries the stage, or `None` when the stage has\n        no attempt of its own yet.",
+        "properties": {
+          "phase": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemPhase"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/WorkItemState"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "AnalysisOperationStep",
+        "type": "object"
+      },
       "AnalysisRunStage": {
         "description": "The closed checkpoint vocabulary one analysis run moves through.\n\nThe vocabulary is closed because \"the last valid checkpoint\" has to be unambiguous: a stage\nname a reader does not know would make a resume decision a guess. Attributes:\n    INPUTS_PINNED: The run's identity document, written before any model, search or research\n        call.\n    ANALYSIS_COMMITTED: The accepted analysis of one extraction attempt with its repair count;\n        never written for a failed attempt.\n    RESULT_READY: The operation's rendered result document, which is what a replay returns.",
         "enum": [
@@ -10922,6 +11082,35 @@
         "title": "Warning",
         "type": "object"
       },
+      "WorkItemPhase": {
+        "description": "The closed execution marker a dispatch publishes as the work advances.\n\nThe phase is deliberately narrower than the state: it says where the work is, not whether it\nsucceeded, and `None` means the row has published no marker yet. Attributes:\n    QUEUED: Admitted and waiting for a claim.\n    LOADING_INPUTS: Resolving the pinned inputs.\n    REQUESTING_MODEL: A provider call is in flight.\n    VALIDATING: Checking the model output against its schema and policy.\n    COMMITTING: Writing authoritative state.\n    READY: The result is committed and readable.",
+        "enum": [
+          "queued",
+          "loading_inputs",
+          "requesting_model",
+          "validating",
+          "committing",
+          "ready"
+        ],
+        "title": "WorkItemPhase",
+        "type": "string"
+      },
+      "WorkItemState": {
+        "description": "The closed outcome vocabulary a status read, a retry and a worker report.\n\nAttributes:\n    QUEUED: Appended and waiting; no lease is held.\n    RUNNING: Claimed and executing.\n    COMPLETE: Finished with an authoritative result.\n    PARTIAL: Finished with a result that states its own gaps.\n    NEEDS_INPUT: Blocked until the caller supplies input.\n    FAILED: Ended without an authoritative result; `error_code` states the closed reason.\n    INTERRUPTED: A dispatch was marked but never resolved, so the attempt is unknown.\n    PENDING: A child that has not started, usually while a sibling runs.\n    SKIPPED: A child that was never run because a sibling failed.",
+        "enum": [
+          "queued",
+          "running",
+          "complete",
+          "partial",
+          "needs_input",
+          "failed",
+          "interrupted",
+          "pending",
+          "skipped"
+        ],
+        "title": "WorkItemState",
+        "type": "string"
+      },
       "roleward__api__routes__auth__SessionEnvelope": {
         "additionalProperties": false,
         "description": "Success document of register, login and the session read.\n\nAttributes:\n    result: The session view.",
@@ -12598,6 +12787,332 @@
         "summary": "Read one analysis run's persisted status",
         "tags": [
           "analysis"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/analysis-operations": {
+      "get": {
+        "description": "Read the newest analysis operation of one kind for the journey, which is how a client reattaches after a reload without a stored handle. The `kind` query selects `job` or `review`; the answer is the same closed summary the status route publishes. A journey that holds no operation of that kind answers the ordinary 404 failure envelope rather than an invented empty document, and a foreign or unknown journey answers identically.",
+        "operationId": "readLatestJourneyAnalysisOperation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Operation family to read the newest operation of: `job` or `review`.",
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/AnalysisOperationKind",
+              "description": "Operation family to read the newest operation of: `job` or `review`."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisOperationEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey, saved input or analysis operation with that identifier is visible to the caller, or the journey holds no operation of the requested kind. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The path or query does not satisfy the identifier grammar or the closed kind vocabulary, or a stored queue row no longer decodes; the URL and query never carry source text."
+          }
+        },
+        "summary": "Read the latest analysis operation of one kind",
+        "tags": [
+          "analysis-operations"
+        ]
+      },
+      "post": {
+        "description": "Queue one analysis operation over the saved inputs it names: one saved advert for a `job`, or one saved advert and one saved candidate for a `review`. The exact input versions are pinned and a queued operation is committed in one transaction before the answer is written, so the request returns as soon as the work is durable — no analysis runs inside it. The request must carry an Idempotency-Key; a replay with the same key and body answers 202 with the same handle and its current state, and the same key with another body is a 409. The answer carries the closed operation summary and a Location header addressing the status route, which is uncacheable.",
+        "operationId": "startJourneyAnalysisOperation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 8,
+              "pattern": "^[A-Za-z0-9._~-]+$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "One operation start: which analysis to queue and the saved inputs it reads.\n\nThe model carries no owner, journey, text or replay-key member. The scope is resolved from the\nsession and the path, the text is read from the store inside that scope, and the key comes from\nthe `Idempotency-Key` header, so a body cannot choose whose document is analysed or supply a\ndocument the store does not hold. `StrictModel` refuses every unknown key, including one that\ntries to carry source text.\n\nEach kind reads exactly its own inputs and the model refuses a mixture: a `job` start names the\nadvert it analyses, a `review` start names the advert and the candidate, and a field the kind\ndoes not read must be absent. The admission boundary states the same rule; validating it here\nmeans a malformed start is refused before a body reaches the store at all.\n\nAttributes:\n    kind: Operation family to queue, `job` or `review`.\n    source_id: Saved advert a `job` start analyses, otherwise `None`.\n    job_source_id: Saved advert a `review` start analyses, otherwise `None`.\n    candidate_source_id: Saved candidate a `review` start analyses, otherwise `None`.",
+                "properties": {
+                  "candidate_source_id": {
+                    "anyOf": [
+                      {
+                        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Candidate Source Id"
+                  },
+                  "job_source_id": {
+                    "anyOf": [
+                      {
+                        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Job Source Id"
+                  },
+                  "kind": {
+                    "$ref": "#/components/schemas/AnalysisOperationKind"
+                  },
+                  "schema_version": {
+                    "const": 1,
+                    "default": 1,
+                    "title": "Schema Version",
+                    "type": "integer"
+                  },
+                  "source_id": {
+                    "anyOf": [
+                      {
+                        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Source Id"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "title": "AnalysisOperationStartRequest",
+                "type": "object"
+              }
+            }
+          },
+          "description": "Which analysis operation to queue and the saved inputs it reads: one advert for a `job`, or one advert and one candidate for a `review`. The replay key travels in the `Idempotency-Key` header, and no member names an owner, a journey or source text.",
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisOperationEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid and nothing was queued."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey, saved input or analysis operation with that identifier is visible to the caller, or the journey holds no operation of the requested kind. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The idempotency key already reserved a different intent for this operation kind; nothing was written and the original reservation is unchanged."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was queued."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was queued."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body, path or header does not satisfy the operation contract, or a stored document was refused by a validation gate; nothing was queued."
+          }
+        },
+        "summary": "Queue one job or review analysis operation",
+        "tags": [
+          "analysis-operations"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/analysis-operations/{run_id}": {
+      "get": {
+        "description": "Read one admitted analysis operation by the run identifier its start answered with: the closed state, revision, pinned input versions, the stage entries that apply, whether a retry may continue it, its closed error code and the run whose result the existing detail route can read. Every member is metadata; the document carries no source text, prompt, model answer or provider payload. A foreign or unknown identifier is the ordinary 404 and the response is uncacheable.",
+        "operationId": "readJourneyAnalysisOperation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisOperationEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey, saved input or analysis operation with that identifier is visible to the caller, or the journey holds no operation of the requested kind. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The path or query does not satisfy the identifier grammar or the closed kind vocabulary, or a stored queue row no longer decodes; the URL and query never carry source text."
+          }
+        },
+        "summary": "Read one analysis operation's summary",
+        "tags": [
+          "analysis-operations"
         ]
       }
     },

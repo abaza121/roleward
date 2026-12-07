@@ -336,6 +336,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/journeys/{journey_id}/analysis-operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the latest analysis operation of one kind
+         * @description Read the newest analysis operation of one kind for the journey, which is how a client reattaches after a reload without a stored handle. The `kind` query selects `job` or `review`; the answer is the same closed summary the status route publishes. A journey that holds no operation of that kind answers the ordinary 404 failure envelope rather than an invented empty document, and a foreign or unknown journey answers identically.
+         */
+        get: operations["readLatestJourneyAnalysisOperation"];
+        put?: never;
+        /**
+         * Queue one job or review analysis operation
+         * @description Queue one analysis operation over the saved inputs it names: one saved advert for a `job`, or one saved advert and one saved candidate for a `review`. The exact input versions are pinned and a queued operation is committed in one transaction before the answer is written, so the request returns as soon as the work is durable — no analysis runs inside it. The request must carry an Idempotency-Key; a replay with the same key and body answers 202 with the same handle and its current state, and the same key with another body is a 409. The answer carries the closed operation summary and a Location header addressing the status route, which is uncacheable.
+         */
+        post: operations["startJourneyAnalysisOperation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/journeys/{journey_id}/analysis-operations/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one analysis operation's summary
+         * @description Read one admitted analysis operation by the run identifier its start answered with: the closed state, revision, pinned input versions, the stage entries that apply, whether a retry may continue it, its closed error code and the run whose result the existing detail route can read. Every member is metadata; the document carries no source text, prompt, model answer or provider payload. A foreign or unknown identifier is the ordinary 404 and the response is uncacheable.
+         */
+        get: operations["readJourneyAnalysisOperation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/journeys/{journey_id}/attempts": {
         parameters: {
             query?: never;
@@ -1447,6 +1491,108 @@ export interface components {
          * @enum {string}
          */
         AnalysisKind: "job" | "candidate" | "gaps";
+        /**
+         * AnalysisOperationDocument
+         * @description The closed summary of one admitted operation.
+         *
+         *     Every member is an identifier, a version, an instant, a closed vocabulary value or a boolean, so
+         *     the document can be persisted, logged and returned without redaction. It deliberately holds no
+         *     source text, prompt, model answer or provider payload; `result_run_id` only points at a run one
+         *     of the existing detail routes serves.
+         *
+         *     Attributes:
+         *         run_id: Reserved run identifier of the operation, which the status route addresses.
+         *         kind: Operation family the operation belongs to.
+         *         state: Closed state of the operation's queue row.
+         *         revision: Monotonic revision of that row, the only ordering authority a client compares.
+         *         updated_at: Last-change instant of the row, as display text.
+         *         inputs: Exact saved input versions the admitted run pinned, in the start's order.
+         *         steps: Stages the operation publishes, keyed by `job`, `candidate` or `gaps`; a stage is
+         *             present only when it applies.
+         *         retryable: True when the queue row states that a new attempt may continue the work.
+         *         error_code: Closed failure code the row records, or `None` while it records none.
+         *         result_run_id: Run whose authoritative result the existing detail route can read, or `None`
+         *             until a stage committed one.
+         */
+        AnalysisOperationDocument: {
+            error_code?: components["schemas"]["ErrorCode"] | null;
+            /** Inputs */
+            inputs: components["schemas"]["InputVersionDocument"][];
+            kind: components["schemas"]["AnalysisOperationKind"];
+            /** Result Run Id */
+            result_run_id?: string | null;
+            /** Retryable */
+            retryable: boolean;
+            /** Revision */
+            revision: number;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            state: components["schemas"]["WorkItemState"];
+            /** Steps */
+            steps: {
+                [key: string]: components["schemas"]["AnalysisOperationStep"];
+            };
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * AnalysisOperationEnvelope
+         * @description Success envelope of an operation start or read.
+         *
+         *     Attributes:
+         *         status: Always `complete`; the read or the admission completed, while the operation's own
+         *             state is `result.state`. A refused request answers the shared failure envelope.
+         *         result: The operation summary.
+         */
+        AnalysisOperationEnvelope: {
+            result: components["schemas"]["AnalysisOperationDocument"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Status
+             * @default complete
+             * @constant
+             */
+            status: "complete";
+        };
+        /** @enum {string} */
+        AnalysisOperationKind: "job" | "review";
+        /**
+         * AnalysisOperationStep
+         * @description One applicable stage of an operation, as the registry records it.
+         *
+         *     Attributes:
+         *         state: Closed state the stage row reports, including the two child-only states `pending`
+         *             and `skipped`.
+         *         phase: Closed execution marker the stage recorded, or `None` before it recorded one.
+         *         run_id: Run identifier of the attempt that carries the stage, or `None` when the stage has
+         *             no attempt of its own yet.
+         */
+        AnalysisOperationStep: {
+            phase?: components["schemas"]["WorkItemPhase"] | null;
+            /** Run Id */
+            run_id?: string | null;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            state: components["schemas"]["WorkItemState"];
+        };
         /**
          * AnalysisRunStage
          * @description The closed checkpoint vocabulary one analysis run moves through.
@@ -9471,6 +9617,38 @@ export interface components {
             schema_version: 1;
         };
         /**
+         * WorkItemPhase
+         * @description The closed execution marker a dispatch publishes as the work advances.
+         *
+         *     The phase is deliberately narrower than the state: it says where the work is, not whether it
+         *     succeeded, and `None` means the row has published no marker yet. Attributes:
+         *         QUEUED: Admitted and waiting for a claim.
+         *         LOADING_INPUTS: Resolving the pinned inputs.
+         *         REQUESTING_MODEL: A provider call is in flight.
+         *         VALIDATING: Checking the model output against its schema and policy.
+         *         COMMITTING: Writing authoritative state.
+         *         READY: The result is committed and readable.
+         * @enum {string}
+         */
+        WorkItemPhase: "queued" | "loading_inputs" | "requesting_model" | "validating" | "committing" | "ready";
+        /**
+         * WorkItemState
+         * @description The closed outcome vocabulary a status read, a retry and a worker report.
+         *
+         *     Attributes:
+         *         QUEUED: Appended and waiting; no lease is held.
+         *         RUNNING: Claimed and executing.
+         *         COMPLETE: Finished with an authoritative result.
+         *         PARTIAL: Finished with a result that states its own gaps.
+         *         NEEDS_INPUT: Blocked until the caller supplies input.
+         *         FAILED: Ended without an authoritative result; `error_code` states the closed reason.
+         *         INTERRUPTED: A dispatch was marked but never resolved, so the attempt is unknown.
+         *         PENDING: A child that has not started, usually while a sibling runs.
+         *         SKIPPED: A child that was never run because a sibling failed.
+         * @enum {string}
+         */
+        WorkItemState: "queued" | "running" | "complete" | "partial" | "needs_input" | "failed" | "interrupted" | "pending" | "skipped";
+        /**
          * SessionEnvelope
          * @description Success document of register, login and the session read.
          *
@@ -10705,6 +10883,214 @@ export interface operations {
                 };
             };
             /** @description The path does not satisfy the identifier grammar, the run is not a completed analysis of the operation this route reads, or a stored document no longer decodes; the URL and query never carry source text. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readLatestJourneyAnalysisOperation: {
+        parameters: {
+            query: {
+                /** @description Operation family to read the newest operation of: `job` or `review`. */
+                kind: components["schemas"]["AnalysisOperationKind"];
+            };
+            header?: never;
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalysisOperationEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, saved input or analysis operation with that identifier is visible to the caller, or the journey holds no operation of the requested kind. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The path or query does not satisfy the identifier grammar or the closed kind vocabulary, or a stored queue row no longer decodes; the URL and query never carry source text. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    startJourneyAnalysisOperation: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description Which analysis operation to queue and the saved inputs it reads: one advert for a `job`, or one advert and one candidate for a `review`. The replay key travels in the `Idempotency-Key` header, and no member names an owner, a journey or source text. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Candidate Source Id */
+                    candidate_source_id?: string | null;
+                    /** Job Source Id */
+                    job_source_id?: string | null;
+                    kind: components["schemas"]["AnalysisOperationKind"];
+                    /**
+                     * Schema Version
+                     * @default 1
+                     * @constant
+                     */
+                    schema_version?: 1;
+                    /** Source Id */
+                    source_id?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalysisOperationEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid and nothing was queued. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, saved input or analysis operation with that identifier is visible to the caller, or the journey holds no operation of the requested kind. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The idempotency key already reserved a different intent for this operation kind; nothing was written and the original reservation is unchanged. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was queued. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was queued. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The body, path or header does not satisfy the operation contract, or a stored document was refused by a validation gate; nothing was queued. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    readJourneyAnalysisOperation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalysisOperationEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, saved input or analysis operation with that identifier is visible to the caller, or the journey holds no operation of the requested kind. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The path or query does not satisfy the identifier grammar or the closed kind vocabulary, or a stored queue row no longer decodes; the URL and query never carry source text. */
             422: {
                 headers: {
                     [name: string]: unknown;
