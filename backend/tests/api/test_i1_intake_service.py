@@ -71,7 +71,6 @@ from roleward.adapters.source_fixtures import (
 )
 from roleward.api.intake import (
     ACQUIRE_SOURCE_URL,
-    DELETE_SOURCE,
     PREVIEW_SOURCE_PDF,
     IntakeService,
     PasteFallback,
@@ -129,7 +128,11 @@ from roleward.engine.runtime.ingestion import (
     SourceIngestionService,
 )
 from roleward.engine.runtime.input_text import normalise_input_text
-from roleward.engine.runtime.operation_registry import DESCRIBE_CONTRACTS, INTERNAL_OPERATIONS
+from roleward.engine.runtime.operation_registry import (
+    DELETE_SOURCE,
+    DESCRIBE_CONTRACTS,
+    INTERNAL_OPERATIONS,
+)
 
 #: Two synthetic principals; neither may see the other's rows.
 OWNER_A: Final[str] = "owner-a"
