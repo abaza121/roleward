@@ -88,7 +88,8 @@ function describeStep(step: OnboardingStepId): string {
  * `saveSkillProfile`; the review step creates the journey through `createJourney` with the session's
  * CSRF token and one idempotency key per attempt, and its action is disabled while a request is open
  * so a double submission cannot create two journeys. No plan, lesson, session or assessment operation
- * is called at all.
+ * is called at all: the review step names `Start learning` on the journey page as the next action and
+ * adds no second control for it, so the rail can never start a plan the learner did not press.
  * @param props The completion callback the hosting route supplies.
  * @returns The rail.
  */
@@ -556,6 +557,13 @@ export function OnboardingRail({ onComplete }: OnboardingRailProps): JSX.Element
           <h2 className={styles.stepHeading} id={headingIds[step]} ref={headingRef} tabIndex={-1}>
             {stepLabelOf(step)}
           </h2>
+          {step === "review" ? (
+            <p className={styles.instruction}>
+              Creating the journey is the last step here: <strong>Start learning</strong> on the
+              journey page is the next action, and it is the one that generates a starter plan and
+              approves it.
+            </p>
+          ) : null}
           {stepPanel()}
           {navigation()}
         </div>

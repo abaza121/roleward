@@ -10,6 +10,7 @@ import { LoadingState } from "../../components/LoadingState";
 import { useSession } from "../auth/sessionContext";
 import { JourneyForm } from "./JourneyForm";
 import type { JourneyEditorSource } from "./JourneyForm";
+import { StartLearning } from "./StartLearning";
 import styles from "./JourneyPage.module.css";
 
 /**
@@ -34,6 +35,12 @@ function errorCode(error: unknown): ApiErrorCode | null {
  * outside the form, so they are reachable with Tab and leave the autosave the form wraps untouched;
  * neither waits for a saved journey, because the intake and review pages report that state
  * themselves.
+ *
+ * A saved journey also carries the one `StartLearning` card, which is mounted from the detail this
+ * page already read: it generates and approves a starter plan from that same journey and its own
+ * `version`, so the card never issues a second journey read and can never state a journey version
+ * the page did not receive. It is mounted outside the form, because its click writes a plan and an
+ * approval rather than a journey.
  * @returns The journey page.
  */
 export function JourneyPage(): JSX.Element {
@@ -249,6 +256,9 @@ export function JourneyPage(): JSX.Element {
           </p>
         </div>
       ) : null}
+      {detail.data === undefined || detail.data === null ? null : (
+        <StartLearning csrfToken={session?.csrf_token ?? null} journey={detail.data} />
+      )}
       {content}
     </section>
   );

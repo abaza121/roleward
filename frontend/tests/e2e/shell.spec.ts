@@ -298,6 +298,26 @@ function summaryFrom(journey: StubJourney, hoursPerWeek: number): StubSummary {
 }
 
 /**
+ * The role goal the journey page's start card reads.
+ *
+ * The card decides whether its one action is enabled from the goal's kind, so a saved journey is
+ * answered with the role goal that enables it. The goal is synthetic and carries no target: this
+ * suite proves the shell, and the card's own decisions belong to its component test.
+ */
+const STUB_ROLE_GOAL = {
+  schema_version: 1,
+  type: "role",
+  title: "Backend service engineer",
+  outcome: "Design, ship and operate one documented HTTP service.",
+  job_snapshot_ref: null,
+  template_slug: null,
+  template_version: null,
+  graph_version: "knowledge-graph/v1",
+  version: 1,
+  targets: [],
+};
+
+/**
  * Answers the session route as a signed-in account.
  * @param page The browser page under test.
  */
@@ -464,6 +484,14 @@ async function preparePage(
   await page.route("**/api/v1/dev/fixtures", (route) => route.fulfill({ json: STUB_FIXTURES }));
   await page.route("**/api/v1/auth/session", (route) =>
     route.fulfill({ status: 401, json: STUB_ANONYMOUS }),
+  );
+  // The journey page's start card reads the journey's goal kind, which decides whether its one
+  // action is enabled. Every shell test that opens that page is answered with a role goal, so the
+  // action it renders is the enabled one; the card's own decisions per kind belong to its component
+  // test, and a test that needs another answer registers it after this one, which Playwright
+  // matches first.
+  await page.route("**/api/v1/journeys/*/goal", (route) =>
+    route.fulfill({ json: envelope(STUB_ROLE_GOAL) }),
   );
   await runTest(gate);
   expect(gate.errors, "the page reported console or page errors").toEqual([]);

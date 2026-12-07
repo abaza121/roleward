@@ -30,6 +30,46 @@
   margin: 0;
 }
 
+/*
+ * The start card: one action, the sentence that says the click is the approval, the reason it is
+ * disabled when it is, and the polite status of the last attempt. It reuses the page's own button
+ * and action row, so the page's states and this card cannot drift apart.
+ */
+.start {
+  max-width: 44rem;
+  margin-block: var(--roleward-space-block) 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  line-height: 1.6;
+}
+
+.startTitle {
+  margin-block: 0 0.5rem;
+  font-size: 1.25rem;
+}
+
+.startNote {
+  margin-block: 0 0.5rem;
+}
+
+.startReason {
+  margin-block: 0 0.5rem;
+  color: var(--roleward-text-muted);
+}
+
+.startLink {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--roleward-target-min);
+  color: var(--roleward-focus);
+}
+
+.startStatus {
+  margin-block: 0.75rem 0;
+}
+
 .failure {
   max-width: 44rem;
   margin-block-start: var(--roleward-space-block);
