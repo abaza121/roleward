@@ -4,7 +4,7 @@ This module proves the contract C03–C07 and the E lane's benchmarks build on, 
 network, a database or a sleep. Every clock is a `FakeClock` the test advances, so the same sequence
 of start and stop calls always produces the same record and the suite runs at full speed.
 
-What the ten tests prove, and why each one matters:
+What these tests prove, and why each one matters:
 
 * **The timer is the injected clock.** Each phase is recorded once, in whole milliseconds derived
   from integer nanoseconds, and a phase that never ran is `None` rather than a zero.
@@ -22,6 +22,13 @@ What the ten tests prove, and why each one matters:
   and the only free text is a short note that refuses a URL, a credential shape and a second line.
 * **Scripted is never live.** A scripted row cannot claim `measured`, and an unmeasured row states
   one closed reason.
+* **A comparison is scored, not claimed.** A live variant of the same transport and temperature is
+  eligible only when it completed the same share of its attempts, raised no quality counter, spent
+  no more per completion than the declared cap and lowered the paired median; every other
+  comparison carries the closed reasons it failed and a scripted gain stays ineligible.
+* **The baseline is stated.** The requirement names the 20 completed samples and 20 paired cases
+  per arm, the one-transport and separate cold/warmed rules, the live spend evidence, the five
+  quality counters and the optional cap in one printable sentence.
 * **Defects are refused.** An unknown phase, a double start, a stop without a start, a backwards
   clock and a negative count all raise `ValueError` instead of producing a wrong figure.
 """
@@ -36,11 +43,13 @@ import pytest
 
 from roleward.dev.inference_report import (
     COMPLETE,
+    COUNT_KEYS,
     DOCUMENT,
     NANOSECONDS_PER_MILLISECOND,
     NOTES_MAX_LENGTH,
     P95_MINIMUM_COMPLETED,
     PHASES,
+    QUALITY_COUNTERS,
     SAMPLE_TOO_SMALL,
     SCHEMA_VERSION,
     ArmSummary,
@@ -50,12 +59,16 @@ from roleward.dev.inference_report import (
     PairedSample,
     Phase,
     PhaseTimer,
+    PromotionReason,
     ReportRow,
     Strategy,
     TimingRecord,
     Transport,
     UsageRecord,
+    arm_facts,
+    assess_promotion,
     paired_delta,
+    promotion_baseline,
     report_document,
     summarise,
 )
@@ -239,6 +252,91 @@ def _document_rows(rows: list[ReportRow]) -> list[dict[str, object]]:
     """
     document = report_document(rows)
     return cast(list[dict[str, object]], document["rows"])
+
+
+#: Spend one case records, so an arm's summed spend is an exact multiple of its sample count.
+CASE_SPEND_MICROS: Final[int] = 20
+
+
+def _usage(*, spend_micros: int = CASE_SPEND_MICROS) -> UsageRecord:
+    """Build one usage record whose spend the provider reported.
+
+    Args:
+        spend_micros: Recorded spend of the case in integer micro-USD.
+
+    Returns:
+        A usage record with token counts and a known spend.
+    """
+    return UsageRecord(
+        input_tokens=900,
+        output_tokens=120,
+        spend_micros=spend_micros,
+        spend_known=True,
+    )
+
+
+def _unreported_usage() -> UsageRecord:
+    """Build one usage record whose spend the provider never reported.
+
+    Returns:
+        A usage record with token counts and an unknown spend.
+    """
+    return UsageRecord(input_tokens=900, output_tokens=120)
+
+
+def _arm(
+    *,
+    variant: str = "baseline",
+    transport: Transport = "buffered",
+    completed: int = P95_MINIMUM_COMPLETED,
+    failed: int = 0,
+    rendered: int = 100,
+    spend_micros: int = CASE_SPEND_MICROS,
+    spend_known: bool = True,
+) -> list[ReportRow]:
+    """Build one arm: completed cases with a fixed latency and optional extra failed attempts.
+
+    Args:
+        variant: Variant label of the arm.
+        transport: Transport every row of the arm was produced over.
+        completed: How many cases completed, each with sample index zero.
+        failed: Extra failed attempts of the same cases, at later sample indices, so they stay in
+            the arm's denominator without inventing a case.
+        rendered: `click_to_rendered` of every completed case in milliseconds.
+        spend_micros: Recorded spend of every attempt in integer micro-USD.
+        spend_known: Whether the arm reports its spend at all.
+
+    Returns:
+        The arm's rows, ordered by case and sample index. Every quality counter starts at zero so a
+        test adds exactly the failure it is about.
+    """
+    case_ids = [f"analysis-{index + 1:03d}" for index in range(completed)]
+    usage = _usage(spend_micros=spend_micros) if spend_known else _unreported_usage()
+    first_delta = 8 if transport == "streaming" else None
+    rows = [
+        _row(
+            case_id=case_id,
+            variant=variant,
+            transport=transport,
+            sample_index=0,
+            timings=_timings(first_delta=first_delta, rendered=rendered),
+            usage=usage,
+        )
+        for case_id in case_ids
+    ]
+    for index in range(failed):
+        rows.append(
+            _row(
+                case_id=case_ids[index % len(case_ids)],
+                variant=variant,
+                transport=transport,
+                sample_index=index + 1,
+                outcome="failed",
+                timings=_timings(rendered=None),
+                usage=usage,
+            )
+        )
+    return rows
 
 
 def test_the_phase_timer_records_each_phase_once_with_the_injected_clock() -> None:
@@ -705,3 +803,350 @@ def test_an_unknown_phase_double_start_or_non_monotonic_clock_is_refused() -> No
         replace(base, sample_index=-1)
     with pytest.raises(ValueError, match="case_version"):
         replace(base, case_version=0)
+
+
+def test_a_faster_variant_with_worse_quality_is_ineligible() -> None:
+    """One extra schema failure blocks a variant that is faster on every paired case."""
+    baseline = _arm()
+    variant = _arm(variant="repaired", rendered=60)
+    passed = assess_promotion(baseline, variant, live=True, budget_evidence=True, cold=True)
+
+    assert passed.reasons == ()
+    assert passed.eligible is True
+
+    worse = [replace(variant[0], counts=CountRecord(schema_failures=1)), *variant[1:]]
+    blocked = assess_promotion(baseline, worse, live=True, budget_evidence=True, cold=True)
+
+    assert blocked.eligible is False
+    assert blocked.reasons == (PromotionReason.QUALITY_REGRESSION,)
+    # The counter is disclosed per arm and per name, not only as a total a reader must trust.
+    assert blocked.baseline.quality_failures == 0
+    assert blocked.variant.quality_failures == 1
+    assert blocked.variant.failure_counts["schema_failures"] == 1
+    assert blocked.baseline.failure_counts["schema_failures"] == 0
+    assert tuple(sorted(blocked.variant.failure_counts)) == COUNT_KEYS
+    # The gain itself is real and reported: only the quality gate blocks promotion.
+    assert blocked.paired.p50_delta_ms == -40
+
+
+def test_a_faster_variant_with_a_lower_complete_rate_is_ineligible() -> None:
+    """A failed attempt stays in the denominator, so dropping it cannot lift the variant's rate."""
+    blocked = assess_promotion(
+        _arm(),
+        _arm(variant="split", rendered=60, failed=1),
+        live=True,
+        budget_evidence=True,
+        cold=True,
+    )
+
+    assert blocked.reasons == (PromotionReason.LOWER_COMPLETE_RATE,)
+    assert blocked.baseline.summary.completion_rate() == 1.0
+    assert (blocked.variant.summary.sample_count, blocked.variant.summary.completed_count) == (
+        21,
+        20,
+    )
+    assert blocked.variant.summary.completion_rate() == pytest.approx(20 / 21)
+    assert blocked.variant.summary.to_dict()["completion_rate"] == round(20 / 21, 4)
+    # The failure is still a row of the arm: no row was dropped to reach the sample floor.
+    assert blocked.variant.summary.sample_count - blocked.variant.summary.completed_count == 1
+    assert blocked.paired.case_count == 20
+
+
+def test_a_faster_variant_without_budget_evidence_is_ineligible() -> None:
+    """An undeclared budget and an unreported spend each block the comparison."""
+    baseline = _arm()
+    variant = _arm(variant="cached", rendered=60)
+
+    undeclared = assess_promotion(baseline, variant, live=True, budget_evidence=False, cold=True)
+
+    assert undeclared.reasons == (PromotionReason.MISSING_BUDGET_EVIDENCE,)
+    assert undeclared.variant.spend_known is True
+    assert undeclared.variant.spend_micros == P95_MINIMUM_COMPLETED * CASE_SPEND_MICROS
+
+    unreported = assess_promotion(
+        baseline,
+        _arm(variant="cached", rendered=60, spend_known=False),
+        live=True,
+        budget_evidence=True,
+        cold=True,
+    )
+
+    assert unreported.reasons == (PromotionReason.MISSING_BUDGET_EVIDENCE,)
+    assert unreported.variant.spend_known is False
+    assert unreported.variant.spend_micros is None
+    assert unreported.baseline.spend_known is True
+
+
+def test_a_faster_variant_below_the_tail_sample_floor_is_ineligible() -> None:
+    """Nineteen completed samples and nineteen paired cases fail both floors, which are reported."""
+    baseline = _arm()
+    variant = _arm(variant="one_short", completed=P95_MINIMUM_COMPLETED - 1, rendered=60)
+
+    blocked = assess_promotion(baseline, variant, live=True, budget_evidence=True, cold=True)
+
+    assert blocked.reasons == (
+        PromotionReason.FEWER_COMPLETED_SAMPLES,
+        PromotionReason.TOO_FEW_TAIL_SAMPLES,
+    )
+    assert blocked.required_completed_samples == P95_MINIMUM_COMPLETED
+    assert blocked.required_completed_samples == 20
+    assert blocked.baseline.summary.completed_count == 20
+    assert blocked.variant.summary.completed_count == 19
+    assert blocked.paired.case_count == 19
+    # The short arm still reports its median: only the tail is withheld, never the whole figure.
+    assert blocked.variant.summary.p50_ms == 60
+    assert blocked.variant.summary.p95_ms is None
+    assert blocked.variant.summary.p95_reason == SAMPLE_TOO_SMALL
+
+
+def test_a_comparison_across_transports_or_temperatures_is_disclosed_and_ineligible() -> None:
+    """A buffered baseline and a diagnostic arm, or a cold and warmed arm, are not one baseline."""
+    baseline = _arm()
+    streaming = _arm(variant="streaming-diagnostic", transport="streaming", rendered=60)
+
+    across_transports = assess_promotion(
+        baseline, streaming, live=True, budget_evidence=True, cold=True
+    )
+
+    assert across_transports.reasons == (PromotionReason.MIXED_TRANSPORT,)
+    baseline_facts = across_transports.baseline.to_dict()
+    variant_facts = across_transports.variant.to_dict()
+    assert baseline_facts["transport"] == "buffered"
+    assert variant_facts["transport"] == "streaming"
+    assert baseline_facts["cold"] is True
+    assert variant_facts["cold"] is True
+    # Both sample counts, both completion rates, both spends and both counter maps are disclosed.
+    assert baseline_facts["sample_count"] == 20
+    assert variant_facts["sample_count"] == 20
+    assert baseline_facts["completion_rate"] == 1.0
+    assert variant_facts["completion_rate"] == 1.0
+    assert baseline_facts["spend_micros"] == P95_MINIMUM_COMPLETED * CASE_SPEND_MICROS
+    assert variant_facts["spend_micros"] == P95_MINIMUM_COMPLETED * CASE_SPEND_MICROS
+    assert baseline_facts["counts"] == {key: 0 for key in COUNT_KEYS}
+    assert variant_facts["counts"] == {key: 0 for key in COUNT_KEYS}
+
+    across_temperatures = assess_promotion(
+        baseline,
+        _arm(variant="warmed", rendered=60),
+        live=True,
+        budget_evidence=True,
+        cold=False,
+        variant_cold=True,
+    )
+
+    assert across_temperatures.reasons == (PromotionReason.MIXED_TEMPERATURE,)
+    assert across_temperatures.baseline.cold is False
+    assert across_temperatures.variant.cold is True
+    assert across_temperatures.variant.to_dict()["cold"] is True
+
+    # One arm per side: a sequence that mixes arms is refused, exactly as pairing refuses it.
+    with pytest.raises(ValueError, match="arm_variant mixes several arms"):
+        assess_promotion(
+            baseline, [*baseline, *streaming], live=True, budget_evidence=True, cold=True
+        )
+    with pytest.raises(ValueError, match="arm mixes several arms"):
+        arm_facts([*baseline, *streaming], cold=True)
+    with pytest.raises(ValueError, match="at least one row"):
+        arm_facts([], cold=True)
+
+
+def test_a_scripted_gain_is_never_eligible() -> None:
+    """Every other gate passes and the replay is still ineligible, because no figure is measured."""
+    scripted = assess_promotion(
+        _arm(), _arm(variant="streamed", rendered=50), live=False, budget_evidence=True, cold=True
+    )
+
+    assert scripted.reasons == (PromotionReason.SCRIPTED_ONLY,)
+    assert scripted.eligible is False
+    assert scripted.compact_eligible is False
+    # The gates it would have passed are all visibly passed, so only the mode blocks it.
+    assert scripted.paired.case_count == 20
+    assert scripted.paired.p50_delta_ms == -50
+    assert scripted.variant.quality_failures == 0
+    assert scripted.variant.spend_known is True
+    assert scripted.baseline.summary.transport == scripted.variant.summary.transport
+
+
+def test_a_live_same_transport_variant_with_no_regression_is_eligible() -> None:
+    """Twenty paired live samples, a lower median and no other regression is eligible."""
+    eligible = assess_promotion(
+        _arm(),
+        _arm(variant="streamlined", rendered=70),
+        live=True,
+        budget_evidence=True,
+        cold=True,
+        cost_cap_micros_per_completion=CASE_SPEND_MICROS,
+    )
+
+    assert eligible.reasons == ()
+    assert eligible.eligible is True
+    assert eligible.paired.case_count == 20
+    assert eligible.paired.p50_delta_ms == -30
+    assert all(pair.delta_ms == -30 for pair in eligible.paired.pairs)
+    assert eligible.baseline.cold is True and eligible.variant.cold is True
+    assert eligible.baseline.spend_known is True and eligible.variant.spend_known is True
+    assert eligible.cost_cap_micros_per_completion == CASE_SPEND_MICROS
+    assert eligible.required_completed_samples == P95_MINIMUM_COMPLETED
+
+    # An equal median is not a gain, so the same comparison at equal speed is ineligible.
+    even = assess_promotion(
+        _arm(), _arm(variant="even", rendered=100), live=True, budget_evidence=True, cold=True
+    )
+
+    assert even.reasons == (PromotionReason.NO_LATENCY_GAIN,)
+    assert even.eligible is False
+    assert even.paired.p50_delta_ms == 0
+
+
+def test_the_assessment_reports_cost_timeouts_rate_limits_and_raw_pairs() -> None:
+    """Timeout and 429 counts, spend per completion and the raw pairs stay inspectable."""
+    baseline = _arm()
+    baseline[0] = replace(baseline[0], counts=CountRecord(timeouts=2, rate_limited=1))
+    variant = _arm(variant="pricier", rendered=70, spend_micros=CASE_SPEND_MICROS * 2)
+
+    assessment = assess_promotion(
+        baseline,
+        variant,
+        live=True,
+        budget_evidence=True,
+        cold=True,
+        cost_cap_micros_per_completion=CASE_SPEND_MICROS,
+    )
+
+    assert assessment.reasons == (PromotionReason.COST_CAP_EXCEEDED,)
+    assert assessment.baseline.timeouts == 2
+    assert assessment.baseline.rate_limited == 1
+    assert assessment.baseline.failure_counts["retries"] == 0
+    assert assessment.variant.timeouts == 0
+    assert assessment.variant.rate_limited == 0
+    assert assessment.baseline.spend_micros == P95_MINIMUM_COMPLETED * CASE_SPEND_MICROS
+    assert assessment.variant.spend_micros == P95_MINIMUM_COMPLETED * CASE_SPEND_MICROS * 2
+    # Spend per completed result is the figure the cap gates, and both raw operands are disclosed.
+    assert assessment.variant.summary.completed_count == 20
+    assert assessment.variant.spend_micros is not None
+    cap = assessment.cost_cap_micros_per_completion
+    assert cap == CASE_SPEND_MICROS
+    assert assessment.variant.spend_micros > cap * 20
+    baseline_counts = cast(dict[str, int], assessment.baseline.to_dict()["counts"])
+    assert baseline_counts["timeouts"] == 2
+    assert baseline_counts["rate_limited"] == 1
+    assert assessment.baseline.to_dict()["p95_ms"] == 100
+    assert assessment.baseline.to_dict()["cold"] is True
+    assert assessment.variant.to_dict()["cold"] is True
+    assert assessment.paired.p50_delta_ms == -30
+    assert len(assessment.paired.pairs) == 20
+    assert assessment.paired.pairs[0] == PairedSample(
+        case_id="analysis-001", arm_a_ms=100, arm_b_ms=70, delta_ms=-30
+    )
+
+
+def test_the_baseline_requirement_states_the_samples_transport_and_cost_needed() -> None:
+    """The requirement names the floors, the rules, the counters and the cap in one sentence."""
+    requirement = promotion_baseline(6, cost_cap_micros_per_completion=25)
+
+    assert requirement.completed_samples_per_arm == P95_MINIMUM_COMPLETED == 20
+    assert requirement.paired_cases == P95_MINIMUM_COMPLETED
+    assert requirement.cold_and_warm_separate is True
+    assert requirement.same_transport is True
+    assert requirement.live_spend_evidence is True
+    assert requirement.quality_counters == QUALITY_COUNTERS
+    assert len(requirement.quality_counters) == 5
+    assert requirement.cost_cap_micros_per_completion == 25
+
+    statement = requirement.statement
+    assert "at least 20 live completed samples" in statement
+    assert "20 paired cases per arm" in statement
+    assert "6 labelled cases" in statement
+    assert "one transport per comparison" in statement
+    assert "cold and warmed runs reported separately" in statement
+    assert "recorded spend" in statement
+    assert "25 micro-USD per completion" in statement
+    for counter in ("citation", "coverage", "schema", "skill", "span"):
+        assert counter in statement
+    # One printable sentence of plain text: no URL, no credential shape, no second line.
+    assert statement.endswith(".")
+    assert statement.count(".") == 1
+    assert "\n" not in statement
+    assert "://" not in statement
+    assert "bearer" not in statement.lower()
+    assert len(statement) <= 400
+
+    rendered = json.dumps(requirement.to_dict(), sort_keys=True)
+    assert URL_MARKER not in rendered
+    assert list(requirement.to_dict()) == sorted(requirement.to_dict())
+
+    # No declared cap states no cap, rather than inventing a figure.
+    uncapped = promotion_baseline(6)
+    assert uncapped.cost_cap_micros_per_completion is None
+    assert "micro-USD" not in uncapped.statement
+
+    with pytest.raises(ValueError, match="at least one labelled case"):
+        promotion_baseline(0)
+    with pytest.raises(ValueError, match="negative"):
+        promotion_baseline(6, cost_cap_micros_per_completion=-1)
+    with pytest.raises(ValueError, match="URL or a credential"):
+        replace(requirement, statement=f"see {URL_MARKER} for the baseline")
+    with pytest.raises(ValueError, match="one printable line"):
+        replace(requirement, statement="first line\nsecond line")
+    with pytest.raises(ValueError, match="exactly"):
+        replace(requirement, quality_counters=("schema_failures",))
+
+
+def test_the_compact_experiment_is_eligible_only_behind_an_eligible_clean_comparison() -> None:
+    """The optional compact proposal is report-eligible only behind a clean eligible comparison."""
+    baseline = _arm()
+    compact = _arm(variant="compact-proposal", rendered=70)
+
+    eligible = assess_promotion(
+        baseline,
+        compact,
+        live=True,
+        budget_evidence=True,
+        cold=True,
+        compact_experiment=True,
+    )
+
+    assert eligible.eligible is True
+    assert eligible.compact_eligible is True
+
+    # An ordinary comparison is not the compact experiment, however clean and eligible it is.
+    ordinary = assess_promotion(baseline, compact, live=True, budget_evidence=True, cold=True)
+    assert ordinary.eligible is True
+    assert ordinary.compact_eligible is False
+
+    # A scripted size proxy never becomes report-eligible, whatever label it carries.
+    scripted = assess_promotion(
+        baseline,
+        compact,
+        live=False,
+        budget_evidence=True,
+        cold=True,
+        compact_experiment=True,
+    )
+    assert (scripted.eligible, scripted.compact_eligible) == (False, False)
+
+    # One quality failure anywhere keeps the compact experiment report-ineligible.
+    repaired = [replace(compact[0], counts=CountRecord(coverage_failures=1)), *compact[1:]]
+    blocked = assess_promotion(
+        baseline,
+        repaired,
+        live=True,
+        budget_evidence=True,
+        cold=True,
+        compact_experiment=True,
+    )
+    assert blocked.reasons == (PromotionReason.QUALITY_REGRESSION,)
+    assert blocked.compact_eligible is False
+
+    # A clean baseline is not enough on its own: the variant's own counters must be zero too.
+    dirty_baseline = [replace(baseline[0], counts=CountRecord(span_failures=1)), *baseline[1:]]
+    matched = assess_promotion(
+        dirty_baseline,
+        [replace(compact[0], counts=CountRecord(span_failures=1)), *compact[1:]],
+        live=True,
+        budget_evidence=True,
+        cold=True,
+        compact_experiment=True,
+    )
+    assert matched.eligible is True
+    assert matched.compact_eligible is False

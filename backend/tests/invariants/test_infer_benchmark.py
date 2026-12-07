@@ -24,6 +24,9 @@ promotion claim. These tests pin the card's contract:
   `--report` nothing is written at all.
 * **Redaction.** Rows carry identifiers, closed labels, counts, timings and usage only: no prompt,
   response, excerpt, URL or learner datum.
+* **A comparison is a library surface, not a run.** `comparison_document` renders the eight closed
+  keys of a scored comparison deterministically and carries no prompt, excerpt or URL, while the
+  scripted analysis command still emits its six rows and its exit code.
 
 Everything here is offline: the suite's autouse socket guard stays in force, the scripted replay
 gateway answers from the reviewed expectation documents, and no test constructs a live gateway.
@@ -53,8 +56,17 @@ from roleward.dev.benchmark_inference import (
     ScriptedClock,
     Transport,
     Variant,
+    comparison_document,
 )
-from roleward.dev.inference_report import SAMPLE_TOO_SMALL, paired_delta, summarise
+from roleward.dev.inference_report import (
+    P95_MINIMUM_COMPLETED,
+    SAMPLE_TOO_SMALL,
+    PromotionAssessment,
+    PromotionReason,
+    assess_promotion,
+    paired_delta,
+    summarise,
+)
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import Usage
@@ -103,6 +115,20 @@ FORBIDDEN_DOCUMENT_FRAGMENTS: Final[tuple[str, ...]] = (
     "promotion",
     "significant",
     "best_variant",
+)
+
+#: The closed key set a comparison document carries; no key outside it may appear.
+COMPARISON_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "baseline",
+        "compact_eligible",
+        "cost_cap_micros_per_completion",
+        "eligible",
+        "paired",
+        "reasons",
+        "required_completed_samples",
+        "variant",
+    }
 )
 
 
@@ -977,3 +1003,112 @@ def test_a_scripted_low_run_stays_scripted_and_unmeasured(tmp_path: Path) -> Non
     assert (budget.reserved, budget.settled) == ([], [])
     assert (run.spent_micros, run.admitted_calls) == (0, len(run.rows))
     assert {row.live_disposition for row in run.rows} == {"unmeasured"}
+
+
+def _scripted_assessment() -> PromotionAssessment:
+    """Score two scripted runs, so the comparison document has real rows behind it.
+
+    Returns:
+        The assessment of the buffered baseline against the diagnostic streaming arm. Both are
+        replays and both are far below the sample floor, so the comparison is ineligible: the
+        document is about disclosure, not about a gain.
+    """
+    baseline = _run(_request())
+    diagnostic = _run(_request(variant=Variant.STREAMING, transport=Transport.DIAGNOSTIC))
+    return assess_promotion(
+        baseline.rows,
+        diagnostic.rows,
+        live=False,
+        budget_evidence=False,
+        cold=True,
+    )
+
+
+def test_the_comparison_document_is_closed_and_redacted() -> None:
+    """The comparison document is sorted, closed, deterministic and carries no private text."""
+    assessment = _scripted_assessment()
+    document = comparison_document(assessment)
+
+    assert set(document) == COMPARISON_KEYS
+    assert list(document) == sorted(document)
+    for arm_key in ("baseline", "variant"):
+        arm = cast("Mapping[str, object]", document[arm_key])
+        assert list(arm) == sorted(arm)
+        assert set(arm) >= {"cold", "completion_rate", "counts", "spend_known", "transport"}
+    paired = cast("Mapping[str, object]", document["paired"])
+    assert list(paired) == sorted(paired)
+    assert document["eligible"] is assessment.eligible
+    assert document["compact_eligible"] is assessment.compact_eligible
+    assert document["required_completed_samples"] == P95_MINIMUM_COMPLETED
+    assert document["cost_cap_micros_per_completion"] is None
+    reasons = cast("list[str]", document["reasons"])
+    assert reasons == [reason.value for reason in assessment.reasons]
+    assert set(reasons) <= {reason.value for reason in PromotionReason}
+    # No replay promotes, whatever the scripted clock showed.
+    assert document["eligible"] is False
+    assert "scripted_only" in reasons
+
+    text = json.dumps(document, sort_keys=True)
+    for fragment in FORBIDDEN_DOCUMENT_FRAGMENTS:
+        assert fragment not in text
+    expectations = json.loads(
+        (CASES_ROOT / "analysis-expectations.json").read_text(encoding="utf-8")
+    )["expectations"]
+    quoted = expectations[0]["acceptable_spans"][0]["text"]
+    skill = expectations[0]["required_skills"][0]
+    job_text = (EVALUATIONS_ROOT / "scenarios" / "backend-01" / "job.txt").read_text(
+        encoding="utf-8"
+    )
+    assert quoted not in text
+    assert skill not in text
+    assert job_text.splitlines()[0] not in text
+
+    # Two builds over the same rows serialise identically.
+    assert json.dumps(comparison_document(_scripted_assessment())) == json.dumps(document)
+
+
+def test_the_scripted_analysis_command_still_emits_its_rows_and_exit_code(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The scripted analysis command keeps its six rows, its summary line and its exit code."""
+    report = tmp_path / "analysis.json"
+    status = dev_cli.main(
+        [
+            "benchmark-inference",
+            "--scenario",
+            "analysis",
+            "--mode",
+            "scripted",
+            "--report",
+            str(report),
+        ]
+    )
+
+    assert status == dev_cli.EXIT_OK
+    assert dev_cli.EXIT_OK == benchmark_inference.EXIT_OK == 0
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert summary["rows"] == len(_case_ids(Scenario.ANALYSIS)) == 6
+    assert summary["cases"] == 6
+    assert summary["completed"] == 6
+    assert summary["failed"] == 0
+    assert summary["mode"] == "scripted"
+    assert summary["variant"] == "baseline"
+    assert summary["transport"] == "buffered"
+    assert summary["scripted"] is True
+    assert summary["unmeasured"] == 6
+    assert summary["admitted_calls"] == 6
+    assert summary["spent_micros"] == 0
+    assert summary["p95_reasons"] == [SAMPLE_TOO_SMALL]
+
+    document = json.loads(report.read_text(encoding="utf-8"))
+    assert list(document) == ["document", "rows", "schema_version"]
+    assert document["document"] == "roleward.inference-report"
+    rows = _document_rows(document)
+    assert [row["case_id"] for row in rows] == _case_ids(Scenario.ANALYSIS)
+    assert {row["variant"] for row in rows} == {"baseline"}
+    assert {row["transport"] for row in rows} == {"buffered"}
+    assert {row["outcome"] for row in rows} == {"complete"}
+    assert all(set(row) == ROW_KEYS for row in rows)
+    # The command still emits one arm's rows: the scoring is a library surface above it.
+    assert comparison_document(_scripted_assessment())["eligible"] is False

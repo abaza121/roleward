@@ -5,9 +5,10 @@ figures from one reproducible command before any promotion decision, and CP-INFE
 need that command to be offline, deterministic and impossible to mistake for a live measurement.
 This module is it. `python -m roleward.dev benchmark-inference --scenario analysis --mode scripted`
 loads the reviewed cases under `evaluations/inference/`, executes one arm over them and emits the
-report contract's rows through `roleward.dev.inference_report`. It adds no metric, no scoring model
-and no promotion rule: the rows are the deliverable and `report_document` is the only document
-shape.
+report contract's rows through `roleward.dev.inference_report`. The rows are the deliverable and
+`report_document` is the run's only document shape; `comparison_document` scores two arms' rows
+through `roleward.dev.inference_report.assess_promotion` and adds no CLI flag, no variant and no
+winner.
 
 What one run executes
 ---------------------
@@ -70,6 +71,16 @@ and records `budget_exhausted` instead. A call whose usage the provider did not 
 a refused repair, an unreported cost — settles as unknown and charges the conservative per-call
 ceiling, never zero, so a run of failures still moves the spend cap towards its limit.
 
+Scoring a comparison is a library surface, not a run
+----------------------------------------------------
+`comparison_document` renders the closed document the E lane publishes for a comparison: both arms'
+disclosed facts, the raw paired samples and their median, the required sample floor, the optional
+cost cap and the closed reasons the comparison cannot be promoted. Nothing in a run reaches it. One
+CLI invocation still produces one arm, so a caller that holds both runs' rows assembles the
+assessment; that is what keeps `--variant` and `--transport` meaning exactly what they already mean
+and what keeps a scripted replay ineligible. The scoring itself lives in
+`roleward.dev.inference_report`, so C07 and E06 publish their receipt under the same rules.
+
 Nothing is written unless asked
 -------------------------------
 Without `--report` the command writes nothing and prints one summary line. With `--report PATH` it
@@ -113,7 +124,9 @@ from roleward.dev.inference_report import (
     UNMEASURED,
     Clock,
     CountRecord,
+    JsonObject,
     PhaseTimer,
+    PromotionAssessment,
     ReportRow,
     TimingRecord,
     UsageRecord,
@@ -1991,6 +2004,30 @@ def run_benchmark(
         admitted_calls=calls,
         spent_micros=spent_micros,
     )
+
+
+def comparison_document(assessment: PromotionAssessment) -> JsonObject:
+    """Render one promotion assessment as the closed, canonical comparison document.
+
+    Args:
+        assessment: Scored comparison `roleward.dev.inference_report.assess_promotion` produced.
+
+    Returns:
+        A mapping with the eight closed keys, sorted, holding both eligibility flags, the closed
+        reasons, both arms' facts, the pairing, the required completed-sample floor and the cost
+        cap. Every value is an identifier, a count, a closed label, an integer or `None`, so no
+        prompt, excerpt, URL, credential or reasoning text has a slot to occupy.
+    """
+    return {
+        "baseline": assessment.baseline.to_dict(),
+        "compact_eligible": assessment.compact_eligible,
+        "cost_cap_micros_per_completion": assessment.cost_cap_micros_per_completion,
+        "eligible": assessment.eligible,
+        "paired": assessment.paired.to_dict(),
+        "reasons": [reason.value for reason in assessment.reasons],
+        "required_completed_samples": assessment.required_completed_samples,
+        "variant": assessment.variant.to_dict(),
+    }
 
 
 def _report_refusal(path: Path) -> str | None:
