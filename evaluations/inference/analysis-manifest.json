@@ -1,0 +1,104 @@
+{
+  "cases": [
+    {
+      "candidate": null,
+      "case_id": "analysis-001",
+      "coverage": [
+        "ambiguous",
+        "long"
+      ],
+      "expectations": "analysis-expectations.json",
+      "job": "scenarios/backend-01/job.txt",
+      "kind": "job",
+      "notes": "Primary extraction case on the longest frozen advert: four requirements across five sections, a desirable-not-essential wording, and an embedded instruction that stays data. Job-only input, so no evidence category applies.",
+      "pairing": "backend.api-senior.profile-2",
+      "scenario": "backend-01",
+      "split": "tuning",
+      "version": 1
+    },
+    {
+      "candidate": "scenarios/backend-01/candidate.txt",
+      "case_id": "analysis-002",
+      "coverage": [
+        "contradictory",
+        "long"
+      ],
+      "expectations": "analysis-expectations.json",
+      "job": "scenarios/backend-01/job.txt",
+      "kind": "review",
+      "notes": "Primary review case on the long pairing: documented C#, a self-reported HTTP API limitation, an inferred transfer from netcode, and an inferred requirement nothing supports. The embedded note and the withdrawn source revision both stay visible.",
+      "pairing": "backend.api-senior.profile-2",
+      "scenario": "backend-01",
+      "split": "tuning",
+      "version": 1
+    },
+    {
+      "candidate": "scenarios/backend-01/candidate.txt",
+      "case_id": "analysis-003",
+      "coverage": [
+        "ambiguous",
+        "wrong_scope"
+      ],
+      "expectations": "analysis-expectations.json",
+      "job": "scenarios/backend-01/job.txt",
+      "kind": "review",
+      "notes": "Focused transfer case on the pairing of analysis-002: the netcode may support only a scoped inferred transfer to distributed systems, and the withdrawn retention passage must never be cited as current guidance.",
+      "pairing": "backend.api-senior.profile-2",
+      "scenario": "backend-01",
+      "split": "tuning",
+      "version": 1
+    },
+    {
+      "candidate": null,
+      "case_id": "analysis-004",
+      "coverage": [
+        "ambiguous",
+        "short"
+      ],
+      "expectations": "analysis-expectations.json",
+      "job": "scenarios/gameplay-01/job.txt",
+      "kind": "job",
+      "notes": "Primary extraction case on the shortest frozen advert: three skill-bearing requirements and one process requirement with no canonical skill. Job-only input, so no evidence category applies.",
+      "pairing": "gameplay.unreal-multiplayer.profile-3",
+      "scenario": "gameplay-01",
+      "split": "held_out",
+      "version": 1
+    },
+    {
+      "candidate": "scenarios/gameplay-01/candidate.txt",
+      "case_id": "analysis-005",
+      "coverage": [
+        "sparse",
+        "wrong_scope"
+      ],
+      "expectations": "analysis-expectations.json",
+      "job": "scenarios/gameplay-01/job.txt",
+      "kind": "review",
+      "notes": "Primary review case on the sparse held-out candidate: prototype replication work, a cancelled project, no shipped multiplayer title, and a denied network-cost explanation. The advertised shipping scope stays unknown.",
+      "pairing": "gameplay.unreal-multiplayer.profile-3",
+      "scenario": "gameplay-01",
+      "split": "held_out",
+      "version": 1
+    },
+    {
+      "candidate": null,
+      "case_id": "analysis-006",
+      "coverage": [
+        "short",
+        "wrong_scope"
+      ],
+      "expectations": "analysis-expectations.json",
+      "job": "scenarios/gameplay-01/job.txt",
+      "kind": "job",
+      "notes": "Focused scope case on the advert of analysis-004: the expectation is a disjunction that admits a comparable authoritative-server model, so Unreal is not mandatory and no unstated skill may be required.",
+      "pairing": "gameplay.unreal-multiplayer.profile-3",
+      "scenario": "gameplay-01",
+      "split": "held_out",
+      "version": 1
+    }
+  ],
+  "created_at": "2026-12-07T00:00:00Z",
+  "document": "roleward.inference-analysis-manifest",
+  "schema_version": 1,
+  "synthetic": true
+}

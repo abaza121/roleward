@@ -44,6 +44,14 @@ an empty directory cannot be committed without a placeholder file, and a placeho
 have to be a frozen fixture. Only scenario directories belong directly under `scenarios/`: a stray
 file there — `.gitkeep` included — is reported as a problem, not skipped.
 
+`evaluations/inference/` is the paired inference-analysis benchmark registry (INF-C01):
+`analysis-manifest.json` names the synthetic analysis cases over these frozen scenarios with their
+tuning or held-out split, and `analysis-expectations.json` holds the gold labels, exact span
+alternatives, genuine unknowns and prohibited outputs. It is a sibling of `scenarios/`, not a
+scenario directory, so `check-fixtures` never parses it as one;
+`tests/invariants/test_infer_cases.py` validates both documents, their agreement with the locked
+pairings, and every recorded span against the frozen bytes.
+
 ## Manifest contract
 
 Every scenario directory has exactly one `manifest.json`. Its shape is
