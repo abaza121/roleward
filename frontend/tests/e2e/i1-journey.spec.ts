@@ -165,6 +165,25 @@ const JOURNEY_DETAIL: Schemas["JourneyDetailResult"] = {
   version: 1,
 };
 
+/**
+ * The goal the suite's journey states, read by the journey page's `Start learning` card.
+ *
+ * The card enables its one action for a role goal only, so this journey states a role goal with no
+ * target. The card's own decisions per goal kind belong to its component test.
+ */
+const ROLE_GOAL: Schemas["Goal"] = {
+  schema_version: 1,
+  type: "role",
+  title: "Backend service engineer",
+  outcome: "Design, ship and operate one documented HTTP service.",
+  job_snapshot_ref: null,
+  template_slug: null,
+  template_version: null,
+  graph_version: "knowledge-graph/v1",
+  version: 1,
+  targets: [],
+};
+
 /** Snapshot identifier the stubbed job save commits. */
 const JOB_INPUT_ID = "source:0190f3a0-1000-7000-8000-abcdefabcdef";
 
@@ -1162,6 +1181,13 @@ async function dispatch(route: Route, server: JourneyServer): Promise<void> {
   }
   if (method === "GET" && path === JOURNEY_PATH) {
     await route.fulfill({ json: success(JOURNEY_DETAIL) });
+    return;
+  }
+  if (method === "GET" && path === `${JOURNEY_PATH}/goal`) {
+    // The journey page's start card reads that journey's goal kind, which decides whether its one
+    // action is enabled. This suite's journey states a role goal, so the action it renders is the
+    // enabled one; the card's own decisions per kind belong to its component test.
+    await route.fulfill({ json: success(ROLE_GOAL) });
     return;
   }
   if (path === `${JOURNEY_PATH}/inputs`) {

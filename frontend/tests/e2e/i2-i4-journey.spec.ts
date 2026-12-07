@@ -221,6 +221,24 @@ function isPlanlessResourceLog(message: ConsoleMessage): boolean {
 }
 
 /**
+ * Reports the one absence the journey page provokes now that it offers `Start learning`.
+ *
+ * The start card reads the journey's goal kind, and a journey that states no goal yet answers the
+ * documented `404 NOT_FOUND`; the card renders that as its own disabled state with a link to the goal
+ * page, so the browser's resource log is expected. Only a `404` on that exact route is named here.
+ * @param message Console message the page reported.
+ * @returns True when the message is the goal read's documented absence.
+ */
+function isGoalAbsentResourceLog(message: ConsoleMessage): boolean {
+  return (
+    message.type() === "error" &&
+    message.text().startsWith(RESOURCE_FAILURE_PREFIX) &&
+    message.text().includes("404 (Not Found)") &&
+    message.location().url.endsWith("/goal")
+  );
+}
+
+/**
  * Reports the refusals this suite provokes on purpose.
  *
  * The deletion removes the account and its sessions, and the page then signs the browser out: the
@@ -257,6 +275,7 @@ async function preparePage(
       message.type() === "error" &&
       !isPlanlessResourceLog(message) &&
       !isAnonymousSessionLog(message) &&
+      !isGoalAbsentResourceLog(message) &&
       !isProvokedPageRefusal(message)
     ) {
       gate.errors.push(`console: ${message.text()} (${message.location().url})`);
@@ -505,6 +524,7 @@ async function prepareSuite(browser: Browser): Promise<void> {
       message.type() === "error" &&
       !isPlanlessResourceLog(message) &&
       !isAnonymousSessionLog(message) &&
+      !isGoalAbsentResourceLog(message) &&
       !isProvokedPageRefusal(message)
     ) {
       errors.push(`console: ${message.text()} (${message.location().url})`);

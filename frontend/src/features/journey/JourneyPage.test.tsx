@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Goal } from "../../api/goal";
 import type { JourneyDetail, JourneySummary } from "../../api/client";
 import {
   failureBody,
@@ -37,6 +38,8 @@ type JourneyServer = {
   createResponseGate?: Promise<void>;
   /** Overrides the replacement answer when a test needs a refusal. */
   patchAnswer: ((request: StubbedRequest) => Response) | null;
+  /** Overrides the goal read the start card performs, when a test needs a refused or absent goal. */
+  goalAnswer: (() => Response) | null;
 };
 
 /**
@@ -51,6 +54,11 @@ function journeyStubs(server: JourneyServer): ApiStub[] {
     {
       path: "/api/v1/auth/session",
       respond: () => jsonResponse(200, successBody(SESSION_VIEW)),
+    },
+    {
+      // The start card reads the journey's goal kind, which decides whether it is enabled.
+      path: `${detailPath}/goal`,
+      respond: () => server.goalAnswer?.() ?? jsonResponse(200, successBody(roleGoal())),
     },
     {
       path: "/api/v1/journeys",
@@ -232,11 +240,41 @@ function summaryOf(detail: JourneyDetail, hoursPerWeek: number): JourneySummary 
 }
 
 /**
+ * Builds the role goal the start card needs to enable its one action.
+ *
+ * The goal is synthetic and carries no target: this file proves the journey page mounts one start
+ * card from the journey it read, and the card's own decisions per goal kind belong to
+ * `StartLearning.test.tsx`.
+ * @returns The goal document the route publishes.
+ */
+function roleGoal(): Goal {
+  return {
+    schema_version: 1,
+    type: "role",
+    title: "Backend service engineer",
+    outcome: "Design, ship and operate one documented HTTP service.",
+    job_snapshot_ref: null,
+    template_slug: null,
+    template_version: null,
+    graph_version: "knowledge-graph/v1",
+    version: 1,
+    targets: [],
+  };
+}
+
+/**
  * Builds a server with no journey yet.
  * @returns Empty server state.
  */
 function emptyServer(): JourneyServer {
-  return { detail: null, summary: null, writes: [], createAnswer: null, patchAnswer: null };
+  return {
+    detail: null,
+    summary: null,
+    writes: [],
+    createAnswer: null,
+    patchAnswer: null,
+    goalAnswer: null,
+  };
 }
 
 /**
@@ -251,6 +289,7 @@ function savedServer(): JourneyServer {
     writes: [],
     createAnswer: null,
     patchAnswer: null,
+    goalAnswer: null,
   };
 }
 
@@ -559,6 +598,7 @@ describe("JourneyPage", () => {
       writes: [],
       createAnswer: null,
       patchAnswer: null,
+      goalAnswer: null,
     });
 
     // Act
@@ -877,5 +917,36 @@ describe("JourneyPage", () => {
     expect(
       server.writes.filter((write) => write.method === "POST"),
     ).toHaveLength(0);
+  });
+
+  it("mounts one start action for the saved journey it already read", async () => {
+    // Arrange: a saved journey whose goal read answers with a role goal, so the action is enabled.
+    const server = serve(savedServer());
+    renderRoute("/app/journey");
+    await screen.findByText(/Resuming your journey/);
+
+    // Act
+    const start = await screen.findByRole("button", { name: "Start learning" });
+
+    // Assert: one card for the journey this page read, no second journey read, and no write.
+    expect(start).toBeDefined();
+    expect(screen.getAllByRole("button", { name: "Start learning" })).toHaveLength(1);
+    await waitFor(() => {
+      expect((start as HTMLButtonElement).disabled).toBe(false);
+    }, { timeout: 4000 });
+    expect(screen.getByText(/This click is the approval/i)).toBeDefined();
+    expect(server.writes).toHaveLength(0);
+  });
+
+  it("offers no start action before a journey has been saved", async () => {
+    // Arrange: an account with no journey has nothing a starter plan could be planned from.
+    serve(emptyServer());
+
+    // Act
+    renderRoute("/app/journey");
+    await screen.findByRole("button", { name: "Create journey" });
+
+    // Assert
+    expect(screen.queryByRole("button", { name: "Start learning" })).toBeNull();
   });
 });
