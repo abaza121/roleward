@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppProviders } from "../../app/providers";
@@ -15,8 +15,15 @@ import {
 import type { ApiStub, StubbedRequest } from "../../test/apiStubs";
 import { renderRoute } from "../../test/renderRoute";
 import { SessionProvider } from "../auth/SessionProvider";
+import type {
+  AnalysisOperationSummary,
+  OperationState,
+  StepPhase,
+  StepState,
+} from "../analysis/analysisProgress";
 import { GoalPage } from "./GoalPage";
 import { evidenceAnchorId } from "./goalView";
+import type { JobRequirements } from "./roleAnalysis";
 
 /**
  * Page tests for the goal and gap page.
@@ -44,6 +51,14 @@ import { evidenceAnchorId } from "./goalView";
  * 375 px measurement itself belongs to the Playwright suite (`tests/e2e/i2-i4-mobile.spec.ts`), which
  * is where this repository measures a document's `scrollWidth`.
  *
+ * Six further cases hold the durable advert analysis this card adds. They prove the server's own
+ * stages are shown before any result, that the committed requirements render in the existing analysed
+ * block, that a reload reattaches to the same saved advert without starting a second operation and
+ * refuses an operation pinned to another advert, that a build without the additive route takes the
+ * existing path unchanged, that a spent poll budget offers one status reread and starts nothing, and
+ * that a recoverable failure leaves the saved advert and the reviewed template's targets usable. The
+ * durable client's wait is injected, so no case schedules a timer or asserts on elapsed time.
+ *
  * No percentage, score, mastery claim or completion total may appear anywhere on the page, and one
  * case asserts that absence rather than trusting it.
  */
@@ -65,6 +80,46 @@ const INPUTS_PATH = `/api/v1/journeys/${JOURNEY_SEGMENT}/inputs`;
 
 /** The session route the shell reads before any page renders. */
 const SESSION_PATH = "/api/v1/auth/session";
+
+/** The durable operation's collection path for the synthetic journey. */
+const OPERATIONS_PATH = `/api/v1/journeys/${JOURNEY_SEGMENT}/analysis-operations`;
+
+/** The latest-by-kind read a reload uses to reattach. */
+const LATEST_OPERATION_PATH = `${OPERATIONS_PATH}?kind=job`;
+
+/** Identifier of the durable job operation this suite scripts. */
+const OPERATION_RUN_ID = "run:0190f420-6000-7000-8000-abcdefabcdef";
+
+/** The committed result run the completed operation names, which the requirements route reads. */
+const RESULT_RUN_ID = "run:0190f420-7000-7000-8000-abcdefabcdef";
+
+/** A saved advert of another goal, whose operation must never be adopted as this advert's. */
+const OTHER_SNAPSHOT_REF = "source:0190f420-8000-7000-8000-abcdefabcdef";
+
+/** Identifier of the run the existing analysis path starts. */
+const EXISTING_RUN_ID = "run:0190f420-9000-7000-8000-abcdefabcdef";
+
+/** The durable operation's status path. */
+const OPERATION_STATUS_PATH = `${OPERATIONS_PATH}/${encodeURIComponent(OPERATION_RUN_ID)}`;
+
+/** The durable operation's explicit retry path. */
+const OPERATION_RETRY_PATH = `${OPERATION_STATUS_PATH}/retry`;
+
+/** The requirements path the committed result is read from. */
+const RESULT_REQUIREMENTS_PATH = `/api/v1/journeys/${JOURNEY_SEGMENT}/analyses/${encodeURIComponent(
+  RESULT_RUN_ID,
+)}/requirements`;
+
+/** The existing analysis collection the fallback path starts. */
+const ANALYSES_PATH = `/api/v1/journeys/${JOURNEY_SEGMENT}/analyses`;
+
+/** The existing analysis path's status read. */
+const EXISTING_STATUS_PATH = `${ANALYSES_PATH}/${encodeURIComponent(EXISTING_RUN_ID)}/status`;
+
+/** The existing analysis path's requirements read. */
+const EXISTING_REQUIREMENTS_PATH = `${ANALYSES_PATH}/${encodeURIComponent(
+  EXISTING_RUN_ID,
+)}/requirements`;
 
 /** One role target's canonical skill. */
 const SKILL_EMPLOYER = "skill:structured-logging";
@@ -251,6 +306,112 @@ const READY_GAP: GoalGap = {
   ],
 };
 
+/** The requirement text the committed document states, which the analysed block renders. */
+const COMMITTED_REQUIREMENT_TEXT = "Operate one documented HTTP service in production.";
+
+/** The second committed requirement's text. */
+const COMMITTED_SECOND_TEXT = "Review other engineers' service designs.";
+
+/** Excerpt a verified span of the first requirement quotes. */
+const COMMITTED_EXCERPT = "operate one documented HTTP service";
+
+/** How one scripted durable summary is built. */
+type JobOperationScript = {
+  /** Operation state the status route reports; `running` by default. */
+  readonly state?: OperationState;
+  /** Monotonic revision per run; 1 by default. */
+  readonly revision?: number;
+  /** State of the published advert step; the operation's own state by default. */
+  readonly step?: StepState;
+  /** Phase recorded for that step; `requesting_model` while it runs. */
+  readonly phase?: StepPhase | null;
+  /** Saved advert the operation pinned; the goal's own snapshot by default. */
+  readonly sourceId?: string;
+  /** Whether the server allows an explicit retry of the outcome. */
+  readonly retryable?: boolean;
+  /** Closed code a failed outcome published. */
+  readonly errorCode?: string | null;
+  /** Committed result run the existing requirements route addresses. */
+  readonly resultRunId?: string | null;
+};
+
+/**
+ * Builds one durable job summary over the saved advert, in the frozen operation shape.
+ * @param script The state, revision, step and provenance this summary states.
+ * @returns The summary the scripted status route publishes.
+ */
+function jobOperation(script: JobOperationScript = {}): AnalysisOperationSummary {
+  const state = script.state ?? "running";
+  return {
+    schema_version: 1,
+    run_id: OPERATION_RUN_ID,
+    kind: "job",
+    state,
+    revision: script.revision ?? 1,
+    updated_at: "2026-12-07T10:00:00.000Z",
+    inputs: [{ source_id: script.sourceId ?? SNAPSHOT_REF, version: 1 }],
+    steps: {
+      job: {
+        state: script.step ?? state,
+        phase: script.phase ?? (state === "running" ? "requesting_model" : null),
+        run_id: RESULT_RUN_ID,
+      },
+    },
+    retryable: script.retryable ?? false,
+    error_code: script.errorCode ?? null,
+    result_run_id: script.resultRunId ?? null,
+  };
+}
+
+/** The requirements document the committed result publishes, synthetic and complete. */
+const COMMITTED_REQUIREMENTS: JobRequirements = {
+  schema_version: 1,
+  analysis_run_id: RESULT_RUN_ID,
+  source_id: SNAPSHOT_REF,
+  source_version: 1,
+  content_hash: "0".repeat(64),
+  policy_version: "analysis-policy/v1",
+  prompt_version: "job-requirements/v1",
+  model: "scripted-model",
+  output_schema_name: "job_requirements",
+  output_schema_version: 1,
+  repairs: 0,
+  usage: { schema_version: 1, unknown: true },
+  duration_ms: 1200,
+  replayed: false,
+  requirements: [
+    {
+      schema_version: 1,
+      logical_key: "operate-a-documented-service",
+      text: COMMITTED_REQUIREMENT_TEXT,
+      basis: "explicit",
+      priority: "essential",
+      spans: [
+        {
+          schema_version: 1,
+          snapshot_id: SNAPSHOT_REF,
+          start: 0,
+          end: COMMITTED_EXCERPT.length,
+          excerpt: COMMITTED_EXCERPT,
+        },
+      ],
+      basis_note: null,
+      uncertainty: null,
+    },
+    {
+      schema_version: 1,
+      logical_key: "review-service-designs",
+      text: COMMITTED_SECOND_TEXT,
+      basis: "inferred",
+      priority: "desirable",
+      spans: [],
+      basis_note: "The advert implies this from the team's review practice.",
+      uncertainty: null,
+    },
+  ],
+  unknowns: ["Whether the team owns the on-call rotation."],
+};
+
 /** What one mounted page reads, so a test can vary one route at a time. */
 type PageAnswers = {
   /** Answer of the goal read; the default is the ready role goal. */
@@ -261,6 +422,15 @@ type PageAnswers = {
   readonly templates?: () => Response;
   /** Answer of a goal write; the default commits a new goal version. */
   readonly write?: (request: StubbedRequest) => Response;
+  /**
+   * Route answers placed before the defaults, built with the recorder so a test can script the
+   * durable operation or the existing analysis path and still assert every request it caused.
+   */
+  readonly extra?: (record: (request: StubbedRequest) => void) => readonly ApiStub[];
+  /** Wait injected into the durable client, so a scripted poll never schedules a timer. */
+  readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** Attempt schedule injected into the durable client, whose length bounds its reconnections. */
+  readonly backoffMs?: readonly number[];
 };
 
 /** Every request the page sent, in order, so a test can assert what was not sent as well. */
@@ -338,7 +508,46 @@ function pageStubs(answers: PageAnswers & Recorder): readonly ApiStub[] {
         return savedInput(request);
       },
     },
+    {
+      path: LATEST_OPERATION_PATH,
+      respond: (request) => {
+        answers.requests.push(request);
+        // The documented empty answer for a journey that holds no operation of this kind.
+        return jsonResponse(200, successBody(null));
+      },
+    },
+    {
+      path: OPERATIONS_PATH,
+      method: "POST",
+      respond: (request) => {
+        answers.requests.push(request);
+        return absentOperationRoute();
+      },
+    },
+    {
+      path: OPERATION_STATUS_PATH,
+      respond: (request) => {
+        answers.requests.push(request);
+        return absentOperationRoute();
+      },
+    },
+    {
+      path: OPERATION_RETRY_PATH,
+      method: "POST",
+      respond: (request) => {
+        answers.requests.push(request);
+        return absentOperationRoute();
+      },
+    },
   ];
+}
+
+/**
+ * Answers one additive operation route as a build without it answers.
+ * @returns The documented failure envelope for an unknown route.
+ */
+function absentOperationRoute(): Response {
+  return jsonResponse(404, failureBody("NOT_FOUND", "No analysis operation route is mounted."));
 }
 
 /**
@@ -374,27 +583,200 @@ type Mounted = {
   readonly requests: StubbedRequest[];
   /** The rendered container, for structural assertions rather than role queries. */
   readonly container: HTMLElement;
+  /** Unmounts the page, which is how a test simulates leaving and reloading it. */
+  readonly unmount: () => void;
 };
 
 /**
  * Mounts the page inside the shell's real providers with one stubbed fetch table.
  *
  * The page takes the journey identifier as a prop and reads no router state, so a test renders it
- * directly rather than through the application's route table, which one case below does assert.
+ * directly rather than through the application's route table, which one case below does assert. The
+ * durable client's wait is injected and resolves at once, so a scripted poll never schedules a timer
+ * and a test asserts request counts rather than elapsed time.
  * @param answers Overrides for the routes a test varies.
  * @returns The recorder and the container the page rendered into.
  */
 function mount(answers: PageAnswers = {}): Mounted {
   const requests: StubbedRequest[] = [];
-  vi.stubGlobal("fetch", stubFetch(pageStubs({ ...answers, requests })));
-  const { container } = render(
+  const record = (request: StubbedRequest): void => {
+    requests.push(request);
+  };
+  const stubs = [...(answers.extra?.(record) ?? []), ...pageStubs({ ...answers, requests })];
+  vi.stubGlobal("fetch", stubFetch(stubs));
+  const { container, unmount } = render(
     <AppProviders>
       <SessionProvider>
-        <GoalPage journeyId={JOURNEY_ID} />
+        <GoalPage
+          journeyId={JOURNEY_ID}
+          progressTiming={{
+            sleep: answers.sleep ?? immediateSleep,
+            backoffMs: answers.backoffMs ?? [0],
+          }}
+        />
       </SessionProvider>
     </AppProviders>,
   );
-  return { requests, container };
+  return { requests, container, unmount };
+}
+
+/**
+ * Waits at once, so a scripted poll never schedules a real timer.
+ * @returns A promise that is already resolved.
+ */
+function immediateSleep(): Promise<void> {
+  return Promise.resolve();
+}
+
+/**
+ * Answers the goal read as a journey that states no goal yet, so the page opens its editor.
+ * @returns The documented not-found envelope.
+ */
+function noGoal(): Response {
+  return jsonResponse(404, failureBody("NOT_FOUND", "No goal was recorded."));
+}
+
+/**
+ * Lets every settled promise continuation run, so a synchronously answered route takes effect.
+ *
+ * A stubbed transport resolves before the microtask queue drains, while a parsed `Response` body adds
+ * one more continuation; one macrotask is therefore enough for a route answer to reach the page's
+ * state, and nothing here waits on a real timer the page scheduled.
+ * @returns A promise that resolves after that macrotask.
+ */
+async function flush(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+  });
+}
+
+/**
+ * Waits until the page has sent at least one request to one path.
+ * @param page The mounted page and its recorder.
+ * @param path Versioned path to wait for.
+ */
+async function waitForRequest(page: Mounted, path: string): Promise<void> {
+  await waitFor(() => {
+    expect(page.requests.some((request) => request.url === path)).toBe(true);
+  });
+}
+
+/**
+ * Opens the editor on a role goal, which is the one that offers an advert.
+ * @returns The editor region the intake controls live in.
+ */
+async function roleEditor(): Promise<HTMLElement> {
+  const editor = await emptyEditor();
+  fireEvent.click(within(editor).getByRole("radio", { name: "A role I am preparing for" }));
+  return editor;
+}
+
+/**
+ * Saves one advert through the journey's own input route and waits for the committed snapshot.
+ * @param page The mounted page and its recorder.
+ */
+async function saveAdvert(page: Mounted): Promise<void> {
+  typeInto("Job advert text", "Synthetic advert text for a service role.");
+  const save = screen.getByRole("button", { name: "Save the advert to this journey" });
+  await waitFor(() => {
+    expect(save).toHaveProperty("disabled", false);
+  });
+  fireEvent.click(save);
+  await waitFor(() => {
+    expect(page.requests.filter((request) => request.url === INPUTS_PATH)).toHaveLength(1);
+  });
+  await screen.findByText(/The advert is saved/);
+}
+
+/** One scripted answer: a response, or a promise the test releases when it has seen the state. */
+type ScriptedAnswer = Response | Promise<Response>;
+
+/**
+ * Returns the next answer of a scripted sequence, repeating the last one when it runs out.
+ *
+ * A `Response` body is read once, so an answer that repeats is cloned: a status route read again
+ * with the same document must answer with a fresh response rather than a consumed one. A scripted
+ * sequence therefore ends with a terminal summary, a completion or a promise that never settles,
+ * because a repeating in-progress summary keeps the poll reading it.
+ * @param answers Scripted answers in request order.
+ * @returns A function that answers one request with the next entry.
+ */
+function sequence(answers: readonly ScriptedAnswer[]): () => ScriptedAnswer {
+  let index = 0;
+  return () => {
+    const answer = answers[Math.min(index, answers.length - 1)];
+    index += 1;
+    if (answer === undefined) {
+      throw new Error("a scripted route had no answer");
+    }
+    return answer instanceof Response ? answer.clone() : answer;
+  };
+}
+
+/**
+ * Answers one job operation the way the additive routes publish it.
+ *
+ * The start answers a queued operation, the status reads follow the scripted sequence, the committed
+ * requirements are the synthetic document, and the explicit retry answers a queued attempt. Every
+ * route records the request, so a test asserts the traffic the page actually caused.
+ * @param record Recorder shared with the mounted page.
+ * @param answers Status sequence, and the start, requirements and retry answers to replace.
+ * @returns The route answers, ready to place before the defaults.
+ */
+function operationStubs(
+  record: (request: StubbedRequest) => void,
+  answers: {
+    readonly statuses: readonly ScriptedAnswer[];
+    readonly start?: ScriptedAnswer;
+    readonly requirements?: ScriptedAnswer;
+    readonly retry?: ScriptedAnswer;
+  },
+): readonly ApiStub[] {
+  const nextStatus = sequence(answers.statuses);
+  /**
+   * Builds the `202` answer the start and retry routes publish for a queued operation.
+   * @param revision Revision the queued summary carries.
+   * @returns The success envelope carrying that summary.
+   */
+  const queued = (revision: number): Response =>
+    jsonResponse(
+      202,
+      successBody(jobOperation({ state: "queued", revision, step: "queued", phase: "queued" })),
+    );
+  return [
+    {
+      path: OPERATIONS_PATH,
+      method: "POST",
+      respond: (request) => {
+        record(request);
+        return answers.start ?? queued(1);
+      },
+    },
+    {
+      path: OPERATION_STATUS_PATH,
+      respond: (request) => {
+        record(request);
+        return nextStatus();
+      },
+    },
+    {
+      path: RESULT_REQUIREMENTS_PATH,
+      respond: (request) => {
+        record(request);
+        return answers.requirements ?? jsonResponse(200, successBody(COMMITTED_REQUIREMENTS));
+      },
+    },
+    {
+      path: OPERATION_RETRY_PATH,
+      method: "POST",
+      respond: (request) => {
+        record(request);
+        return answers.retry ?? queued(3);
+      },
+    },
+  ];
 }
 
 /**
@@ -1117,5 +1499,461 @@ describe("the goal and gap page", () => {
     expect(router.state.location.pathname).toBe("/app/journey/goal");
     expect(heading).toBeDefined();
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+  });
+
+  it("test_shows_the_durable_operation_s_progress_before_any_result", async () => {
+    // Arrange: a status route that answers one running summary and then holds the completion until
+    // the test has read the intermediate state, so nothing here races the poll.
+    let release: (response: Response) => void = () => {
+      throw new Error("the status route was not asked yet");
+    };
+    const pending = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const running = jsonResponse(200, successBody(jobOperation({ revision: 2 })));
+    const page = mount({
+      goal: noGoal,
+      extra: (record) => operationStubs(record, { statuses: [running, pending] }),
+    });
+    await pageHeading();
+    await roleEditor();
+    await saveAdvert(page);
+
+    // Act: analyse the saved advert, which is the durable operation the server now owns.
+    fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+
+    // Assert: the progress region appears before any result exists, with the server's own stage.
+    const progress = await screen.findByRole("region", { name: "Analysis progress" });
+    const status = within(progress).getByRole("status");
+    await waitFor(() => {
+      expect(status.textContent).toBe("The advert is waiting for the model.");
+    });
+    expect(
+      within(progress)
+        .getAllByRole("listitem")
+        .filter((step) => step.getAttribute("aria-current") === "step"),
+    ).toHaveLength(1);
+    expect(progress.textContent).not.toMatch(/\d+\s*%/u);
+    expect(progress.querySelector("progress")).toBeNull();
+    // Assert: the committed block is not on screen yet, and nothing is announced as a result.
+    expect(screen.queryByText("What the advert requires")).toBeNull();
+    // Assert: the advert stays on screen with its text intact, and its field is locked while the
+    // operation runs, so no second advert can be saved over it mid-analysis.
+    expect(screen.getByText(/The advert is saved/)).toBeDefined();
+    expect(control("Job advert text")).toHaveProperty("value", "");
+    expect(control("Job advert text")).toHaveProperty("disabled", true);
+
+    // Assert: the start named the saved advert and carried the session's token and a replay key.
+    const start = page.requests.find(
+      (request) => request.url === OPERATIONS_PATH && request.method === "POST",
+    ) as StubbedRequest;
+    expect(start.headers.get("X-CSRF-Token")).toBe(SESSION_VIEW.csrf_token);
+    expect(start.headers.get("Idempotency-Key")).toBeTruthy();
+    expect(bodyOf(start)).toEqual({ schema_version: 1, kind: "job", source_id: SNAPSHOT_REF });
+
+    // Act: the operation commits its result and its committed document becomes readable.
+    await act(async () => {
+      release(
+        jsonResponse(
+          200,
+          successBody(
+            jobOperation({
+              state: "complete",
+              revision: 3,
+              step: "complete",
+              phase: "ready",
+              resultRunId: RESULT_RUN_ID,
+            }),
+          ),
+        ),
+      );
+    });
+
+    // Assert: the existing analysed block replaces the progress, with the committed requirements.
+    expect(await screen.findByText("What the advert requires")).toBeDefined();
+    expect(screen.getByText(COMMITTED_REQUIREMENT_TEXT)).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Analysis progress" })).toBeNull();
+    // Assert: which requests the operation cost — two status reads and one requirements read.
+    expect(
+      page.requests.filter((request) => request.url === OPERATION_STATUS_PATH),
+    ).toHaveLength(2);
+    expect(
+      page.requests.filter((request) => request.url === RESULT_REQUIREMENTS_PATH),
+    ).toHaveLength(1);
+  });
+
+  it("test_renders_the_committed_requirements_when_the_operation_completes", async () => {
+    // Arrange: the operation answers complete on its first status read and names the committed run.
+    const complete = jsonResponse(
+      200,
+      successBody(
+        jobOperation({
+          state: "complete",
+          revision: 2,
+          step: "complete",
+          phase: "ready",
+          resultRunId: RESULT_RUN_ID,
+        }),
+      ),
+    );
+    const page = mount({
+      goal: noGoal,
+      extra: (record) => operationStubs(record, { statuses: [complete] }),
+    });
+    await pageHeading();
+    await roleEditor();
+    await saveAdvert(page);
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+
+    // Assert: the same analysed block the existing path renders, with the same counts and wording.
+    expect(await screen.findByText("What the advert requires")).toBeDefined();
+    expect(screen.getByText(/The analysis committed 2 statements\./u)).toBeDefined();
+    expect(screen.getByText(COMMITTED_REQUIREMENT_TEXT)).toBeDefined();
+    expect(screen.getByText(COMMITTED_SECOND_TEXT)).toBeDefined();
+    expect(screen.getByText("essential")).toBeDefined();
+    expect(screen.getByText("The advert states this.")).toBeDefined();
+    expect(screen.getByText("Inferred from the advert, not stated outright.")).toBeDefined();
+    expect(screen.getByText(`“${COMMITTED_EXCERPT}”`)).toBeDefined();
+    expect(screen.getByText(/The analysis left 1 point open/)).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Analysis progress" })).toBeNull();
+    // Assert: the requirements were read from the committed run the summary named, not the
+    // operation's own run, because that is the run the existing detail route addresses.
+    expect(
+      page.requests.filter((request) => request.url === RESULT_REQUIREMENTS_PATH),
+    ).toHaveLength(1);
+  });
+
+  it("test_reattaches_to_the_same_saved_advert_after_a_reload_without_starting_a_second_operation", async () => {
+    // Arrange: a first mount whose latest operation belongs to another saved advert. The stored goal
+    // names this advert, so that operation must not be adopted as its own.
+    const foreign = mount({
+      extra: (record) => [
+        {
+          path: LATEST_OPERATION_PATH,
+          respond: (request) => {
+            record(request);
+            return jsonResponse(
+              200,
+              successBody(jobOperation({ revision: 1, sourceId: OTHER_SNAPSHOT_REF })),
+            );
+          },
+        },
+      ],
+    });
+    await pageHeading();
+    await goalRegion();
+    await waitForRequest(foreign, LATEST_OPERATION_PATH);
+    await flush();
+
+    // Assert: a foreign operation is never followed and nothing is shown for it.
+    expect(
+      foreign.requests.filter((request) => request.url === OPERATION_STATUS_PATH),
+    ).toHaveLength(0);
+    expect(screen.queryByRole("region", { name: "Analysis progress" })).toBeNull();
+    foreign.unmount();
+
+    // Arrange: the reloaded page, whose latest job operation pins this goal's own saved advert.
+    const completeAfterReload = jsonResponse(
+      200,
+      successBody(
+        jobOperation({
+          state: "complete",
+          revision: 3,
+          step: "complete",
+          phase: "ready",
+          resultRunId: RESULT_RUN_ID,
+        }),
+      ),
+    );
+    const reloaded = mount({
+      extra: (record) => [
+        {
+          path: LATEST_OPERATION_PATH,
+          respond: (request) => {
+            record(request);
+            return jsonResponse(200, successBody(jobOperation({ revision: 2 })));
+          },
+        },
+        ...operationStubs(record, { statuses: [completeAfterReload] }),
+      ],
+    });
+    await pageHeading();
+
+    // Act: the page reattaches from the route alone, with no operation handle stored anywhere.
+    expect(await screen.findByText("What the advert requires")).toBeDefined();
+
+    // Assert: one latest read and one status read recovered the same operation, and the committed
+    // document was read through the existing requirements route.
+    expect(
+      reloaded.requests.filter((request) => request.url === LATEST_OPERATION_PATH),
+    ).toHaveLength(1);
+    expect(
+      reloaded.requests.filter((request) => request.url === OPERATION_STATUS_PATH),
+    ).toHaveLength(1);
+    expect(
+      reloaded.requests.filter((request) => request.url === RESULT_REQUIREMENTS_PATH),
+    ).toHaveLength(1);
+    // Assert: nothing started, retried or re-saved the advert on either mount.
+    expect(reloaded.requests.filter((request) => request.method === "POST")).toHaveLength(0);
+    expect(foreign.requests.filter((request) => request.method === "POST")).toHaveLength(0);
+    expect(reloaded.requests.some((request) => request.url === ANALYSES_PATH)).toBe(false);
+  });
+
+  it("test_falls_back_to_the_existing_analysis_path_when_the_durable_route_is_absent", async () => {
+    // Arrange: a build that answers 404 on every additive operation route, as the build before the
+    // route existed does, together with the existing analysis path's three answers.
+    const page = mount({
+      goal: noGoal,
+      extra: (record) => [
+        {
+          path: LATEST_OPERATION_PATH,
+          respond: (request) => {
+            record(request);
+            return absentOperationRoute();
+          },
+        },
+        {
+          path: OPERATIONS_PATH,
+          method: "POST",
+          respond: (request) => {
+            record(request);
+            return absentOperationRoute();
+          },
+        },
+        {
+          path: OPERATION_STATUS_PATH,
+          respond: (request) => {
+            record(request);
+            return absentOperationRoute();
+          },
+        },
+        {
+          path: OPERATION_RETRY_PATH,
+          method: "POST",
+          respond: (request) => {
+            record(request);
+            return absentOperationRoute();
+          },
+        },
+        {
+          path: ANALYSES_PATH,
+          method: "POST",
+          respond: (request) => {
+            record(request);
+            return jsonResponse(201, {
+              schema_version: 1,
+              status: "complete",
+              operation: "analyse_job",
+              run_id: EXISTING_RUN_ID,
+              result: {
+                schema_version: 1,
+                replayed: false,
+                source_id: SNAPSHOT_REF,
+                source_version: 1,
+                job_run_id: null,
+                candidate_run_id: null,
+              },
+            });
+          },
+        },
+        {
+          path: EXISTING_STATUS_PATH,
+          respond: (request) => {
+            record(request);
+            return jsonResponse(
+              200,
+              successBody({
+                run_id: EXISTING_RUN_ID,
+                operation: "analyse_job",
+                status: "complete",
+                result_available: true,
+              }),
+            );
+          },
+        },
+        {
+          path: EXISTING_REQUIREMENTS_PATH,
+          respond: (request) => {
+            record(request);
+            return jsonResponse(200, successBody(COMMITTED_REQUIREMENTS));
+          },
+        },
+      ],
+    });
+    await pageHeading();
+    await roleEditor();
+    await saveAdvert(page);
+    await waitForRequest(page, LATEST_OPERATION_PATH);
+    await flush();
+
+    // Act: analyse the advert, which the page must do exactly as it did before the durable route.
+    fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+
+    // Assert: the existing analysed block appears, carrying the same committed requirements.
+    expect(await screen.findByText("What the advert requires")).toBeDefined();
+    expect(screen.getByText(/The analysis committed 2 statements\./u)).toBeDefined();
+    expect(screen.getByText(COMMITTED_REQUIREMENT_TEXT)).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Analysis progress" })).toBeNull();
+
+    // Assert: today's requests are what the page sent — one input save and one start on the existing
+    // analysis collection, followed by its status and requirements reads. The durable start and
+    // retry were never sent, and the additive route was probed exactly once.
+    expect(
+      page.requests.filter((request) => request.method === "POST").map((request) => request.url),
+    ).toEqual([INPUTS_PATH, ANALYSES_PATH]);
+    expect(
+      page.requests.filter((request) => request.url === OPERATION_STATUS_PATH),
+    ).toHaveLength(0);
+    expect(
+      page.requests.filter((request) => request.url === OPERATION_RETRY_PATH),
+    ).toHaveLength(0);
+    expect(
+      page.requests.filter((request) => request.url === LATEST_OPERATION_PATH),
+    ).toHaveLength(1);
+    expect(page.requests.filter((request) => request.url === EXISTING_STATUS_PATH)).toHaveLength(1);
+    expect(
+      page.requests.filter((request) => request.url === EXISTING_REQUIREMENTS_PATH),
+    ).toHaveLength(1);
+  });
+
+  it("test_offers_reread_after_the_poll_budget_is_spent_and_starts_nothing_new", async () => {
+    // Arrange: one running summary, then unreadable status reads until the injected budget of two
+    // attempts is spent, then a readable answer for the explicit reread.
+    const running = jsonResponse(200, successBody(jobOperation({ revision: 2 })));
+    const unreadable = jsonResponse(
+      500,
+      failureBody("INTERNAL", "The status could not be read.", { retryable: true }),
+    );
+    const readAgain = jsonResponse(
+      200,
+      successBody(jobOperation({ revision: 3, phase: "validating" })),
+    );
+    const page = mount({
+      goal: noGoal,
+      extra: (record) =>
+        operationStubs(record, { statuses: [running, unreadable, unreadable, readAgain] }),
+    });
+    await pageHeading();
+    await roleEditor();
+    await saveAdvert(page);
+
+    // Act: start the operation and let its status reads fail past the injected budget.
+    fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+
+    // Assert: the timeout offers one explicit reread, keeps the last known stage and starts nothing.
+    const reread = await screen.findByRole("button", { name: "Read the status again" });
+    const progress = screen.getByRole("region", { name: "Analysis progress" });
+    expect(within(progress).getByRole("status").textContent).toBe(
+      "The advert is waiting for the model.",
+    );
+    expect(screen.getByText(/still running on the server/)).toBeDefined();
+    expect(progress.textContent).not.toMatch(/\d+\s*%/u);
+    expect(screen.getByText(/The advert is saved/)).toBeDefined();
+    expect(control("Job advert text")).toHaveProperty("disabled", false);
+    const postsBefore = page.requests.filter((request) => request.method === "POST").length;
+    const readsBefore = page.requests.filter(
+      (request) => request.url === OPERATION_STATUS_PATH,
+    ).length;
+
+    // Act: ask for one fresh status read.
+    fireEvent.click(reread);
+
+    // Assert: exactly one status read followed, the newer stage is shown, and nothing was started.
+    // The running view is its own element rather than the timeout view, so the region is read again
+    // instead of through the element the timeout rendered.
+    await waitFor(() => {
+      expect(
+        within(screen.getByRole("region", { name: "Analysis progress" })).getByRole("status")
+          .textContent,
+      ).toBe("The advert is checking the answer.");
+    });
+    expect(
+      page.requests.filter((request) => request.url === OPERATION_STATUS_PATH),
+    ).toHaveLength(readsBefore + 1);
+    expect(page.requests.filter((request) => request.method === "POST")).toHaveLength(postsBefore);
+    expect(
+      page.requests.filter((request) => request.url === OPERATION_RETRY_PATH),
+    ).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Read the status again" })).toBeNull();
+  });
+
+  it("test_keeps_the_saved_advert_and_the_template_targets_usable_after_a_recoverable_failure", async () => {
+    // Arrange: the server decides the attempt failed and allows one explicit retry; the retry then
+    // answers with a queued attempt whose status reports a new phase, and the read after that one is
+    // held open so the retried attempt stays at that stage for the assertions below.
+    const frozen = new Promise<Response>(() => {
+      // Never answered: the page is unmounted at the end of the case, and no timer waits on it.
+    });
+    const failed = jsonResponse(
+      200,
+      successBody(
+        jobOperation({
+          state: "failed",
+          revision: 2,
+          step: "failed",
+          retryable: true,
+          errorCode: "PROVIDER_UNAVAILABLE",
+        }),
+      ),
+    );
+    const retried = jsonResponse(
+      200,
+      successBody(jobOperation({ revision: 4, phase: "validating" })),
+    );
+    const page = mount({
+      goal: noGoal,
+      extra: (record) =>
+        operationStubs(record, { statuses: [failed, retried, frozen] }),
+    });
+    await pageHeading();
+    await roleEditor();
+    await saveAdvert(page);
+
+    // Act: start the operation, which the server ends as a retryable failure.
+    fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+
+    // Assert: the outcome is stated with one explicit retry, and no second analysis was started.
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    const progress = screen.getByRole("region", { name: "Analysis progress" });
+    expect(within(progress).getByRole("status").textContent).toBe("The advert failed.");
+    expect(progress.querySelectorAll("button")).toHaveLength(1);
+    expect(progress.textContent).not.toMatch(/\d+\s*%/u);
+
+    // Assert: the saved advert, its field and the reviewed template's targets all stay usable.
+    expect(screen.getByText(/The advert is saved/)).toBeDefined();
+    expect(screen.getByText(/has not committed any requirements yet/)).toBeDefined();
+    expect(control("Job advert text")).toHaveProperty("disabled", false);
+    expect(
+      screen.getByRole("heading", { level: 3, name: /without a requirement basis/ }),
+    ).toBeDefined();
+    for (const target of ROLE_TEMPLATE.targets) {
+      expect(screen.getByText(target.skill_id)).toBeDefined();
+    }
+    expect(page.requests.filter((request) => request.url === OPERATIONS_PATH)).toHaveLength(1);
+
+    // Act: the learner retries explicitly, which is the only way an attempt begins again.
+    fireEvent.click(retry);
+
+    // Assert: one retry request under a fresh replay key, followed by the new attempt's status.
+    await waitFor(() => {
+      expect(
+        within(screen.getByRole("region", { name: "Analysis progress" })).getByRole("status")
+          .textContent,
+      ).toBe("The advert is checking the answer.");
+    });
+    const retryRequest = page.requests.find(
+      (request) => request.url === OPERATION_RETRY_PATH && request.method === "POST",
+    ) as StubbedRequest;
+    const startRequest = page.requests.find(
+      (request) => request.url === OPERATIONS_PATH && request.method === "POST",
+    ) as StubbedRequest;
+    expect(retryRequest.headers.get("Idempotency-Key")).toBeTruthy();
+    expect(retryRequest.headers.get("Idempotency-Key")).not.toBe(
+      startRequest.headers.get("Idempotency-Key"),
+    );
+    expect(page.requests.filter((request) => request.url === OPERATIONS_PATH)).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 });
