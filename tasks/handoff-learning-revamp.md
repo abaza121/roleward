@@ -196,9 +196,26 @@ do not overlap.
 LR-03 `9c19022`→`6c23e98`; LR-04 `892977e`→`2153b6d`; LR-05 `af87369`→`c168149`; checklist
 commit `b1ad653`. R1 recorded internally.
 
-**In flight at this writing.** LR-06 (C, Path), LR-07 (D, goal/gap, commit `9479556` awaiting
-merge), LR-08 (E, onboarding, commit `f6172f5` awaiting merge), LR-09 (A, Journey), LR-10 (B,
-Notebook), INF-A01 (F), INF-B01 (G).
+**Merged since.** LR-06 `2320b95`→`66b8a36`; LR-07 `9479556`→`b221a6b`; LR-08 `f6172f5`→`19f8e47`;
+LR-10 `5d35945`→`a0ca866`. Integration `i5-mobile` run passed 11 tests including the new Path no-pan,
+goal-order, rail, keyboard-disclosure and decline cases. LR-10's browser specs needed a repair
+(LR-10R) because the ready-state `h1` and rubric moved by design; `notebook-layout` failed one stale
+assertion before repair.
+
+**In flight at this writing.** LR-09 (A, Journey recommendation), LR-10R (B, browser-spec repair),
+INF-E01 (C, learning stage fixtures), INF-C01 (D, analysis cases), INF-D01 (E, inference scope),
+INF-A01 (F, work registry), INF-B01 (G, progress model). Every lane is occupied.
+
+**Inference cards and physical lanes.** INF-A01→F `blobfish`; INF-B01→G `prawn`; INF-C01→D
+`comber`; INF-D01→E `sandworm`; INF-E01→C `skate`. Existing revamp lanes keep their letters; the
+inference plan's A–E are ownership roles, not worktree letters. When a lane frees, take the next
+ready INF card in dependency order (A02, B02, C02, D02, E02 after their foundations).
+
+**Rule additions from the owner.** The inference plan and checklist are now committed and part of
+this milestone. The two new lanes use `deploy/deepseek-ai/deepseek-v4.1-flash-1017` at effort max;
+all other lanes keep `opencode-go/deepseek-v4.1-flash`. New worktrees had no `backend/.venv` or
+`frontend/node_modules`; workers were told to `uv sync --frozen` / `npm ci` without changing
+lockfiles.
 
 **Model settings.** Existing lanes and orchestrator: `opencode-go/deepseek-v4.1-flash`, effort max,
 1M/384K. New lanes F/G: `deploy/deepseek-ai/deepseek-v4.1-flash-1017`, effort max, 1M/65.5K.
