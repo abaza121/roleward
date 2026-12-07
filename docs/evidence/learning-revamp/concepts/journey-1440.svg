@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1024" viewBox="0 0 1440 1024" role="img" aria-labelledby="board-title board-desc">
+  <title id="board-title">Journey concept board, 1440 by 1024</title>
+  <desc id="board-desc">Provisional visual direction for the Journey page: display serif title, one context line, the Next activity card with a single brick-red primary action, quiet links and the existing notice below the card. Annotations describe each region. Base fixture values from the synthetic backend-01 journey.</desc>
+  <defs>
+    <style>
+      .serif { font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif; }
+      .sans { font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; }
+      .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+      .ink { fill: #331621; }
+      .muted { fill: #6B4A54; }
+      .action { fill: #A53529; }
+      .actionink { fill: #FFF8F1; }
+      .note { font-size: 12px; }
+      .eyebrow { font-size: 10px; letter-spacing: 0.12em; font-weight: 700; }
+    </style>
+  </defs>
+
+  <!-- Page canvas -->
+  <rect x="0" y="0" width="1440" height="1024" fill="#F7F1E6"/>
+
+  <!-- Board label, required on every concept board -->
+  <text x="32" y="24" class="sans muted" font-size="10" letter-spacing="0.06em">Provisional direction — internal review, not owner-approved</text>
+  <text x="1408" y="24" text-anchor="end" class="sans muted" font-size="10">Journey · 1440 × 1024</text>
+  <line x1="32" y1="38" x2="1408" y2="38" stroke="#C4B3A2" stroke-width="1"/>
+
+  <!-- Shell header -->
+  <text x="32" y="84" class="serif ink" font-size="22" font-weight="700">Roleward</text>
+  <text x="1408" y="84" text-anchor="end" class="sans muted" font-size="10" letter-spacing="0.06em">Synthetic fixture · i5 backend-01</text>
+  <line x1="32" y1="104" x2="1408" y2="104" stroke="#C4B3A2" stroke-width="1"/>
+
+  <!-- Navigation band: a muted band instead of a set of boxes -->
+  <rect x="32" y="124" width="232" height="612" rx="8" fill="#EFE6D9"/>
+  <text x="56" y="152" class="sans muted eyebrow">Navigation band</text>
+  <rect x="44" y="184" width="3" height="22" fill="#A53529"/>
+  <text x="56" y="200" class="sans ink" font-size="14" font-weight="600">Journey</text>
+  <text x="248" y="200" text-anchor="end" class="sans muted" font-size="9">Current</text>
+  <text x="56" y="240" class="sans muted" font-size="13">Goal and gap</text>
+  <text x="56" y="276" class="sans muted" font-size="13">Your path and progress</text>
+  <text x="56" y="312" class="sans muted" font-size="13">Notebook and tutor</text>
+  <text x="56" y="348" class="sans muted" font-size="13">Progress</text>
+  <text x="56" y="384" class="sans muted" font-size="13">Export</text>
+  <text x="56" y="420" class="sans muted" font-size="13">Sign out</text>
+  <line x1="56" y1="448" x2="240" y2="448" stroke="#C4B3A2" stroke-width="1"/>
+  <text x="56" y="676" class="sans muted" font-size="10">Rail surface: --rw-color-surface-muted.</text>
+  <text x="56" y="694" class="sans muted" font-size="10">Navigation only; no cards, no borders.</text>
+
+  <!-- 1. Page title and the one context line from the journey read -->
+  <text x="316" y="196" class="serif ink" font-size="32" font-weight="700">Journey</text>
+  <text x="316" y="228" class="sans muted" font-size="15">Fixture engineering practice · 6 hours per week</text>
+
+  <!-- 2. The Next activity card: the one card in the view -->
+  <rect x="316" y="256" width="644" height="244" rx="8" fill="#FFFCF6" stroke="#C4B3A2" stroke-width="1"/>
+  <text x="348" y="292" class="sans muted eyebrow">Next activity</text>
+  <text x="348" y="330" class="serif ink" font-size="24" font-weight="700">Review one stored passage before publishing</text>
+  <text x="348" y="358" class="sans muted" font-size="14">50 min planned · Exercise</text>
+  <text x="348" y="392" class="sans ink" font-size="15">It is the next schedulable activity for this objective,</text>
+  <text x="348" y="412" class="sans ink" font-size="15">and it is not completed.</text>
+
+  <!-- The only filled brick action in this view, 44 px tall -->
+  <rect x="348" y="434" width="208" height="44" rx="6" fill="#A53529"/>
+  <text x="452" y="462" text-anchor="middle" class="sans actionink" font-size="13" font-weight="600">Continue learning</text>
+  <!-- Secondary action: a text link with a 44 px target -->
+  <text x="580" y="462" class="sans action" font-size="14">Edit study time</text>
+
+  <!-- 4. Quiet links below the card -->
+  <text x="316" y="528" class="sans action" font-size="15">Add your job and experience</text>
+  <text x="520" y="528" class="sans action" font-size="15">Review the analysis of your job and experience</text>
+
+  <!-- 5. The existing notice stays in place, below the card -->
+  <rect x="316" y="556" width="644" height="84" fill="#EFE6D9"/>
+  <rect x="316" y="556" width="4" height="84" fill="#8B6F5E"/>
+  <text x="336" y="584" class="sans muted" font-size="13">Resuming your journey. Every value below is the one the server saved, and each</text>
+  <text x="336" y="604" class="sans muted" font-size="13">change is saved automatically. The saved journey spans 6 study weeks.</text>
+
+  <!-- 6. Metadata recedes behind a labelled disclosure -->
+  <polygon points="316,662 326,662 321,670" fill="#6B4A54"/>
+  <text x="334" y="670" class="sans muted" font-size="13">Version and save details</text>
+
+  <!-- 7. The availability form is collapsed behind Edit study time -->
+  <rect x="316" y="688" width="644" height="84" rx="8" fill="none" stroke="#8B6F5E" stroke-width="1" stroke-dasharray="6 6"/>
+  <text x="336" y="718" class="sans muted" font-size="12">Availability form — collapsed behind Edit study time</text>
+  <text x="336" y="740" class="sans muted" font-size="11">JourneyForm / StartLearning controls. It is the page when no journey exists.</text>
+
+  <!-- Region markers between content and annotations -->
+  <g class="sans muted" font-size="10">
+    <circle cx="976" cy="186" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="976" y="190" text-anchor="middle">1</text>
+    <circle cx="976" cy="272" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="976" y="276" text-anchor="middle">2</text>
+    <circle cx="976" cy="340" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="976" y="344" text-anchor="middle">3</text>
+    <circle cx="976" cy="432" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="976" y="436" text-anchor="middle">4</text>
+    <circle cx="976" cy="528" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="976" y="532" text-anchor="middle">5</text>
+    <circle cx="976" cy="594" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="976" y="598" text-anchor="middle">6</text>
+    <circle cx="976" cy="664" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="976" y="668" text-anchor="middle">7</text>
+    <circle cx="976" cy="736" r="9" fill="#FFFCF6" stroke="#8B6F5E"/><text x="976" y="740" text-anchor="middle">8</text>
+  </g>
+
+  <!-- Annotations -->
+  <g class="sans note" fill="#6B4A54">
+    <text x="1000" y="168">1 · h1 is display serif at 2rem. The context line carries only the title and</text>
+    <text x="1000" y="185">weekly hours the journey read reports. Nothing precedes the task.</text>
+
+    <text x="1000" y="252">2 · This is the one card in the view: the current activity. Surface fill,</text>
+    <text x="1000" y="269">1.5rem padding, a 1px decorative edge. No second box competes with it.</text>
+
+    <text x="1000" y="320">3 · Eyebrow: sans 700, letter-spaced, muted. Title: display serif 1.5rem.</text>
+    <text x="1000" y="337">Meta: minutes and the stored type; never elapsed time.</text>
+
+    <text x="1000" y="412">4 · One reason sentence from the recommendation, then the only filled</text>
+    <text x="1000" y="429">brick action at 44 px. Edit study time is a text link with a 44 px target.</text>
+
+    <text x="1000" y="508">5 · Quiet links: ink text on the action colour, underline on hover, 44 px</text>
+    <text x="1000" y="525">target, no fill and no border.</text>
+
+    <text x="1000" y="574">6 · The existing notice keeps its place in the document, below the card.</text>
+    <text x="1000" y="591">Rule in --rw-color-border-strong; no shadow and no second box.</text>
+
+    <text x="1000" y="644">7 · Version and save facts move behind a labelled disclosure, or into small</text>
+    <text x="1000" y="661">muted text below the primary content. Never above the action.</text>
+
+    <text x="1000" y="716">8 · The availability form is collapsed behind Edit study time when a saved</text>
+    <text x="1000" y="733">journey exists, and it is the page when no journey exists.</text>
+  </g>
+
+  <!-- Token legend: the only colours used on this board -->
+  <line x1="32" y1="812" x2="1408" y2="812" stroke="#C4B3A2" stroke-width="1"/>
+  <text x="32" y="836" class="sans muted eyebrow">Token hexes used on this board · LR-04 source</text>
+  <g class="mono" font-size="8.5">
+    <rect x="32" y="848" width="120" height="26" fill="#F7F1E6" stroke="#C4B3A2"/><text x="32" y="890" fill="#6B4A54">--rw-color-canvas</text><text x="32" y="903" fill="#6B4A54">#F7F1E6</text>
+    <rect x="184" y="848" width="120" height="26" fill="#FFFCF6" stroke="#C4B3A2"/><text x="184" y="890" fill="#6B4A54">--rw-color-surface</text><text x="184" y="903" fill="#6B4A54">#FFFCF6</text>
+    <rect x="336" y="848" width="120" height="26" fill="#EFE6D9" stroke="#C4B3A2"/><text x="336" y="890" fill="#6B4A54">--rw-color-surface-muted</text><text x="336" y="903" fill="#6B4A54">#EFE6D9</text>
+    <rect x="488" y="848" width="120" height="26" fill="#331621" stroke="#C4B3A2"/><text x="488" y="890" fill="#6B4A54">--rw-color-ink</text><text x="488" y="903" fill="#6B4A54">#331621</text>
+    <rect x="640" y="848" width="120" height="26" fill="#6B4A54" stroke="#C4B3A2"/><text x="640" y="890" fill="#6B4A54">--rw-color-ink-muted</text><text x="640" y="903" fill="#6B4A54">#6B4A54</text>
+    <rect x="792" y="848" width="120" height="26" fill="#C4B3A2" stroke="#C4B3A2"/><text x="792" y="890" fill="#6B4A54">--rw-color-border</text><text x="792" y="903" fill="#6B4A54">#C4B3A2</text>
+    <rect x="944" y="848" width="120" height="26" fill="#8B6F5E" stroke="#C4B3A2"/><text x="944" y="890" fill="#6B4A54">--rw-color-border-strong</text><text x="944" y="903" fill="#6B4A54">#8B6F5E</text>
+    <rect x="1096" y="848" width="120" height="26" fill="#A53529" stroke="#C4B3A2"/><text x="1096" y="890" fill="#6B4A54">--rw-color-action</text><text x="1096" y="903" fill="#6B4A54">#A53529</text>
+    <rect x="1248" y="848" width="120" height="26" fill="#8B2B21" stroke="#C4B3A2"/><text x="1248" y="890" fill="#6B4A54">--rw-color-action-hover</text><text x="1248" y="903" fill="#6B4A54">#8B2B21</text>
+
+    <rect x="32" y="916" width="120" height="26" fill="#FFF8F1" stroke="#C4B3A2"/><text x="32" y="958" fill="#6B4A54">--rw-color-action-ink</text><text x="32" y="971" fill="#6B4A54">#FFF8F1</text>
+    <rect x="184" y="916" width="120" height="26" fill="#1F4E5A" stroke="#C4B3A2"/><text x="184" y="958" fill="#6B4A54">--rw-color-focus</text><text x="184" y="971" fill="#6B4A54">#1F4E5A</text>
+    <rect x="336" y="916" width="120" height="26" fill="#8A1F1A" stroke="#C4B3A2"/><text x="336" y="958" fill="#6B4A54">--rw-color-danger</text><text x="336" y="971" fill="#6B4A54">#8A1F1A</text>
+    <rect x="488" y="916" width="120" height="26" fill="#2C5A3C" stroke="#C4B3A2"/><text x="488" y="958" fill="#6B4A54">--rw-color-success</text><text x="488" y="971" fill="#6B4A54">#2C5A3C</text>
+    <rect x="640" y="916" width="120" height="26" fill="#7A4A00" stroke="#C4B3A2"/><text x="640" y="958" fill="#6B4A54">--rw-color-warning</text><text x="640" y="971" fill="#6B4A54">#7A4A00</text>
+    <rect x="792" y="916" width="120" height="26" fill="#F3DDD6" stroke="#C4B3A2"/><text x="792" y="958" fill="#6B4A54">--rw-color-action-soft</text><text x="792" y="971" fill="#6B4A54">#F3DDD6</text>
+    <rect x="944" y="916" width="120" height="26" fill="#DDE9DE" stroke="#C4B3A2"/><text x="944" y="958" fill="#6B4A54">--rw-color-success-soft</text><text x="944" y="971" fill="#6B4A54">#DDE9DE</text>
+    <rect x="1096" y="916" width="120" height="26" fill="#F3E4C2" stroke="#C4B3A2"/><text x="1096" y="958" fill="#6B4A54">--rw-color-warning-soft</text><text x="1096" y="971" fill="#6B4A54">#F3E4C2</text>
+    <rect x="1248" y="916" width="120" height="26" fill="#F2D9D6" stroke="#C4B3A2"/><text x="1248" y="958" fill="#6B4A54">--rw-color-danger-soft</text><text x="1248" y="971" fill="#6B4A54">#F2D9D6</text>
+  </g>
+</svg>

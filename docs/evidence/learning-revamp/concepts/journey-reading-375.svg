@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="375" height="812" viewBox="0 0 375 812" role="img" aria-labelledby="board-title board-desc">
+  <title id="board-title">Journey reading state concept board at 375 by 812</title>
+  <desc id="board-desc">The alternate Journey state where the recommendation is a reading with no rubric: the activity is Read the reviewed evidence policy, 20 minutes, the status says Notebook has no assessed lesson for this reading, the primary action is Open your path and Read it in Notebook is a text link. There is no Continue learning label in this state.</desc>
+  <defs>
+    <style>
+      .serif { font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif; }
+      .sans { font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; }
+      .ink { fill: #331621; }
+      .muted { fill: #6B4A54; }
+      .action { fill: #A53529; }
+      .actionink { fill: #FFF8F1; }
+      .eyebrow { font-size: 9.5px; letter-spacing: 0.12em; font-weight: 700; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="375" height="812" fill="#F7F1E6"/>
+
+  <text x="20" y="20" class="sans muted" font-size="10" letter-spacing="0.04em">Provisional direction — internal review, not owner-approved</text>
+  <text x="355" y="34" text-anchor="end" class="sans muted" font-size="8">Reading state · 375 × 812</text>
+  <line x1="20" y1="42" x2="355" y2="42" stroke="#C4B3A2" stroke-width="1"/>
+  <text x="20" y="68" class="serif ink" font-size="18" font-weight="700">Roleward</text>
+  <line x1="20" y1="80" x2="355" y2="80" stroke="#C4B3A2" stroke-width="1"/>
+
+  <text x="20" y="114" class="serif ink" font-size="28" font-weight="700">Journey</text>
+  <text x="20" y="138" class="sans muted" font-size="13">Fixture engineering practice · 6 hours per week</text>
+
+  <!-- The card in its reading state -->
+  <rect x="20" y="158" width="335" height="206" rx="8" fill="#FFFCF6" stroke="#C4B3A2" stroke-width="1"/>
+  <text x="36" y="184" class="sans muted eyebrow">Next activity</text>
+  <text x="36" y="218" class="serif ink" font-size="24" font-weight="700">Read the reviewed</text>
+  <text x="36" y="244" class="serif ink" font-size="24" font-weight="700">evidence policy</text>
+  <text x="36" y="270" class="sans muted" font-size="12.5">20 min planned · Reading</text>
+  <text x="36" y="294" class="sans ink" font-size="11.5">Notebook has no assessed lesson for this reading.</text>
+
+  <rect x="36" y="310" width="150" height="44" rx="6" fill="#A53529"/>
+  <text x="111" y="337" text-anchor="middle" class="sans actionink" font-size="13" font-weight="600">Open your path</text>
+  <text x="202" y="337" class="sans action" font-size="12.5">Read it in Notebook</text>
+
+  <text x="20" y="384" class="sans muted" font-size="9.5">No Continue learning label in this state.</text>
+
+  <!-- State rules -->
+  <rect x="0" y="402" width="375" height="172" fill="#EFE6D9"/>
+  <rect x="0" y="402" width="4" height="172" fill="#8B6F5E"/>
+  <text x="20" y="428" class="sans muted eyebrow">Why this state differs</text>
+  <text x="20" y="458" class="sans muted" font-size="9">Primary</text>
+  <text x="88" y="458" class="sans ink" font-size="10.5">Open your path — Path opens the reading.</text>
+  <text x="20" y="484" class="sans muted" font-size="9">Secondary</text>
+  <text x="88" y="484" class="sans ink" font-size="10.5">Read it in Notebook — a text link.</text>
+  <text x="20" y="510" class="sans muted" font-size="9">Reason</text>
+  <text x="88" y="510" class="sans ink" font-size="10.5">A reading has no rubric; no assessed lesson exists.</text>
+  <text x="20" y="536" class="sans muted" font-size="9">Not shown</text>
+  <text x="88" y="536" class="sans ink" font-size="10.5">Continue learning — absent, not disabled.</text>
+  <text x="20" y="562" class="sans muted" font-size="9">Unchanged</text>
+  <text x="88" y="562" class="sans ink" font-size="10.5">Title, minutes, quiet links and the notice.</text>
+
+  <!-- Quiet links -->
+  <text x="20" y="600" class="sans action" font-size="13.5">Add your job and experience</text>
+  <text x="20" y="624" class="sans action" font-size="13.5">Review the analysis of your job and experience</text>
+
+  <!-- The existing notice, unchanged -->
+  <rect x="0" y="646" width="375" height="78" fill="#EFE6D9"/>
+  <rect x="0" y="646" width="4" height="78" fill="#8B6F5E"/>
+  <text x="20" y="668" class="sans muted" font-size="11.5">Resuming your journey. Every value below is the one the</text>
+  <text x="20" y="684" class="sans muted" font-size="11.5">server saved, and each change is saved automatically.</text>
+  <text x="20" y="700" class="sans muted" font-size="11.5">The saved journey spans 6 study weeks.</text>
+
+  <text x="20" y="744" class="sans muted" font-size="9.5">The recommendation is stated, not promised:</text>
+  <text x="20" y="758" class="sans muted" font-size="9.5">no mastery, readiness or completion claim.</text>
+  <text x="355" y="800" text-anchor="end" class="sans muted" font-size="8">Journey reading state · 375 × 812</text>
+</svg>
