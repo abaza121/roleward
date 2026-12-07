@@ -26,7 +26,8 @@ rather than trusted to the call sites that happen to be careful today.
   500.
 * **No transport, no job, no table.** Nothing here opens a socket, starts a thread, schedules work
   or writes to the database. `purge_expired` implements D-09's 30-day telemetry value as a callable
-  helper only; nothing calls it at startup or per request.
+  helper that takes its window from the caller's settings (B5.01 passes
+  `ROLEWARD_RETENTION_TELEMETRY_DAYS`); nothing schedules it.
 
 The typed error code is the only fact a failure record adds beyond the request event's own fields.
 `record_error_code` stores it on the request state from `roleward.api.errors`, and
@@ -108,7 +109,7 @@ EVENT_FILE_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 
 #: D-09's telemetry retention value, in days. It is provisional pending legal review (ADR-007) and
-#: is only applied by the `purge_expired` helper.
+#: is the default window `purge_expired` applies when its caller names none.
 TELEMETRY_RETENTION_DAYS: Final[int] = 30
 
 #: Fixed route value for a request no route matched. A raw path never reaches a record.
@@ -465,28 +466,36 @@ class LocalJsonlSink(TelemetrySink):
         ) as handle:
             handle.write(f"{canonical_json(record)}\n")
 
-    def purge_expired(self, now: datetime) -> tuple[Path, ...]:
-        """Delete the event files whose UTC day is older than `TELEMETRY_RETENTION_DAYS`.
+    def purge_expired(
+        self, now: datetime, retention_days: int = TELEMETRY_RETENTION_DAYS
+    ) -> tuple[Path, ...]:
+        """Delete the event files whose UTC day is older than the retention window.
 
         Args:
             now: Current timezone-aware instant. The retention window is measured against its UTC
                 date.
+            retention_days: Window in whole days, defaulting to this module's reviewed
+                `TELEMETRY_RETENTION_DAYS`. B5.01's purge passes the configured
+                `ROLEWARD_RETENTION_TELEMETRY_DAYS`, so the one module that knows the event-file
+                convention stays the one module that deletes a file; a second implementation in
+                `roleward.dev.retention` would be the same pattern written twice. The default keeps
+                every existing caller's behaviour byte-identical.
 
         Returns:
             The deleted files, in name order, so an operator command can report what it removed. A
-            file dated exactly `TELEMETRY_RETENTION_DAYS` days ago is inside the window and stays.
+            file dated exactly `retention_days` days ago is inside the window and stays.
 
         Raises:
             ValueError: If `now` carries no timezone.
 
         Notes:
-            This is a callable helper and nothing calls it: D-09 leaves the purge unscheduled and
-            ADR-007 records that no purge job exists. A name this module did not write is left
-            alone rather than guessed at or deleted.
+            This is a callable helper and nothing schedules it: D-09 leaves the purge unscheduled
+            and ADR-007 records that no purge job exists, so only B5.01's explicit command reaches
+            it. A name this module did not write is left alone rather than guessed at or deleted.
         """
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("purge_expired needs a timezone-aware instant")
-        cutoff = now.astimezone(UTC).date() - timedelta(days=TELEMETRY_RETENTION_DAYS)
+        cutoff = now.astimezone(UTC).date() - timedelta(days=retention_days)
         removed: list[Path] = []
         for path in sorted(self.directory.glob(f"{EVENT_FILE_PREFIX}*{EVENT_FILE_SUFFIX}")):
             day = _event_file_day(path.name)
