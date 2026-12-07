@@ -83,25 +83,58 @@ percentage, a mastery inference or a hiring claim: the gap's four states stay se
 self-report stays `self_reported` while a *different* skill was demonstrated, and a removed employer
 target stays uncovered with its requirement record untouched.
 
-Everything is synthetic and offline: the frozen `backend-01` advert text, the committed `i2-i4`
-corpus sources, `example.invalid` locators, invented answer prose and a copy of the session's
-migrated database template. No test opens a socket, calls a provider or reads a real document, and
-the suite's autouse network guard stays in force.
+The same three journeys through the mounted application (G5.03)
+---------------------------------------------------------------
+Everything below the mounted section walks the facade; the mounted section walks the routes
+`create_app` publishes, because the exit criterion is what a learner reaches over HTTP. Each of the
+three goals is registered, created, walked to its gap and path, and compared after a restart; the
+role journey also approves a plan, applies one reviewed availability change, reads the progress
+document and downloads the export. Both deletions run against the same walked journey: the journey
+deletion is proved to remove the journey, its goal and its path while leaving the owner profile, and
+the account deletion to remove the profile with its goals and paths while leaving the shared
+catalogue byte-identical.
+
+**F-I5-ASSETS-01 still bounds what a template goal proves.** The project and the new-stack journeys
+reach their goal, gap and path and stop there: the committed prompt tree is backend-role only, and
+the planner's rendered request carries no goal identifier, so a per-goal proposal cannot be selected
+for those two. Their tests assert the template targets, the gap items and the path steps, and claim
+no plan.
+
+**F-I5-GOLDEN-01 still bounds the progress read, and `apply` does not close it.** A journey that has
+never had a path change applied serves its derived path at `GET .../path` but cannot answer
+`GET .../path/progress`: progress pins a *stored* path version, and only `apply_path_change` files
+one — while `apply`, like `preview`, requires a stored *current* path and answers `NOT_FOUND`
+without one, so it cannot file the first. The role journey therefore files that first version
+through the adapter (below) and then applies one reviewed availability change after reading the
+path, and only then reads progress; the project and new-stack journeys stop at the path read.
+Nothing here asserts that progress answers on a never-changed journey and nothing here fixes the
+filing.
+
+Everything is synthetic and offline: the frozen `backend-01` advert and candidate texts, the
+committed `i2-i4` corpus sources, `example.invalid` locators, invented answer prose and a copy of
+the session's migrated database template. The mounted section forces fixture mode, fixture search,
+the `test` environment and telemetry off, and reaches the advert through the intake, analysis and
+review routes rather than a seeded document. No test opens a socket, calls a provider or reads a
+real document, and the suite's autouse network guard stays in force.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, cast
 
+import httpx
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import Engine, Table, func, insert, select
+from sqlalchemy.sql.elements import ColumnElement
 
 from roleward.adapters.llm.capabilities import SCRIPTED_CAPABILITIES
 from roleward.adapters.persistence.goals import SqliteGoalStore
@@ -114,22 +147,28 @@ from roleward.adapters.persistence.skill_profile import SqliteSkillProfileStore
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
 from roleward.adapters.persistence.sqlite.metadata import (
+    CANONICAL_ENTRIES,
+    GOALS,
     JOURNEYS,
     OWNERS,
     PLAN_DOCUMENTS,
+    PROJECTIONS,
+    RECORDS,
+    SKILL_PROFILES,
 )
 from roleward.adapters.persistence.sqlite.store import (
     SqliteRecordStore,
     read_transaction,
     write_transaction,
 )
+from roleward.api.app import create_app
 from roleward.api.composition import (
     DEFAULT_OPERATION_HOLDER,
     BoundI2I4Composition,
     build_fixture_research,
     compose_i2_i4,
 )
-from roleward.api.settings import Settings
+from roleward.api.settings import LlmMode, SearchMode, Settings, TelemetryMode
 from roleward.dev.fixtures import load_scenario
 from roleward.engine.contracts.assessment import Attempt, Evaluation
 from roleward.engine.contracts.base import StrictModel
@@ -2101,3 +2140,1246 @@ def test_the_committed_documents_are_accepted(engine: Engine) -> None:
     assert catalog.graph.review_status is KnowledgeStatus.ACCEPTED
     assert catalog.templates.review_status is KnowledgeStatus.ACCEPTED
     assert catalog.review_status() is KnowledgeStatus.ACCEPTED
+
+
+# --- The same three journeys through the mounted application (G5.03) ----------------------------
+#
+# Everything above walks the facade. This section walks the routes `create_app` publishes, because
+# the exit criterion is about what a learner reaches over HTTP: a goal stated, a gap, a path and a
+# progress read, a restart that serves the same bytes, and two deletions that remove exactly what
+# they promised. Every write and read below is a `TestClient` call carrying the session's cookie and
+# `X-CSRF-Token`; no test here calls a service or a composition. One stated exception remains: the
+# first derived path version, which no registered operation files (F-I5-GOLDEN-01).
+
+
+@dataclass(frozen=True, slots=True)
+class MountedJourney:
+    """One journey as the mounted application served it.
+
+    Attributes:
+        owner: Owner identifier the registration minted.
+        journey: `journey:<uuid7>` identifier the create route minted.
+        journey_version: Version the create committed, which the plan start states.
+        csrf: Token every unsafe request of this journey echoed.
+        token: Cookie value the session was issued under; a restart re-presents it as a browser
+            would.
+        plan_version: Approved plan version the role journey rendered, or `None` for a template
+            journey that stops at the path read (F-I5-ASSETS-01).
+        documents: The route answers this module compares, keyed by the name it compares them under.
+            A role journey holds `goal`, `gap`, `path`, `progress` and `download`; the two template
+            journeys stop at `path`.
+    """
+
+    owner: str
+    journey: str
+    journey_version: int
+    csrf: str
+    token: str
+    plan_version: int | None
+    documents: Mapping[str, bytes]
+
+
+#: The mounted application's base URL. `https` matters: the session cookie is `__Host-` scoped.
+MOUNTED_BASE_URL: Final[str] = "https://testserver"
+
+#: Name of the session cookie the registration route sets.
+SESSION_COOKIE: Final[str] = "__Host-roleward_session"
+
+#: One synthetic address per mounted journey; `example.test` is reserved and unroutable.
+MOUNTED_EMAILS: Final[Mapping[GoalType, str]] = {
+    GoalType.ROLE: "golden-role@example.test",
+    GoalType.PROJECT: "golden-project@example.test",
+    GoalType.NEW_STACK: "golden-new-stack@example.test",
+}
+
+#: The learner's own sentence behind the one self-reported skill the profile route stores.
+PROFILE_NOTE: Final[str] = "I used this in one project and read the documentation for the rest."
+
+#: The learner's own words on the one target they add, which a revision records.
+LEARNER_ACTION: Final[str] = "Build one small job and explain where the request key lives."
+
+#: The journey form every mounted journey is created with: the eight 600-minute weeks the facade
+#: scenarios declare, so the plan is scheduled against the same capacity.
+MOUNTED_JOURNEY_FORM: Final[Mapping[str, object]] = {
+    "mode": "career_transition",
+    "starts_on": "2026-01-05",
+    "duration_weeks": len(WEEK_CAPACITY_MINUTES),
+    "hours_per_week": 10,
+}
+
+#: Marker text a stored document might leak into a served one. Each value is private learner
+#: content, provider provenance, an operation-run identifier or a credential shape, so a match in a
+#: served document is a disclosure rather than a formatting difference.
+SERVED_MARKERS: Final[tuple[str, ...]] = (
+    "@example.test",
+    "golden-scripted-v1",
+    "prompt_version",
+    "model_version",
+    "Bearer ",
+    "sk-",
+    "run:",
+    "authorization",
+)
+
+#: The four forced settings every mounted application of this section is created with.
+FORCED_SETTINGS: Final[Mapping[str, object]] = {
+    "env": "test",
+    "llm_mode": LlmMode.FIXTURE,
+    "search_mode": SearchMode.FIXTURE,
+    "telemetry_mode": TelemetryMode.OFF,
+}
+
+
+def _mounted_settings(database_path: Path) -> Settings:
+    """Build the fixture-mode settings one mounted application is created with.
+
+    Args:
+        database_path: Migrated SQLite file the application should serve.
+
+    Returns:
+        Validated settings built from explicit values only, so no developer's `.env` decides what
+        this section proves: fixture mode reaches no provider, fixture search opens no socket and
+        telemetry is off, so the run leaves no file behind.
+    """
+    return Settings(  # type: ignore[call-arg]
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        db_path=database_path,
+        storage_path=database_path.parent / "private",
+        **FORCED_SETTINGS,
+    )
+
+
+@contextmanager
+def _mounted(database_path: Path) -> Generator[tuple[httpx.Client, Engine]]:
+    """Serve one real application over `database_path` and dispose it on exit.
+
+    Args:
+        database_path: Migrated SQLite file the application should serve.
+
+    Yields:
+        The client and the engine the application holds. Entering the client runs the lifespan, so
+        the engine's file handle is released when the block exits and a second application can open
+        the same file — which is what the restart proof needs.
+    """
+    application = create_app(_mounted_settings(database_path))
+    with TestClient(application, base_url=MOUNTED_BASE_URL) as raw:
+        # Starlette types `TestClient` against `httpx2`, which this project does not install.
+        yield cast("httpx.Client", raw), cast("Engine", application.state.engine)
+
+
+def _journey_address(journey: str, suffix: str = "") -> str:
+    """Build one journey-scoped address of the mounted surface.
+
+    Args:
+        journey: Journey identifier the path names.
+        suffix: Resource segment after the journey, for example `/goal-gap`.
+
+    Returns:
+        The absolute path, so a test states the address it drives rather than composing it twice.
+    """
+    return f"/api/v1/journeys/{journey}{suffix}"
+
+
+def _write_headers(csrf: str, token: str, *, key: str | None = None) -> dict[str, str]:
+    """Build the headers of one unsafe mounted request.
+
+    The cookie is stated on the request rather than left to the client's jar, so a test that signs a
+    second principal in still writes as the session it names.
+
+    Args:
+        csrf: Session token the request must echo in `X-CSRF-Token`.
+        token: Cookie value of the same session.
+        key: `Idempotency-Key` value, for the routes that require one.
+
+    Returns:
+        The cookie header, the CSRF header, the declared JSON media type and the replay key when one
+        is stated.
+    """
+    headers = {
+        "Cookie": f"{SESSION_COOKIE}={token}",
+        "X-CSRF-Token": csrf,
+        "Content-Type": "application/json",
+    }
+    if key is not None:
+        headers["Idempotency-Key"] = key
+    return headers
+
+
+def _session_headers(token: str) -> dict[str, str]:
+    """Build the headers of one signed-in read.
+
+    Args:
+        token: Cookie value the session was issued under.
+
+    Returns:
+        The `Cookie` header a browser would send, so a read presents the same principal.
+    """
+    return {"Cookie": f"{SESSION_COOKIE}={token}"}
+
+
+def _json_body(document: Mapping[str, object]) -> bytes:
+    """Encode one request body exactly as a client sends it.
+
+    Args:
+        document: JSON-shaped request body.
+
+    Returns:
+        The UTF-8 bytes, so a written body states its own content type rather than borrowing one.
+    """
+    return json.dumps(document).encode("utf-8")
+
+
+def _result(response: httpx.Response) -> Mapping[str, object]:
+    """Return the `result` document of one success envelope.
+
+    Args:
+        response: Success response in the shared envelope.
+
+    Returns:
+        The result document as a mapping of string keys to JSON-shaped values.
+
+    Raises:
+        AssertionError: If the response is not a success or carries no result object, so a refusal
+            fails where it happened instead of at a later `KeyError`.
+    """
+    assert response.status_code in {200, 201}, response.text
+    document = cast("dict[str, object]", response.json())
+    result = document["result"]
+    assert isinstance(result, dict), response.text
+    return cast("Mapping[str, object]", result)
+
+
+def _as_int(value: object) -> int:
+    """Return one JSON number as an integer.
+
+    Args:
+        value: JSON value expected to be an integer.
+
+    Returns:
+        The integer.
+
+    Raises:
+        AssertionError: If the value is not an integer, which would mean the served document
+            changed shape.
+    """
+    assert isinstance(value, int) and not isinstance(value, bool), value
+    return value
+
+
+def _as_text(value: object) -> str:
+    """Return one JSON string as text.
+
+    Args:
+        value: JSON value expected to be a string.
+
+    Returns:
+        The string.
+
+    Raises:
+        AssertionError: If the value is not a string, which would mean the served document changed
+            shape.
+    """
+    assert isinstance(value, str), value
+    return value
+
+
+def _registered(client: httpx.Client, goal_type: GoalType) -> tuple[str, str, str]:
+    """Register one synthetic account and return its owner, CSRF token and cookie token.
+
+    Args:
+        client: Client whose cookie jar receives the session cookie.
+        goal_type: Journey whose synthetic address is registered.
+
+    Returns:
+        The minted owner identifier, the session's CSRF token and the cookie token.
+    """
+    response = client.post(
+        "/api/v1/auth/register",
+        json={"email": MOUNTED_EMAILS[goal_type], "password": "correct horse battery staple"},
+    )
+    result = _result(response)
+    token = client.cookies.get(SESSION_COOKIE)
+    assert token is not None, "the registration route sets the session cookie the reads present"
+    return _as_text(result["owner_id"]), _as_text(result["csrf_token"]), token
+
+
+def _witness(client: httpx.Client) -> tuple[str, str, str]:
+    """Register a second, independent owner that reads the shared catalogue.
+
+    Args:
+        client: Client whose cookie jar is replaced by the witness session; a caller keeps the
+            token of the session it cares about and presents it explicitly afterwards.
+
+    Returns:
+        The witness owner identifier, its CSRF token and its cookie token.
+    """
+    registered = client.post(
+        "/api/v1/auth/register",
+        json={"email": "golden-witness@example.test", "password": "correct horse battery staple"},
+    )
+    result = _result(registered)
+    token = client.cookies.get(SESSION_COOKIE)
+    assert token is not None, "the witness registration sets its own session cookie"
+    return _as_text(result["owner_id"]), _as_text(result["csrf_token"]), token
+
+
+def _captured_text(
+    client: httpx.Client,
+    csrf: str,
+    token: str,
+    journey: str,
+    *,
+    kind: str,
+    title: str,
+    text: str,
+) -> str:
+    """Save one synthetic text through the mounted intake route.
+
+    Args:
+        client: Signed-in client.
+        csrf: Session CSRF token the save echoes.
+        token: Cookie value of the same session.
+        journey: Journey the input belongs to.
+        kind: Documented source kind the snapshot records, `job_text` or `candidate_text`.
+        title: Display title the snapshot records.
+        text: Exact text to store: the committed `backend-01` fixture, never a real document.
+
+    Returns:
+        The `source:<uuid7>` identifier the route minted.
+    """
+    captured = _result(
+        client.post(
+            _journey_address(journey, "/inputs"),
+            content=_json_body(
+                {
+                    "kind": kind,
+                    "title": title,
+                    "applicability": "Backend platform roles",
+                    "text": text,
+                }
+            ),
+            headers=_write_headers(csrf, token, key=f"golden-mounted-input-{kind}"),
+        )
+    )
+    return _as_text(captured["source_id"])
+
+
+def _analysed(
+    client: httpx.Client, csrf: str, token: str, journey: str, *, kind: str, source: str
+) -> str:
+    """Run one analyst over one saved snapshot through the mounted analysis route.
+
+    Args:
+        client: Signed-in client.
+        csrf: Session CSRF token the start echoes.
+        token: Cookie value of the same session.
+        journey: Journey the analysis belongs to.
+        kind: Analysis kind the route selects, `job` or `candidate`.
+        source: `source:<uuid7>` identifier the analysis reads.
+
+    Returns:
+        The `run:<uuid7>` identifier the start committed.
+    """
+    started = client.post(
+        _journey_address(journey, "/analyses"),
+        content=_json_body({"kind": kind, "source_id": source}),
+        headers=_write_headers(csrf, token, key=f"golden-mounted-analysis-{kind}"),
+    )
+    assert started.status_code == 201, started.text
+    # The start envelope names the run at its top level, beside `result`, because an operation run
+    # is the transport's own fact rather than a property of the analysis it committed.
+    return _as_text(cast("Mapping[str, object]", started.json())["run_id"])
+
+
+def _reviewed_analysis(client: httpx.Client, csrf: str, token: str, journey: str) -> str:
+    """Capture, analyse and review the committed advert so a role goal can derive its targets.
+
+    A role goal's targets come from the reviewed requirements a saved advert was analysed into, so
+    the advert and the candidate CV travel the mounted intake, analysis and review routes before the
+    goal is stated. These are the same routes the I1 golden journey drives; the goal layer then
+    reads what they committed, which is why nothing in this section is seeded.
+
+    Args:
+        client: Signed-in client.
+        csrf: Session CSRF token the writes echo.
+        token: Cookie value of the same session.
+        journey: Journey the inputs and analyses belong to.
+
+    Returns:
+        The `source:<uuid7>` identifier of the saved advert, which the role goal names.
+    """
+    scenario = load_scenario(JOB_SCENARIO)
+    advert = _captured_text(
+        client,
+        csrf,
+        token,
+        journey,
+        kind="job_text",
+        title="Synthetic platform advert",
+        text=_job_text(),
+    )
+    candidate = scenario.candidate_text
+    assert candidate is not None, "the committed scenario carries the CV this analysis reads"
+    cv = _captured_text(
+        client,
+        csrf,
+        token,
+        journey,
+        kind="candidate_text",
+        title="Synthetic candidate CV",
+        text=candidate,
+    )
+    gaps = client.post(
+        _journey_address(journey, "/analyses"),
+        content=_json_body(
+            {
+                "kind": "gaps",
+                "job_run_id": _analysed(client, csrf, token, journey, kind="job", source=advert),
+                "candidate_run_id": _analysed(
+                    client, csrf, token, journey, kind="candidate", source=cv
+                ),
+            }
+        ),
+        headers=_write_headers(csrf, token, key="golden-mounted-analysis-gaps"),
+    )
+    assert gaps.status_code == 201, gaps.text
+    gap_run = _as_text(cast("Mapping[str, object]", gaps.json())["run_id"])
+    findings = _result(
+        client.get(
+            _journey_address(journey, f"/analyses/{gap_run}/gaps"),
+            headers=_session_headers(token),
+        )
+    )["findings"]
+    assert isinstance(findings, list) and findings, "the gap run committed at least one finding"
+    for finding in cast("list[object]", findings):
+        analysed = cast("Mapping[str, object]", finding)
+        identifier = _as_text(analysed["gap_id"])
+        # A finding is confirmed at the version the read published, so a later version would be a
+        # stale expectation rather than a silent overwrite. The profile identifier is the finding's
+        # own, which is what the review service files the confirmation against.
+        _result(
+            client.put(
+                _journey_address(journey, "/gap-review"),
+                content=_json_body(
+                    {
+                        "gap_id": identifier,
+                        "expected_version": _as_int(analysed["gap_version"]),
+                        "profile_id": f"profile:{identifier.removeprefix('gap:')}",
+                        "expected_profile_version": None,
+                        "intent": "confirm",
+                        "note": "Reviewed against the saved advert.",
+                        "corrected_at": "2026-12-09T08:00:00Z",
+                    }
+                ),
+                headers=_write_headers(csrf, token, key=f"golden-mounted-review-{identifier[-6:]}"),
+            )
+        )
+    return advert
+
+
+def _created_journey(
+    client: httpx.Client, csrf: str, goal_type: GoalType, token: str
+) -> tuple[str, int]:
+    """Create one journey through the mounted route.
+
+    Args:
+        client: Signed-in client.
+        csrf: Session CSRF token the create echoes.
+        goal_type: Goal kind whose replay key names the create.
+
+    Returns:
+        The minted `journey:<uuid7>` identifier and the version the create committed.
+    """
+    result = _result(
+        client.post(
+            "/api/v1/journeys",
+            content=_json_body(MOUNTED_JOURNEY_FORM),
+            headers=_write_headers(csrf, token, key=f"golden-mounted-journey-{goal_type.value}"),
+        )
+    )
+    return _as_text(result["journey_id"]), _as_int(result["version"])
+
+
+def _saved_profile(client: httpx.Client, csrf: str, scenario: GoalScenario, token: str) -> None:
+    """Save the scenario's one self-reported skill through the mounted profile route.
+
+    Args:
+        client: Signed-in client.
+        csrf: Session CSRF token the save echoes.
+        scenario: Journey whose self-report skill is stated.
+        token: Cookie value of the same session.
+    """
+    skills: list[Mapping[str, object]] = [
+        {
+            "skill_id": scenario.profile_skill,
+            "level": SelfReportedLevel.PROJECT_USE.value,
+            "experience_ids": [],
+            "note": PROFILE_NOTE,
+        }
+    ]
+    _result(
+        client.put(
+            "/api/v1/skill-profile",
+            content=_json_body({"skills": skills, "corrections": [], "expected_version": None}),
+            headers=_write_headers(csrf, token),
+        )
+    )
+
+
+def _stated_goal(
+    client: httpx.Client,
+    csrf: str,
+    token: str,
+    journey: str,
+    scenario: GoalScenario,
+    advert: str,
+) -> Mapping[str, object]:
+    """State the scenario's goal through the mounted route.
+
+    Args:
+        client: Signed-in client.
+        csrf: Session CSRF token the statement echoes.
+        journey: Journey the goal belongs to.
+        scenario: Goal kind, title, outcome and provenance the request states.
+        advert: `source:<uuid7>` identifier of the journey's saved job text.
+
+    Returns:
+        The committed goal document.
+    """
+    return _result(
+        client.post(
+            _journey_address(journey, "/goal"),
+            content=_json_body(
+                {
+                    "type": scenario.goal_type.value,
+                    "title": scenario.title,
+                    "outcome": scenario.outcome,
+                    # Exactly the provenance the goal type allows: a role goal pins the saved advert
+                    # and a template goal pins the reviewed slug. Sending both would be refused.
+                    "job_snapshot_ref": (advert if scenario.goal_type is GoalType.ROLE else None),
+                    "template_slug": scenario.template_slug,
+                    "expected_version": None,
+                }
+            ),
+            headers=_write_headers(csrf, token),
+        )
+    )
+
+
+def _revised_goal(
+    client: httpx.Client, csrf: str, token: str, journey: str, scenario: GoalScenario, version: int
+) -> Mapping[str, object] | None:
+    """Apply the scenario's one target revision through the mounted route.
+
+    Args:
+        client: Signed-in client.
+        csrf: Session CSRF token the revision echoes.
+        journey: Journey the goal belongs to.
+        scenario: Journey whose revision is stated.
+        version: Goal version the revision is asserted against.
+
+    Returns:
+        The revised goal document, or `None` when the scenario states no revision, so a caller can
+        tell "no revision" from "a revision that changed nothing".
+    """
+    if scenario.removal_skill is not None:
+        removal: tuple[str, ...] = (scenario.removal_skill,)
+        addition: tuple[str, ...] = ()
+    elif scenario.goal_type is GoalType.NEW_STACK:
+        removal = ()
+        addition = (LEARNER_ADDED_SKILL,)
+    else:
+        return None
+    return _result(
+        client.put(
+            _journey_address(journey, "/goal-targets"),
+            content=_json_body(
+                {
+                    "add_skill_ids": list(addition),
+                    "remove_skill_ids": list(removal),
+                    "learner_action": LEARNER_ACTION,
+                    "expected_version": version,
+                }
+            ),
+            headers=_write_headers(csrf, token),
+        )
+    )
+
+
+def _generated_and_approved(
+    client: httpx.Client, csrf: str, token: str, journey: str, version: int
+) -> int:
+    """Generate one draft plan and approve it through the mounted plan routes.
+
+    The plan surface is mounted, so both writes are route calls with their own replay keys. The
+    facade's `generate_plan` registration is a separate defect (F-I5-GOLDEN-03), and this section
+    therefore drives the route a learner would rather than the facade the earlier tests drive.
+
+    Args:
+        client: Signed-in client.
+        csrf: Session CSRF token both unsafe writes echo.
+        journey: Journey the plan belongs to.
+        version: Journey version the generation states.
+
+    Returns:
+        The approved plan version, which the export renders and the progress report names.
+    """
+    draft = _as_int(
+        _result(
+            client.post(
+                _journey_address(journey, "/plans"),
+                content=_json_body({"expected_journey_version": version}),
+                headers=_write_headers(csrf, token, key=f"golden-mounted-plan-{journey[-4:]}"),
+            )
+        )["plan_version"]
+    )
+    approved = _result(
+        client.post(
+            _journey_address(journey, f"/plans/{draft}/approve"),
+            content=_json_body({"expected_version": draft, "acknowledge_uncovered": True}),
+            headers=_write_headers(csrf, token, key=f"golden-mounted-approval-{journey[-4:]}"),
+        )
+    )
+    return _as_int(approved["plan_version"])
+
+
+def _applied_change(
+    client: httpx.Client,
+    csrf: str,
+    token: str,
+    journey: str,
+    *,
+    goal_version: int,
+    path_version: int,
+) -> Mapping[str, object]:
+    """Preview one reviewed availability change and apply exactly the preview it returned.
+
+    Args:
+        client: Signed-in client.
+        csrf: Session CSRF token both unsafe writes echo.
+        journey: Journey the path belongs to.
+        goal_version: Goal version the change is aimed at.
+        path_version: Path version the learner is looking at.
+
+    Returns:
+        The stored successor path document.
+    """
+    preview = _result(
+        client.post(
+            _journey_address(journey, "/path/preview-change"),
+            content=_json_body(
+                {
+                    "expected_path_version": path_version,
+                    "goal_version": goal_version,
+                    "profile_version": 1,
+                    "availability_minutes": 480,
+                    "note": "I have eight hours a week rather than ten.",
+                }
+            ),
+            headers=_write_headers(csrf, token),
+        )
+    )
+    return _result(
+        client.post(
+            _journey_address(journey, "/path/apply-change"),
+            content=_json_body(
+                {"preview": preview, "expected_path_version": path_version, "approved": True}
+            ),
+            headers=_write_headers(csrf, token),
+        )
+    )
+
+
+def _served_export(
+    client: httpx.Client, csrf: str, journey: str, plan_version: int, token: str
+) -> httpx.Response:
+    """Render one journey's export through the mounted route.
+
+    Args:
+        client: Signed-in client.
+        csrf: Session CSRF token the render echoes.
+        journey: Journey the export belongs to.
+        plan_version: Approved plan version to render.
+
+    Returns:
+        The render response.
+    """
+    return client.post(
+        _journey_address(journey, "/export"),
+        content=_json_body({"plan_version": plan_version}),
+        headers=_write_headers(csrf, token, key=f"golden-mounted-export-{journey[-4:]}"),
+    )
+
+
+def _filed_first_path(
+    engine: Engine, scope: Scope, path: httpx.Response, gap: httpx.Response
+) -> None:
+    """File the first derived path version, which no registered operation files.
+
+    Finding F-I5-GOLDEN-01, restated because this section otherwise reaches no service: the path
+    read answers the derived document at version 1 without storing it, `apply_path_change` requires
+    a stored current path, and the progress fold pins a stored version. This test therefore files
+    the document the route just answered, through the same adapter the composition binds, and every
+    value in that row was derived by the engine on the line above. It is not a repair: the defect is
+    parked with its own evidence and its own card, and this module does not fix it.
+
+    Args:
+        engine: The application's engine over the migrated database.
+        scope: Owner and journey the path belongs to.
+        path: The path read this version is filed from.
+        gap: The gap read whose watermark the path was ordered at.
+    """
+    SqliteSkillPathStore(engine).store_path(
+        scope,
+        SkillPathVersion.model_validate(path.json()["result"]),
+        watermark=GoalGap.model_validate(gap.json()["result"]).watermark,
+        stored_at=FIRST_INSTANT,
+    )
+
+
+def _walk_mounted_journey(
+    client: httpx.Client, engine: Engine, scenario: GoalScenario
+) -> MountedJourney:
+    """Walk one goal kind through the mounted routes this card lists.
+
+    The order is the learner's: register, create the journey, save the profile, state the goal and
+    its one revision, read the gap and the path. The role journey then approves a plan, files the
+    first path version (F-I5-GOLDEN-01), applies one reviewed availability change, reads the
+    progress document and renders the export. The project and new-stack journeys stop at the path
+    read: the planner's scripted selection cannot choose a per-goal proposal, so their journey
+    reaches the goal, the gap and the path and no plan (F-I5-ASSETS-01).
+
+    Args:
+        client: A client whose cookie jar is empty when this is called.
+        engine: The application's engine, used only for the two filings named above.
+        scenario: Goal kind the journey states.
+
+    Returns:
+        The journey with every document the routes answered.
+    """
+    owner, csrf, token = _registered(client, scenario.goal_type)
+    journey, journey_version = _created_journey(client, csrf, scenario.goal_type, token)
+    advert = JOB_SNAPSHOT
+    if scenario.goal_type is GoalType.ROLE:
+        # A role goal's targets come from a saved advert's reviewed requirements, so the advert is
+        # captured, analysed and reviewed through the mounted intake, analysis and review routes
+        # before the goal is stated. These are the same routes the I1 golden journey drives; the
+        # goal layer then reads what they committed, which is why nothing here is seeded.
+        advert = _reviewed_analysis(client, csrf, token, journey)
+    _saved_profile(client, csrf, scenario, token)
+    goal = _stated_goal(client, csrf, token, journey, scenario, advert)
+    revision = _revised_goal(client, csrf, token, journey, scenario, _as_int(goal["version"]))
+    settled = goal if revision is None else revision
+    gap = client.get(_journey_address(journey, "/goal-gap"))
+    path = client.get(_journey_address(journey, "/path"))
+    assert gap.status_code == 200, gap.text
+    assert path.status_code == 200, path.text
+    documents: dict[str, bytes] = {
+        "goal": client.get(_journey_address(journey, "/goal")).content,
+        "gap": gap.content,
+        "path": path.content,
+    }
+    plan_version: int | None = None
+    if scenario.goal_type is GoalType.ROLE:
+        plan_version = _generated_and_approved(client, csrf, token, journey, journey_version)
+        _filed_first_path(engine, Scope(owner_id=owner, journey_id=journey), path, gap)
+        applied = _applied_change(
+            client,
+            csrf,
+            token,
+            journey,
+            goal_version=_as_int(settled["version"]),
+            path_version=_as_int(path.json()["result"]["version"]),
+        )
+        assert _as_int(applied["version"]) == _as_int(path.json()["result"]["version"]) + 1
+        # The gap is read again here because the approved plan links objectives to its items, so
+        # the settled gap is the document a restart must reproduce; the earlier read is the one the
+        # learner reviewed before any plan existed.
+        settled = client.get(_journey_address(journey, "/goal-gap"))
+        assert settled.status_code == 200, settled.text
+        documents["gap"] = settled.content
+        progress = client.get(_journey_address(journey, "/path/progress"))
+        assert progress.status_code == 200, progress.text
+        documents["progress"] = progress.content
+        # The render's own envelope names the instant it rendered at, so the artefact this section
+        # compares across a restart is the note the render filed: the bytes the download serves.
+        render = _served_export(client, csrf, journey, plan_version, token)
+        assert render.status_code == 201, render.text
+        documents["download"] = client.get(_journey_address(journey, "/export")).content
+    return MountedJourney(
+        owner=owner,
+        journey=journey,
+        journey_version=journey_version,
+        csrf=csrf,
+        token=token,
+        plan_version=plan_version,
+        documents=documents,
+    )
+
+
+def _sections_of(markdown: str) -> tuple[str, ...]:
+    """Return the numbered curriculum sections one export Markdown carries.
+
+    Args:
+        markdown: The complete `obsidian.md` text.
+
+    Returns:
+        The eight `## <n>. <title>` headings, in document order, so a test can state that the
+        canonical curriculum is present without re-listing it.
+    """
+    return tuple(line for line in markdown.splitlines() if re.fullmatch(r"## [1-8]\. .+", line))
+
+
+def _document(served: MountedJourney, name: str) -> Mapping[str, object]:
+    """Return one served envelope's `result` document.
+
+    Args:
+        served: The journey whose documents were captured.
+        name: Document name, for example `gap`.
+
+    Returns:
+        The envelope's result as a mapping.
+    """
+    envelope = cast("dict[str, object]", json.loads(served.documents[name]))
+    result = envelope["result"]
+    assert isinstance(result, dict), served.documents[name][:200]
+    return cast("Mapping[str, object]", result)
+
+
+def _markdown(served: MountedJourney) -> str:
+    """Return the export Markdown the download route served.
+
+    Args:
+        served: The role journey whose export was rendered.
+
+    Returns:
+        The complete `obsidian.md` text, decoded from the bytes the download answered.
+    """
+    return served.documents["download"].decode("utf-8")
+
+
+def _rows(engine: Engine, table: Table, *where: ColumnElement[bool]) -> int:
+    """Count one table's rows, filtered by whatever the caller states.
+
+    Args:
+        engine: Engine over this test's migrated database.
+        table: Table to count, so the count cannot widen to another family.
+        *where: Optional SQLAlchemy predicates.
+
+    Returns:
+        The number of matching stored rows.
+    """
+    statement = select(func.count()).select_from(table)
+    for predicate in where:
+        statement = statement.where(predicate)
+    with read_transaction(engine) as connection:
+        return int(connection.execute(statement).scalar_one())
+
+
+def _receipt_counts(response: httpx.Response) -> Mapping[str, int]:
+    """Return one deletion receipt's per-table counts.
+
+    Args:
+        response: Success response of a deletion route.
+
+    Returns:
+        Row count per table the receipt names, read from the receipt the transaction wrote.
+    """
+    counts = _result(response)["counts"]
+    assert isinstance(counts, list), response.text
+    return {
+        _as_text(cast("Mapping[str, object]", count)["table"]): _as_int(
+            cast("Mapping[str, object]", count)["rows"]
+        )
+        for count in cast("list[object]", counts)
+    }
+
+
+def test_a_role_goal_completes_through_the_mounted_routes(migrated_db_path: Path) -> None:
+    """A role goal states, reads its gap and path, approves a plan and reads progress.
+
+    Every stage is a route call with the session cookie and `X-CSRF-Token`. F-I5-GOLDEN-01 shapes
+    one step: the journey applies one reviewed availability change after reading the path, because
+    the progress fold pins a *stored* path version and only `apply_path_change` files one.
+    """
+    with _mounted(migrated_db_path) as (client, _engine):
+        served = _walk_mounted_journey(client, _engine, SCENARIOS[0])
+        headers = _session_headers(served.token)
+        # The profile the journey saved is still the owner's own document after the walk.
+        profile = client.get("/api/v1/skill-profile", headers=headers)
+        goal_read = client.get(_journey_address(served.journey, "/goal"), headers=headers)
+        gap_read = client.get(_journey_address(served.journey, "/goal-gap"), headers=headers)
+        path_read = client.get(_journey_address(served.journey, "/path"), headers=headers)
+        progress_read = client.get(
+            _journey_address(served.journey, "/path/progress"), headers=headers
+        )
+
+    goal = Goal.model_validate(goal_read.json()["result"])
+    gap = GoalGap.model_validate(gap_read.json()["result"])
+    path = SkillPathVersion.model_validate(path_read.json()["result"])
+    report = cast("Mapping[str, object]", progress_read.json()["result"])
+
+    # The goal the route serves is the revised version, with the provenance a role goal allows: no
+    # template, every target an employer requirement, and the removed target gone from the goal.
+    assert profile.status_code == 200, profile.text
+    assert goal.type is GoalType.ROLE
+    assert goal.template_slug is None and goal.template_version is None
+    assert goal.version == 2
+    assert {target.basis for target in goal.targets} == {TargetBasis.JOB_REQUIREMENT}
+    assert REMOVED_SKILL not in {target.skill_id for target in goal.targets}
+    # The gap and the path pin that version, and the path is a real document: ordered steps, the
+    # reviewed graph version, and a hash over exactly those steps.
+    assert gap.goal_version == goal.version
+    assert gap.target_count == len(goal.targets)
+    assert gap.graph_version == _catalog().graph_version()
+    assert path.goal_version == goal.version and path.profile_version == 1
+    assert path.steps and path.graph_version == _catalog().graph_version()
+    # The progress read answers both members, and the fold pins the applied successor rather than
+    # the version the learner first reviewed.
+    assert progress_read.status_code == 200, progress_read.text
+    fold = cast("Mapping[str, object]", report["progress_check"])
+    metrics = cast("Mapping[str, object]", report["progress_report"])
+    assert _as_int(fold["path_version"]) == path.version + 1
+    assert _as_int(fold["goal_version"]) == goal.version
+    assert _as_int(metrics["path_version"]) == _as_int(fold["path_version"])
+    # Nothing has been attempted yet, so the report states zero minutes learned and no skill row
+    # rather than a placeholder or an inferred state.
+    assert metrics["skills"] == []
+    assert _as_int(metrics["demonstrated"]) == 0
+    assert _as_int(metrics["learned_minutes"]) == 0
+    # The export renders the approved plan and files it, so the download answers the filed bytes as
+    # UTF-8 Markdown in an attachment named for the plan version.
+    markdown = _markdown(served)
+    assert markdown.startswith('---\nartifact: "roleward-journey-export"')
+    assert "plan_version: 2" in markdown
+    assert len(_sections_of(markdown)) == 8
+    # The derived reads are private preparation state, so they are uncacheable.
+    assert "no-store" in progress_read.headers["cache-control"]
+    assert "no-store" in gap_read.headers["cache-control"]
+    assert "no-store" in path_read.headers["cache-control"]
+
+
+def test_a_project_goal_reads_its_template_targets_gap_and_path_through_the_mounted_routes(
+    migrated_db_path: Path,
+) -> None:
+    """A project goal reaches its goal, gap and path over HTTP, and stops at the path read.
+
+    The template's targets arrive labelled from the reviewed document, the gap reports one item per
+    target at the pins the goal states, and the path orders them. No plan is generated: the
+    planner's scripted selection cannot choose a per-goal proposal (F-I5-ASSETS-01), so this journey
+    proves the goal layer and states no plan claim.
+    """
+    with _mounted(migrated_db_path) as (client, engine):
+        served = _walk_mounted_journey(client, engine, SCENARIOS[1])
+        # The journey stops at the path read, so a progress read is refused rather than answered
+        # with an empty document: no plan was generated for it (F-I5-ASSETS-01) and no path version
+        # was filed, which are the two facts the fold needs (F-I5-GOLDEN-01).
+        unplanned = client.get(
+            _journey_address(served.journey, "/path/progress"),
+            headers=_session_headers(served.token),
+        )
+
+    goal = Goal.model_validate(_document(served, "goal"))
+    gap = GoalGap.model_validate(_document(served, "gap"))
+    path = SkillPathVersion.model_validate(_document(served, "path"))
+
+    # The template is the reviewed document the catalogue serves, at its own version, and every
+    # target carries the project template's basis rather than an employer or learner label.
+    assert goal.type is GoalType.PROJECT
+    assert goal.template_slug == PROJECT_TEMPLATE
+    assert goal.template_version == _catalog().template_version()
+    assert {target.basis for target in goal.targets} == {TargetBasis.PROJECT_TEMPLATE}
+    # The gap reports every target as one item and pins the goal the route committed.
+    assert gap.goal_version == goal.version
+    assert gap.target_count == len(goal.targets) == len(gap.items)
+    assert {item.skill_id for item in gap.items} >= {target.skill_id for target in goal.targets}
+    # The path covers exactly the gap items that are not evidenced, and pins the same goal and
+    # profile versions, so a missing or unknown target is a step rather than a silent omission.
+    assert path.goal_version == goal.version
+    assert path.profile_version == 1
+    unearned = {item.skill_id for item in gap.items if item.state is not GoalGapState.EVIDENCED}
+    assert {step.skill_id for step in path.steps} == unearned
+    # The journey holds no plan, so no progress read is claimed for it: the route answers the
+    # not-found an unknown identifier answers rather than an empty document, and the walk captured
+    # no progress answer to compare.
+    assert unplanned.status_code == 404, unplanned.text
+    assert "progress" not in served.documents
+
+
+def test_a_new_stack_goal_reads_its_template_targets_gap_and_path_through_the_mounted_routes(
+    migrated_db_path: Path,
+) -> None:
+    """A new-stack goal reaches its goal, gap and path, including the target the learner added.
+
+    The reviewed stack template supplies the goal's targets and the learner adds one canonical
+    skill, which arrives as a `learner_added` target and reaches both the gap and the path. As with
+    the project journey, no plan is generated (F-I5-ASSETS-01).
+    """
+    with _mounted(migrated_db_path) as (client, engine):
+        served = _walk_mounted_journey(client, engine, SCENARIOS[2])
+        unplanned = client.get(
+            _journey_address(served.journey, "/path/progress"),
+            headers=_session_headers(served.token),
+        )
+
+    goal = Goal.model_validate(_document(served, "goal"))
+    gap = GoalGap.model_validate(_document(served, "gap"))
+    path = SkillPathVersion.model_validate(_document(served, "path"))
+
+    assert goal.type is GoalType.NEW_STACK
+    assert goal.template_slug == NEW_STACK_TEMPLATE
+    assert goal.template_version == _catalog().template_version()
+    bases = {target.basis for target in goal.targets}
+    # The template's own targets keep the stack basis, and the added skill is labelled as the
+    # learner's own rather than borrowed from the reviewed document.
+    assert TargetBasis.STACK_TEMPLATE in bases
+    assert TargetBasis.LEARNER_ADDED in bases
+    added = next(target for target in goal.targets if target.skill_id == LEARNER_ADDED_SKILL)
+    assert added.basis is TargetBasis.LEARNER_ADDED
+    assert added.source_ref is None and added.source_version is None
+    # The added target is a gap item and a real step of the path, so it was not silently dropped.
+    added_item = _gap_item(gap, LEARNER_ADDED_SKILL)
+    assert added_item.basis is TargetBasis.LEARNER_ADDED
+    assert LEARNER_ADDED_SKILL in {step.skill_id for step in path.steps}
+    assert path.goal_version == goal.version
+    # As with the project journey, the progress read is refused rather than answered empty.
+    assert unplanned.status_code == 404, unplanned.text
+    assert "progress" not in served.documents
+
+
+def test_a_restart_returns_byte_identical_documents_for_every_goal(migrated_db_path: Path) -> None:
+    """A second application over the same file serves the same bytes for all three goals.
+
+    Each journey is walked, its routes' answers captured as bytes, the application disposed and a
+    second `create_app` opened over the same migrated file. The second application re-presents the
+    first session's cookie and every captured document is compared as bytes — the envelopes with
+    their content hashes, versions and pins included.
+    """
+    first: dict[GoalType, MountedJourney] = {}
+    with _mounted(migrated_db_path) as (client, engine):
+        for scenario in SCENARIOS:
+            first[scenario.goal_type] = _walk_mounted_journey(client, engine, scenario)
+
+    with _mounted(migrated_db_path) as (restarted, _engine):
+        for scenario in SCENARIOS:
+            served = first[scenario.goal_type]
+            headers = _session_headers(served.token)
+            # The session cookie is re-presented rather than a new sign-in performed, so the
+            # restart proves the stored session and the stored documents together.
+            again = {
+                "goal": restarted.get(
+                    _journey_address(served.journey, "/goal"), headers=headers
+                ).content,
+                "gap": restarted.get(
+                    _journey_address(served.journey, "/goal-gap"), headers=headers
+                ).content,
+                "path": restarted.get(
+                    _journey_address(served.journey, "/path"), headers=headers
+                ).content,
+            }
+            for name, document in again.items():
+                assert document == served.documents[name], (scenario.goal_type, name)
+            if scenario.goal_type is not GoalType.ROLE:
+                continue
+            # The role journey's two derived reads are compared the same way. The export is *not*
+            # compared as a render answer: its front matter records the instant the render ran, so
+            # two renders of one plan version differ by that field alone. What a restart must
+            # reproduce is the note the render filed, which the download serves — and a second
+            # render at the same plan version files no second note.
+            progress = restarted.get(
+                _journey_address(served.journey, "/path/progress"), headers=headers
+            )
+            assert progress.status_code == 200, progress.text
+            assert progress.content == served.documents["progress"]
+            assert served.plan_version is not None
+            export = restarted.post(
+                _journey_address(served.journey, "/export"),
+                content=_json_body({"plan_version": served.plan_version}),
+                headers=_write_headers(
+                    served.csrf, served.token, key=f"golden-mounted-export-{served.journey[-4:]}"
+                ),
+            )
+            assert export.status_code == 201, export.text
+            # The render names the same approved plan version, so the note it files is the one the
+            # first render filed and the download keeps answering those bytes.
+            artefact = cast("Mapping[str, object]", _result(export)["export"])
+            assert _as_int(artefact["plan_version"]) == served.plan_version
+            download = restarted.get(_journey_address(served.journey, "/export"), headers=headers)
+            assert download.content == served.documents["download"]
+            assert download.headers["content-type"].startswith("text/markdown")
+            # One filed note exists for the plan version, so the second render added none.
+            assert (
+                _rows(
+                    _engine,
+                    PROJECTIONS,
+                    PROJECTIONS.c.kind == "export",
+                    PROJECTIONS.c.journey_id == served.journey,
+                )
+                == 1
+            )
+
+
+def test_journey_deletion_removes_the_goal_and_the_path_and_keeps_the_profile(
+    migrated_db_path: Path,
+) -> None:
+    """A journey deletion removes the journey, its goal and its path, and leaves the profile.
+
+    The role journey is walked, the deletion is sent to the route with the journey version the
+    create committed, and the receipt is read from the route's own answer. The proof that the
+    deletion reached exactly what it named is then two facts: the row counts of the goal and path
+    families are zero, and the owner-scoped profile still reads the document it read before.
+    """
+    with _mounted(migrated_db_path) as (client, engine):
+        served = _walk_mounted_journey(client, engine, SCENARIOS[0])
+        headers = _session_headers(served.token)
+        profile_before = client.get("/api/v1/skill-profile", headers=headers).content
+        goals_before = _rows(engine, GOALS)
+        # Every derived projection of the journey, not only the path family: the gap, the path
+        # versions and the step-progress fold all live in the one `projections` table, so the
+        # family the receipt names is that table's whole journey-scoped inventory.
+        projections_before = _rows(engine, PROJECTIONS)
+        assert projections_before > 0
+
+        deleted = client.request(
+            "DELETE",
+            _journey_address(served.journey),
+            content=_json_body({"expected_version": served.journey_version, "confirmed": True}),
+            headers=_write_headers(served.csrf, served.token),
+        )
+
+        receipt = _receipt_counts(deleted)
+        # The receipt is the route's own answer: it names the journey it removed, states one count
+        # per family and never names a profile, because a profile is not journey data.
+        assert _as_text(_result(deleted)["target"]) == "journey"
+        assert _as_text(_result(deleted)["journey_id"]) == served.journey
+        assert receipt["journeys"] == 1
+        assert receipt["goals"] == goals_before > 0
+        assert receipt["projections"] == projections_before
+        assert "skill_profiles" not in receipt
+        # The rows the receipt counted are gone, and so are the derived families behind them.
+        assert _rows(engine, GOALS) == 0
+        assert _rows(engine, JOURNEYS) == 0
+        assert _rows(engine, PROJECTIONS, PROJECTIONS.c.kind == "skill_path") == 0
+        assert _rows(engine, RECORDS, RECORDS.c.journey_id == served.journey) == 0
+        # Every journey-scoped read is now the refusal an unknown journey answers.
+        for suffix in ("/goal", "/goal-gap", "/path", "/path/progress"):
+            gone = client.get(_journey_address(served.journey, suffix), headers=headers)
+            unknown = client.get(
+                _journey_address("journey:0190f3a0-0000-7000-8000-0000000051ff", suffix),
+                headers=headers,
+            )
+            assert gone.status_code == 404, (suffix, gone.text)
+            assert gone.content == unknown.content, suffix
+        # The profile is owner-scoped, so the journey deletion never reached it: the same document
+        # reads back, and its row is still the one version the walk saved.
+        assert client.get("/api/v1/skill-profile", headers=headers).content == profile_before
+        assert _rows(engine, SKILL_PROFILES) == 1
+
+
+def test_account_deletion_removes_the_profile_and_leaves_the_shared_catalogue_unchanged(
+    migrated_db_path: Path,
+) -> None:
+    """An account deletion removes the profile, its goals and its paths, and no catalogue row.
+
+    The journey is walked, the shared catalogue is read, and the account deletion is one call
+    carrying the account generation and the confirmation. The receipt states the profile versions it
+    removed and the route's own counts are then proved with row counts; the catalogue is read again
+    and compared byte for byte, because an account deletion may not touch the shared vocabulary.
+    """
+    with _mounted(migrated_db_path) as (client, engine):
+        served = _walk_mounted_journey(client, engine, SCENARIOS[0])
+        headers = _session_headers(served.token)
+        # The catalogue is read as a second, unrelated owner, so the same bytes can be read again
+        # after the learner's account is gone. An account deletion removes one owner's rows and the
+        # shared vocabulary is every owner's, which is exactly what this comparison measures.
+        _witness_owner, _witness_csrf, witness_token = _witness(client)
+        witness = _session_headers(witness_token)
+        catalogue_before = {
+            "skills": client.get("/api/v1/skills", headers=witness).content,
+            "templates": client.get("/api/v1/goal-templates", headers=witness).content,
+        }
+        entries_before = _rows(engine, CANONICAL_ENTRIES)
+        profiles_before = _rows(engine, SKILL_PROFILES)
+        goals_before = _rows(engine, GOALS)
+        # Every derived projection of the journey, not only the path family: the gap, the path
+        # versions and the step-progress fold all live in the one `projections` table, so the
+        # family the receipt names is that table's whole journey-scoped inventory.
+        projections_before = _rows(engine, PROJECTIONS)
+        assert projections_before > 0
+
+        deleted = client.request(
+            "DELETE",
+            "/api/v1/account",
+            content=_json_body({"expected_version": served.journey_version, "confirmed": True}),
+            headers=_write_headers(served.csrf, served.token),
+        )
+
+        receipt = _receipt_counts(deleted)
+        result = _result(deleted)
+        # The receipt names the account target and no journey, and it states every family it
+        # measured — including the profile, which only an account deletion reaches.
+        assert _as_text(result["target"]) == "account"
+        assert result["journey_id"] is None
+        assert receipt["skill_profiles"] == profiles_before
+        # The goal family is counted as what the journey holds, and the projection count covers the
+        # derived path and step-progress rows the walk filed, so a deletion that understated either
+        # would disagree with the rows measured before it ran.
+        assert receipt["goals"] == goals_before > 0
+        assert receipt["projections"] == projections_before > 0
+        assert receipt["journeys"] == 1
+        assert receipt["accounts"] == 1 and receipt["sessions"] == 1
+        # The rows are gone from every owner-scoped family the deletion owns.
+        assert _rows(engine, SKILL_PROFILES) == 0
+        assert _rows(engine, GOALS) == 0
+        assert _rows(engine, JOURNEYS) == 0
+        assert _rows(engine, PROJECTIONS) == 0
+        assert _rows(engine, RECORDS, RECORDS.c.journey_id == served.journey) == 0
+        # The shared catalogue is unchanged, in rows and in the bytes the two reads serve: the
+        # witness owner reads the identical documents before and after the learner's removal.
+        assert _rows(engine, CANONICAL_ENTRIES) == entries_before
+        assert client.get("/api/v1/skills", headers=witness).content == catalogue_before["skills"]
+        assert (
+            client.get("/api/v1/goal-templates", headers=witness).content
+            == catalogue_before["templates"]
+        )
+        assert client.get("/api/v1/skill-profile", headers=witness).status_code == 404
+        # The session stopped authenticating, so the deletion reached the row behind the cookie.
+        assert client.get("/api/v1/skill-profile", headers=headers).status_code == 401
+
+
+def test_the_golden_documents_carry_no_private_or_provider_text(migrated_db_path: Path) -> None:
+    """No served goal, gap, path, progress or export carries private or provider text.
+
+    The role journey is walked, and every document the routes served — plus the export download — is
+    scanned for the marker families: the learner's address, the provider's prompt and model
+    provenance, an operation-run identifier, a credential shape and the learner's own profile note.
+    The scan is over the served bytes, so it can only fail where the transport published something a
+    reader could see.
+    """
+    with _mounted(migrated_db_path) as (client, engine):
+        served = _walk_mounted_journey(client, engine, SCENARIOS[0])
+
+    for name, document in served.documents.items():
+        text = document.decode("utf-8")
+        for marker in SERVED_MARKERS:
+            assert marker not in text, (name, marker)
+        # The learner's own profile note and change note are private text the served documents of
+        # this journey do not restate: the export's source manifest is metadata-only.
+        assert PROFILE_NOTE not in text, name
+        assert "Eight hours a week" not in text and "eight hours a week" not in text, name
+    # The export carries the eight sections and the three appendices the curriculum fixes, and it
+    # states its own provenance rather than a provider's.
+    markdown = _markdown(served)
+    assert len(_sections_of(markdown)) == 8
+    assert "## Appendix A. Book companion" in markdown
+    assert "## Appendix B. Tutor master prompt" in markdown
+    assert "## Appendix C. Sources and assumptions" in markdown
+    # The artefact states the digest of the plan document it renders, so a reader can check the
+    # note against the plan version rather than trusting the note's own prose.
+    assert re.search(r"plan_document_hash: \"[0-9a-f]{64}\"", markdown) is not None
+    # A served document may name a snapshot by identifier, which is what a citation addresses, but
+    # never the advert's own prose: the goal, gap, path and progress documents are derived text.
+    advert = _job_text()
+    opening = advert.splitlines()[2]
+    for name, document in served.documents.items():
+        assert opening not in document.decode("utf-8"), name
