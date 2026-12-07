@@ -1,9 +1,9 @@
 /*
  * The shell's navigation: the wide rail and the narrow drawer.
  *
- * Both shapes are the same landmark with the same list, so one set of layout rules serves them. The
- * drawer's own controls (`.opener`, `.close`) are only rendered below the breakpoint, which is why
- * they can be laid out without a media query of their own.
+ * Both shapes are the same landmark with the same destination groups, so one set of layout rules
+ * serves them. The drawer's own controls (`.opener`, `.close`) are only rendered below the
+ * breakpoint, which is why they can be laid out without a media query of their own.
  *
  * No transition is added here. The panel is shown and hidden by the `hidden` attribute, so the state
  * change is complete on the frame it happens: there is no motion for a `prefers-reduced-motion`
@@ -13,13 +13,16 @@
   align-self: start;
 }
 
-.list {
+/*
+ * The groups the shell hands the navigation: a column on the rail and a column inside the panel.
+ * `min-width: 0` lets a long destination label wrap instead of widening the column, which is what
+ * keeps the drawer free of horizontal scrolling at 320 px.
+ */
+.groups {
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+  gap: 1.25rem;
+  min-width: 0;
 }
 
 /*
