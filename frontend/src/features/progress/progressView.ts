@@ -1,17 +1,26 @@
 /**
- * Pure view derivations for the progress dashboard: coverage groups and evidence citations.
+ * Pure view derivations for the progress dashboard: coverage groups, skill evidence groups and
+ * evidence citations.
  *
- * Everything here reads only the two documents the page holds. A group is the set of requirement
- * rows the readiness read assigned to one coverage value, so its count is arithmetic on the
- * response rather than a second judgement; a citation is an identifier one document carried, so the
- * page never invents evidence. No function sorts, ranks, weights or scores a row, and none derives a
- * completion count, an attempt count or a percentage — the payloads publish none of those.
+ * Everything here reads only the documents the page holds. A group is the set of rows a read
+ * assigned to one value, so its count is arithmetic on the response rather than a second judgement;
+ * a citation is an identifier one document carried, so the page never invents evidence. No function
+ * sorts, ranks, weights or scores a row, and none derives a completion count, an attempt count or a
+ * percentage — the payloads publish counts and minutes as separate members and this module keeps
+ * each member separate.
+ *
+ * **A step state is not a skill state (D-29).** `SKILL_STATE_LABELS` names what the stored evidence
+ * fold says about a skill, in the same words the Path page uses. The table is copied rather than
+ * imported because a feature must not depend on another feature's view module; the two pages state
+ * the same five labels by design, and `needs_review` keeps its own name in both.
  *
  * The anchor helpers repeat `features/readiness/readinessView` on purpose: the progress page owns
  * its own anchor namespace and must not depend on another feature's view module, and the two
  * functions are short derivations with no readiness rule in them.
  */
 import type { NextAction } from "../../api/progress";
+import type { SkillEvidenceRow, SkillState } from "../../api/pathProgress";
+import { SKILL_STATES } from "../../api/pathProgress";
 import type { ReadinessCoverage, ReadinessItem } from "../../api/readiness";
 
 /** The coverage values in the order the page presents them, so no group is ever omitted. */
@@ -106,6 +115,45 @@ export function evidenceUses(
     evidenceId,
     requirementIds: record.requirementIds,
     citedByNextAction: record.citedByNextAction,
+  }));
+}
+
+/** What each IDD §5.2 skill state means, in the words the Path page uses for it. */
+export const SKILL_STATE_LABELS: Record<SkillState, string> = {
+  demonstrated: "Demonstrated",
+  practising: "Practising",
+  familiar: "Familiar",
+  needs_review: "Needs review",
+  not_assessed: "Not assessed",
+};
+
+/** One stored skill state and the rows the path-progress read assigned to it. */
+export type SkillEvidenceGroup = {
+  /** State every row in this group carries. */
+  readonly state: SkillState;
+  /** Reader-facing label of that state, as the Path page words it. */
+  readonly label: string;
+  /** Rows the report assigned to this state, in the report's own order; never empty. */
+  readonly rows: readonly SkillEvidenceRow[];
+};
+
+/**
+ * Groups the path-progress report's skill rows by the stored state each one carries.
+ *
+ * The groups follow `SKILL_STATES`, the contract's own order, so the page never reorders a stronger
+ * state above a weaker one by judgement. A state with no stored row is omitted: the read publishes
+ * it with no row, and the summary counts the states it publishes totals for separately. Rows keep
+ * the report's order, and `needs_review` is its own group rather than a weak `demonstrated`.
+ * @param rows Stored skill rows of the US-14 report.
+ * @returns One group per state that carries at least one row, in the contract's order.
+ */
+export function skillEvidenceGroups(
+  rows: readonly SkillEvidenceRow[],
+): readonly SkillEvidenceGroup[] {
+  return SKILL_STATES.filter((state) => rows.some((row) => row.state === state)).map((state) => ({
+    state,
+    label: SKILL_STATE_LABELS[state],
+    rows: rows.filter((row) => row.state === state),
   }));
 }
 

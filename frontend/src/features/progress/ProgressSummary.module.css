@@ -1,0 +1,144 @@
+/*
+ * Recorded progress summary: the two learner-facing sections and their facts.
+ *
+ * The summary's only control is the owning view link, so every colour, border and radius comes from
+ * the shell's tokens. Meaning is carried by text: a state label, a count and an evidence sentence
+ * are words, never a colour on its own, and no rule here draws a bar, a gauge or a share.
+ *
+ * The layout stacks its facts instead of forming a row of columns, so a long identifier and its
+ * evidence list stay readable at 375 px without horizontal panning.
+ */
+.section {
+  margin-block-start: var(--roleward-space-block);
+}
+
+.sectionTitle {
+  margin-block: 0 0.5rem;
+  font-size: 1.125rem;
+}
+
+.body {
+  max-width: 44rem;
+  margin-block: 0 0.75rem;
+  line-height: 1.6;
+}
+
+.facts {
+  display: grid;
+  gap: 0.375rem;
+  max-width: 44rem;
+  margin-block: 0 0.75rem;
+}
+
+.fact {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+}
+
+.factTerm {
+  color: var(--roleward-text-muted);
+  font-size: 0.9375rem;
+}
+
+.factValue {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A recorded zero is stated in the flow of the section, not styled as a warning. */
+.status {
+  max-width: 44rem;
+  margin-block: 0 0.75rem;
+  line-height: 1.6;
+}
+
+.note {
+  max-width: 44rem;
+  margin-block: 0 0.75rem;
+  color: var(--roleward-text-muted);
+  line-height: 1.6;
+}
+
+.none {
+  max-width: 44rem;
+  margin-block: 0 0.75rem;
+  color: var(--roleward-text-muted);
+  line-height: 1.6;
+}
+
+.fieldLabel {
+  margin-block: 0.5rem 0.25rem;
+  color: var(--roleward-text-muted);
+  font-size: 0.9375rem;
+}
+
+/* Skill groups: one labelled block per stored state, in the contract's order. */
+.groupList {
+  display: grid;
+  gap: 1rem;
+  margin-block: 0 0.75rem;
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.group {
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  overflow-wrap: anywhere;
+}
+
+.groupTitle {
+  margin-block: 0 0.5rem;
+  font-size: 1rem;
+}
+
+.skillList,
+.evidenceList {
+  display: grid;
+  gap: 0.25rem;
+  margin-block: 0;
+  padding-inline-start: 1.25rem;
+  line-height: 1.5;
+}
+
+.skillRow {
+  overflow-wrap: anywhere;
+}
+
+.skillId,
+.evidenceId {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The owning view link keeps a 44px target and a visible focus ring, like every page control. */
+.pathLinkLine {
+  margin-block: 0.5rem 0;
+}
+
+.link {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--roleward-target-min);
+  color: var(--roleward-focus);
+  text-underline-offset: 0.15em;
+  transition: text-decoration-thickness 120ms ease;
+}
+
+.link:hover {
+  text-decoration-thickness: 2px;
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+/* Motion is a colour-free underline change only; a reduced-motion preference removes it. */
+@media (prefers-reduced-motion: reduce) {
+  .link {
+    transition: none;
+  }
+}
