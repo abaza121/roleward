@@ -95,12 +95,25 @@ const ANONYMOUS_SESSION = {
   path: /^\/api\/v1\/auth\/session$/u,
 } as const;
 
+/**
+ * The analysis-operation probe's documented absence.
+ *
+ * The shared stubs model a build that predates the additive analysis-operation routes, so a page's
+ * one probe is answered the contract's own scoped `404` and the page keeps its existing analysis
+ * path. Only that status on that exact path prefix is tolerated.
+ */
+const MISSING_OPERATIONS = {
+  status: "404",
+  path: /^\/api\/v1\/journeys\/[^/]+\/analysis-operations(?:\/|$)/u,
+} as const;
+
 /** Every status-and-path pair this run tolerates when the browser logs it. */
 const TOLERATED_REFUSALS = [
   PROVOKED_REFUSAL,
   ANONYMOUS_SESSION,
   MISSING_GOAL,
   MISSING_PROFILE,
+  MISSING_OPERATIONS,
 ] as const;
 
 /** Console and page error text observed during one test. */
@@ -113,7 +126,7 @@ type ConsoleGate = {
  * Reports whether one console message is an answer this run expects rather than a defect.
  * @param text Message text the browser reported.
  * @param url Location the message points at, or an empty string when it names none.
- * @returns True when the message is one of the four tolerated status-and-path pairs.
+ * @returns True when the message is one of the five tolerated status-and-path pairs.
  */
 function isToleratedRefusal(text: string, url: string): boolean {
   const match = RESOURCE_FAILURE_PATTERN.exec(text);

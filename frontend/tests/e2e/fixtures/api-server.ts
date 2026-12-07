@@ -11,11 +11,14 @@
  * Two rules keep the run honest and offline apart from loopback.
  *
  * **No provider and no key.** The process environment forces, over any inherited value,
- * `ROLEWARD_ENV=dev`, `ROLEWARD_LLM_MODE=fixture`, `ROLEWARD_SEARCH_MODE=fixture` and
- * `ROLEWARD_TELEMETRY_MODE=off`. Fixture mode opens no socket to a model, a search provider or a
- * telemetry sink, so the suite passes with no key present and this module never reads one. The
- * inherited environment is passed through unchanged apart from those four forced values and the
- * two paths below; nothing here copies a `.env` file or prints a configured value.
+ * `ROLEWARD_ENV=dev`, `ROLEWARD_LLM_MODE=fixture`, `ROLEWARD_SEARCH_MODE=fixture`,
+ * `ROLEWARD_TELEMETRY_MODE=off` and `ROLEWARD_ANALYSIS_WORKER_ENABLED=1`. Fixture mode opens no
+ * socket to a model, a search provider or a telemetry sink, so the suite passes with no key present
+ * and this module never reads one. The worker flag is forced for this suite alone: the additive
+ * review route only completes while its queued executor runs, and the product default stays off, so
+ * no other environment gains an executor. The inherited environment is passed through unchanged
+ * apart from those five forced values and the two paths below; nothing here copies a `.env` file or
+ * prints a configured value.
  *
  * **Never a foreign server.** The port belongs to this suite. A listener already answering the
  * loopback address is reported as a clear failure instead of reused: a stale server from another
@@ -61,6 +64,10 @@ const FORCED_ENVIRONMENT = {
   ROLEWARD_LLM_MODE: "fixture",
   ROLEWARD_SEARCH_MODE: "fixture",
   ROLEWARD_TELEMETRY_MODE: "off",
+  // The mounted application starts the journey's durable review, and that additive route is only
+  // completable while its queued executor runs. The product default stays off; only this suite's
+  // process is given an executor, so nothing else in the repository gains one.
+  ROLEWARD_ANALYSIS_WORKER_ENABLED: "1",
 } as const;
 
 /** A readable stream of a spawned process, narrowed to the one event this module listens for. */
@@ -161,7 +168,7 @@ async function loadNodeModules(): Promise<NodeModules> {
  * Builds the environment every child process receives.
  *
  * The inherited environment is passed through so `uv` and Python find their own configuration, and
- * the four forced values plus the two paths are written last, so an inherited value can never turn a
+ * the five forced values plus the two paths are written last, so an inherited value can never turn a
  * fixture-mode suite into a live one or point it at another database.
  * @param databasePath Migrated database the API serves and the migration writes.
  * @param storagePath Directory the API writes generated artefacts under.

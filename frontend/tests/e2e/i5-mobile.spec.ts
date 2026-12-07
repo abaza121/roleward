@@ -24,9 +24,10 @@ import { stubI5Api } from "./fixtures/i5Mobile";
  * guards — the ones that refuse a document whose counts disagree with its rows — are exercised.
  *
  * **The console gate.** A console error, an uncaught page error or a failed request fails the test.
- * Nothing is allowed through: a stubbed refusal is not part of this suite's subject, and a request the
- * fixture did not foresee is recorded by the stub table as well, so a read added later cannot be
- * quietly proven by an empty state.
+ * The one named exception is the scoped `404` the analysis-operation probe earns from the build
+ * these stubs model, which predates those additive routes; it is tolerated by status and path only,
+ * while a request the fixture did not foresee is still recorded by the stub table, so a read added
+ * later cannot be quietly proven by an empty state.
  */
 
 /** The viewport every measurement is written against: a small phone in portrait. */
@@ -185,15 +186,55 @@ type LayoutReport = {
   readonly outside: readonly string[];
 };
 
+/** Console text Chromium prints for one failed resource, as the gate parses it. */
+const RESOURCE_FAILURE_PATTERN =
+  /^Failed to load resource: the server responded with a status of (\d{3}) \((.+)\)$/;
+
+/**
+ * The analysis-operation probe's documented absence, which every goal-layer surface provokes once.
+ *
+ * The stubs model a build that predates the additive analysis-operation routes, so the probe is
+ * answered the contract's own scoped `404` and the page keeps its existing reads. Only that status on
+ * that exact path prefix is tolerated, so a `404` anywhere else still fails the run.
+ */
+const MISSING_OPERATIONS = {
+  status: "404",
+  path: /^\/api\/v1\/journeys\/[^/]+\/analysis-operations(?:\/|$)/u,
+} as const;
+
+/**
+ * Reports whether one console message is the analysis-operation probe's documented absence.
+ * @param message Console message the browser reported.
+ * @returns True when the message is that scoped `404` and nothing else.
+ */
+function isMissingOperationsLog(message: ConsoleMessage): boolean {
+  const match = RESOURCE_FAILURE_PATTERN.exec(message.text());
+  if (match === null) {
+    return false;
+  }
+  const location = message.location().url;
+  if (location === "") {
+    return false;
+  }
+  return (
+    match[1] === MISSING_OPERATIONS.status &&
+    MISSING_OPERATIONS.path.test(new URL(location).pathname)
+  );
+}
+
 /**
  * Installs the console gate a test asserts against.
+ *
+ * Every console error, uncaught page error and failed request is collected. The one exception is the
+ * scoped `404` the analysis-operation probe earns from a build that predates those routes, which is
+ * named by status and path rather than by message text, so any other refusal stays a problem.
  * @param page The browser page under test.
  * @param problems Collector every disallowed console line is recorded in.
  * @returns Nothing; the listeners are installed on the page.
  */
 function gateConsole(page: Page, problems: string[]): void {
   page.on("console", (message: ConsoleMessage) => {
-    if (message.type() === "error") {
+    if (message.type() === "error" && !isMissingOperationsLog(message)) {
       problems.push(`console: ${message.text()}`);
     }
   });

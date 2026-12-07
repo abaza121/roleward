@@ -130,6 +130,15 @@ const JOURNEY_ID = "journey:01a24276-7600-71e9-a083-f932b7e2d623";
 /** Path of that journey below the versioned API, decoded once by the dispatcher. */
 const JOURNEY_PATH = `/api/v1/journeys/${JOURNEY_ID}`;
 
+/**
+ * The additive analysis-operation collection, which the build these stubs serve predates.
+ *
+ * The client probes this route once when the goal page mounts and starts a durable job through it;
+ * a build that predates the additive routes answers both with the contract's own scoped `404`, which
+ * is exactly what makes the client fall back to the legacy synchronous analysis path.
+ */
+const OPERATIONS_PATH = `${JOURNEY_PATH}/analysis-operations`;
+
 /** The account's one journey, as the list route reports it. */
 const JOURNEY_SUMMARY: Schemas["JourneySummaryResult"] = {
   schema_version: 1,
@@ -1236,6 +1245,17 @@ async function dispatch(route: Route, server: JourneyServer): Promise<void> {
     await answerReviewRead(route, server, gapId);
     return;
   }
+  if (path === OPERATIONS_PATH || path.startsWith(`${OPERATIONS_PATH}/`)) {
+    // The additive analysis-operation routes are not part of the build these stubs serve, so every
+    // one of them answers the contract's scoped `404` for a record that is not there. That absence is
+    // what makes the client's one-probe fallback run; it is a described answer, not an unexpected
+    // request, and the console gate still fails on any answer the flow did not provoke.
+    await route.fulfill({
+      status: 404,
+      json: failure("NOT_FOUND", "The requested record is not available."),
+    });
+    return;
+  }
   server.unexpected.push(`${method} ${path}`);
   await route.fulfill({
     status: 404,
@@ -1259,9 +1279,10 @@ type ExpectedResourceFailure = {
  * The refusals this suite asks the stubs for, status and route each.
  *
  * Only these exact pairs are tolerated: the anonymous session read that sends a visitor to the
- * sign-in form, the stale decision, the refused locator, the refused PDF, the failed start and the
- * progress read of a journey that has no approved plan. A console error for any other status, route
- * or message still fails the test.
+ * sign-in form, the stale decision, the refused locator, the refused PDF, the failed start, the
+ * progress read of a journey that has no approved plan, and the analysis-operation probe a build
+ * without those additive routes answers with its scoped `404`. A console error for any other status,
+ * route or message still fails the test.
  */
 const EXPECTED_RESOURCE_FAILURES: readonly ExpectedResourceFailure[] = [
   { status: "401", path: /^\/api\/v1\/auth\/session$/ },
@@ -1271,6 +1292,11 @@ const EXPECTED_RESOURCE_FAILURES: readonly ExpectedResourceFailure[] = [
   { status: "503", path: /^\/api\/v1\/journeys\/[^/]+\/analyses$/ },
   /** The journey has no approved plan version, and the progress read documents 404 for it. */
   { status: "404", path: /^\/api\/v1\/journeys\/[^/]+\/progress$/ },
+  /**
+   * These stubs serve a build that predates the additive analysis-operation routes, so the goal
+   * page's one probe is answered the contract's scoped `404` and the page keeps its existing path.
+   */
+  { status: "404", path: /^\/api\/v1\/journeys\/[^/]+\/analysis-operations(?:\/|$)/ },
 ];
 
 /**
