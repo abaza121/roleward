@@ -40,10 +40,10 @@ const GOAL_TITLE_MAX = 200;
 const GOAL_OUTCOME_MAX = 1000;
 
 /** Longest experience reference the draft stores, in characters. */
-const REFERENCE_MAX = 120;
+export const REFERENCE_MAX = 120;
 
 /** Most experience references one skill may carry, so the entry stays bounded. */
-const REFERENCES_MAX = 5;
+export const REFERENCES_MAX = 5;
 
 /** Longest canonical skill identifier the draft stores; the contract's own identifier ceiling. */
 const SKILL_ID_MAX = 64;
@@ -191,6 +191,32 @@ function isLevel(value: unknown): value is SelfReportedLevel {
  */
 function isJourneyMode(value: unknown): value is JourneyMode {
   return JOURNEY_MODES.some((mode) => mode === value);
+}
+
+/**
+ * Splits one reference control into the bounded list the draft stores.
+ *
+ * The control is one optional text field per skill, so a note may name more than one place: the
+ * text is split on commas, trimmed, emptied of blank members, capped in count and length. Applying
+ * the same bound here as the draft reader means a value shown in the control is a value the draft
+ * can always read back.
+ * @param text Text the learner typed into one skill's reference field.
+ * @returns The bounded references, each once, in the order they were typed.
+ */
+export function boundedReferenceList(text: string): readonly string[] {
+  const seen = new Set<string>();
+  for (const part of text.split(",")) {
+    const entry = part.trim().slice(0, REFERENCE_MAX);
+    if (entry !== "") {
+      seen.add(entry);
+    }
+    // The draft keeps a bounded number of references, so the extra members are dropped here rather
+    // than written and lost on the next read.
+    if (seen.size === REFERENCES_MAX) {
+      break;
+    }
+  }
+  return [...seen];
 }
 
 /**
