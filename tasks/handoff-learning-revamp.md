@@ -83,8 +83,12 @@ keep the letter each path already holds so the plan's role letters and the paths
 | D — Goal, Plan, privacy | `C:/Users/abaza/orca/workspaces/roleward/comber` | `lr-d` |
 | E — public entry, onboarding, browser evidence | `C:/Users/abaza/orca/workspaces/roleward/sandworm` | `lr-e` |
 
-Never a sixth worker, never a lane on the integration checkout, never reset a tree with uncommitted
-work you do not own. Record the real paths, branches and head SHAs in state under `lanes`.
+The owner added two lanes on 2026-12-07 for the inference workstream: **F `blobfish`** and
+**G `prawn`**, both on the same integration branch and both running
+`--model deploy/deepseek-ai/deepseek-v4.1-flash-1017 --effort max` (1M context, 65.5K max-out,
+verified). Seven authorised lanes now exist. Never a lane on the integration checkout, never reset a
+tree with uncommitted work you do not own. Record the real paths, branches and head SHAs in state
+under `lanes`.
 
 ## 5. Carried over
 
@@ -177,3 +181,27 @@ and commit the docs change on the revamp branch.
    create their tasks, start one worker on A, B and E, give C and D their plan-listed preparation
    reviews (CP14 mobile Path states for LR-06; Goal/Plan decisions for LR-07 and LR-12) as research
    notes with no commits and no invented cards, then end your turn. Do not design in the reply.
+
+
+## 11. Current state (2026-12-07, mid-run)
+
+**Owner addition.** The inference and prompt-optimisation workstream is now part of this milestone on
+the same branch. Its authoritative plan and cards are `tasks/plan-infer.md` and
+`tasks/todo-infer.md`; the idea is `docs/ideas/analysis-progress-and-inference-latency.md`. The
+owner's message is the approval the inference plan asks for. Inference lanes A–E are ownership
+areas; only F and G are new worktrees. Existing lanes take INF-C/D/E cards when free and when files
+do not overlap.
+
+**Merged on `milestone-learning-revamp`.** LR-01 `04b677a`→`608dcbd`; LR-02 `8fda8bf`→`0168122`;
+LR-03 `9c19022`→`6c23e98`; LR-04 `892977e`→`2153b6d`; LR-05 `af87369`→`c168149`; checklist
+commit `b1ad653`. R1 recorded internally.
+
+**In flight at this writing.** LR-06 (C, Path), LR-07 (D, goal/gap, commit `9479556` awaiting
+merge), LR-08 (E, onboarding, commit `f6172f5` awaiting merge), LR-09 (A, Journey), LR-10 (B,
+Notebook), INF-A01 (F), INF-B01 (G).
+
+**Model settings.** Existing lanes and orchestrator: `opencode-go/deepseek-v4.1-flash`, effort max,
+1M/384K. New lanes F/G: `deploy/deepseek-ai/deepseek-v4.1-flash-1017`, effort max, 1M/65.5K.
+
+**Owner files.** The owner added the inference plan while the run was live; they were committed as
+part of the milestone after the owner's instruction. Do not treat them as out of scope any more.

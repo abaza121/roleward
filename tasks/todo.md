@@ -2,6 +2,12 @@
 
 [Milestone plan](plan.md) · [Approved idea](../docs/ideas/roleward-learning-revamp.md) · [I5 record](handoff-i5.md)
 
+The owner added an **inference and prompt-optimisation workstream** to this milestone on the same
+branch. Its cards are [`todo-infer.md`](todo-infer.md), governed by [`plan-infer.md`](plan-infer.md)
+and the idea [`analysis-progress-and-inference-latency.md`](../docs/ideas/analysis-progress-and-inference-latency.md).
+The revamp cards here and the `INF-*` cards share one integration branch and merge discipline; the
+inference plan's file ownership and CP-INFER checkpoints apply to its workstream.
+
 Tasks are proposed and estimates are worker-hours. Run the named commands from `frontend/` unless noted. At each checkpoint review the integrated slice and record the result, including failures and limitations. Run focused checks after every task and integration checks after staggered batches of two to three merged tasks. Ask the integration lead to split a slice if implementation would exceed five files or a focused session. Use separate changes for explicit requirement or scope decisions.
 
 ## Design and feasibility
@@ -256,3 +262,16 @@ Likely files — `docs/evidence/learning-revamp/verification.md`, `docs/backlog-
 ### R5 — Owner closeout
 
 - [ ] Review the integrated before/after captures, task walkthrough, test results and unresolved findings. Accept the milestone after the named activity opens reliably, the complete route pass has evidence and the owner has reviewed the changes.
+
+## Inference workstream ledger
+
+The cards, acceptance and file ownership are in [`todo-infer.md`](todo-infer.md). This ledger
+records what this run merged; a checked `todo-infer.md` card without a row here is not integrated.
+
+| Card | Lane | Worker commit | Merge commit | Status |
+| --- | --- | --- | --- | --- |
+| INF-A01 | F `blobfish` | — | — | dispatched |
+| INF-B01 | G `prawn` | — | — | dispatched |
+
+Checkpoints `CP-INFER-0`…`CP-INFER-3` are internal verifiable gates, not owner signoffs. The
+`CP-INFER-3` live disposition may be `unmeasured`; no live provider call is authorised by default.

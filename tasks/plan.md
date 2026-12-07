@@ -2,6 +2,26 @@
 
 Proposed for owner review. This plan covers the next frontend milestone on five worker lanes. [Task checklist](todo.md) · [Approved direction](../docs/ideas/roleward-learning-revamp.md) · [CP14 visual baseline](../docs/evidence/i5/cp14/story-screens/index.md)
 
+## 0. Inference workstream (owner addition, 2026-12-07)
+
+The owner added the inference and prompt-optimisation workstream to this milestone on the same branch,
+`milestone-learning-revamp`, with two additional lanes. Its authoritative plan and card ledger are
+[`plan-infer.md`](plan-infer.md) and [`todo-infer.md`](todo-infer.md); the confirmed idea is
+[`analysis-progress-and-inference-latency.md`](../docs/ideas/analysis-progress-and-inference-latency.md).
+The revamp sections below remain in force, and the inference plan's frozen contracts, file ownership
+and CP-INFER checkpoints govern that workstream. The owner's instruction is the approval the
+inference plan asks for before dispatch.
+
+- Inference lanes **A–E** are logical ownership areas, not new physical worktrees. Existing revamp
+  lanes A–E keep their letters and take inference cards only when they are free and the files do not
+  overlap; the two owner-added lanes **F (`blobfish`)** and **G (`prawn`)** start the foundational
+  cards `INF-A01` and `INF-B01`.
+- The new lanes run `--model deploy/deepseek-ai/deepseek-v4.1-flash-1017 --effort max` (1M context,
+  65.5K max-out, verified on this host). Existing lanes stay on `opencode-go/deepseek-v4.1-flash`
+  until the owner directs otherwise.
+- The same integration branch, merge discipline, offline-only evidence and no-live-provider rules
+  apply. Live measurement stays opt-in and bounded (CP-INFER-3 disposition may be `unmeasured`).
+
 ## 1. Learner outcome
 
 An experienced engineer preparing for a role in a new stack can return to Roleward, identify the recommended activity and its planned effort before scrolling, then open that activity in one action. The initial Notebook view shows the objective and a way to get to work. The rest of the milestone extends the same hierarchy and visual treatment across the journey from public entry to progress, export and data controls. The first prototype uses the supported synthetic backend-role journey and current learning interactions.
