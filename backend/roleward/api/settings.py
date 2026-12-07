@@ -50,6 +50,19 @@ The Deploy endpoint and model are documented constants rather than non-empty def
 still refuses to start without an explicitly configured base URL and model, which is the rule
 `ROLEWARD_LLM_MODE=live` already proved and which keeps a fixture deployment from pointing at a
 provider by accident.
+
+Card X5.07 adds two things beyond that surface.
+
+* **Retention and the smoke budget.** `ROLEWARD_RETENTION_JOURNEY_DAYS` (90),
+  `ROLEWARD_RETENTION_TELEMETRY_DAYS` (30), `ROLEWARD_RETENTION_BACKUP_DAYS` (14) and
+  `ROLEWARD_LIVE_SMOKE_TIMEOUT_SECONDS` (120) are the windows B5.01 and B5.03 purge and the budget
+  B5.02 spends. The backup window is the shortest of the three by design and may never exceed the
+  journey window, because a copy must not outlive the records it copies.
+* **One resolved `.env`.** The documented start is `cd backend && uv run python -m roleward.api`, so
+  a fixed `Path(".env")` looked inside `backend/` and never saw the repository root's file.
+  `default_env_file` resolves the working directory's file first and then the nearest project
+  root's, and `Settings.model_config` keeps `env_file=None` so `load_settings` alone decides what
+  is read and a test can still inject its own file.
 """
 
 from __future__ import annotations
@@ -121,9 +134,39 @@ MAX_AUTH_MAX_FAILURES: Final[int] = 100
 #: that outlives the session lifetime by orders of magnitude.
 MAX_AUTH_DURATION_SECONDS: Final[int] = 24 * 60 * 60
 
-#: File `load_settings` reads in addition to the process environment, relative to the working
-#: directory. It is gitignored; `.env.example` documents the variables with placeholders only.
-DEFAULT_ENV_FILE: Final[Path] = Path(".env")
+#: File name `load_settings` looks for in addition to the process environment. It is gitignored;
+#: `.env.example` documents the variables with placeholders only.
+ENV_FILE_NAME: Final[str] = ".env"
+
+#: Entries that mark a directory as the repository root when `default_env_file` walks upwards. A
+#: checkout carries `.git` and a Python project root carries `pyproject.toml`; both are accepted
+#: because this repository keeps its `pyproject.toml` one level down, in `backend/`, so the root
+#: itself is marked by `.git` alone.
+PROJECT_ROOT_MARKERS: Final[tuple[str, ...]] = ("pyproject.toml", ".git")
+
+#: Default journey-retention window in days (B5.01 and B5.03 consume it).
+DEFAULT_RETENTION_JOURNEY_DAYS: Final[int] = 90
+
+#: Default telemetry-retention window in days, matching D-09's reviewed value.
+DEFAULT_RETENTION_TELEMETRY_DAYS: Final[int] = 30
+
+#: Default backup-retention window in days. It is the shortest of the three on purpose: a backup
+#: outlives the journey it copies only until the next verified purge.
+DEFAULT_RETENTION_BACKUP_DAYS: Final[int] = 14
+
+#: Smallest retention window a configuration may set: one day, so nothing is purged eagerly.
+MIN_RETENTION_DAYS: Final[int] = 1
+
+#: Largest retention window a configuration may set: ten years, so a typo cannot mean "forever".
+MAX_RETENTION_DAYS: Final[int] = 3_650
+
+#: Default wall-clock budget of one live smoke run, in seconds (B5.02 and B5.03 consume it). It is
+#: longer than one bounded provider call at the default timeout and far shorter than an hour.
+DEFAULT_LIVE_SMOKE_TIMEOUT_SECONDS: Final[float] = 120.0
+
+#: Bounds on that budget: at least one second, and at most fifteen minutes.
+MIN_LIVE_SMOKE_TIMEOUT_SECONDS: Final[float] = 1.0
+MAX_LIVE_SMOKE_TIMEOUT_SECONDS: Final[float] = 900.0
 
 #: Default operation-run lease, in whole seconds (X.09).
 #:
@@ -266,6 +309,10 @@ SETTING_NAMES: Final[tuple[str, ...]] = (
     "ROLEWARD_SEARCH_MAX_SOURCES_PER_TOPIC",
     "ROLEWARD_SEARCH_MAX_SOURCE_BYTES",
     "ROLEWARD_SEARCH_MAX_RETRIES",
+    "ROLEWARD_RETENTION_JOURNEY_DAYS",
+    "ROLEWARD_RETENTION_TELEMETRY_DAYS",
+    "ROLEWARD_RETENTION_BACKUP_DAYS",
+    "ROLEWARD_LIVE_SMOKE_TIMEOUT_SECONDS",
 )
 
 #: Text setting that is trimmed before use, so a trailing space in a `.env` file is not a value.
@@ -402,11 +449,24 @@ class Settings(BaseSettings):
         search_max_sources_per_topic: Sources fetched per topic (D-24).
         search_max_source_bytes: Byte ceiling of one fetched source (D-24).
         search_max_retries: Transient retries of one fetch (D-24).
+        retention_journey_days: How long a journey's own records survive before B5.01's purge
+            removes them. Ninety days is the documented default; the purge measures it in whole
+            days against the journey's last activity.
+        retention_telemetry_days: How long a telemetry event file survives before B5.01's purge
+            removes it. Thirty days is D-09's reviewed window, and it is shorter than the journey
+            window so diagnostic lines never outlive the actions they describe.
+        retention_backup_days: How long a database backup survives before B5.03's purge removes it.
+            Fourteen days is deliberate: the backup window is the shortest of the three, so a copy
+            of a journey outlives the journey itself only until the next verified purge. It may
+            never exceed `retention_journey_days`.
+        live_smoke_timeout_seconds: Wall-clock budget of one live smoke run (B5.02), as a float so
+            a sub-minute budget is expressible. Bounded to keep a stuck run from occupying the
+            process.
     """
 
     model_config = SettingsConfigDict(
         env_prefix=ENV_PREFIX,
-        env_file=DEFAULT_ENV_FILE,
+        env_file=None,
         env_file_encoding="utf-8",
         extra="forbid",
         frozen=True,
@@ -481,6 +541,20 @@ class Settings(BaseSettings):
     )
     search_max_retries: int = Field(
         default=DEFAULT_SEARCH_MAX_RETRIES, ge=0, le=MAX_SEARCH_MAX_RETRIES
+    )
+    retention_journey_days: int = Field(
+        default=DEFAULT_RETENTION_JOURNEY_DAYS, ge=MIN_RETENTION_DAYS, le=MAX_RETENTION_DAYS
+    )
+    retention_telemetry_days: int = Field(
+        default=DEFAULT_RETENTION_TELEMETRY_DAYS, ge=MIN_RETENTION_DAYS, le=MAX_RETENTION_DAYS
+    )
+    retention_backup_days: int = Field(
+        default=DEFAULT_RETENTION_BACKUP_DAYS, ge=MIN_RETENTION_DAYS, le=MAX_RETENTION_DAYS
+    )
+    live_smoke_timeout_seconds: float = Field(
+        default=DEFAULT_LIVE_SMOKE_TIMEOUT_SECONDS,
+        ge=MIN_LIVE_SMOKE_TIMEOUT_SECONDS,
+        le=MAX_LIVE_SMOKE_TIMEOUT_SECONDS,
     )
 
     @field_validator("llm_base_url")
@@ -569,6 +643,29 @@ class Settings(BaseSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def _keep_the_backup_window_inside_the_journey_window(self) -> Self:
+        """Refuse a backup window longer than the journey window it copies.
+
+        A backup is a copy of journeys, so keeping the copy after the source purge has removed the
+        records it duplicates would defeat the deletion. The message names both settings and no
+        path, no configured value and nothing read from the environment.
+
+        Returns:
+            This validated model when the windows are consistent.
+
+        Raises:
+            SettingsError: When `ROLEWARD_RETENTION_BACKUP_DAYS` exceeds
+                `ROLEWARD_RETENTION_JOURNEY_DAYS`. Raising a non-`ValueError` keeps pydantic from
+                rendering the submitted settings, which may carry a credential.
+        """
+        if self.retention_backup_days > self.retention_journey_days:
+            raise SettingsError(
+                f"{ENV_PREFIX}RETENTION_BACKUP_DAYS must not exceed "
+                f"{ENV_PREFIX}RETENTION_JOURNEY_DAYS; the backup window is the shorter one"
+            )
+        return self
+
     @property
     def live_budget_micro_usd(self) -> int:
         """Return the configured live-model budget as exact integer micro-USD.
@@ -643,26 +740,78 @@ def _invalid_settings_message(error: ValidationError) -> str:
     return f"invalid {ENV_PREFIX} settings: {', '.join(locations)}; see .env.example"
 
 
-def load_settings(*, env_file: Path | str | None = DEFAULT_ENV_FILE) -> Settings:
+class EnvFileSelection(StrEnum):
+    """Which `.env` file `load_settings` reads when the caller names none.
+
+    A sentinel rather than `None` as the default, because `None` already means "read no file at
+    all": a test that passes it must keep that exact meaning while a process start, which passes
+    nothing, gets the resolved repository file.
+    """
+
+    RESOLVE = "resolve"  # Resolve one with `default_env_file()`.
+
+
+def default_env_file(start: Path | None = None) -> Path | None:
+    """Resolve the `.env` file a process start should read, or `None` when there is none.
+
+    The documented start is `cd backend && uv run python -m roleward.api`, so a fixed
+    `Path(".env")` resolved against the working directory would look inside `backend/` and never
+    see the repository root's file. The resolver therefore looks at the working directory first and
+    then walks up the ancestor chain to the nearest project root, which is the only directory a
+    file outside the start directory may come from.
+
+    Args:
+        start: Directory to begin the search in; defaults to the process working directory.
+
+    Returns:
+        `<start>/.env` when it is a regular file; otherwise `<project root>/.env` when the nearest
+        ancestor carrying `pyproject.toml` or `.git` holds one; otherwise `None`. A missing file is
+        a normal configuration, not an error, so nothing here raises.
+
+    Notes:
+        Every candidate is checked with `Path.is_file()`, which follows a symlink only to test it
+        and never resolves a path outside the walked chain: the returned path is always the
+        candidate inside `start` or one of its ancestors.
+    """
+    origin = (start if start is not None else Path.cwd()).resolve()
+    candidate = origin / ENV_FILE_NAME
+    if candidate.is_file():
+        return candidate
+    for ancestor in origin.parents:
+        if not any((ancestor / marker).exists() for marker in PROJECT_ROOT_MARKERS):
+            continue
+        root_candidate = ancestor / ENV_FILE_NAME
+        return root_candidate if root_candidate.is_file() else None
+    return None
+
+
+def load_settings(
+    *, env_file: Path | str | None | EnvFileSelection = EnvFileSelection.RESOLVE
+) -> Settings:
     """Build the process's settings, failing with a safe message when they are unusable.
 
     Args:
-        env_file: Optional `.env` file to read after the process environment, resolved against the
-            working directory. Pass `None` to read only exported variables, which is what tests do
-            so a developer's local file cannot change an expected result.
+        env_file: Which `.env` file to read after the process environment. The default,
+            `EnvFileSelection.RESOLVE`, resolves one with `default_env_file()`, so the documented
+            start from `backend/` reads the repository root's file. An explicit path reads that
+            file, and an explicit `None` reads exported variables only — which is what a test
+            wants, because a developer's local file must not change an expected result.
 
     Returns:
         The validated, frozen settings.
 
     Raises:
-        SettingsError: For the live-mode and base-URL rules, and for any field pydantic rejects.
-            Field failures are reduced to setting names, so no configured value — and in particular
-            no credential — can reach a startup log through this path.
+        SettingsError: For the live-mode, base-URL and retention-window rules, and for any field
+            pydantic rejects. Field failures are reduced to setting names, so no configured value
+            — and in particular no credential — can reach a startup log through this path.
     """
+    resolved: Path | str | None = (
+        default_env_file() if isinstance(env_file, EnvFileSelection) else env_file
+    )
     try:
         # pydantic-settings reads `_env_file` at runtime, but mypy synthesises `__init__` from the
         # declared fields and omits the settings-specific keywords, so the argument needs the one
         # documented suppression in this package.
-        return Settings(_env_file=env_file)  # type: ignore[call-arg]
+        return Settings(_env_file=resolved)  # type: ignore[call-arg]
     except ValidationError as error:
         raise SettingsError(_invalid_settings_message(error)) from None
