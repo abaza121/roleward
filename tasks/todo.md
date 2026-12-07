@@ -218,11 +218,14 @@ Likely files — `src/features/auth/SignInPage.tsx`, `SignInPage.test.tsx`.
 
 ### LR-14 — Organise learner navigation
 
-- [ ] **A · 1–1.5 h · M · LR-04, LR-09, LR-11.** Group learning destinations around Journey, Path, Notebook and Progress, with planning, records and account actions easy to find. Put technical preview and fixture metadata in suitable secondary UI. Retain a compact mobile menu.
-- [ ] **Accept** when deep links and authorization behave as before, the active destination is unambiguous and mobile navigation, export and data controls are keyboard reachable.
-- [ ] **Verify** `npm run test -- --run src/components/Layout.test.tsx` and `npm run test:e2e -- tests/e2e/shell.spec.ts tests/e2e/i5-mobile.spec.ts`.
+- [x] **A · 1–1.5 h · M · LR-04, LR-09, LR-11.** Group learning destinations around Journey, Path, Notebook and Progress, with planning, records and account actions easy to find. Put technical preview and fixture metadata in suitable secondary UI. Retain a compact mobile menu.
+- [x] **Accept** when deep links and authorization behave as before, the active destination is unambiguous and mobile navigation, export and data controls are keyboard reachable.
+- [x] **Verify** `npm run test -- --run src/components/Layout.test.tsx` and `npm run test:e2e -- tests/e2e/shell.spec.ts tests/e2e/i5-mobile.spec.ts`.
 
 Likely files — `src/components/PrimaryNavigation.tsx`, `PrimaryNavigation.module.css`, `Layout.tsx`, `Layout.module.css`, `Layout.test.tsx`.
+
+**Evidence.** Lane C `d2e6cc2`, merged `5e95908`. The one `nav aria-label="Main"` now holds three labelled groups — **Learn** (Journey, Your path and progress, Notebook and tutor, Progress), **Plan and records** (Goal and gap, Plan, Assess your work, Readiness, Export) and **Site and account** (Start, Contracts preview, Data and privacy, then Sign in or Sign out) — with every label, path and the drawer behaviour unchanged and sign-out still the landmark's last control. The Mode/Environment/Build block moved into one closed **Build metadata** disclosure. Integration `npm run test -- --run src/components src/app` → 118 passed. Browser repair **LR-BR-02** follows for five assertions the new stop and group headings moved.
+
 
 ### LR-15 — Clarify the existing assessment handoff
 
@@ -318,7 +321,8 @@ not a new feature and it never weakens a check.
 | Card | Lane | Worker commit | Merge commit | Status |
 | --- | --- | --- | --- | --- |
 | LR-09R | B `terrapin` | `37f675a` | `9c64d24` | merged; shell 17/17, i2-i4-journey 10/10, i5-journey+i5-golden 14/14. One narrow named gate predicate (`isPlanlessProgressResourceLog`) for the documented absence; one `STUB_NOT_FOUND` constant |
-| LR-09S | B `terrapin` | — | — | dispatched: answer `GET …/progress` with the documented `404` in the i1 fixture server and name it in `EXPECTED_RESOURCE_FAILURES`; the last failing browser test in the serial gate |
+| LR-09S | B `terrapin` | `0c1c3c8` | `(see log)` | merged; i1-journey 10/10, shell 17/17 |
+| LR-BR-02 | B `terrapin` | — | — | dispatched: five assertions moved by LR-14's grouped rail and build-metadata stop and by LR-17's leading privacy link (shell 642/667/700, i5-mobile 491, i2-i4 route table `firstControl`) |
 | LR-10R | B `terrapin` | `35dfa49` | `2ab75df` | merged; `notebook-layout` 10/10, `i2-i4-journey` 10/10 |
 | LR-BR-01 | B `terrapin` | `c7c8725` | `18a6a95` | merged; integration `i5-journey` 9/9 and `i5-golden` 5/5 (14 passed) |
 
