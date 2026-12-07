@@ -154,7 +154,7 @@ function gapsPathOf(runId: string): string {
  * @returns The step entry.
  */
 function reviewStep(state: StepState, phase: StepPhase | null, runId: string | null): AnalysisStep {
-  return { state, phase, run_id: runId };
+  return { schema_version: 1, state, phase, run_id: runId };
 }
 
 /** Members a durable review summary may replace in the default the suite analyses. */
@@ -168,7 +168,7 @@ type OperationMembers = {
   /** Whether the server offers an explicit retry; false by default. */
   readonly retryable?: boolean;
   /** Closed error code the server published, when it published one. */
-  readonly errorCode?: string | null;
+  readonly errorCode?: AnalysisOperationSummary["error_code"];
   /** Run whose committed result the detail routes serve, when there is one. */
   readonly resultRunId?: string | null;
   /** Pinned inputs, which a reattach compares with the page's own selection. */
@@ -193,10 +193,10 @@ function reviewOperation(members: OperationMembers): AnalysisOperationSummary {
     updated_at: "2026-12-05T10:00:02Z",
     inputs: (
       members.inputs ?? [
-        { source_id: JOB_INPUT_ID, version: 1 },
-        { source_id: CANDIDATE_INPUT_ID, version: 1 },
+        { schema_version: 1, source_id: JOB_INPUT_ID, version: 1 },
+        { schema_version: 1, source_id: CANDIDATE_INPUT_ID, version: 1 },
       ]
-    ).map((input) => ({ source_id: input.source_id, version: input.version })),
+    ).map((input) => ({ schema_version: 1, source_id: input.source_id, version: input.version })),
     steps: { ...members.steps },
     retryable: members.retryable ?? false,
     error_code: members.errorCode ?? null,
@@ -1952,6 +1952,28 @@ describe("AnalysisReviewPage", () => {
       ),
     ).toHaveLength(1);
     expect(recorder.starts).toHaveLength(0);
+  });
+
+  it("test_latest_404_is_absent_and_starts_nothing", async () => {
+    // Arrange: the mount's latest-by-kind read answers the contract's scoped 404, because the journey
+    // holds no review operation for the selection on screen.
+    const recorder = serve();
+    renderRoute("/app/journey/review");
+    await screen.findByRole("button", { name: "Start the analyses" });
+    await waitFor(() => {
+      expect(recorder.operations.some((request) => request.url === LATEST_REVIEW_PATH)).toBe(true);
+    });
+
+    // Assert: one collection read and nothing else — the absence followed nothing and started nothing.
+    expect(
+      recorder.operations.filter((request) => request.url === LATEST_REVIEW_PATH),
+    ).toHaveLength(1);
+    expect(recorder.operations.some((request) => request.url === OPERATIONS_PATH)).toBe(false);
+    expect(recorder.starts).toHaveLength(0);
+    // Assert: the page states that nothing has started, so the absence adopted nothing.
+    const region = screen.getByRole("region", { name: "Analysis progress" });
+    expect(within(region).getByRole("status").textContent).toBe("No analysis has been started.");
+    expect(screen.getByRole("button", { name: "Start the analyses" })).toBeDefined();
   });
 
   it("test_a_missing_additive_route_keeps_the_existing_serial_chain", async () => {

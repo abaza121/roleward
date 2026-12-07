@@ -21,6 +21,7 @@ import {
   statusReadFailed,
   stepRows,
 } from "./analysisProgress";
+import type { components } from "../../api/generated";
 import type { AnalysisOperationSummary } from "./analysisProgress";
 import {
   assertFixturesAreSummaries,
@@ -89,7 +90,12 @@ describe("analysisProgress", () => {
     expect(stepRows(polled.first)).toEqual([
       {
         stage: "job",
-        step: { state: "running", phase: "requesting_model", run_id: expect.any(String) },
+        step: {
+          schema_version: 1,
+          state: "running",
+          phase: "requesting_model",
+          run_id: expect.any(String),
+        },
       },
     ]);
   });
@@ -393,6 +399,33 @@ describe("analysisProgress", () => {
 
     // A start that cannot be parsed is reported as the shortest label rather than as an error.
     expect(elapsedLabel("not-a-timestamp", new Date(start))).toBe("Working for less than a minute");
+  });
+
+  it("test_the_summary_and_step_types_match_the_generated_contract", () => {
+    // Arrange: the summary a committed operation publishes, built by the shared fixtures.
+    const summary = jobComplete();
+
+    // Act: the model's summary is the generated operation document, member for member, which is
+    // proved at type level by this assignment; the stage map is the only member narrowed.
+    const document: components["schemas"]["AnalysisOperationDocument"] = summary;
+    const step = summary.steps.job;
+    if (step === undefined) {
+      throw new Error("the complete job fixture published no advert step");
+    }
+
+    // Assert: the step is the generated step document too, and every documented member survives.
+    const generatedStep: components["schemas"]["AnalysisOperationStep"] = step;
+    expect(document.steps.job).toEqual(generatedStep);
+    expect(generatedStep).toEqual({
+      schema_version: 1,
+      state: "complete",
+      phase: "ready",
+      run_id: expect.any(String),
+    });
+    expect(document.inputs).toEqual([
+      { schema_version: 1, source_id: expect.any(String), version: 2 },
+    ]);
+    expect(document.result_run_id).toBe(summary.result_run_id);
   });
 });
 

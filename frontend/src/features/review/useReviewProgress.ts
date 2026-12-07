@@ -32,7 +32,9 @@
  * A `404` or `405` from the start route is the one fallback signal: it means this build does not
  * serve the additive route, so `start` resolves `unavailable` and the caller keeps its existing
  * serial chain for every action. A durable operation that was accepted is never abandoned for that
- * chain, and the retry route's own `404`/`405` keeps the page's correction path instead.
+ * chain, and the retry route's own `404`/`405` keeps the page's correction path instead. The
+ * collection read is not that signal: it answers a scoped `404` when the journey holds no review
+ * operation, so the client resolves it as an absence and a reattach adopts nothing.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "../../api/client";
@@ -336,7 +338,7 @@ function stateOfSummary(summary: AnalysisOperationSummary): ReviewProgressState 
         summary,
         outcome: summary.state,
         failure: {
-          code: summary.error_code,
+          code: summary.error_code ?? null,
           message: OUTCOME_MESSAGES[summary.state],
           retryable: summary.retryable,
         },
@@ -728,9 +730,9 @@ export function useReviewProgress(options: ReviewProgressOptions): ReviewProgres
           onSessionExpired();
           return;
         }
-        // A failed reattach read adopts nothing. A missing route is not recorded as unavailable
-        // here, because the collection read answers the same `404` for a journey that holds no
-        // operation; the start's own answer is what proves the route absent.
+        // A failed reattach read adopts nothing and starts nothing. An absence never arrives here:
+        // the client resolves the collection's scoped `404` as "no operation of this kind", so the
+        // start's own answer remains what proves the route missing.
       }
     })().finally(() => {
       settled = true;

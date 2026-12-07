@@ -25,10 +25,12 @@
  *    committed document was read, and the identifier read is the summary's own `result_run_id` when
  *    it names one, because that is the run the existing requirements route addresses.
  *
- * A `404` or `405` from `start`, `latest` or `retry` means the additive route is not deployed in this
- * build, which is the state until INF-A03 lands: the hook reports `unavailable` and the caller keeps
- * using the existing analysis path. Every other failure is reported with its closed code and never
- * retried here.
+ * A `404` or `405` from `start` or `retry` means this build does not serve the additive route, so
+ * the hook reports `unavailable` and the caller keeps its existing analysis path. A `404` from
+ * `latest` is a different answer and never reaches this hook as a failure: the contract publishes it
+ * when the journey holds no operation of that kind, the client resolves that absence, and the page
+ * stays idle without starting anything. Every other failure is reported with its closed code and
+ * never retried here.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "../../api/client";
@@ -195,7 +197,7 @@ function stateOfSummary(summary: AnalysisOperationSummary): AdvertProgressState 
     case "interrupted":
       return summary.retryable
         ? { kind: "retryable", summary }
-        : { kind: "failed", code: summary.error_code };
+        : { kind: "failed", code: summary.error_code ?? null };
   }
 }
 
@@ -292,7 +294,7 @@ export function useAdvertProgress(options: AdvertProgressOptions): AdvertProgres
         setState(
           outcome.summary.retryable
             ? { kind: "retryable", summary: outcome.summary }
-            : { kind: "failed", code: outcome.summary.error_code },
+            : { kind: "failed", code: outcome.summary.error_code ?? null },
         );
         return;
       case "reconnecting_exhausted": {
@@ -518,10 +520,8 @@ export function useAdvertProgress(options: AdvertProgressOptions): AdvertProgres
         if (signal.aborted || reattachRef.current !== attempt) {
           return;
         }
-        if (routeAbsent(error)) {
-          setState({ kind: "unavailable" });
-          return;
-        }
+        // An absent operation is resolved by the client and never reaches this handler, so whatever
+        // arrives here is a real read failure: the page reports its code and starts nothing.
         setState({ kind: "failed", code: failureCode(error) });
       }
     })().finally(() => {

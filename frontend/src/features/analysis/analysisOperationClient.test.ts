@@ -10,6 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../../api/client";
+import type { components } from "../../api/generated";
 import { failureBody, jsonResponse, successBody } from "../../test/apiStubs";
 import { AnalysisOperationClient } from "./analysisOperationClient";
 import type { PollHandlers } from "./analysisOperationClient";
@@ -95,7 +96,7 @@ type Answer =
  * @param summary The summary body the envelope carries.
  * @returns The scripted answer.
  */
-function answersWith(status: number, summary: AnalysisOperationSummary | null): Answer {
+function answersWith(status: number, summary: AnalysisOperationSummary): Answer {
   return { respond: () => jsonResponse(status, successBody(summary)) };
 }
 
@@ -574,29 +575,183 @@ describe("analysisOperationClient", () => {
     expect(report.counts.resultReads).toBe(0);
   });
 
-  it("test_latest_by_kind_reattaches_and_an_empty_answer_is_null", async () => {
-    // Arrange: a journey whose latest job operation exists, and none of the review kind.
+  it("test_latest_404_is_absent_and_starts_nothing", async () => {
+    // Arrange: a journey whose latest job operation exists, and none of the review kind, which the
+    // contract answers with the scoped 404 failure envelope rather than an empty success document.
     const latest = jobRunning("validating", { revision: 4 });
     const transport = scriptedTransport(
       new Map([
         [`${COLLECTION}?kind=job`, [answersWith(200, latest)]],
-        [`${COLLECTION}?kind=review`, [answersWith(200, null)]],
+        [`${COLLECTION}?kind=review`, [failsWith(404, "NOT_FOUND")]],
       ]),
     );
     const client = clientFor(transport);
 
     // Act: reattach by kind, then ask for the kind this journey has no operation of.
     const reattached = await client.latest("job", liveSignal());
-    const empty = await client.latest("review", liveSignal());
+    const absent = await client.latest("review", liveSignal());
 
-    // Assert: the latest summary of that kind is returned, and a typed empty answer is null.
+    // Assert: the latest summary is returned and the 404 is an absence rather than a thrown error.
     expect(reattached).toEqual(latest);
-    expect(empty).toBeNull();
+    expect(absent).toBeNull();
     expect(transport.sent.map((request) => request.url)).toEqual([
       `${COLLECTION}?kind=job`,
       `${COLLECTION}?kind=review`,
     ]);
-    expect(transport.sent.every((request) => request.method === "GET")).toBe(true);
+    // Assert: two reads and nothing else — an absence starts no operation under any key.
+    expect(transport.sent.map((request) => request.method)).toEqual(["GET", "GET"]);
+
+    // Act: a 200 that carries no document is not the absent answer.
+    const emptyEnvelope = scriptedTransport(
+      new Map([
+        [
+          `${COLLECTION}?kind=review`,
+          [{ respond: () => jsonResponse(200, successBody(null)) }],
+        ],
+      ]),
+    );
+    const unreadable = await clientFor(emptyEnvelope)
+      .latest("review", liveSignal())
+      .catch((error: unknown) => error);
+
+    // Assert: it is refused as unreadable, so an empty success document is never read as absence.
+    expect(unreadable).toBeInstanceOf(ApiError);
+    expect((unreadable as ApiError).code).toBe("INTERNAL");
+    expect(emptyEnvelope.sent).toHaveLength(1);
+  });
+
+  it("test_an_unknown_state_or_step_is_not_a_completion", async () => {
+    // Arrange: three payloads whose codes are outside the generated vocabulary — an operation state
+    // only a child step may report, a step state the contract does not publish, and a phase outside
+    // the closed phase table.
+    const queued = jobQueued();
+    const childOnlyState: unknown = { ...queued, state: "pending" };
+    const unknownStepState: unknown = {
+      ...jobComplete(),
+      steps: { job: { schema_version: 1, state: "finished", phase: "ready", run_id: null } },
+    };
+    const unknownPhase: unknown = {
+      ...jobRunning("validating"),
+      steps: { job: { schema_version: 1, state: "running", phase: "paused", run_id: null } },
+    };
+    const transport = scriptedTransport(
+      new Map([
+        [
+          statusPath(queued.run_id),
+          [
+            { respond: () => jsonResponse(200, successBody(childOnlyState)) },
+            { respond: () => jsonResponse(200, successBody(unknownStepState)) },
+            { respond: () => jsonResponse(200, successBody(unknownPhase)) },
+          ],
+        ],
+      ]),
+    );
+    const client = clientFor(transport);
+
+    // Act: read each payload once through the narrowing every screen uses.
+    const refused = await Promise.all(
+      [0, 1, 2].map(() =>
+        client.readStatus(queued.run_id, liveSignal()).catch((error: unknown) => error),
+      ),
+    );
+
+    // Assert: each is the typed unreadable failure, never a summary a screen could render.
+    for (const error of refused) {
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).code).toBe("INTERNAL");
+    }
+
+    // Act: a poll over the same answers must not turn any of them into progress or a result.
+    const { handlers, report } = recordingHandlers();
+    const polled = await client
+      .poll(queued.run_id, liveSignal(), handlers)
+      .catch((error: unknown) => error);
+
+    // Assert: no summary was delivered, no result was read, and the poll ended in that same failure.
+    expect(polled).toBeInstanceOf(ApiError);
+    expect((polled as ApiError).code).toBe("INTERNAL");
+    expect(report.summaries).toEqual([]);
+    expect(report.counts.resultReads).toBe(0);
+  });
+
+  it("test_the_summary_and_step_types_match_the_generated_contract", async () => {
+    // Arrange: the documented status answer of one complete job operation, member for member as the
+    // generated contract publishes it, including the schema-versioned step and input pairs.
+    const runId = "run:01a50000-0002-7000-8000-0000000000aa";
+    const documented: components["schemas"]["AnalysisOperationDocument"] = {
+      schema_version: 1,
+      run_id: runId,
+      kind: "job",
+      state: "complete",
+      revision: 2,
+      updated_at: "2026-12-12T09:00:01Z",
+      inputs: [{ schema_version: 1, source_id: JOB_SOURCE_ID, version: 1 }],
+      steps: {
+        job: { schema_version: 1, state: "complete", phase: "ready", run_id: runId },
+      },
+      retryable: false,
+      error_code: null,
+      result_run_id: "run:01a50000-0003-7000-8000-0000000000aa",
+    };
+    const transport = scriptedTransport(
+      new Map([
+        [
+          statusPath(runId),
+          [{ respond: () => jsonResponse(200, successBody(documented)) }],
+        ],
+      ]),
+    );
+
+    // Act: read the documented answer through the one runtime narrowing the client applies.
+    const read = await clientFor(transport).readStatus(runId, liveSignal());
+
+    // Assert: the summary is the documented document, so no member was dropped or coerced.
+    expect(read).toEqual(documented);
+    const step: components["schemas"]["AnalysisOperationStep"] | undefined = read.steps.job;
+    expect(step).toEqual(documented.steps.job);
+    expect(read.inputs).toEqual(documented.inputs);
+    expect(read.error_code).toBeNull();
+    expect(read.result_run_id).toBe(documented.result_run_id);
+  });
+
+  it("test_a_transient_fetch_failure_keeps_the_last_known_status", async () => {
+    // Arrange: one running summary of this run, then reads that never reach the server again, over a
+    // one-wait schedule so the budget is spent after the second failed read.
+    const running = jobRunning("validating", { revision: 2 });
+    const transport = scriptedTransport(
+      new Map([
+        [
+          statusPath(running.run_id),
+          [
+            answersWith(200, running),
+            { reject: new TypeError("The network connection was lost.") },
+          ],
+        ],
+      ]),
+    );
+    const sleep = recordingSleep();
+    const { handlers, report } = recordingHandlers();
+
+    // Act: poll through the outage until the injected budget is spent.
+    const outcome = await clientFor(transport, sleep, [1]).poll(
+      running.run_id,
+      liveSignal(),
+      handlers,
+    );
+
+    // Assert: the last summary the server published is still what the poll reports, so a screen keeps
+    // showing it, and each failure was reported with its own attempt number.
+    expect(report.summaries).toEqual([running]);
+    expect(report.failures.map((entry) => entry.attempt)).toEqual([1, 2]);
+    expect(outcome).toEqual({
+      kind: "reconnecting_exhausted",
+      summary: running,
+      failures: [
+        { code: null, retryable: true },
+        { code: null, retryable: true },
+      ],
+    });
+    expect(sleep.delays).toEqual([1, 1]);
   });
 
   it("test_retry_uses_a_fresh_key_and_surfaces_a_conflict", async () => {
