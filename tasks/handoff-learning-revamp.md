@@ -183,80 +183,69 @@ and commit the docs change on the revamp branch.
    notes with no commits and no invented cards, then end your turn. Do not design in the reply.
 
 
-## 11. Current state (2026-12-07, wave 2 mid-flight)
+## 11. Current state (2026-12-07, wave 2 close)
 
 **Run and binding.** `run_d2eb6be282d8`; integration checkout `C:/Python Projects/roleward`, branch
-`milestone-learning-revamp`. Bind every shell invocation with
+`milestone-learning-revamp`; bind every shell invocation with
 `orca orchestration run-use --id run_d2eb6be282d8 --json`. Coordinator:
 `term_78ad7325-f87e-4922-b4b7-487474c54622`.
 
-**Integration head:** `9b29d3f` (ledger after wave 2's first merges). Branch clean.
+**Integration head:** `083dc00` (ledger commit). Branch clean.
 
-**Merged cards (worker → merge):**
-- Revamp: LR-01…LR-10 as recorded previously, plus LR-10R `35dfa49`→`2ab75df`, LR-11 `360a907`→`9db762a`,
-  LR-12 `0dcadf9`→`685fe41`, LR-13 `fb35f2e`→`39581be`, LR-BR-01 `c7c8725`→`18a6a95`.
-- Inference: INF-A01, INF-B01, INF-C01, INF-D01 as before, plus INF-B02 `fbbec36`→`89e474b`,
-  INF-C02 `6bf38c3`→`f821a77`, INF-D02 `0a21af7`→`7a1e697`, INF-D03 `1e78464`→`1089774`,
-  INF-E01 `98498ab`→`3729899`, INF-E02 `13984db`→`857e987`.
-- Integration repairs by the orchestrator: `4296c04` (four pyright errors INF-A01 left; pyright now
-  **0 errors**), `7c48cbf` (removed `UnpublishedStatePanel.tsx`, orphaned by LR-11).
-- R1 recorded; R2 waits only on **LR-09R** (shell suite is the last red browser suite).
+**Merged this milestone:** LR-01…LR-13, LR-16, LR-17, LR-10R, LR-BR-01, LR-09R; INF-A01, INF-B01,
+INF-B02, INF-C01, INF-C02, INF-C03, INF-D01, INF-D02, INF-D03, INF-E01, INF-E02. Exact
+worker→merge SHAs are in `tasks/todo.md`'s checklist evidence lines and its two tables; the state
+file mirrors them. Integration repairs by the orchestrator: `4296c04` (pyright gate to 0 errors) and
+`7c48cbf` (orphaned limits panel removed).
 
 **In flight — adopt, do not redispatch:**
 | Lane | Card | Dispatch | Terminal |
 | --- | --- | --- | --- |
 | A `oystercatcher` | INF-E03 bounded research benchmark | `ctx_31ada25b746e` | `term_cc8e95d8-3574-4086-891d-5e62a06f765f` |
-| B `terrapin` | LR-09R shell progress stub | `ctx_40a1199a45fc` | `term_2fbb44dd-cd3b-49bb-b639-af5c179024d2` |
-| D `comber` | LR-17 privacy surface | `ctx_a880690506da` | `term_3f815993-dba2-4263-b986-5b715730a0e4` |
-| E `sandworm` | INF-C03 streaming TTFT diagnostic | `ctx_9ec0dd3190e5` | `term_0401acc9-034b-4b5b-8198-acf7196f312f` |
-| G `prawn` | LR-16 export download first | `ctx_9a803a025cfb` | `term_3c58c266-be30-4d7c-9a24-bcdf3648c599` |
+| B `terrapin` | LR-09S i1 progress stub | `ctx_f8b60cefdcaf` | `term_27285804-a045-431b-ade8-97bc7a000642` |
+| C `skate` | LR-14 navigation groups | `ctx_20a7baef78ea` | `term_472e1558-27c6-4993-9d12-9735f2344e76` |
+| D `comber` | LR-15 assessment sequence | `ctx_6263f20362b5` | `term_31eb65db-679f-4efc-b196-325ea543b0e6` |
+| E `sandworm` | INF-C04 scripted benchmark CLI | `ctx_05e438fad4c7` | `term_ecce8765-cfbc-4c9e-8377-b40e16bbfea4` |
+| G `prawn` | INF-B03 goal advert progress | `ctx_6b12782f9e6e` | `term_860ca354-a2b0-4c40-b6a0-addd6d2bf47b` |
 | F `blobfish` | INF-A02 replay-intent admission | `ctx_8bbb7431bc27` | n/a |
 
-Free lane: **C `skate`** (`lr-c` at `9db762a`). Task ids: INF-E03 `task_d573bff7daf9`;
-LR-09R `task_05b0c03cc085`; LR-17 `task_1677a875cf69`; INF-C03 `task_3d8f30f7dfcf`;
-LR-16 `task_6527f38b5ab1`; INF-A02 `task_934a4082af81`. Specs live in `.orca/specs/` and are
-**not** in a lane worktree.
+**Browser gate (authoritative result).** `CI=1 npm run test:e2e` at `c0f2919` → **100 passed,
+1 failed**, the failure being the i1 fixture's missing `/progress` answer (LR-09S). The plain local
+parallel run gives 5 failures; four of them (shell data page, three i2-i4 journeys) pass in isolation
+and fail only while `i2-i4-mobile` holds a real server on `127.0.0.1:8000`. **Always run the full
+suite serially**, one file at a time when debugging.
 
-**Measured gates this wave:** pyright `0 errors`, mypy 186 files clean, ruff clean (389 files),
-focused pytest sets 105/57/58/22/22/169 passed as recorded in the ledger; backend pyright baseline was
-`4 errors` at `685fe41`, all from INF-A01. Browser, in the integration tree: `i5-journey` 9/9 and
-`i5-golden` 5/5 (14 passed together). `notebook-layout` 10/10 and `i2-i4-journey` 10/10 were
-worker-reported in the integration tree. `shell.spec.ts` still red until LR-09R. Full
-`npm run test:e2e` is owed once LR-09R merges; `i2-i4-mobile` owns `127.0.0.1:8000` and must run alone.
+**Checkpoints.** R1 recorded. **R2** is recorded once LR-09S merges and the serial suite is
+101/101 (tokens + exact launch integrated, every route's checks green). **R3** is next after that:
+internal Journey → Notebook walkthrough at 375 and 1440 with the approved/fresh/unavailable states
+(the approved and planless states are already covered by `i5-journey` and `shell`); record it as an
+internal review, never as CP14/CP15.
 
 **Next ready cards when a lane frees (write the spec first):**
-- C is free now: **INF-C04** (scripted benchmark CLI; deps C02 — ready) or **INF-D04** (serial/two-way
-  strategy; deps D02 — ready). Prefer INF-D04 so the D05→A06 chain can start; C04 needs the report
-  contract and is smaller.
-- G after LR-16: **INF-B03** (goal advert progress, consumes the B02 client; deps B02 — ready), then
-  INF-B04.
-- A after INF-E03: **INF-A03** (once A02 merges), **INF-D05** (after D04), **LR-14** (deps LR-11 — now
-  ready; A's own navigation card), **LR-20** last.
-- B after LR-09R: **LR-15** (assessment handoff; deps LR-10 — ready), then **INF-B03** if G is busy.
-- D after LR-17: **INF-D04** or **INF-C04**.
-- E after INF-C03: **INF-E04** (after E03), **LR-18** (park the landing slice until ADR-016's
-  reference exists), **LR-19** (needs LR-14/LR-15 merged).
-- Revamp order still owed: LR-14, LR-15, LR-16 (in flight), LR-17 (in flight), LR-18, LR-19, LR-20,
-  then R3 (after Journey→Notebook is browser-verified), R4, R5.
+- INF-A03 (after A02 merges — F is still on it), INF-B04 (after B03), INF-C05 (after C03+C04),
+  INF-D04 (ready now: D02+D03 merged; this is the critical path to D05→A06), INF-E04 (after E03),
+  INF-C06 (after C05+D04).
+- Revamp: LR-18 (E; **park the landing slice** until ADR-016's reference exists — E can take the
+  browser/onboarding part), LR-19 (after LR-14/LR-15 merge), LR-20 (A, last), then R4 and R5.
+- CP-INFER-0 can be recorded once INF-A02 merges (A02/B02/C02/D02/E02 are the required set; E02 is
+  merged).
 
-**Owner questions.** `.orca/owner-questions.md` holds Q-LR-001…005 (visual direction, non-blocking)
-and Q-LR-006 (resolved). **Add Q-LR-007** for LR-17's retention label: the page, inventory,
-ADR-007's status line and CP15 disagree on approved versus provisional; LR-17 deliberately leaves the
-label unchanged and records it as the one stale claim. No CP14/CP15 approval or beta readiness may be
-claimed.
+**Model settings.** A–E and the coordinator: `opencode-go/deepseek-v4.1-flash` (1M/384K). F/G:
+`deploy/deepseek-ai/deepseek-v4.1-flash-1017` (1M/65.5K). Do not change either without the owner.
 
-**Traps paid for this run (keep adding):**
-- Only one lane may run Playwright at a time; the dev server on `127.0.0.1:5173` is per worktree and
-  `reuseExistingServer` is on locally, so a second run can test the first lane's code. The foreign
-  IPv6-only listener on `[::1]:5173` is never killed. `i2-i4-mobile` owns `127.0.0.1:8000`.
-- A lane worktree has no `.orca/`; the spec carries everything and names the first file to read.
-- Verify in the integration tree, and measure a claimed baseline yourself: the "70 pyright errors"
-  report was wrong; the real count was 4, all from one merged card.
-- A merged card can leave an orphan module behind (LR-11's panel). Check for the orphan in the same
-  wave and remove it with its own commit.
-- A spec's guessed accessible name can be wrong (LR-10R's rubric name); keep the production wording.
-- INF-A02 creates `api/analysis_operations.py`; INF-A06 must reconcile its minimal admission digest
-  with `analysis_reuse.compatibility_digest` (INF-D03's finding).
-- LR-17 must not change the retention label or `docs/evidence/i5/cp15/**`; both are owner-gated.
-- A new page read breaks every browser spec that stubs the API: add the stub (LR-09R), never a
-  console-gate exemption.
+**Owner questions.** Q-LR-001…007; **Q-LR-007** is new (retention label: approved vs provisional
+across the page, inventory, ADR-007 and CP15) and LR-17 deliberately left it unchanged. No CP14/CP15
+approval and no beta readiness may be claimed.
+
+**Traps paid for this run (append, do not replace):**
+- One browser suite at a time; the full gate runs serially (`CI=1`). `i2-i4-mobile` owns
+  `127.0.0.1:8000` and changes other specs' unmatched-proxy answers. The IPv6-only `[::1]:5173`
+  listener is foreign and never killed.
+- Lane worktrees carry no `.orca/`; specs are self-contained and name the first file to read.
+- Measure a claimed baseline yourself (the "70 pyright errors" report was 4).
+- A new read breaks every legacy fixture server (shell → LR-09R, i1 → LR-09S). Sweep the whole
+  browser suite in the same wave, not just the suites the card names.
+- A documented-but-visible 404 always logs a console error: name it with a narrow predicate, never
+  fabricate a `200` failure envelope.
+- A reorder can orphan a module (LR-11's panel); remove it in its own commit.
+- INF-A06 must reconcile A02's admission digest with `analysis_reuse.compatibility_digest`.
