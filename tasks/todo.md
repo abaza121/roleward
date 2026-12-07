@@ -8,19 +8,39 @@ Tasks are proposed and estimates are worker-hours. Run the named commands from `
 
 ### LR-01 — Establish the visual direction
 
-- [ ] **A · 1–1.5 h · M · No dependencies.** Compare the CP14 Journey and Notebook with a paired desktop and 375 px concept using the same synthetic activity. Show title, reason, time, primary action and one alternate state. Pick a type hierarchy and semantic colour roles with visible focus.
-- [ ] **Accept** when the owner can review the same content at both widths, see where the learning action sits and identify which elements carry emphasis. Record visual decisions and open questions in the milestone evidence.
-- [ ] **Verify** by walking the concept with the prototype task from the plan and measuring the proposed token pairs for text and focus contrast. Keep the baseline viewport and fixture recorded.
+- [x] **A · 1–1.5 h · M · No dependencies.** Compare the CP14 Journey and Notebook with a paired desktop and 375 px concept using the same synthetic activity. Show title, reason, time, primary action and one alternate state. Pick a type hierarchy and semantic colour roles with visible focus.
+- [x] **Accept** when the owner can review the same content at both widths, see where the learning action sits and identify which elements carry emphasis. Record visual decisions and open questions in the milestone evidence.
+- [x] **Verify** by walking the concept with the prototype task from the plan and measuring the proposed token pairs for text and focus contrast. Keep the baseline viewport and fixture recorded.
 
 Likely files or evidence — `docs/evidence/learning-revamp/visual-direction.md`, responsive concept captures.
 
+**Evidence.** Lane A `04b677a`, merged `608dcbd`. `docs/evidence/learning-revamp/visual-direction.md`
+plus five settled concept boards (`journey-1440`, `journey-375`, `journey-reading-375`,
+`notebook-1440`, `notebook-375`) and their PNG captures at 1440×1024 / 375×812. The Python contrast
+proof recomputed all 16 documented pairs within 0.02 and cleared every stated minimum (ink/canvas
+14.62, focus/canvas 8.14, border-strong/canvas 4.12). `git show --name-only` listed exactly the 11
+allowlisted files; no source, test, dependency or config changed, so no npm gate applied. Status is
+provisional internal R1 evidence, not owner approval; five open questions are carried to
+`.orca/owner-questions.md`.
+
 ### LR-02 — Prove the activity launch boundary
 
-- [ ] **B · 1–1.5 h · S · No dependencies.** Trace the authorised plan version, recommended ID, activity kind, existing rubric requirement, session and explicit chooser. Define a narrow launch intent that A can produce and B can validate.
-- [ ] **Accept** when the handoff records the matching, reading, stale, absent and failed-read outcomes, identifies any contract gap and defines Back/reload behavior. Confirm whether the supported fixture can use the existing reads.
-- [ ] **Verify** the existing selection tests and inspect the I5 browser fixture for the approved plan and recommended activity. Record the exact scenario and fallback with the affected files.
+- [x] **B · 1–1.5 h · S · No dependencies.** Trace the authorised plan version, recommended ID, activity kind, existing rubric requirement, session and explicit chooser. Define a narrow launch intent that A can produce and B can validate.
+- [x] **Accept** when the handoff records the matching, reading, stale, absent and failed-read outcomes, identifies any contract gap and defines Back/reload behavior. Confirm whether the supported fixture can use the existing reads.
+- [x] **Verify** the existing selection tests and inspect the I5 browser fixture for the approved plan and recommended activity. Record the exact scenario and fallback with the affected files.
 
 Likely evidence — `docs/evidence/learning-revamp/activity-launch.md`. Read `src/features/notebook/useNotebookBootstrap.ts`, the notebook activity selection and the I5 fixture.
+
+**Evidence.** Lane B `8fda8bf`, merged `0168122`. `docs/evidence/learning-revamp/activity-launch.md`
+settles the `?activity=&plan=` transport, a four-outcome parser, the stale/missing/unassessable
+refusals with no write, the request matrix, the state shape, exact copy and the proposed LR-05
+allowlist. Acceptance in the integration tree: `npm run test -- --run
+src/features/notebook/notebookActivities.test.ts src/features/notebook/NotebookPage.test.tsx` →
+2 files, 46 tests passed; `npm run typecheck` → clean. No server read is missing. Recorded decisions:
+the committed fixture proves matching/unassessable/missing/stale unmodified; failed-activities and
+no-next_action use stub answers; D1 clarifies the matrix's ordinary row (a literal null
+recommendation still stops at `no_next_action`, while an unassessable recommendation falls through),
+and D15 adds `RequireSession` to LR-05 so an expired session does not drop the intent.
 
 ### LR-03 — Capture the regression baseline
 
