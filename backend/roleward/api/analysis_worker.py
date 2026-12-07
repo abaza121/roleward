@@ -56,6 +56,20 @@ have billed for a call it never saw return; a call that never left settles the k
 A second settlement of the same identifier answers `unknown` at the port and changes nothing, so a
 claim that is retried or recovered cannot charge one call twice.
 
+The settlement is half of the record: the other half is one ledger row
+--------------------------------------------------------------------
+A hold alone leaves the budget looking untouched, because admission counts recorded spend from the
+`spend_ledger` and a hold is not a ledger row: a dispatch that settled without writing one read as
+"this owner has spent nothing", and the next dispatch could take the allocation the first one had
+already used (INF-A05R). Every settlement this worker closes for a call that crossed the request
+boundary therefore appends exactly one ledger row for the run the dispatch belonged to, from the
+run's own stored usage: a provider-reported cost is `reported` at that amount, reported token counts
+are `estimated` at the published rates, and anything less is `unknown` with no figure, which the
+budget read charges at the per-call ceiling instead of as free. The row is written in its own short
+transaction after the settlement and outside the provider call, a call that never left records
+nothing because nobody could have billed it, and a settlement the port answers `unknown` to records
+nothing either — so one dispatched call costs exactly one row.
+
 An interrupted dispatch is not a retry
 ---------------------------------------
 An expired `running` row that carries a marker and no `analysis_committed` receipt is *interrupted*,
@@ -155,7 +169,8 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Final, cast
+from decimal import ROUND_CEILING, Decimal
+from typing import Final, Protocol, cast
 
 from roleward.adapters.persistence.spend_reservations import (
     CallKind,
@@ -184,7 +199,9 @@ from roleward.api.analysis import (
     ReviewSignature,
 )
 from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.contracts.envelope import Usage
 from roleward.engine.contracts.ids import RunId
+from roleward.engine.contracts.live import MICRO_USD_PER_USD, SpendBasis, SpendRecord
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import payload_content_hash
 from roleward.engine.runtime.analysis_reuse import (
@@ -208,6 +225,7 @@ from roleward.engine.runtime.analysis_split import (
     run_split,
 )
 from roleward.engine.runtime.errors import NotFoundFailure, RolewardError
+from roleward.engine.runtime.llm_pricing import price_micro_usd
 
 #: Logger this module's records are written to, including the lifespan's start-up skip.
 ANALYSIS_WORKER_LOGGER_NAME: Final[str] = "roleward.api.analysis_worker"
@@ -226,6 +244,13 @@ ANALYSIS_WORKER_TICK_FAILED_EVENT: Final[str] = "analysis.worker.tick_failed"
 #: The threads live for the length of one dispatch and are joined by it, so no pool, scheduler or
 #: long-lived executor exists behind this name; a test can still tell them apart by it.
 ANALYSIS_WORKER_CHILD_THREAD_PREFIX: Final[str] = "analysis-worker-child-"
+
+#: Model identifier one ledger row records when the call it charges named no model.
+#:
+#: `spend_ledger.model` is provenance and is never null, yet a dispatch whose reply nobody saw
+#: returns has no model to name. This value states exactly that, because inventing a model
+#: identifier would make a stored row claim something nobody observed.
+UNREPORTED_MODEL: Final[str] = "unreported"
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,24 +282,53 @@ class WorkerLimits:
             raise ValueError("an analysis worker waits a positive time between empty polls")
 
 
+class SpendRecorder(Protocol):
+    """Storage seam one settled dispatch's charge is appended through.
+
+    It is the write half of the engine's spend ledger and nothing else: this worker records one
+    charge and never reads a total, so the port states only the append the settlement needs and a
+    caller cannot reach the ledger's cap arithmetic through it. The production ledger satisfies it
+    structurally, which is what lets the API layer hold this seam without importing the live spend
+    adapter or its policy (`tests/invariants/test_live_budget.py`; INF-A05).
+    """
+
+    def append(self, scope: Scope, record: SpendRecord) -> None:
+        """Append one spend row inside the caller's scope.
+
+        Args:
+            scope: Authenticated owner and journey the row is written with.
+            record: Validated record carrying integer micro-USD cost, or no cost when unknown.
+
+        Raises:
+            RolewardError: `NOT_FOUND` when the record's run is not visible in the scope, so a row
+                can never be attached to another owner's or journey's run.
+        """
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class DispatchBudget:
-    """The spend port and the ceiling one dispatch reserves before its provider call.
+    """The spend port, its ceiling and the ledger a settled dispatch's charge is recorded in.
 
     A worker built without this value writes the dispatch marker and reserves nothing, which is the
-    state the lifespan composition is in until it is given a configured port. The two members travel
-    together because a ceiling without a port withholds nothing and a port without a ceiling would
-    have to invent the worst case of a call.
+    state the lifespan composition is in until it is given a configured port. The three members
+    travel together because a ceiling without a port withholds nothing, a port without a ceiling
+    would have to invent the worst case of a call, and a port without a ledger would settle a hold
+    while leaving the recorded spend admission reads untouched.
 
     Attributes:
         reservations: Reservation port the hold is taken through and settled against. It decides
             budget admission under the write lock and never calls a provider.
         max_cost_micros: Worst case of one call in integer micro-USD, computed by the composition
             from the configured per-call ceiling rather than from a provider reply.
+        ledger: The spend ledger the budget is read from, which one settled dispatch records its
+            charge through. It is the same owner-wide ledger the port totals, so a charge this
+            worker writes is spend the next admission counts.
     """
 
     reservations: SpendReservationPort
     max_cost_micros: int
+    ledger: SpendRecorder
 
     def __post_init__(self) -> None:
         """Refuse a ceiling no call could be held against.
@@ -447,8 +501,8 @@ class AnalysisWorker:
         _clock: Source of the tick instant; it is never read inside a write transaction.
         _holder: Claimant identity embedded in every lease token this worker mints.
         _limits: Lease length and idle poll of this executor.
-        _budget: Spend port and worst-case ceiling one dispatch reserves, or `None` when this worker
-            was composed without budget admission.
+        _budget: Spend port, worst-case ceiling and charge ledger one dispatch reserves, settles and
+            records through, or `None` when this worker was composed without budget admission.
     """
 
     def __init__(
@@ -603,9 +657,11 @@ class AnalysisWorker:
         if item.dispatch_started_at is not None:
             # A durable dispatch marker with no committed receipt: the provider may have billed
             # for a call nobody saw return. The missing outcome is settled conservatively at the
-            # hold's ceiling, and the row is reported interrupted so only an explicit retry
-            # continues it.
-            self._settle_unknown(item.reservation_id, now=now)
+            # hold's ceiling and recorded as an `unknown` charge, and the row is reported
+            # interrupted so only an explicit retry continues it.
+            self._settle_dispatch(
+                item.reservation_id, scope=scope, run_id=run.run_id, called=True, now=now
+            )
             return self._report_terminal(
                 item,
                 now=now,
@@ -668,7 +724,7 @@ class AnalysisWorker:
             return self._report_failure(item, now=now, error_code=error.code, called_provider=False)
         parent = self._publish_phase(item, now=now, phase=WorkItemPhase.LOADING_INPUTS)
         stages = self._review_stages(parent, run_id=run_id, now=now)
-        if self._unresolved(parent, stages, now=now):
+        if self._unresolved(parent, stages, run_id=run_id, now=now):
             return self._report_terminal(
                 parent, now=now, state=WorkItemState.INTERRUPTED, called_provider=False
             )
@@ -812,19 +868,23 @@ class AnalysisWorker:
         parent: AnalysisWorkItem,
         stages: Mapping[SplitStage, _StageRun],
         *,
+        run_id: RunId,
         now: datetime,
     ) -> bool:
         """Settle and report a child dispatch the previous attempt never resolved.
 
         A child claimed by an attempt that died inside its provider call carries a dispatch marker
-        and no terminal state. Its hold is settled conservatively at the ceiling the port recorded,
-        because a call whose outcome nobody saw may still have been billed, and the child is
-        published `interrupted` rather than silently re-run, unless this parent is an explicit
-        retry, which is the caller's own decision to pay for the work again.
+        and no terminal state. Its hold is settled conservatively at the ceiling the port recorded
+        and its charge is recorded as `unknown`, because a call whose outcome nobody saw may still
+        have been billed, and the child is published `interrupted` rather than silently re-run,
+        unless this parent is an explicit retry, which is the caller's own decision to pay for the
+        work again.
 
         Args:
             parent: The review parent row this tick claimed.
             stages: Child stage records of this attempt.
+            run_id: Reserved run of the review parent, which a child that names no run of its own
+                was dispatched under.
             now: Tick instant.
 
         Returns:
@@ -843,7 +903,13 @@ class AnalysisWorker:
                 # Another attempt holds this child right now, so it is live work rather than an
                 # abandoned dispatch: this tick leaves that row exactly as it is and stops.
                 return True
-            self._settle_unknown(row.reservation_id, now=now)
+            self._settle_dispatch(
+                row.reservation_id,
+                scope=self._review_scope(parent),
+                run_id=run_id if row.run_id is None else row.run_id,
+                called=True,
+                now=now,
+            )
             if parent.retry_of_work_item_id is not None:
                 continue
             self._publish_stage(
@@ -1066,13 +1132,27 @@ class AnalysisWorker:
             run_id = self._stage_call(stage_run, scope, signature)
         except RolewardError as error:
             stage_run.error_code = error.code
-            self._settle_hold(hold, called=True, now=now)
+            self._settle_dispatch(
+                hold,
+                scope=scope,
+                # A failed stage committed no run of its own, so its charge belongs to the run the
+                # hold was booked against: the child's earlier run, or the review's reserved one.
+                run_id=stage_run.parent_run_id if marked.run_id is None else marked.run_id,
+                called=True,
+                now=now,
+            )
             return ChildOutcome(stage_run.stage, ChildStatus.FAILED, None, error.code.value.lower())
         stage_run.run_id = run_id
         # A stage that answered from the run its row already named re-rendered or replayed a stored
         # result, so this tick started no provider call for it.
         stage_run.called_provider = previous is None or previous != run_id
-        self._settle_hold(hold, called=stage_run.called_provider, now=now)
+        self._settle_dispatch(
+            hold,
+            scope=scope,
+            run_id=run_id,
+            called=stage_run.called_provider,
+            now=now,
+        )
         return ChildOutcome(stage_run.stage, ChildStatus.COMMITTED, run_id, None)
 
     def _stage_call(self, stage_run: _StageRun, scope: Scope, signature: ReviewSignature) -> str:
@@ -1461,18 +1541,6 @@ class AnalysisWorker:
             now=now,
         )
 
-    def _settle_unknown(self, reservation_id: str | None, *, now: datetime) -> None:
-        """Settle an open hold whose call outcome nobody knows, at the hold's own ceiling.
-
-        Args:
-            reservation_id: Hold the claimed row still names, or `None` when it holds none.
-            now: Settlement instant.
-
-        Returns:
-            None.
-        """
-        self._settle(reservation_id, usage_known=False, spent_micros=None, now=now)
-
     def _execute(
         self,
         item: AnalysisWorkItem,
@@ -1526,17 +1594,17 @@ class AnalysisWorker:
             # A pinned input or the run was deleted in flight, or the row was reclaimed: nothing
             # this tick could publish would be true of the row it no longer owns. The hold is still
             # closed, because an open one would withhold budget with nobody left to settle it.
-            self._settle_hold(hold, called=called, now=now)
+            self._settle_dispatch(hold, scope=scope, run_id=run.run_id, called=called, now=now)
             return WorkerTick(claimed=item.work_item_id, state=None, called_provider=not replay)
         except RolewardError as error:
-            self._settle_hold(hold, called=called, now=now)
+            self._settle_dispatch(hold, scope=scope, run_id=run.run_id, called=called, now=now)
             return self._report_failure(
                 item,
                 now=now,
                 error_code=error.code,
                 called_provider=not replay,
             )
-        self._settle_hold(hold, called=called, now=now)
+        self._settle_dispatch(hold, scope=scope, run_id=run.run_id, called=called, now=now)
         return self._report_terminal(
             item,
             now=now,
@@ -1545,25 +1613,79 @@ class AnalysisWorker:
             called_provider=not replay,
         )
 
-    def _settle_hold(self, hold: str | None, *, called: bool, now: datetime) -> None:
-        """Close one attempt's hold with the disposition its own facts justify.
+    def _settle_dispatch(
+        self,
+        hold: str | None,
+        *,
+        scope: Scope,
+        run_id: RunId,
+        called: bool,
+        now: datetime,
+    ) -> None:
+        """Close one dispatch's hold once and record the charge the ledger must state for it.
 
-        A dispatched call is settled as unknown even when it succeeded: this worker holds no
-        recorded charge, and a provider may bill for a call whose reply it never saw. A call that
-        never crossed the request boundary was never made, so it settles as a measured zero.
+        The settlement keeps the disposition the attempt's own facts justify: a call that crossed
+        the request boundary may have been billed, so it settles as unknown and the port records the
+        hold's ceiling, while a call that never left settles the known charge of zero. The ledger
+        row is the other half: recorded spend is what the next admission counts, so the settlement
+        that closed the hold appends exactly one row for the run, built from the usage that run
+        recorded. A call that never left records nothing, and a settlement the port answers
+        `unknown` to — an identifier that no longer names an open hold — records nothing either, so
+        one dispatched call costs exactly one row however often it is settled.
 
         Args:
-            hold: Open hold this attempt was admitted under, or `None`.
-            called: True when the attempt reached the provider request boundary.
-            now: Settlement instant.
+            hold: Open hold this dispatch was admitted under, or `None` for a serial or unbudgeted
+                dispatch.
+            scope: Authorised owner and journey the ledger row is written in.
+            run_id: Run the dispatch belonged to, which the row is attached to.
+            called: True when the attempt crossed the provider request boundary, so the call may
+                have been billed; False when nothing was dispatched.
+            now: Settlement instant, recorded on the hold and on the ledger row.
 
         Returns:
-            None.
+            None. A ledger this code cannot write to fails loudly rather than dropping the charge,
+            exactly as the live guard's own recording does; a run the deletion cascade already
+            removed simply has no scope left to charge.
         """
-        if called:
-            self._settle_unknown(hold, now=now)
+        budget = self._budget
+        if hold is None or budget is None:
+            # A serial or unbudgeted dispatch holds nothing to settle and nothing to record.
             return
-        self._settle(hold, usage_known=True, spent_micros=0, now=now)
+        settled = budget.reservations.settle(
+            hold,
+            usage_known=not called,
+            spent_micros=None if called else 0,
+            now=now,
+        )
+        if not settled.admitted:
+            # The identifier no longer names an open hold: a repeated or recovered settlement is a
+            # no-op, which is what keeps one call from being charged twice.
+            return
+        if not called:
+            # Nothing crossed the request boundary, so no provider can have billed this dispatch; an
+            # invented zero-cost row would claim a call that never happened.
+            return
+        run = self._stored_charge_run(scope, run_id)
+        if run is None:
+            return
+        budget.ledger.append(scope, _charge_record(run, now=now))
+
+    def _stored_charge_run(self, scope: Scope, run_id: RunId) -> StoredAnalysisRun | None:
+        """Read the run one ledger row is attached to, or `None` when it was deleted in flight.
+
+        Args:
+            scope: Authorised owner and journey every read filters on.
+            run_id: Run the settled dispatch belonged to.
+
+        Returns:
+            The stored run with its recorded usage and model, or `None` when this scope no longer
+            holds it. A deleted run took its own spend rows with it, so there is nothing left to
+            charge and nothing a later read could bill.
+        """
+        try:
+            return self._runs.stored_run(scope, run_id)
+        except NotFoundFailure:
+            return None
 
     def _publish_phase(
         self, item: AnalysisWorkItem, *, now: datetime, phase: WorkItemPhase
@@ -1697,6 +1819,97 @@ def _stage_key(parent_run_id: RunId, stage: SplitStage, joined: tuple[str, ...])
         {"parent_run_id": parent_run_id, "stage": stage.value, "joined": list(joined)}
     )
     return f"review.{stage.value}.{digest[:_STAGE_KEY_DIGEST_CHARS]}"
+
+
+def _reported_micro_usd(cost: Decimal) -> int:
+    """Convert a provider-reported dollar cost to integer micro-USD, rounding up.
+
+    A provider that supplies a cost figure is recorded at that amount rather than repriced from its
+    token counts. Rounding up keeps the ledger from understating a spend the provider has already
+    made, which is the same rule the live guard's conversion applies; this copy exists because the
+    API layer may not import the live spend policy, and the alternative — pricing the tokens and
+    discarding the reported amount — would record a charge the provider did not make.
+
+    Args:
+        cost: Non-negative, finite amount in whole US dollars, as validated on the recorded usage.
+
+    Returns:
+        The amount in whole micro-USD, rounded up.
+
+    Raises:
+        ValueError: If the amount is negative or not finite. A malformed cost is a defect in a
+            stored document, and inventing a value for it would misstate the ledger.
+    """
+    if not cost.is_finite():
+        raise ValueError("a reported cost must be a finite amount")
+    if cost < 0:
+        raise ValueError("a reported cost cannot be negative; it would credit the ledger")
+    return int((cost * MICRO_USD_PER_USD).to_integral_value(rounding=ROUND_CEILING))
+
+
+def _charge_record(run: StoredAnalysisRun, *, now: datetime) -> SpendRecord:
+    """Build the one ledger row a settled dispatch's run supports.
+
+    The row follows the figures the run recorded rather than a preference, exactly as
+    `LiveBudgetGuard` builds the row for a synchronous live call: a reported cost is `reported` at
+    that amount, reported token counts are `estimated` at the published rates, and anything less is
+    `unknown` with no figure at all. That keeps a queued dispatch and a request-time call pricing
+    the same work the same way, and it keeps an unreported call chargeable at the per-call ceiling
+    instead of looking free (T30).
+
+    Args:
+        run: The run the settled dispatch belonged to, read after its attempt was recorded.
+        now: Instant the row records, supplied by the tick's clock.
+
+    Returns:
+        A `reported`, `estimated` or `unknown` record that satisfies its own basis invariant. Cached
+        prompt tokens are absent because an operation run records no cached figure; the estimate
+        therefore prices the whole prompt at the input rate, which can only overstate the call.
+    """
+    usage = _stored_usage(run)
+    model = UNREPORTED_MODEL if run.model is None else run.model
+    if usage.cost is not None:
+        return SpendRecord(
+            run_id=run.run_id,
+            model=model,
+            basis=SpendBasis.REPORTED,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cost_micro_usd=_reported_micro_usd(usage.cost),
+            recorded_at=now,
+        )
+    if usage.input_tokens is not None and usage.output_tokens is not None:
+        return SpendRecord(
+            run_id=run.run_id,
+            model=model,
+            basis=SpendBasis.ESTIMATED,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cost_micro_usd=price_micro_usd(
+                input_tokens=usage.input_tokens, output_tokens=usage.output_tokens
+            ),
+            recorded_at=now,
+        )
+    return SpendRecord(run_id=run.run_id, model=model, basis=SpendBasis.UNKNOWN, recorded_at=now)
+
+
+def _stored_usage(run: StoredAnalysisRun) -> Usage:
+    """Decode the usage one run recorded, treating anything undecodable as unreported.
+
+    Args:
+        run: Stored run whose usage column is decoded.
+
+    Returns:
+        The recorded figures, or an unknown-usage record when the run stored none. A document this
+        build cannot decode is also reported as unknown rather than guessed: the ledger then charges
+        the per-call ceiling, which can only overstate the spend, never understate it.
+    """
+    if run.usage is None:
+        return Usage(unknown=True)
+    try:
+        return Usage.model_validate(dict(run.usage))
+    except ValueError:
+        return Usage(unknown=True)
 
 
 def _recorded_pin(run: StoredAnalysisRun) -> tuple[SourcePin, int] | None:
