@@ -18,6 +18,9 @@ the card against a real migrated SQLite file, the committed synthetic fixtures a
 * a dispatch marker without a committed receipt reports `interrupted` and calls nothing;
 * a review parent stays `queued`, because only `job` has an executor in this card;
 * the worker is off by default and, when enabled, stops inside the lifespan's join bound;
+* an enabled application composes that worker with the aggregate reservation port over its own
+  engine, a disabled one builds neither the worker nor the port, and one tick of the composed worker
+  holds spend before its scripted call and settles the hold once after it;
 * the typed service's pinned entry point accepts the operation name the admission recorded and
   refuses pins that are not the run's own;
 * a queued job the worker completes is readable through the requirements route with the same
@@ -40,6 +43,7 @@ provider. The suite's autouse network guard stays in force.
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -122,6 +126,9 @@ from roleward.engine.contracts.sources import (
     SourceVisibility,
 )
 from roleward.engine.ports.model_gateway import (
+    MAX_ANALYSIS_CALLS,
+    MAX_EXTRACTION_CONTEXT_TOKENS,
+    MAX_EXTRACTION_OUTPUT_TOKENS,
     Capabilities,
     GenerationLimits,
     ModelGateway,
@@ -132,6 +139,7 @@ from roleward.engine.ports.store import CapturedSourceRecord
 from roleward.engine.runtime.errors import ProviderFailure, ValidationFailure
 from roleward.engine.runtime.ingestion import mint_run_id
 from roleward.engine.runtime.input_text import NormalisedText
+from roleward.engine.runtime.live_budget import CallCeiling
 
 #: Environment the fixture application reports. `test` is not `dev`, so no dev route is mounted.
 TEST_ENVIRONMENT: Final[str] = "test"
@@ -811,6 +819,49 @@ def _worker_threads() -> list[threading.Thread]:
     return [
         thread for thread in threading.enumerate() if thread.name == ANALYSIS_WORKER_THREAD_NAME
     ]
+
+
+def _expected_dispatch_ceiling() -> int:
+    """Price the documented worst case of one queued dispatch, in integer micro-USD.
+
+    The composition's hold has to cover every call the run's budget permits at the Engine Spec
+    token ceilings, so the expected figure is derived from the published constants rather than
+    from a provider reply. It is the contract a composed budget must not sit below.
+
+    Returns:
+        The conservative cost of one dispatch, in integer micro-USD.
+    """
+    return CallCeiling(
+        context_tokens=MAX_EXTRACTION_CONTEXT_TOKENS,
+        output_tokens=MAX_EXTRACTION_OUTPUT_TOKENS,
+        calls=MAX_ANALYSIS_CALLS,
+    ).estimate_micro_usd
+
+
+def _await_work_state(
+    harness: _Harness, run_id: str, *, expected: WorkItemState = WorkItemState.COMPLETE
+) -> WorkItemState:
+    """Wait for the serving application's worker to leave one row in the expected state.
+
+    Args:
+        harness: Harness whose registry is polled for the row.
+        run_id: Reserved run identifier whose queue row is watched.
+        expected: State one tick publishes when it finishes the row.
+
+    Returns:
+        The state the row held when the wait succeeded.
+
+    Raises:
+        AssertionError: If the row never reaches the state inside `WAIT_SECONDS`, so a wrong turn
+            fails the test instead of hanging the suite.
+    """
+    deadline = time.monotonic() + WAIT_SECONDS
+    state = _work_item(harness, run_id).state
+    while state is not expected and time.monotonic() < deadline:
+        time.sleep(0.01)
+        state = _work_item(harness, run_id).state
+    assert state is expected, f"the worker left {run_id} in {state.value}"
+    return state
 
 
 def test_two_claimants_produce_at_most_one_active_dispatch(harness: _Harness) -> None:
@@ -1620,3 +1671,154 @@ def test_a_retried_operation_is_executable_by_the_worker(harness: _Harness) -> N
     document = _result_document(harness, retried.run_id)
     assert document["analysis_run_id"] == retried.run_id
     assert _stored_run(harness, admitted.run_id).checkpoints == ()
+
+
+# --- INF-A05R: the lifespan composes the dispatch budget ---------------------------------------
+#
+# A05 built the worker's optional `DispatchBudget` seam but left the composition without a port, so
+# an enabled application wrote a dispatch marker with no hold and settled nothing. These tests prove
+# the repair from the application's side: the lifespan passes the aggregate port over its own engine
+# with the documented worst-case ceiling, a disabled application constructs no port at all, and one
+# tick of the serving worker reserves before its scripted call and settles the hold exactly once.
+
+
+def test_an_enabled_application_composes_the_worker_with_the_reservation_port(
+    migrated_db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An enabled application gives its worker the aggregate port over its own engine."""
+    settings = _settings(migrated_db_path, worker_enabled=True)
+    composed: list[tuple[Engine, int, int, SpendReservationPort]] = []
+
+    def recording_port(
+        engine: Engine, *, cap_micro_usd: int, per_call_ceiling_micro_usd: int
+    ) -> SpendReservationPort:
+        """Build the production port and record what the composition asked it for.
+
+        Args:
+            engine: Engine the composition built the port over.
+            cap_micro_usd: Budget the port admits holds against.
+            per_call_ceiling_micro_usd: Conservative charge for one unreported call.
+
+        Returns:
+            The production aggregate port, recorded with its construction arguments.
+        """
+        port = SqliteSpendReservations(
+            engine,
+            cap_micro_usd=cap_micro_usd,
+            per_call_ceiling_micro_usd=per_call_ceiling_micro_usd,
+        )
+        composed.append((engine, cap_micro_usd, per_call_ceiling_micro_usd, port))
+        return port
+
+    monkeypatch.setattr("roleward.api.app.SqliteSpendReservations", recording_port)
+    application = create_app(settings)
+
+    with TestClient(application, base_url=BASE_URL):
+        worker = cast("AnalysisWorker", application.state.analysis_worker)
+        budget = worker._budget  # pyright: ignore[reportPrivateUsage]
+        assert isinstance(budget, DispatchBudget)
+        assert len(composed) == 1
+        engine, cap_micro_usd, per_call_ceiling_micro_usd, port = composed[0]
+        # The port is the production one over the application's own engine, not a second database.
+        assert engine is application.state.engine
+        assert isinstance(port, SqliteSpendReservations)
+        # The cap is the configured live budget, and the unknown-call charge is one documented call.
+        assert cap_micro_usd == settings.live_budget_micro_usd
+        assert per_call_ceiling_micro_usd == (
+            CallCeiling(
+                context_tokens=MAX_EXTRACTION_CONTEXT_TOKENS,
+                output_tokens=MAX_EXTRACTION_OUTPUT_TOKENS,
+            ).per_call_micro_usd
+        )
+        # The worker holds exactly that port and a ceiling covering the run's whole call budget.
+        assert budget.reservations is port
+        assert budget.max_cost_micros == _expected_dispatch_ceiling()
+
+
+def test_a_disabled_application_constructs_no_worker_and_no_reservation_port(
+    migrated_db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the executor off, the lifespan builds neither a worker nor a spend port."""
+    constructions: list[Engine] = []
+
+    def recording_port(
+        engine: Engine, *, cap_micro_usd: int, per_call_ceiling_micro_usd: int
+    ) -> SpendReservationPort:
+        """Record a construction and build the port this test expects never to exist.
+
+        Args:
+            engine: Engine a composition would have built the port over.
+            cap_micro_usd: Budget a composition would have admitted against.
+            per_call_ceiling_micro_usd: Conservative charge for one unreported call.
+
+        Returns:
+            The production aggregate port, though the disabled gate must never ask for it.
+        """
+        constructions.append(engine)
+        return SqliteSpendReservations(
+            engine,
+            cap_micro_usd=cap_micro_usd,
+            per_call_ceiling_micro_usd=per_call_ceiling_micro_usd,
+        )
+
+    monkeypatch.setattr("roleward.api.app.SqliteSpendReservations", recording_port)
+    application = create_app(_settings(migrated_db_path, worker_enabled=False))
+
+    with TestClient(application, base_url=BASE_URL):
+        assert cast("AnalysisWorker | None", application.state.analysis_worker) is None
+        assert _worker_threads() == []
+        # The migrated queue is readable through the application's engine, so the absent port is the
+        # setting's decision and not a missing schema or engine.
+        assert _work_rows(application.state.engine) == []
+
+    assert constructions == []
+
+
+def test_the_lifespan_worker_settles_after_one_tick(
+    harness: _Harness, migrated_db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The serving worker reserves before its scripted call and settles the hold once after it."""
+    admitted = _start_job(harness)
+    recordings: list[_RecordingReservations] = []
+
+    def recording_port(
+        engine: Engine, *, cap_micro_usd: int, per_call_ceiling_micro_usd: int
+    ) -> SpendReservationPort:
+        """Wrap the production port so the serving worker's reserve and settle calls are recorded.
+
+        Args:
+            engine: Engine the composition built the port over.
+            cap_micro_usd: Budget the port admits holds against.
+            per_call_ceiling_micro_usd: Conservative charge for one unreported call.
+
+        Returns:
+            The recording double over the production aggregate port.
+        """
+        port = _RecordingReservations(
+            SqliteSpendReservations(
+                engine,
+                cap_micro_usd=cap_micro_usd,
+                per_call_ceiling_micro_usd=per_call_ceiling_micro_usd,
+            )
+        )
+        recordings.append(port)
+        return port
+
+    monkeypatch.setattr("roleward.api.app.SqliteSpendReservations", recording_port)
+    application = create_app(_settings(migrated_db_path, worker_enabled=True))
+
+    with TestClient(application, base_url=BASE_URL):
+        assert _await_work_state(harness, admitted.run_id) is WorkItemState.COMPLETE
+
+    assert len(recordings) == 1
+    # One tick, one hold, one settlement: no dispatch can write its marker without the hold and no
+    # completed call is left open.
+    assert recordings[0].events == [("reserve", "admitted"), ("settle", "admitted")]
+    item = _work_item(harness, admitted.run_id)
+    assert item.dispatch_started_at is not None
+    assert item.reservation_id is None
+    assert item.reserved_cost_micros == _expected_dispatch_ceiling()
+    assert (
+        _stored_run(harness, admitted.run_id).checkpoint_at(AnalysisRunStage.RESULT_READY)
+        is not None
+    )

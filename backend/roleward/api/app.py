@@ -66,6 +66,19 @@ admitted before their runtimes read or write. A reuse or a replay under the same
 keeps its one slot, an operation with no counted family is untouched, and the counters never read
 or change the live-model USD ledger.
 
+The worker's dispatch budget is composed here, with the worker
+--------------------------------------------------------------
+A queued dispatch reserves its spend hold before it writes the dispatch marker and settles the hold
+after the provider call, and INF-A05 left that admission optional at the worker's constructor. This
+factory therefore supplies it: when `analysis_worker_enabled` is true the worker is built with one
+`DispatchBudget` whose port is a `SqliteSpendReservations` over the application's own engine and
+whose ceiling is the documented worst case of one extraction attempt, priced from the Engine Spec
+token ceilings at the published rates. The port borrows the engine the application already holds and
+reads the ledger rows that engine already stores, so no second engine, database file, table or
+setting exists. With the setting false nothing is constructed: the start returns before the worker
+or its port is built, so a default deployment keeps the synchronous analysis path and opens no
+connection for either.
+
 Mounting is additive: the routes mounted before this surface keep their paths, status codes and
 payloads, and each new router is included exactly once after the deeper journey-bound patterns so
 no shallow pattern shadows it. `backend/openapi.json` and `frontend/src/api/generated.d.ts` are
@@ -121,6 +134,7 @@ from roleward.adapters.persistence.projections import (
     SqliteProjectionStore,
 )
 from roleward.adapters.persistence.skill_profile import SqliteSkillProfileStore
+from roleward.adapters.persistence.spend_reservations import SqliteSpendReservations
 from roleward.adapters.persistence.sqlite.analysis_runs import SqliteAnalysisRuns
 from roleward.adapters.persistence.sqlite.analysis_work_items import AnalysisWorkItemStore
 from roleward.adapters.persistence.sqlite.commit import SqliteCommitter
@@ -138,6 +152,7 @@ from roleward.api.analysis import (
 from roleward.api.analysis_worker import (
     ANALYSIS_WORKER_LOGGER_NAME,
     AnalysisWorker,
+    DispatchBudget,
     WorkerLimits,
 )
 from roleward.api.assessment import (
@@ -284,7 +299,12 @@ from roleward.engine.contracts.sources import (
     SourceSnapshot,
 )
 from roleward.engine.ports.knowledge_catalog import CatalogSeedReceipt, CatalogWrite
-from roleward.engine.ports.model_gateway import ModelGateway
+from roleward.engine.ports.model_gateway import (
+    MAX_ANALYSIS_CALLS,
+    MAX_EXTRACTION_CONTEXT_TOKENS,
+    MAX_EXTRACTION_OUTPUT_TOKENS,
+    ModelGateway,
+)
 from roleward.engine.ports.store import (
     InvalidDocumentFailure,
     NotFoundFailure,
@@ -328,6 +348,7 @@ from roleward.engine.runtime.lesson import (
     LessonMaterialisationRequest,
     materialise_lesson,
 )
+from roleward.engine.runtime.live_budget import CallCeiling
 from roleward.engine.runtime.notebook import (
     LivePackResearch,
     NotebookNoteRequest,
@@ -745,8 +766,9 @@ def _build_lifespan(
             it to tell an unmigrated database from a migrated one without creating a file.
         catalog: The one loaded reviewed catalogue `create_app` composes, which is what the seed
             writes and what every goal-layer request reads.
-        settings: Validated settings. Only the analysis-worker setting and its lease are read here,
-            and only to decide whether this process starts the one executor.
+        settings: Validated settings. The analysis-worker setting and its lease decide whether and
+            how this process starts the one executor, and the configured live budget is the cap its
+            dispatch holds are taken against.
         gateway: The composed live model gateway, or `None` in fixture mode. The executor's service
             resolves the committed scripted adapters itself when this is `None`, exactly as a
             request does.
@@ -765,12 +787,14 @@ def _build_lifespan(
         answers `/healthz`; any other failure propagates out of startup.
 
         The worker is composed from the engine and stores this application already owns, so it can
-        never address a second database, and it starts only after the catalog seed and only when
-        `ROLEWARD_ANALYSIS_WORKER_ENABLED` is true. With the default (`False`) no worker is built,
-        no thread is started and no connection is opened for one, so a default deployment keeps the
-        synchronous analysis path exactly as it was. Shutdown sets the stop event, joins the one
-        thread within `ANALYSIS_WORKER_JOIN_SECONDS`, and then disposes the engine; it starts and
-        stops nothing else.
+        never address a second database, and its dispatch budget is a reservation port over that
+        same engine, so every dispatched call holds its spend before its marker and settles once
+        after it. It starts only after the catalog seed and only when the
+        `ROLEWARD_ANALYSIS_WORKER_ENABLED` setting is true. With the default (`False`) no worker is
+        built, no reservation port is constructed, no thread is started and no connection is opened
+        for one, so a default deployment keeps the synchronous analysis path exactly as it was.
+        Shutdown sets the stop event, joins the one thread within `ANALYSIS_WORKER_JOIN_SECONDS`,
+        and then disposes the engine; it starts and stops nothing else.
     """
 
     @asynccontextmanager
@@ -855,21 +879,39 @@ def _start_analysis_worker(
     return worker, thread
 
 
+#: Conservative token envelope of one extraction call, priced at the published rates: the Engine
+#: Spec prompt and completion ceilings of a single call, with no cache discount assumed. It is also
+#: the charge the reservation port records for one ledger row whose usage is unknown.
+_ANALYSIS_CALL_CEILING: Final[CallCeiling] = CallCeiling(
+    context_tokens=MAX_EXTRACTION_CONTEXT_TOKENS,
+    output_tokens=MAX_EXTRACTION_OUTPUT_TOKENS,
+)
+
+#: Conservative envelope of one queued dispatch: every call the run's budget permits, each at the
+#: per-call ceiling above. It prices what the attempt may bill, never what a provider replied.
+_ANALYSIS_DISPATCH_CEILING: Final[CallCeiling] = replace(
+    _ANALYSIS_CALL_CEILING, calls=MAX_ANALYSIS_CALLS
+)
+
+
 def _build_analysis_worker(
     *, engine: Engine, settings: Settings, gateway: ModelGateway | None
 ) -> AnalysisWorker:
     """Compose the executor over the application's own engine, run store and service.
 
     Args:
-        engine: The application's engine. The registry, the run store and the analysis service are
-            all built over it, so the worker reads the same rows the routes wrote.
-        settings: Validated settings; the worker's lease comes from here.
+        engine: The application's engine. The registry, the run store, the analysis service and the
+            spend reservation port are all built over it, so the worker reads and holds the same
+            rows the routes wrote.
+        settings: Validated settings; the worker's lease and the budget its dispatches are held
+            against come from here.
         gateway: The composed live gateway, or `None` in fixture mode so the service resolves the
             committed scripted adapters over this engine's reviewed catalog.
 
     Returns:
         One worker bound to one holder identity, which embeds a process-local random value so two
-        processes never claim under the same name. Building it opens no connection and calls no
+        processes never claim under the same name, and to one dispatch budget whose port reserves
+        before the marker and settles after the call. Building it opens no connection and calls no
         model: the first claim is the first statement.
     """
     runs = SqliteAnalysisRuns(engine)
@@ -888,6 +930,35 @@ def _build_analysis_worker(
         clock=_utc_now,
         holder=f"analysis-worker:{uuid.uuid4().hex}",
         limits=WorkerLimits(lease_seconds=settings.analysis_worker_lease_seconds),
+        budget=_dispatch_budget(engine, settings),
+    )
+
+
+def _dispatch_budget(engine: Engine, settings: Settings) -> DispatchBudget:
+    """Build the one spend budget a queued dispatch reserves and settles through.
+
+    The port is the aggregate SQLite one, built over the application's engine, so its hold is taken
+    against the same database and the same ledger rows the routes read and no second engine, file
+    or table exists. Its cap is the configured live-model budget, which is the scope the live
+    guard counts against; its unknown-call charge is the per-call ceiling above, so admission and
+    the guard price an unreported call the same way. The hold covers the run's whole call ceiling,
+    because an attempt that dies after its dispatch marker may have made every call it was allowed.
+
+    Args:
+        engine: The application's engine, borrowed by the port and by its ledger read.
+        settings: Validated settings; the cap is the configured `ROLEWARD_LIVE_BUDGET_USD`.
+
+    Returns:
+        The port and the worst-case micro-USD ceiling one dispatch holds. Building it opens no
+        connection: the first `reserve` is the first statement.
+    """
+    return DispatchBudget(
+        reservations=SqliteSpendReservations(
+            engine,
+            cap_micro_usd=settings.live_budget_micro_usd,
+            per_call_ceiling_micro_usd=_ANALYSIS_CALL_CEILING.per_call_micro_usd,
+        ),
+        max_cost_micros=_ANALYSIS_DISPATCH_CEILING.estimate_micro_usd,
     )
 
 
