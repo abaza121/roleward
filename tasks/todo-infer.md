@@ -253,7 +253,21 @@ Use the [implementation plan](plan-infer.md) for requirements, frozen interface 
   proves the contract and the client, not a live provider or a mounted production Review; that final
   wiring is verified at CP-INFER-2.
 
-- [ ] **CP-INFER-2 · Verify the joined application** · After INF-A07, INF-B06, INF-C06, INF-D06 and INF-E05
+- [x] **CP-INFER-2 · Verify the joined application** · After INF-A07, INF-B06, INF-C06, INF-D06 and INF-E05
+  Run backend and frontend gates, schema regeneration with no diff and the E2E browser check. Exercise the actual Review route over the proxy. Verify scoped state, source deletion, replay, bounded concurrency and gap stop conditions. Compare before/after legacy API contract and validate exact spans, skill scope and pinned references. Record scripted benchmark gains as synthetic checks.
+
+  **Recorded 2026-12-07 (internal gate, not an owner signoff), integration head `7bd9659`.** All five
+  prerequisites are merged: A07 `01df60d`, B06 `fdea649`, C06 `ff97b24`, D06 `9c58c30`, E05
+  `bb65792`. Backend: 4155 passed, 1 platform skip, 4 deselected; ruff/format clean, mypy 200 files,
+  pyright 0; `check-migrations` at 0007, `export-schemas`/`export-openapi` clean, `check-fixtures`
+  3 scenarios, `verify --db` clean (migration, stale version, double replay). Frontend: typecheck,
+  lint and build exit 0; 890 vitest; `gen:api` leaves no diff. Browser: the serial
+  `CI=1 npm run test:e2e` is **121 passed** (2.8m) after the legacy-fixture repair (`7bd9659`), with
+  the i2-i4 suite running the real application and its worker and asserting the durable three-step
+  review; `infer-progress` 12/12. Legacy contract: A07's frozen `/analyses` digest is equal at the
+  `7ea38f5` baseline and at this head. Scripted gains: `analysis-comparison.md` (6 completed, 0
+  failed, 0 spent) and `learning-comparison.md` (8 observations over 6 kinds). No live analysis
+  comparison exists; CP-INFER-3 records it as `unmeasured`.
   Run backend and frontend gates, schema regeneration with no diff and the E2E browser check. Exercise the actual Review route over the proxy. Verify scoped state, source deletion, replay, bounded concurrency and gap stop conditions. Compare before/after legacy API contract and validate exact spans, skill scope and pinned references. Record scripted benchmark gains as synthetic checks.
 
 - [ ] **CP-INFER-3 · Close the offline scope and document rollout** · After INF-C07, INF-E06 and CP-INFER-2
