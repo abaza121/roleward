@@ -1,10 +1,16 @@
-"""The goal-layer surface: the one seam the eight journey routes dispatch through.
+"""The goal-layer surface: the one seam the nine journey routes dispatch through.
 
 Six I5 services already answer through the operation catalogue — the goal statement and its target
 revisions (I5.02/I5.03), the goal gap (I5.04), the deterministic path (I5.05), the path change
 preview and approval (I5.06) and the step-progress fold (I5.07). This module is their transport
 half: a frozen `GoalSurface` over the composed operation facade whose methods dispatch the
 registered operation with the caller's own scope and hand back the document the engine validated.
+
+**A skip is the one write beside the fold.** `skip_path_step` appends one `path_step_skipped`
+journal event — the type I5.07's fold already reads — and answers the refreshed `ProgressCheck`, so
+the page needs no second read. It writes no step row, no evidence and no skill projection, and a
+repeated call is a replay rather than a second event. Only a `validate` step can be skipped,
+because that is the one kind whose purpose is to confirm a self-report (ADR-014 §5).
 
 **The facade is the only path, and the scope is the caller's own.** Every method takes a `Scope`
 first and passes it to the operation unchanged. No method takes an owner, a journey or a version
@@ -69,6 +75,7 @@ from roleward.engine.runtime.operation_registry import (
     GET_PROGRESS,
     PREVIEW_PATH_CHANGE,
     SET_GOAL,
+    SKIP_PATH_STEP,
     ApplyPathChangePayload,
     DeriveGoalGapPayload,
     DeriveLearningPathPayload,
@@ -76,6 +83,7 @@ from roleward.engine.runtime.operation_registry import (
     GetGoalPayload,
     GetProgressPayload,
     SetGoalPayload,
+    SkipPathStepPayload,
 )
 from roleward.engine.runtime.progress import ProgressReport, ProgressReportService
 
@@ -320,6 +328,34 @@ class GoalSurface:
             ValidationFailure: Whatever the path derivation raises for a gap it cannot order.
         """
         return self._document(APPLY_PATH_CHANGE, scope, payload, SkillPathVersion)
+
+    def skip_path_step(self, scope: Scope, payload: SkipPathStepPayload) -> ProgressCheck:
+        """Record one `validate` step skip and answer the fold it leaves behind.
+
+        A skip is a learner act, not a state change: the surface passes the step key, the path
+        version and the learner's own reason through, and what it returns is the progress fold
+        re-read **after** the event committed. The page therefore renders the server's answer and
+        never patches its own copy of the fold, which is what keeps a step state the engine's
+        decision rather than the browser's.
+
+        Args:
+            scope: Journey-scoped authorisation; a path belongs to one journey.
+            payload: The step key, the path version it is recorded against, the learner's optional
+                reason and their optional second statement of the expected version.
+
+        Returns:
+            The refreshed `ProgressCheck`: the pins, the watermark, one state per step key, the
+            next step and its reason. The skipped step reports the reason that was recorded.
+
+        Raises:
+            NotFoundFailure: If the journey is foreign or unknown, or if the step key is not one the
+                current path carries. Every case raises the identical argument-less failure.
+            ConflictFailure: `STALE_VERSION` when the stated path version is not the current one.
+            PermissionFailure: `POLICY_REJECTED` when the step's kind is not `validate`, or when the
+                step is already skipped against another path version.
+            InvalidDocumentFailure: If a stored row no longer decodes.
+        """
+        return self._document(SKIP_PATH_STEP, scope, payload, ProgressCheck)
 
     def _document[DocumentT: StrictModel](
         self, operation: str, scope: Scope, payload: StrictModel, model: type[DocumentT]

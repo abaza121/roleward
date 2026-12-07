@@ -69,12 +69,14 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable
 from datetime import datetime
+from enum import StrEnum
 from typing import Any, Final, NamedTuple, cast
 
 from pydantic import ValidationError
 from sqlalchemy import ColumnElement, Connection, Engine, Row, Select, func, insert, select, update
 from sqlalchemy.engine import RowMapping
 
+from roleward.adapters.persistence.sqlite.journal import NewEvent, append
 from roleward.adapters.persistence.sqlite.metadata import EVENTS, JOURNEYS, PROJECTIONS, RECORDS
 from roleward.adapters.persistence.sqlite.store import (
     _RECORD_SELECT,  # pyright: ignore[reportPrivateUsage]
@@ -123,14 +125,17 @@ from roleward.engine.runtime.evidence import (
 from roleward.engine.runtime.operation_registry import NextActionReport
 from roleward.engine.runtime.path_progress import (
     EXPOSURE_RECORDED_EVENT,
+    PATH_STEP_AGGREGATE_TYPE,
     PATH_STEP_REOPENED_EVENT,
     PATH_STEP_SKIPPED_EVENT,
     SKILL_PATH_PROJECTION_KIND,
+    PathStepSkip,
     ProgressRecords,
     StepEvent,
     StepEventKind,
 )
 from roleward.engine.runtime.progress import SkillStateListing
+from roleward.engine.runtime.projection import JourneyMilestone
 from roleward.engine.runtime.readiness import (
     NEXT_ACTION_PROJECTION_KIND,
     READINESS_PROJECTION_KIND,
@@ -192,6 +197,18 @@ INVALID_STEP_EVENT_MESSAGE: Final[str] = (
     "the stored step event does not decode as one explicit skip or reopen of a path step, so it "
     "cannot be folded into a step state"
 )
+
+
+class _PathStepSkipped(StrEnum):
+    """The documented `path_step_skipped` journal step, named locally for the append it feeds.
+
+    C3's `JourneyMilestone` folds only the three journey steps a progress list shows, so this module
+    cannot add a member to it. `append` reads only the value's `.value` and applies its own scope,
+    duplicate and canonical-encoding rules to the payload, which is exactly how the session adapter
+    names the exposure step it writes.
+    """
+
+    PATH_STEP_SKIPPED = PATH_STEP_SKIPPED_EVENT
 
 
 class SqliteProjectionStore:
@@ -832,6 +849,54 @@ class SqlitePathProgressStore:
             step_events=tuple(_progress_step_event(row) for row in step_rows),
         )
 
+    def record_step_skip(self, scope: Scope, request: PathStepSkip) -> bool:
+        """Append one step-skip event unless this `(path_version, step_key)` pair is a replay.
+
+        The order inside the one write transaction is the contract, and it is one write followed by
+        the read the caller performs:
+
+        1. The replay guard reads the journal for a `path_step_skipped` row of this scope whose
+           payload names the same `path_version` and `step_key`. It reads rather than assumes
+           uniqueness — the journal has no constraint to lean on, because one step key may be
+           skipped again under a later path version — and it runs inside the write transaction, so
+           a concurrent duplicate cannot slip between the check and the append.
+        2. Only when that read found nothing is one `path_step_skipped` event appended, carrying
+           the step key, the path version and the recorded reason.
+
+        The row is committed by the transaction the caller's fold then reads, so the refreshed
+        `ProgressCheck` sees the event it just wrote instead of a snapshot taken before it. Nothing
+        else is written: no step row, no evidence and no skill projection, because ADR-014 §7 makes
+        a skip a recorded learner act rather than a state edit.
+
+        Args:
+            scope: Journey-scoped authorisation; a skip belongs to one journey.
+            request: The prepared event, step key, path version, reason and commit instant.
+
+        Returns:
+            True when this call appended the event, False when one for the same path version and
+            step key was already journaled, in which case nothing was written and the caller's
+            refreshed fold is byte-identical to the previous one.
+
+        Raises:
+            ValueError: If the scope names no journey, or `request` is not a `PathStepSkip`.
+            NotFoundFailure: If the scope names a journey this owner does not have. A foreign
+                journey and an unknown one raise the identical failure, before anything is appended.
+            InvalidDocumentFailure: If an existing row of this pair is not one coherent step event.
+        """
+        if type(request) is not PathStepSkip:
+            raise ValueError("record_step_skip needs one PathStepSkip")
+        _require_journey_scope(scope)
+        with write_transaction(self._engine) as connection:
+            if _step_skip_exists(connection, scope, request):
+                return False
+            append(
+                connection,
+                scope,
+                _step_skip_event(request),
+                occurred_at=request.occurred_at,
+            )
+            return True
+
 
 def _active_plan_statement(scope: Scope) -> Select[*tuple[Any, ...]]:
     """Build the statement that reads one journey's active plan pointer.
@@ -1064,6 +1129,76 @@ def _progress_exposure(row: RowMapping) -> ExposurePayload:
     return payload
 
 
+def _step_skip_exists(connection: Connection, scope: Scope, request: PathStepSkip) -> bool:
+    """Report whether this `(path_version, step_key)` pair is already journaled.
+
+    The check is a scoped read of the journal rather than a uniqueness assumption: the `events`
+    table has no constraint on a payload member, and a step key may legitimately be skipped again
+    under a later path version, so "one skip per path version and step" is a rule this read states
+    and not one the schema enforces. It runs inside the caller's write transaction, so the same
+    `BEGIN IMMEDIATE` lock that rejects a concurrent append is held while it decides.
+
+    Args:
+        connection: Connection inside the caller's write transaction.
+        scope: Journey-scoped authorisation; a foreign journey reads no row at all.
+        request: The prepared skip, whose step key and path version are the pair compared.
+
+    Returns:
+        True when this scope already holds a `path_step_skipped` event for the pair, so the caller
+        must append nothing.
+
+    Raises:
+        InvalidDocumentFailure: If a matching row's payload is not the mapping an event carries, or
+            its recorded path version is not a positive integer. A row changed outside the journal
+            is a document failure rather than a replay.
+    """
+    rows = (
+        connection.execute(
+            _progress_event_statement(scope, PATH_STEP_SKIPPED_EVENT).where(
+                EVENTS.c.aggregate_id == request.step_key
+            )
+        )
+        .mappings()
+        .all()
+    )
+    for row in rows:
+        payload = _step_event_payload(row.payload)
+        if payload.get("step_key") != request.step_key:
+            continue
+        recorded = payload.get("path_version")
+        if recorded is not None and not isinstance(recorded, int):
+            raise InvalidDocumentFailure(INVALID_STEP_EVENT_MESSAGE, field="path_version")
+        if recorded == request.path_version:
+            return True
+    return False
+
+
+def _step_skip_event(request: PathStepSkip) -> NewEvent:
+    """Build the journal event one recorded skip is written as.
+
+    Args:
+        request: The prepared skip, whose step key, path version and reason the event carries.
+
+    Returns:
+        The journal event, filed under the documented `path_step_skipped` milestone with the step
+        key as its aggregate identifier and no aggregate version, because a skip is a learner act
+        rather than a versioned change of a record.
+    """
+    milestone = cast("JourneyMilestone", _PathStepSkipped.PATH_STEP_SKIPPED)
+    return NewEvent(
+        event_id=request.event_id,
+        event_type=milestone,
+        aggregate_type=PATH_STEP_AGGREGATE_TYPE,
+        aggregate_id=request.step_key,
+        payload={
+            "step_key": request.step_key,
+            "path_version": request.path_version,
+            "reason": request.reason,
+        },
+        aggregate_version=None,
+    )
+
+
 def _progress_step_event(row: RowMapping) -> StepEvent:
     """Decode one committed skip or reopen event into the fold's own event value.
 
@@ -1092,11 +1227,15 @@ def _progress_step_event(row: RowMapping) -> StepEvent:
     raw_reason = payload.get("reason")
     if raw_reason is not None and not isinstance(raw_reason, str):
         raise InvalidDocumentFailure(INVALID_STEP_EVENT_MESSAGE, field="reason")
+    raw_path_version = payload.get("path_version")
+    if raw_path_version is not None and not isinstance(raw_path_version, int):
+        raise InvalidDocumentFailure(INVALID_STEP_EVENT_MESSAGE, field="path_version")
     return StepEvent(
         step_key=raw_step_key,
         kind=kind,
         sequence=_require_positive_int(row.event_seq, field="event_seq", record_id=None),
         reason=raw_reason if isinstance(raw_reason, str) and raw_reason.strip() else None,
+        path_version=raw_path_version,
     )
 
 

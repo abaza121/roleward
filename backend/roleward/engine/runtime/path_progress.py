@@ -76,6 +76,14 @@ done or skipped, or it is the first step of the path. A `blocked` or `skipped` s
 named. When nothing qualifies, `next_step` is `None` and the reason names the blocked and skipped
 work that remains, so a finished path and a stalled one read differently.
 
+The one write beside the fold
+-----------------------------
+`skip_path_step` is the only operation in this module that writes, and it writes one journal event
+and nothing else: no step row, no evidence, no skill projection (ADR-014 §7 "step progress is
+separate from skill state"). A skip is offered only on a `validate` step, because that is the one
+kind whose whole purpose is to confirm a self-report rather than to schedule work, and the fold
+reports the state the learner's act leaves behind rather than a state the caller asserted.
+
 One read, one watermark, no clock
 ---------------------------------
 `PathProgressStore.progress_records` reads the path version, the approved plan and every recorded
@@ -88,6 +96,7 @@ shares one clock and a stored path row is a later card's write; this fold never 
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -97,10 +106,12 @@ from typing import Final, Protocol
 
 from roleward.engine.contracts.assessment import Attempt, Evaluation, EventWatermark
 from roleward.engine.contracts.enums import ErrorCode, RubricOutcome
+from roleward.engine.contracts.envelope import RecordVersion
 from roleward.engine.contracts.evidence import (
     INDEPENDENT_ASSISTANCE_LEVELS,
     can_support_demonstration,
 )
+from roleward.engine.contracts.ids import EventId
 from roleward.engine.contracts.notebook import StudySession, StudySessionStatus
 from roleward.engine.contracts.path import (
     PathStep,
@@ -112,14 +123,17 @@ from roleward.engine.contracts.path import (
 )
 from roleward.engine.contracts.planning import PlanApprovalState, PlanVersion
 from roleward.engine.contracts.scope import Scope
-from roleward.engine.runtime.errors import ConflictFailure
+from roleward.engine.ports.store import NotFoundFailure
+from roleward.engine.runtime.errors import ConflictFailure, PermissionFailure
 from roleward.engine.runtime.evidence import AcceptedEvidence, evaluation_claim_direction
 from roleward.engine.runtime.goal_gap import GOAL_GAP_EVIDENCE_SCOPE
 from roleward.engine.runtime.operation_registry import (
     GET_PROGRESS,
+    SKIP_PATH_STEP,
     GetProgressPayload,
     OperationHandler,
     OperationRequest,
+    SkipPathStepPayload,
 )
 from roleward.engine.runtime.session import EXPOSURE_EVENT_TYPE, ExposureKind, ExposurePayload
 
@@ -150,6 +164,23 @@ PATH_STEP_SKIPPED_EVENT: Final[str] = "path_step_skipped"
 #: and reports it as `in_progress`, so the event needs its own name rather than a second skip with a
 #: flag. It carries the `step_key` it concerns.
 PATH_STEP_REOPENED_EVENT: Final[str] = "path_step_reopened"
+
+#: Journal `aggregate_type` a step skip or reopen is filed under.
+#:
+#: The aggregate is the step the learner acted on, so `aggregate_id` is the step key itself rather
+#: than an identifier the journal would have to resolve. A step key is a value the path spells, so
+#: is correlation data and never a record pointer.
+PATH_STEP_AGGREGATE_TYPE: Final[str] = "path_step"
+
+#: Sentence one skip records when the learner gave no reason of their own.
+#:
+#: ADR-014 §7 refuses a silent omission, so an unexplained skip is still stated: the event carries
+#: this sentence, and the fold reports it verbatim rather than leaving the learner with a `skipped`
+#: step and no explanation. It is a fixed string, never caller text, so it cannot echo a payload.
+SKIP_WITHOUT_REASON: Final[str] = (
+    "the learner skipped this validation step without giving a reason; it stays an explicit, "
+    "unvalidated skip, so the skill stays unvalidated and visible (ADR-014 §7)."
+)
 
 #: States a step may be left in while the learner still has work it could open.
 _ACTIONABLE_STATES: Final[frozenset[StepState]] = frozenset(
@@ -192,12 +223,59 @@ class StepEvent:
         reason: The learner's own stated reason, or `None` when they gave none. A skip always
             reports a reason in the fold, falling back to a fixed sentence rather than stating
             none.
+        path_version: Path version the event was recorded against, or `None` for a row a previous
+            build wrote without one. A skip filed under another path version is a replay guard's
+            concern rather than this fold's, so the fold reads the key and the reason only.
     """
 
     step_key: str
     kind: StepEventKind
     sequence: int
     reason: str | None = None
+    path_version: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PathStepSkip:
+    """One skip a caller asks storage to record, prepared before the write transaction opens.
+
+    It holds validated values only: no connection and no clock. The adapter compares it with the
+    journal inside the one write transaction that appends, so a repeat and a concurrent duplicate
+    cannot both append a second event for one `(path_version, step_key)` pair.
+
+    Attributes:
+        event_id: `event:<uuid7>` identifier the caller minted for this skip.
+        step_key: Key of the step the learner skipped, exactly as the path spells it, which is also
+            the journal row's aggregate identifier.
+        path_version: Path version the skip was recorded against; a skip against another version is
+            the caller's stale pin and never reaches this value.
+        reason: The reason to record — the learner's own trimmed words, or `SKIP_WITHOUT_REASON`
+            when they gave none. It is always stated, so no row can hold an unexplained skip.
+        occurred_at: Commit instant from the caller's clock, timezone-aware.
+    """
+
+    event_id: EventId
+    step_key: str
+    path_version: RecordVersion
+    reason: str
+    occurred_at: datetime
+
+    def __post_init__(self) -> None:
+        """Refuse a skip the journal could not store coherently.
+
+        Raises:
+            ValueError: If the step key is blank, the instant is naive, or the reason is not the
+                bounded text the contract accepts. Each would make the appended row unreadable or
+                state a skip with no explanation.
+        """
+        if not self.step_key.strip():
+            raise ValueError("a recorded skip names the step key it concerns")
+        if self.occurred_at.utcoffset() is None:
+            raise ValueError("a recorded skip carries a timezone-aware instant")
+        if not self.reason.strip() or len(self.reason) > _REASON_LIMIT:
+            raise ValueError(
+                "a recorded skip carries the reason it was given, bounded as the contract states"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,10 +356,35 @@ class PathProgressStore(Protocol):
         """
         ...
 
+    def record_step_skip(self, scope: Scope, request: PathStepSkip) -> bool:
+        """Append one step-skip event unless this `(path_version, step_key)` pair is a replay.
+
+        The write is one journal row and nothing else: no step row, no evidence and no skill
+        projection, because ADR-014 §7 makes a skip a recorded learner act rather than a state
+        edit. The replay decision is a **read of the journal inside the same write transaction that
+        appends**, never a uniqueness assumption: a second skip for the same path version and step
+        key finds the first row and appends nothing.
+
+        Args:
+            scope: Journey-scoped authorisation; a skip belongs to one journey.
+            request: The prepared event, step key, path version, reason and commit instant.
+
+        Returns:
+            True when this call appended the event, False when an event for the same path version
+            and step key was already journaled and nothing was written.
+
+        Raises:
+            ValueError: If the scope names no journey, or the request is not a `PathStepSkip`.
+            NotFoundFailure: If the scope names a journey this owner does not have. A foreign
+                journey and an unknown one raise the identical failure.
+            InvalidDocumentFailure: If an existing row of this pair cannot be decoded.
+        """
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class PathProgressService:
-    """The `get_progress` operation over the path-progress read and a clock it never reads.
+    """The `get_progress` fold, the `skip_path_step` write beside it, and one clock.
 
     One instance holds no per-call state and caches neither a document nor a version, so it is safe
     to build per request while the stores are shared. It is frozen because every collaborator is
@@ -289,10 +392,11 @@ class PathProgressService:
 
     Attributes:
         paths: The one read that returns the path version, the approved plan and the recorded step
-            facts together, with the watermark they were read at.
-        clock: Source of the instant a stored progress row will be stamped by. This fold never reads
-            it: `ProgressCheck` carries no time, and reading no instant is part of what makes two
-            folds at one watermark byte-identical.
+            facts together, with the watermark they were read at, and the one write that appends a
+            skip.
+        clock: Source of the instant a recorded skip is stamped by. The fold never reads it —
+            `ProgressCheck` carries no time, and reading no instant is part of what makes two folds
+            at one watermark byte-identical — so a read is clock-free and only a skip is stamped.
     """
 
     paths: PathProgressStore
@@ -329,15 +433,99 @@ class PathProgressService:
         return _fold(records)
 
     def handlers(self) -> Mapping[str, OperationHandler]:
-        """Return the one handler this service implements, keyed by its registered name.
+        """Return the two handlers this service implements, keyed by their registered names.
 
-        The mapping is closed and holds exactly `get_progress`, so a composition cannot bind a
-        second operation to it; the path-change preview and apply belong to I5.06.
+        The mapping is closed and holds exactly `get_progress` and `skip_path_step`, so a
+        composition cannot bind a third operation to it; the path-change preview and apply belong to
+        I5.06.
 
         Returns:
-            A read-only mapping of `get_progress` to the bound method that implements it.
+            A read-only mapping of each registered name to the bound method that implements it.
         """
-        return MappingProxyType({GET_PROGRESS: self._get_progress})
+        return MappingProxyType(
+            {GET_PROGRESS: self._get_progress, SKIP_PATH_STEP: self._skip_path_step}
+        )
+
+    def skip_step(self, scope: Scope, payload: SkipPathStepPayload) -> ProgressCheck:
+        """Record one `validate` step skip and return the fold the written event leaves behind.
+
+        The order is the contract, and every refusal happens before the single append:
+
+        1. The path is read at the current version, so a foreign or unknown journey is the one
+           argument-less `NOT_FOUND` (D-06) and a pinned version can be compared with it.
+        2. The stated path version must be the current one, otherwise `STALE_VERSION` with both
+           versions: a skip recorded against a path the learner is no longer looking at would file
+           an act under a version the page is not rendering.
+        3. The step key must be one the pinned path carries, otherwise the identical `NOT_FOUND` an
+           unknown journey answers — so a key cannot be used as an existence oracle.
+        4. Only a `validate` step may be skipped, and a step already skipped by an event recorded
+           against **another** path version is refused as well: a skip belongs to the path version
+           it was recorded on, so re-skipping it under a new version is a new decision the learner
+           has to make deliberately rather than a silent duplicate.
+        5. One event is appended, carrying the step key, the path version and the learner's trimmed
+           reason — or `SKIP_WITHOUT_REASON` when they gave none — and the fold is then re-read. A
+           repeat of the same `(path_version, step_key)` pair appends nothing and answers the same
+           document, because a replay is not a second skip.
+
+        Args:
+            scope: Journey-scoped authorisation; a path belongs to one journey.
+            payload: The facade-validated `SkipPathStepPayload`: the step key, the path version it
+                is recorded against, the learner's optional reason and their optional second
+                statement of the expected version.
+
+        Returns:
+            The refreshed `ProgressCheck`, read through the same store after the append committed,
+            so the caller needs no second read and never patches its own copy of the fold.
+
+        Raises:
+            ValueError: If the scope names no journey. A caller or composition defect (D-06).
+            NotFoundFailure: If the journey is foreign or unknown, if it holds no current path or no
+                approved plan, or if the step key is not one the current path carries. Every case is
+                the identical argument-less failure.
+            ConflictFailure: `STALE_VERSION` when `path_version` is not the current path version.
+            PermissionFailure: `POLICY_REJECTED` when the step's kind is not `validate`, or when the
+                step is already skipped under another path version.
+            InvalidDocumentFailure: If a stored row no longer decodes as its contract.
+        """
+        _require_journey(scope)
+        records = self.paths.progress_records(scope, path_version=None, plan_version=None)
+        _require_approved_plan(records.plan)
+        _require_current_path(records.path.version, payload.path_version)
+        step = _require_carried_step(records.path, payload.step_key)
+        _require_validatable(step)
+        _require_not_skipped_elsewhere(records, step, payload.path_version)
+        self.paths.record_step_skip(
+            scope,
+            PathStepSkip(
+                event_id=mint_step_event_id(),
+                step_key=step.step_key,
+                path_version=records.path.version,
+                reason=_recorded_reason(payload.reason),
+                occurred_at=_clock_value(self.clock),
+            ),
+        )
+        return self.fold(
+            scope, GetProgressPayload(path_version=records.path.version, plan_version=None)
+        )
+
+    def _skip_path_step(self, request: OperationRequest) -> ProgressCheck:
+        """Run `skip_path_step` for one validated invocation.
+
+        Args:
+            request: The facade invocation, whose payload is a `SkipPathStepPayload`.
+
+        Returns:
+            The refreshed progress fold.
+
+        Raises:
+            ValueError: If the payload is another model. The facade validated it with this
+                operation's own payload model, so a mismatch is an engine defect.
+            RolewardError: Whatever `skip_step` raises, unchanged.
+        """
+        payload = request.payload
+        if not isinstance(payload, SkipPathStepPayload):
+            raise ValueError("skip_path_step needs one SkipPathStepPayload")
+        return self.skip_step(request.scope, payload)
 
     def _get_progress(self, request: OperationRequest) -> ProgressCheck:
         """Run `get_progress` for one validated invocation.
@@ -397,6 +585,162 @@ def _require_approved_plan(plan: PlanVersion) -> None:
         "approved; step progress folds the approved plan version, so a draft schedules no step.",
         retryable=False,
     )
+
+
+def _require_current_path(current: int, stated: int) -> None:
+    """Refuse a skip recorded against a path version that is not the journey's current one.
+
+    Args:
+        current: Path version the journey's stored path reports as its highest.
+        stated: Path version the caller recorded the skip against.
+
+    Raises:
+        ConflictFailure: `STALE_VERSION` when the two differ, carrying both versions in the
+            allowlisted details. A skip is filed under the version it names, so recording one
+            against a replaced path would put a learner act under a document the page is no longer
+            rendering; a reload and a fresh call is the fix, which is why it is retryable.
+    """
+    if stated == current:
+        return
+    raise ConflictFailure(
+        ErrorCode.STALE_VERSION,
+        f"the skip names path version {stated} but the journey's current path is version "
+        f"{current}; a skip is recorded against the path version the learner is looking at "
+        "(ADR-014 §7), so reload the path and record it against the current one.",
+        details={"expected_version": stated, "actual_version": current},
+        retryable=True,
+    )
+
+
+def _require_carried_step(path: SkillPathVersion, step_key: str) -> PathStep:
+    """Return the step one skip is about, or refuse the key as an absence.
+
+    Args:
+        path: The current path version the skip is recorded against.
+        step_key: Key the caller stated.
+
+    Returns:
+        The step the path carries under that key.
+
+    Raises:
+        NotFoundFailure: If the path carries no such step key. It is the identical argument-less
+            failure a foreign or unknown journey answers, so a key cannot be used as an oracle: a
+            caller learns only that the act could not be recorded, never whether a step it cannot
+            skip exists (D-06).
+    """
+    for step in path.steps:
+        if step.step_key == step_key:
+            return step
+    raise NotFoundFailure()
+
+
+def _require_validatable(step: PathStep) -> None:
+    """Refuse a skip of a step that is not a `validate` step.
+
+    Args:
+        step: The step the skip is about, already proved to be one the path carries.
+
+    Raises:
+        PermissionFailure: `POLICY_REJECTED` when the step's kind is not `validate`. A skip is
+            offered only on the one kind whose purpose is to confirm a self-report (ADR-014 §5);
+            study, practice and assessment steps are finished by doing their work, so skipping one
+            would record an unvalidated state where the fold has a definition of done.
+    """
+    if step.kind is StepKind.VALIDATE:
+        return
+    raise PermissionFailure(
+        ErrorCode.POLICY_REJECTED,
+        f"step {step.step_key} is a {step.kind.value} step, and a skip is offered only on a "
+        "validate step; study, practice and assessment steps are completed by doing their work "
+        "rather than by skipping it (ADR-014 §5).",
+        details={"field": "step_key"},
+    )
+
+
+def _require_not_skipped_elsewhere(
+    records: ProgressRecords, step: PathStep, path_version: int
+) -> None:
+    """Refuse a step whose skip is already recorded against another path version.
+
+    A skip recorded against **this** path version is not a refusal: it is the replay the store
+    collapses, so a retried call answers the same fold rather than a second event or an error. Only
+    a skip filed under a different version is refused, because a skip belongs to the version it was
+    recorded on, and re-stating it under a new one is a new decision the learner has to make
+    deliberately.
+
+    Args:
+        records: The one read whose committed events are examined.
+        step: The step the skip is about.
+        path_version: Path version this call records the skip against, which is the current one.
+
+    Raises:
+        PermissionFailure: `POLICY_REJECTED` when the step is already skipped under another path
+            version, which is the step ADR-014 §7 refuses to let a caller skip twice.
+    """
+    earlier = [
+        event
+        for event in records.step_events
+        if event.step_key == step.step_key
+        and event.kind is StepEventKind.SKIPPED
+        and event.path_version is not None
+        and event.path_version != path_version
+    ]
+    if not earlier:
+        return
+    raise PermissionFailure(
+        ErrorCode.POLICY_REJECTED,
+        f"step {step.step_key} is already skipped against another path version; a skip belongs "
+        "to the path version it was recorded on, so stating it again under this one is a new "
+        "decision rather than a second event for the same act (ADR-014 §7).",
+        details={"field": "step_key", "record_id": str(earlier[0].path_version)},
+    )
+
+
+def _recorded_reason(reason: str | None) -> str:
+    """Return the reason one skip records: the learner's own trimmed words, or the fixed sentence.
+
+    Args:
+        reason: The learner's optional stated reason, already bounded by the payload model.
+
+    Returns:
+        The trimmed reason when they gave one, otherwise `SKIP_WITHOUT_REASON`. A skip is never
+        recorded unexplained, because ADR-014 §7 refuses a silent omission; the sentence says the
+        learner gave none rather than inventing a justification for them.
+    """
+    stated = "" if reason is None else reason.strip()
+    if stated:
+        return stated[:_REASON_LIMIT]
+    return SKIP_WITHOUT_REASON
+
+
+def _clock_value(clock: Callable[[], datetime]) -> datetime:
+    """Read the one instant a recorded skip is stamped with.
+
+    Args:
+        clock: The service's instant source, shared with the composition.
+
+    Returns:
+        A timezone-aware instant for the event's `occurred_at` column.
+
+    Raises:
+        ValueError: If the clock returned a naive instant. The journal stores UTC text, so a naive
+            value would be read back at an unstated offset; that is a composition defect.
+    """
+    instant = clock()
+    if instant.utcoffset() is None:
+        raise ValueError("the recorded skip instant must carry a timezone")
+    return instant
+
+
+def mint_step_event_id() -> EventId:
+    """Mint one journal event identifier for a recorded skip.
+
+    Returns:
+        `event:` followed by a lowercase UUIDv7, the same D-04 instance grammar every other journal
+        row uses, so stored events sort in creation order. The runtime mints it rather than the
+        payload, which is why no transport can choose an event identifier.
+    """
+    return f"event:{uuid.uuid7()}"
 
 
 @dataclass(frozen=True, slots=True)

@@ -70,6 +70,7 @@ from roleward.engine.runtime.operation_registry import (
     SAVE_NOTE,
     SAVE_SKILL_PROFILE,
     SET_GOAL,
+    SKIP_PATH_STEP,
     OperationHandler,
     bind_i5_operations,
 )
@@ -525,7 +526,7 @@ def test_the_composition_holds_the_derived_limits_and_no_settings_object() -> No
 
 
 def test_the_result_documents_the_i5_reads_claim_are_the_frozen_v4_types() -> None:
-    """The twelve results are the committed v4 documents, so a schema drift fails here too."""
+    """The results are the committed v4 documents, so a schema drift fails here too."""
     expected: dict[str, type[StrictModel]] = {
         SAVE_SKILL_PROFILE: SkillProfileVersion,
         GET_SKILL_PROFILE: SkillProfileVersion,
@@ -542,6 +543,7 @@ def test_the_result_documents_the_i5_reads_claim_are_the_frozen_v4_types() -> No
         LIST_GOAL_TEMPLATES: GoalTemplateCatalog,
         SAVE_NOTE: NotebookNoteVersion,
         LIST_NOTES: NotebookNoteList,
+        SKIP_PATH_STEP: ProgressCheck,
     }
 
     for spec in I5_OPERATION_SPECS:

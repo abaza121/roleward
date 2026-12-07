@@ -129,6 +129,7 @@ from roleward.engine.contracts.path import (
     PathChangeRequest,
     ProgressCheck,
     SkillPathVersion,
+    StepReason,
 )
 from roleward.engine.contracts.planning import PlanGenerationResult, PlanVersion
 from roleward.engine.contracts.schema_manifest import SCHEMA_EXPORTS
@@ -1104,6 +1105,16 @@ SAVE_NOTE: Final[str] = "save_note"
 #: Registered name of the journey's private note listing operation (plan §7.3; I5.14).
 LIST_NOTES: Final[str] = "list_notes"
 
+#: Registered name of the step-skip write that records one learner act (ADR-014 §7; F-PATH-SKIP-01).
+#:
+#: It is the write half of the skip I5.07 folds: `path_step_skipped` was already the journal type
+#: the progress fold reads, so this operation appends one such event and answers the refreshed
+#: fold. It is
+#: appended after the plan §7.3 order rather than inside it, because the plan's table froze the
+#: goal-layer surface before this write was carded and reordering it would relabel eight released
+#: operations for a name that sits beside `get_progress` semantically anyway.
+SKIP_PATH_STEP: Final[str] = "skip_path_step"
+
 #: The closed I5 operation surface plan §7.3 freezes, in registration order.
 I5_OPERATIONS: Final[tuple[str, ...]] = (
     SAVE_SKILL_PROFILE,
@@ -1121,6 +1132,7 @@ I5_OPERATIONS: Final[tuple[str, ...]] = (
     LIST_GOAL_TEMPLATES,
     SAVE_NOTE,
     LIST_NOTES,
+    SKIP_PATH_STEP,
 )
 
 
@@ -1533,6 +1545,58 @@ class SaveNotePayload(StrictModel):
         return self
 
 
+class SkipPathStepPayload(StrictModel):
+    """Input of `skip_path_step`: one `validate` step the learner chose to skip, and why.
+
+    A skip is a learner act recorded as one journal event, never an edit of a step: the payload
+    carries no state, no minutes and no skill, so a caller cannot assert `skipped` itself. The
+    journey is never a field either — it arrives as the facade's `Scope` — and the response is the
+    progress fold re-read after the write, which is the authoritative answer to what the step's
+    state now is (ADR-014 §7).
+
+    Attributes:
+        step_key: Key of the step the learner skipped, exactly as the path spells it,
+            `f"{skill_id}:{kind}"`. A key the pinned path does not carry is `NOT_FOUND`, the same
+            body an unknown journey answers.
+        path_version: Path version the skip is recorded against, and the row the event files it
+            under. It must be the journey's current path version: a skip against a path the learner
+            is no longer looking at is `STALE_VERSION` and nothing is written.
+        reason: The learner's own words, bounded to the contract's reason length, or `None` when
+            they typed none — in which case the operation records one fixed sentence rather than
+            an unexplained skip. ADR-014 §7 refuses a silent omission.
+        expected_version: Optional second statement of the path version the caller believes is
+            current. When given it must agree with `path_version`, so a call that reads the fold,
+            then posts, cannot record a skip against a path that moved between the two.
+    """
+
+    step_key: Annotated[str, StringConstraints(min_length=1, max_length=128, strip_whitespace=True)]
+    path_version: RecordVersion
+    reason: StepReason | None = None
+    expected_version: RecordVersion | None = None
+
+    @model_validator(mode="after")
+    def _both_version_statements_agree(self) -> Self:
+        """Require the optional expectation to repeat the path version the skip is filed under.
+
+        Returns:
+            The validated payload unchanged.
+
+        Raises:
+            ContractValidationError: With `INVALID_DOCUMENT` when the two disagree. A skip names
+                one path version, so a caller that states two has a frame defect the engine cannot
+                resolve on its behalf — the alternative would be silently choosing one of the two
+                versions to record the act against.
+        """
+        if self.expected_version is None or self.expected_version == self.path_version:
+            return self
+        raise ContractValidationError(
+            ErrorCode.INVALID_DOCUMENT,
+            f"the skip names path version {self.path_version} and expects version "
+            f"{self.expected_version}; a skip is recorded against one path version, so the two "
+            "statements have to agree (ADR-014 §7).",
+        )
+
+
 class ListNotesPayload(StrictModel):
     """Input of `list_notes`: no fields, because the journey arrives as the facade's `Scope`.
 
@@ -1589,6 +1653,7 @@ I5_OPERATION_SPECS: Final[tuple[OperationSpec, ...]] = _checked_i5_specs(
         OperationSpec(LIST_GOAL_TEMPLATES, ListGoalTemplatesPayload, GoalTemplateCatalog),
         OperationSpec(SAVE_NOTE, SaveNotePayload, NotebookNoteVersion),
         OperationSpec(LIST_NOTES, ListNotesPayload, NotebookNoteList),
+        OperationSpec(SKIP_PATH_STEP, SkipPathStepPayload, ProgressCheck),
     )
 )
 

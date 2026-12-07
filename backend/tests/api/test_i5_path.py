@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, cast
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -60,6 +61,7 @@ from roleward.adapters.persistence.skill_profile import SqliteSkillProfileStore
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import (
     ACCOUNTS,
+    EVENTS,
     JOURNEYS,
     OWNERS,
     PROJECTIONS,
@@ -84,12 +86,21 @@ from roleward.api.telemetry import build_sink
 from roleward.dev import cli
 from roleward.engine.contracts.enums import ErrorCode, SkillState
 from roleward.engine.contracts.path import (
+    PathStep,
     ProgressCheck,
     SkillPathVersion,
     StepKind,
     StepProgress,
     StepState,
     step_key_for,
+)
+from roleward.engine.contracts.planning import (
+    Activity,
+    PlanApprovalState,
+    PlanInputKind,
+    PlanInputVersion,
+    PlanVersion,
+    PlanWeek,
 )
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.skill_profile import (
@@ -101,7 +112,10 @@ from roleward.engine.runtime.goal import GoalService
 from roleward.engine.runtime.goal_catalog import GoalCatalog, load_goal_catalog
 from roleward.engine.runtime.goal_gap import GoalGapService
 from roleward.engine.runtime.learning_path import LearningPathService
-from roleward.engine.runtime.operation_registry import OperationHandler, reviewed_skill_ids
+from roleward.engine.runtime.operation_registry import (
+    OperationHandler,
+    reviewed_skill_ids,
+)
 from roleward.engine.runtime.path_change import PathChangeService
 from roleward.engine.runtime.path_progress import PathProgressService
 from roleward.engine.runtime.progress import (
@@ -136,6 +150,12 @@ STRANGER_OWNER: Final[str] = "owner:0190f3a0-b000-7000-8000-000000000811"
 STRANGER_SESSION: Final[str] = "session:0190f3a0-b000-7000-8000-000000000812"
 STRANGER_JOURNEY: Final[str] = "journey:0190f3a0-b000-7000-8000-000000000813"
 
+#: The plan every step's activity is resolved against, and the version the pointer names.
+PLAN: Final[str] = "plan:0190f3a0-b000-7000-8000-0000000008e1"
+
+#: The one objective the synthetic plan's activities advance; no step state depends on it.
+PLAN_OBJECTIVE: Final[str] = "objective:synthetic-path-layer-endpoint"
+
 #: A journey identifier no seeded row carries, and a path version no stored row holds.
 UNKNOWN_JOURNEY: Final[str] = "journey:0190f3a0-b000-7000-8000-0000000008ff"
 ABSENT_PATH_VERSION: Final[int] = 42
@@ -146,12 +166,16 @@ STRANGER_TOKEN: Final[str] = "synthetic-path-layer-outsider-token"
 LEARNER_CSRF: Final[str] = "synthetic-path-layer-learner-csrf"
 STRANGER_CSRF: Final[str] = "synthetic-path-layer-outsider-csrf"
 
+#: The step-key segment one skip address carries, spelled as the path spells a step key.
+STEP_KEY_PARAM: Final[str] = "{step_key}"
+
 #: Every path-layer address this card publishes, with the method that serves it.
 PATH_ADDRESSES: Final[tuple[tuple[str, str], ...]] = (
     ("GET", "/path"),
     ("GET", "/path/progress"),
     ("POST", "/path/preview-change"),
     ("POST", "/path/apply-change"),
+    ("POST", f"/path/steps/{STEP_KEY_PARAM}/skip"),
     ("GET", "/goal-gap"),
 )
 
@@ -166,6 +190,7 @@ PATH_OPERATION_IDS: Final[frozenset[str]] = frozenset(
         "readJourneyPathProgress",
         "previewJourneyPathChange",
         "applyJourneyPathChange",
+        "skipJourneyPathStep",
     }
 )
 
@@ -996,6 +1021,227 @@ def test_a_threaded_path_version_that_is_not_current_is_404_like_an_unknown_jour
     assert _error_code(threaded) is ErrorCode.NOT_FOUND
     assert _failure_body(threaded) == _failure_body(unknown_journey)
     assert _failure_body(foreign_journey) == _failure_body(unknown_journey)
+
+
+# --- The step skip write ------------------------------------------------------------------------
+
+
+def _step_skip_address(journey_id: str, step_key: str) -> str:
+    """Build one step-skip address, with the step key encoded into its own segment.
+
+    Args:
+        journey_id: Journey the path names.
+        step_key: Key of the step the skip concerns, exactly as the path spells it.
+
+    Returns:
+        The absolute path the write is sent to.
+    """
+    return _journey_path(journey_id, f"/path/steps/{quote(step_key, safe='')}/skip")
+
+
+def _validate_step_key(path: SkillPathVersion) -> str:
+    """Return the first `validate` step key of one derived path.
+
+    Args:
+        path: The derived path document.
+
+    Returns:
+        The key of a step whose kind is `validate`, which is the only kind a skip is offered on.
+
+    Raises:
+        AssertionError: If the path carries no validation step, because then no skip case below is
+            meaningful and the test would pass for the wrong reason.
+    """
+    keys = [step.step_key for step in path.steps if step.kind is StepKind.VALIDATE]
+    assert keys, "the derived path carries at least one validation step"
+    return keys[0]
+
+
+def _scheduled_activity_id(step: PathStep) -> str:
+    """Return the activity identifier one path step links, proved present.
+
+    Args:
+        step: The derived path step whose activity the synthetic plan schedules.
+
+    Returns:
+        The `activity:<uuid7>` identifier the step links.
+
+    Raises:
+        AssertionError: If the step links no activity, because the derivation then produced a step
+            no plan can schedule and the plan below would silently omit it.
+    """
+    assert step.activity_id is not None, f"step {step.step_key} links no activity to schedule"
+    return step.activity_id
+
+
+def _store_approved_plan(engine: Engine, path: SkillPathVersion) -> PlanVersion:
+    """Store one approved plan version and point the journey at it.
+
+    The fold resolves every step against the journey's active plan, so a skip case needs one: an
+    approved plan whose single week schedules each step's activity. Its activities are the ones the
+    derived path links, so the fold reports real step states rather than a whole path of blocks.
+
+    Args:
+        engine: This test's engine.
+        path: The derived path whose steps the plan schedules.
+
+    Returns:
+        The stored plan version, whose id and version the journey's pointer now names.
+    """
+    activities = tuple(
+        Activity(
+            # The plan schedules exactly the activity the path derived links, so the link is
+            # proved present before it is used rather than asserted with a cast.
+            id=_scheduled_activity_id(step),
+            title=f"Work the {step.kind.value} step of {step.skill_id}",
+            activity_type="practice",
+            objective_ids=(PLAN_OBJECTIVE,),
+            minutes=45,
+            deliverable="One written explanation checked against the criterion.",
+            rationale="The objective is not demonstrated yet.",
+        )
+        for step in path.steps
+        if step.activity_id is not None
+    )
+    plan = PlanVersion(
+        id=PLAN,
+        version=1,
+        approval_state=PlanApprovalState.APPROVED,
+        input_versions=(PlanInputVersion(kind=PlanInputKind.CONSTRAINTS, version=1),),
+        objective_ids=(PLAN_OBJECTIVE,),
+        weeks=(PlanWeek(week=1, activities=activities),),
+        week_capacity_minutes=(600,),
+    )
+    scope = Scope(owner_id=LEARNER_OWNER, journey_id=LEARNER_JOURNEY)
+    SqliteRecordStore(engine).put(scope, plan.id, plan, created_at=SEEDED_AT, expected_version=None)
+    with write_transaction(engine) as connection:
+        connection.execute(
+            sa.update(JOURNEYS)
+            .where(JOURNEYS.c.journey_id == LEARNER_JOURNEY)
+            .values(active_plan_id=plan.id, active_plan_version=1)
+        )
+    return plan
+
+
+def _derived_path_with_plan(harness: _Harness) -> SkillPathVersion:
+    """Derive one path through the routes, file it, and give it an approved plan.
+
+    Args:
+        harness: The served application.
+
+    Returns:
+        The stored path whose steps the seeded plan schedules, so a skip has a real fold to answer.
+    """
+    _seed_profile(harness.engine, _catalogued_skills()[0])
+    _stated_goal(harness)
+    harness.client.get(
+        _journey_path(LEARNER_JOURNEY, "/goal-gap"), headers=harness.learner.headers()
+    )
+    derived = harness.client.get(
+        _journey_path(LEARNER_JOURNEY, "/path"), headers=harness.learner.headers()
+    )
+    assert derived.status_code == 200, derived.text
+    path = SkillPathVersion.model_validate(derived.json()["result"])
+    stored = _store_path(harness.engine, path)
+    _store_approved_plan(harness.engine, stored)
+    return stored
+
+
+def test_the_skip_route_requires_a_session_and_csrf(harness: _Harness) -> None:
+    """Without a session the write is 401, and without the session's CSRF token it is 403."""
+    path = _derived_path_with_plan(harness)
+    address = _step_skip_address(LEARNER_JOURNEY, _validate_step_key(path))
+    body = json.dumps({"path_version": 1, "reason": "Already validated at work."}).encode()
+
+    anonymous = harness.client.post(
+        address,
+        headers={"Content-Type": "application/json"},
+        content=body,
+    )
+    without_csrf = harness.client.post(
+        address,
+        headers=harness.learner.write_headers(csrf=False),
+        content=body,
+    )
+
+    assert anonymous.status_code == 401, anonymous.text
+    assert _error_code(anonymous) is ErrorCode.UNAUTHENTICATED
+    assert without_csrf.status_code == 403, without_csrf.text
+    assert _error_code(without_csrf) is ErrorCode.ACCESS_DENIED
+    # Neither refusal wrote an event, so the session proof is what stands between a caller and the
+    # journal rather than a documented but unenforced header.
+    assert _row_count(harness.engine, EVENTS) == 0
+
+
+def test_the_skip_route_returns_the_refreshed_fold(harness: _Harness) -> None:
+    """An accepted skip answers the fold that reports the step skipped with its recorded reason."""
+    path = _derived_path_with_plan(harness)
+    step_key = _validate_step_key(path)
+    address = _step_skip_address(LEARNER_JOURNEY, step_key)
+
+    response = harness.client.post(
+        address,
+        headers=harness.learner.write_headers(),
+        content=json.dumps(
+            {"path_version": 1, "reason": "  I have already validated this at work.  "}
+        ).encode(),
+    )
+
+    assert response.status_code == 200, response.text
+    document = response.json()["result"]
+    # The result is the same `ProgressCheck` the progress read publishes, not a receipt of the
+    # write, so a page renders the server's answer instead of patching its own fold.
+    assert set(document) == PROGRESS_CHECK_FIELDS
+    assert document["path_version"] == 1
+    entries = cast("list[dict[str, object]]", document["steps"])
+    skipped = [entry for entry in entries if entry["step_key"] == step_key]
+    assert len(skipped) == 1
+    assert skipped[0]["state"] == StepState.SKIPPED.value
+    assert skipped[0]["reason"] == "I have already validated this at work."
+    assert response.headers["cache-control"] == "no-store"
+    # The read the page makes next agrees: the write committed the event the fold reads, so the
+    # two calls report one state rather than the route answering something the journal does not.
+    read = harness.client.get(
+        _journey_path(LEARNER_JOURNEY, "/path/progress"), headers=harness.learner.headers()
+    )
+    assert read.status_code == 200, read.text
+    read_fold = cast("dict[str, object]", read.json()["result"]["progress_check"])
+    assert read_fold["steps"] == document["steps"]
+
+
+def test_the_skip_route_refuses_a_foreign_journey_identically(harness: _Harness) -> None:
+    """A foreign journey, an unknown journey and an unknown step key are one refusal."""
+    path = _derived_path_with_plan(harness)
+    step_key = _validate_step_key(path)
+    body = json.dumps({"path_version": 1, "reason": "Not applicable to this project."}).encode()
+
+    foreign = harness.client.post(
+        _step_skip_address(STRANGER_JOURNEY, step_key),
+        headers=LEARNER.write_headers(),
+        content=body,
+    )
+    unknown = harness.client.post(
+        _step_skip_address(UNKNOWN_JOURNEY, step_key),
+        headers=LEARNER.write_headers(),
+        content=body,
+    )
+    unknown_step = harness.client.post(
+        _step_skip_address(
+            LEARNER_JOURNEY, step_key_for("skill:not-on-this-path", StepKind.VALIDATE)
+        ),
+        headers=LEARNER.write_headers(),
+        content=body,
+    )
+
+    # Another account's journey, a journey that never existed and a step key no path carries are
+    # one refusal in status, code and body, so a key cannot be used as an existence oracle.
+    for response in (foreign, unknown, unknown_step):
+        assert response.status_code == 404, response.text
+        assert _error_code(response) is ErrorCode.NOT_FOUND
+    assert _failure_body(foreign) == _failure_body(unknown)
+    assert _failure_body(unknown_step) == _failure_body(unknown)
+    # And the stranger's own journey was untouched: no event reached its journal either.
+    assert _row_count(harness.engine, EVENTS) == 0
 
 
 # --- The change pair ----------------------------------------------------------------------------
