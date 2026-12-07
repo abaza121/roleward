@@ -1,28 +1,33 @@
 import type { JSX } from "react";
+import { Link } from "react-router";
 import { AccountData } from "./AccountData";
 import { JourneyData } from "./JourneyData";
 import styles from "./SettingsDataPage.module.css";
 
 /**
- * Data and privacy page: a static description of what this build stores, what it sends, what it
- * keeps and which data controls exist.
+ * Data and privacy page: the facts and controls a reader needs first, then the disclosures behind
+ * them.
  *
  * The page is deliberately static. It reads nothing from the API, holds no state and reaches no
  * provider, so the disclosure cannot drift with a server response and still renders when the API is
- * down. Its five sections are the disclosures the owner sign-off covers. The privacy wording of the
- * stored-data, provider, retention and telemetry paragraphs is frozen and is asserted
- * character-for-character by the component test; only the availability sections name the controls
- * this build now has, and they link to the account deletion region that `AccountData` mounts
- * directly below this page's region in the same main landmark, so the anchor resolves to the
- * control the copy names instead of to nothing. The journey danger zone is mounted for the same
- * reason: deleting one journey and deleting one source are controls this build now has, so the copy
- * that names them and the anchor that reaches them both exist. The page itself is still the static
- * part: it reads nothing, and the mounted controls perform their own session and journey reads.
- * Nothing here is a legal claim, the page never offers a control it cannot honour, and a route or
- * feature it does not have is still named as missing. The telemetry bullet restates the sink's own
- * allowlist, because local mode writes that file today, and the retention paragraph separates the
- * 30-day helper from a scheduled job that does not exist.
- * @returns The five-disclosure region and the two deletion regions mounted below it.
+ * down. The opening summary states the four high-impact facts — what is stored, what is backed up,
+ * what is not deleted and what is measured — and links straight to the controls, because a reader
+ * deciding whether to enter anything should not have to read the build description to find them.
+ * The five disclosure sections follow: they are the wording the owner sign-off covers, and the
+ * privacy copy is frozen and asserted character-for-character by the component test.
+ *
+ * The controls themselves live in two regions mounted below this page: `AccountData` holds account
+ * deletion and `JourneyData` holds journey and source deletion. The summary's in-page links resolve
+ * to those regions, and its route links reach the notebook's source selection and the journey
+ * export in the workspace. Both deletion regions keep their own typed confirmations, refusals and
+ * receipts; this page never duplicates a control or claims a consequence the confirmation cannot
+ * show.
+ *
+ * Nothing here is a legal claim. Every material statement is traced to this build in the component
+ * test, the live transport is described as opt-in rather than absent, the three retention windows
+ * are described as implemented but unscheduled, and the telemetry paragraph restates the sink's own
+ * per-event allowlist.
+ * @returns The facts-and-controls summary, the five disclosures and the two deletion regions.
  */
 export function SettingsDataPage(): JSX.Element {
   return (
@@ -38,6 +43,73 @@ export function SettingsDataPage(): JSX.Element {
           anything about a real person. Account deletion, deleting one journey and deleting one
           source exist; the journey export exists as well.
         </p>
+
+        <section className={styles.summary} aria-labelledby="summary-title">
+          <p className={styles.summaryTitle} id="summary-title">
+            The four facts that matter most
+          </p>
+          <dl className={styles.facts}>
+            <div className={styles.fact}>
+              <dt className={styles.factTerm}>What is stored</dt>
+              <dd className={styles.factValue}>
+                Your account and session, your one journey and the goal, path and plan derived from
+                it, the private job and CV text you submit, the source packs, snapshots and passages
+                a notebook cites, your lessons and tutor sessions, your attempts, evaluations and
+                reviews, the evidence and skill projections derived from them, and the deletion
+                receipts.
+              </dd>
+            </div>
+            <div className={styles.fact}>
+              <dt className={styles.factTerm}>What is backed up</dt>
+              <dd className={styles.factValue}>
+                An operator can copy the whole SQLite file with the documented backup command. The
+                copy is a separate SQLite file in the backup directory under the storage path, and
+                the server makes no backup on its own.
+              </dd>
+            </div>
+            <div className={styles.fact}>
+              <dt className={styles.factTerm}>What is not deleted</dt>
+              <dd className={styles.factValue}>
+                Nothing is deleted on a timer. A backup copy survives account deletion until it is
+                older than 14 days and an operator runs the purge, or the operator removes the file
+                by hand; the request log, telemetry event files and sources stored outside a journey
+                are outside the deletion controls.
+              </dd>
+            </div>
+            <div className={styles.fact}>
+              <dt className={styles.factTerm}>What is measured</dt>
+              <dd className={styles.factValue}>
+                Request log lines record the method, the path, the response status and the duration.
+                Telemetry is off unless an operator turns local mode on, and then one closed,
+                per-event line is appended to a JSONL file on the server. Nothing is sent to a remote
+                analytics service.
+              </dd>
+            </div>
+          </dl>
+          <p className={styles.summaryTitle}>Go straight to a control</p>
+          <ul className={styles.list}>
+            <li>
+              <a className={`${styles.link} ${styles.jump}`} href="#account-deletion">
+                Account deletion control
+              </a>
+            </li>
+            <li>
+              <a className={`${styles.link} ${styles.jump}`} href="#journey-deletion">
+                Journey and source deletion control
+              </a>
+            </li>
+            <li>
+              <Link className={`${styles.link} ${styles.jump}`} to="/app/journey/notebook">
+                Notebook source selection
+              </Link>
+            </li>
+            <li>
+              <Link className={`${styles.link} ${styles.jump}`} to="/app/journey/export">
+                Journey export
+              </Link>
+            </li>
+          </ul>
+        </section>
 
         <section className={styles.panel} aria-labelledby="stored-title">
           <h2 className={styles.panelTitle} id="stored-title">
@@ -75,23 +147,35 @@ export function SettingsDataPage(): JSX.Element {
               <li>
                 Telemetry is off by default, and with it off no event file is created. When an operator
                 turns local mode on, the server appends one JSON object per line to{" "}
-                <code>{"<storage path>/telemetry/events-YYYY-MM-DD.jsonl"}</code>. A line holds only the
-                event name, the UTC time, the request identifier, the method, the matched route
-                template, the response status, the duration and, on a failure, the typed error code. It
-                holds no email address, password, token, CSRF value, journey identifier, title, query
-                string, request body or response body.
+                <code>{"<storage path>/telemetry/events-YYYY-MM-DD.jsonl"}</code>. Each line carries the
+                event name, the UTC time, the request identifier and one closed, per-event allowlist
+                of fields: a request event carries the method, the matched route template, the
+                response status and the duration; an account or journey event carries the route
+                template and the response status; an operation event adds the registered operation
+                name, and the retrieval event adds a bounded count. A request failure and a budget
+                refusal add the typed error code, and a field outside the event&rsquo;s own row is
+                refused. It holds no email address, password, token, CSRF value, journey identifier,
+                title, query string, request body or response body.
               </li>
               <li>
                 The engine tables for versioned records, the event journal, operation runs and replay
                 keys exist in the database. Creating or replacing a journey writes the journey record,
                 the operation run that committed it and the replay key that makes a retry repeat the
                 same result; the event journal holds only synthetic rows from a developer verification
-                command, and no route writes analysis, plan, lesson, source or assessment content yet.
+                command. The mounted routes also commit five families of content: the analysis inputs
+                a journey was built from, its plan and path, its notebook lessons and tutor sessions,
+                its assessment attempts and evaluations, and the source packs and snapshots the
+                notebook cites. Evidence is minted only by an accepted evaluation, and no route writes
+                an evidence record on its own.
               </li>
             </ul>
             <p>
-              Nothing else is stored. This build holds no CV, job advert, source pack, assessment or
-              evidence record, and no running server writes a table that would hold one.
+              Nothing else is stored. Besides those records, the database holds the private job and
+              CV text you submit, the source packs, snapshots and the passages cut from them, your
+              attempts, evaluations and reviews, and the evidence and skill projections derived from
+              them. Only synthetic content may be entered until the sign-off checklist&rsquo;s D-3…D-7
+              items are answered, so a real person&rsquo;s data must not enter any of those families
+              before then.
             </p>
           </div>
         </section>
@@ -107,14 +191,14 @@ export function SettingsDataPage(): JSX.Element {
               repository.
             </p>
             <p>
-              The server settings already accept a live mode, but this build contains no live
-              transport, so no configuration can send a request to a provider today.
+              A live OpenAI-compatible transport exists behind an explicit operator mode. Fixture mode
+              is the default, CI never sets live, and no configuration in this repository&rsquo;s tests
+              can call a provider.
             </p>
             <p>
-              Live mode is a future condition, not a current capability. If a later build adds a live
-              transport and an operator configures it, the job advert, CV and prompt text of a request
-              would be sent to that OpenAI-compatible provider. The provider address and model are
-              operator settings, and the API key stays on the server.
+              When an operator turns live mode on, the job advert, CV and prompt text of a request are
+              sent to that OpenAI-compatible provider. The provider address and model are operator
+              settings, and the API key stays on the server.
             </p>
             <p>
               No provider retention is assumed. Nothing here relies on a provider deleting what it
@@ -148,14 +232,16 @@ export function SettingsDataPage(): JSX.Element {
               </div>
             </dl>
             <p>
-              No purge job exists yet. Nothing is deleted on a timer today, so these numbers are
-              obligations that still have to be implemented, not behaviour you can rely on. Until that
-              job exists, data stays in the SQLite file or a backup until an operator removes it.
+              All three windows are implemented as one operator-run command rather than a scheduled
+              job. An operator can run <code>purge-retention</code> once to apply the three retention
+              windows; nothing schedules it, so nothing is deleted on a timer. Until that run,
+              journey content stays in the SQLite file and a backup stays in its directory.
             </p>
             <p>
               Telemetry is off by default. When local mode is on, the 30-day value is implemented as a{" "}
-              <code>purge_expired</code> helper, but no scheduler calls it, so event files stay until an
-              operator removes them. The 30-day value is provisional pending legal review.
+              <code>purge_expired</code> helper that <code>purge-retention</code> calls, but no
+              scheduler calls it, so event files stay until an operator runs the command or removes
+              them. The 30-day value is provisional pending legal review.
             </p>
           </div>
         </section>
@@ -213,10 +299,12 @@ export function SettingsDataPage(): JSX.Element {
               build and name the email address of the account.
             </p>
             <p>
-              An operator can still remove data by hand from the SQLite file, and that is the only
-              route for a backup taken with the documented backup command. A backup is a separate
-              copy: deleting the account does not remove it, so the operator has to remove it the same
-              way.
+              An operator can still remove data by hand from the SQLite file. For a backup the
+              operator takes with the documented backup command, that manual route is what remains
+              while the copy is inside the 14-day window: <code>purge-retention</code> removes a
+              backup file older than the window when an operator runs it, and nothing schedules that
+              run. A backup is a separate copy: deleting the account does not remove it, so the
+              operator has to remove it.
             </p>
             <p>
               The account deletion is a feature of this build. Removing a backup, or any copy the

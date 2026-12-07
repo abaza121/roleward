@@ -11,20 +11,22 @@ get it back or have it removed. It describes the code as it is, not the product 
 working towards, and it names the parts that do not exist yet instead of implying that they do.
 
 It is not a privacy policy, a legal opinion or a record that a review happened. Every retention number
-below is **provisional pending legal review**, nothing enforces any of them beyond the telemetry
-helper, and the deployed purge and backup expiry planned for S6 do not exist. Local journey and account
-deletion and the journey export exist from I2–I4 and are verified by tests, which is narrower than the
-deployed controls the sign-off rows still require. **No real CV, job advert or learner data may enter
-this system** until the [sign-off checklist](sign-off-checklist.md) is complete and those controls are
-verified.
+below is **provisional pending legal review**, and the three windows are applied only by one explicit
+operator command, `python -m roleward.dev purge-retention`, which nothing schedules; the deployed
+scheduling planned for S6 does not exist. Local journey and account deletion and the journey export
+exist from I2–I4 and are verified by tests, which is narrower than the deployed controls the sign-off
+rows still require. **No real CV, job advert or learner data may enter this system** until the
+[sign-off checklist](sign-off-checklist.md) is complete and those controls are verified.
 
 ## How this inventory was derived
 
-- Tables: `backend/roleward/adapters/persistence/sqlite/metadata.py` and the five revisions in
+- Tables: `backend/roleward/adapters/persistence/sqlite/metadata.py` and the seven revisions in
   `backend/migrations/versions/` (`0001_init`, `0002_accounts_and_sessions`,
-  `0003_one_active_journey`, `0004_i1_records`, `0005_i2_i4_derived`). `0005` adds `lessons`,
-  `plan_documents`, `notebooks`, `passages`/`passage_fts`, `projections`, `deletion_receipts` and
-  `spend_ledger` plus the runner and journey pointer columns.
+  `0003_one_active_journey`, `0004_i1_records`, `0005_i2_i4_derived`, `0006_goal_layer`,
+  `0007_analysis_work_items`). `0005` adds `lessons`, `plan_documents`, `notebooks`,
+  `passages`/`passage_fts`, `projections`, `deletion_receipts` and `spend_ledger` plus the runner and
+  journey pointer columns; `0006` adds `goals` and `skill_profiles` with the projection-kind check;
+  `0007` adds `analysis_work_items` and its indexes.
 - Credential and session handling: `backend/roleward/api/auth.py` and
   `backend/roleward/adapters/persistence/sqlite/accounts.py`.
 - Log content: `backend/roleward/api/middleware.py` (request identifier and access log).
@@ -42,11 +44,11 @@ verified.
   sink; `backend/roleward/api/middleware.py`, `errors.py`, `routes/auth.py` and `routes/journeys.py`
   are its only emitters. The sink is `off` by default and has no transport, scheduler or database
   table.
-- Absences were checked, not assumed: no remote analytics or telemetry transport exists, no purge job
-  or backup schedule exists, and there is no deployed deletion control. The live provider transport
-  exists only behind `ROLEWARD_LLM_MODE=live` with an operator key (LIVE.01); fixture mode is the
-  default and makes no provider call. The search URL-hash cache is an in-process structure with a
-  bounded window and entry count, not a stored table.
+- Absences were checked, not assumed: no remote analytics or telemetry transport exists, no purge or
+  backup runs on a schedule because both are explicit operator commands, and there is no deployed
+  deletion control. The live provider transport exists only behind `ROLEWARD_LLM_MODE=live` with an
+  operator key (LIVE.01); fixture mode is the default and makes no provider call. The search URL-hash
+  cache is an in-process structure with a bounded window and entry count, not a stored table.
 - The dependency and retention positions are recorded in
   [ADR-002](../decisions/ADR-002-persistence.md) and
   [ADR-004](../decisions/ADR-004-identity-scope-versioning-errors.md) (D-05, D-09).
@@ -84,7 +86,7 @@ is how public or owner-scoped sources stay outside a journey deletion.
 | Live search provenance and cache | In the pack payload: provider family, public query, rank, title, canonical URL, fetch outcome, access and licence state and a citation-only excerpt; the URL-hash cache holds provider JSON in process memory keyed by a SHA-256 digest of the URL, with a bounded window and entry count | Find current public context for a missing facet and cite it exactly | SQLite file: `records` (`pack`), `passages`; the cache is in-process memory only and is not persisted | The authenticated owner through the notebook source cards; the operator | Journey-content default (provisional) for the plan and excerpts; the cache is derived and rebuildable | Journey and account deletion remove the provenance and excerpts; the cache ends with the process; the export carries only the metadata manifest, never a quote or a copied page |
 | Operational request log | Request identifier, method, path, response status and duration in milliseconds. No bodies, headers, query strings or tokens | Diagnose failures and latency | Log stream of the server process, not the database | The operator only | D-09 names no value for this stream, so none is asserted here. An open item for legal review | No access, export or delete through the product |
 | Telemetry | Closed event name, UTC time, request identifier, method, matched route template, status, duration and, on a failure, the typed error code. No email, password, token, CSRF value, owner or journey identifier, title, query string, body or response body | Diagnose requests and the fixed account and journey actions; never product profiling | Off by default. In local mode, `<storage path>/telemetry/events-YYYY-MM-DD.jsonl` on the server | The operator only | 30-day value (provisional). `purge_expired` implements it and `purge-retention` calls it as a manual command with a dry run; no scheduler calls it, so files stay until an operator removes them | No access, export or delete through the product; an operator removes files by hand |
-| Private job/CV text (synthetic only) | Exact normalised UTF-8 text, its SHA-256 hash, source identifier and version, capture/commit metadata and preview lineage (preview hash, edited flag, locator retention, nullable capture date). No raw PDF bytes | Save the learner's authorised job or CV input for extraction and review | SQLite file: `records` (`record_type = source`, text in the payload), `operation_runs` and `idempotency_keys`; written by `POST /api/v1/journeys/{id}/inputs` and the PDF confirm path | The authenticated owner through the scoped status, requirements and gaps reads (there is no raw-text read path, F-29); the operator | The journey-content 90-day default (provisional) is the intended bound; no purge job exists | Journey and account deletion remove the row in one transaction (I4.07/I4.09); there is no raw-text export |
+| Private job/CV text (synthetic only) | Exact normalised UTF-8 text, its SHA-256 hash, source identifier and version, capture/commit metadata and preview lineage (preview hash, edited flag, locator retention, nullable capture date). No raw PDF bytes | Save the learner's authorised job or CV input for extraction and review | SQLite file: `records` (`record_type = source`, text in the payload), `operation_runs` and `idempotency_keys`; written by `POST /api/v1/journeys/{id}/inputs` and the PDF confirm path | The authenticated owner through the scoped status, requirements and gaps reads (there is no raw-text read path, F-29); the operator | The journey-content 90-day default (provisional) is the intended bound; `python -m roleward.dev purge-retention` applies it when an operator runs it, and nothing schedules that run | Journey and account deletion remove the row in one transaction (I4.07/I4.09); there is no raw-text export |
 | PDF preview (transient, synthetic only) | Extracted page text held in request memory for the preview response. No PDF blob, file path or page bytes are stored | Show an editable preview before the learner confirms | Request memory only; a refused or unconfirmed preview writes nothing. A confirmed preview writes the private text row above | The requesting owner for that response only; not stored | Not stored | Not applicable |
 | Input audit log | Action, outcome, typed error code, request, journey and input identifiers and content hash. No text, filename, path, page content or scanner detail | Diagnose and audit input handling without retaining content | Server log stream (`roleward.api.inputs.audit`), not the database | The operator only | No value assigned; open with the operational log retention item in D-09 | No access, export or delete through the product |
 
@@ -97,25 +99,25 @@ Two clarifications matter for reading the table.
   a session. The CSRF token is stored in clear because the client must echo it back; it is not a
   sign-in credential.
 
-## Retention: provisional obligations, not behaviour
+## Retention: provisional values, operator-run
 
 D-09 fixed the following values as provisional pending legal review. Restating them here does not turn
-them into approved policy, and only the telemetry helper enforces any of them; the rest are obligations
-to implement.
+them into approved policy, and none is applied automatically: the three windows are implemented in one
+explicit operator command, `python -m roleward.dev purge-retention`, which nothing schedules.
 
 | Obligation | Provisional value | What enforces it today |
 |---|---|---|
-| Journey content | 90 days after the last activity | Nothing. No purge job exists. |
-| Telemetry | 30 days | `purge_expired` exists in the local sink and deletes event files older than 30 days, but no scheduler or startup action calls it. |
+| Journey content | 90 days after the last activity | `python -m roleward.dev purge-retention` deletes a journey past the window through the product's own deletion path; nothing schedules the command. |
+| Telemetry | 30 days | `purge_expired` in the local sink deletes event files older than 30 days and `purge-retention` calls it; no scheduler or startup action does, so files stay until an operator runs the command. |
 | Backups | 14 days | Backups are created by `python -m roleward.dev backup`, kept at most 14 days by the purge that applies this window, and a restore must be verified with `--restore-drill`; nothing schedules either command. |
 | Provider retention | None assumed | Nothing. Fixture mode makes no provider call; the opt-in live mode is implemented and was used for synthetic cases under the owner's ledger (LIVE.04/LIVE.05), so no provider-retention guarantee is relied on. |
 
 Three statements follow from that table, and a fourth covers the families D-09 does not name.
 
 1. Every number is **provisional pending legal review**. None is an approved retention policy.
-2. **No purge job exists.** Nothing in this build deletes data on a timer, so expiry is a manual
-   operator action and an expired session row stays in the file until it is either presented again,
-   signed out or removed by hand.
+2. **No purge is scheduled.** Nothing in this build deletes data on a timer: `purge-retention` applies
+   all three windows when an operator runs it, so expiry is a manual operator action and an expired
+   session row stays in the file until it is either presented again, signed out or removed by hand.
 3. The log stream and account rows are not covered by a confirmed value. Both are open items for the
    legal review rather than gaps this document silently fills.
 4. The spend ledger and deletion receipts have no set retention value either. A receipt outlives the
@@ -146,15 +148,17 @@ Three statements follow from that table, and a fourth covers the families D-09 d
 - **What deletion does not reach.** The shared catalog, public or owner-scoped sources with
   `journey_id` NULL, backups taken with `VACUUM INTO`, the operational log stream and any local
   telemetry files stay. The M5 skill profile is owner-scoped and is removed by account deletion, not
-  by journey deletion. The deployed purge, backup expiry and a human-reviewed export remain unbuilt,
-  so a learner's request still needs the operator's manual arrangement for those copies.
-- **Removal today is also still a manual arrangement for backups.** A learner can send the operator a
-  written request naming the account's email address. The operator removes any backup copy and any
-  local telemetry files by hand and confirms in writing what was removed. This is an operator
-  arrangement for the alpha, not a product feature.
-- **What must change before real data.** The deployed purge and backup expiry must exist, a human must
-  review one export, and the open sign-off rows D-3…D-7 must be answered. That verification is a
-  checklist item, not a claim of this document.
+  by journey deletion. The purge and backup expiry exist only as the operator-run `purge-retention`
+  command, so a scheduled deployment of them and a human-reviewed export remain unbuilt, and a
+  learner's request still needs the operator's manual arrangement for those copies.
+- **Removal today is still a manual arrangement for recent backups.** A learner can send the operator
+  a written request naming the account's email address. The operator removes any backup copy inside
+  the 14-day window and any local telemetry files by hand and confirms in writing what was removed; a
+  run of `purge-retention` removes the older copies and telemetry files, and nothing schedules it.
+  This is an operator arrangement for the alpha, not a product feature.
+- **What must change before real data.** The purge and backup expiry must be scheduled and deployed, a
+  human must review one export, and the open sign-off rows D-3…D-7 must be answered. That verification
+  is a checklist item, not a claim of this document.
 
 ## I2–I4 processing
 
@@ -217,5 +221,5 @@ designed to hold, and they are marked synthetic.
   behaviour that decision is written against.
 - H3 added the form over H2's routes without changing what is stored; S2 added upload rows; I2–I4
   added the plan, lesson, notebook, passage, session, attempt, evaluation, projection, export,
-  receipt and spend rows. A future remote telemetry transport or a deployed purge would add or
-  change a row and reopen ADR-007.
+  receipt and spend rows. A future remote telemetry transport or a schedule for the purge would add
+  or change a row and reopen ADR-007.
