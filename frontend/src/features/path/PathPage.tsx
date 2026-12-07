@@ -5,20 +5,26 @@
  * **Everything shown is read from the server.** The page reads the journey's current path version and
  * the progress route's two documents, then renders them: the ordered steps with their kind,
  * prerequisites and recorded state, the fold's next step with its own reason, the US-14 metrics, and
- * one row per stored skill state with the evidence a `demonstrated` row rests on. It derives no
+ * one entry per stored skill state with the evidence a `demonstrated` state rests on. It derives no
  * percentage, no average, no score and no mastery claim; the only things it computes are labels,
  * groups and joins by step key.
  *
  * **A step state is never a skill state (D-29).** The two are rendered in two separate places and
- * never translated into one another. The steps' state column is headed as the step's own state, and a
- * `done` step says so beside the note that its completion rule is not a skill state. The skills table
- * is headed as the skill's state and reports the stored IDD §5.2 state of each skill, so a `done`
- * step and a `practising` skill can be true at the same time and read differently. Nothing on the page
- * turns a completed step into evidence, and the page says so in one line.
+ * never translated into one another. Each step card reports its own state, and a `done` step says so
+ * beside the note that its completion rule is not a skill state. The skill list is headed as the
+ * skill's state and reports the stored IDD §5.2 state of each skill, so a `done` step and a
+ * `practising` skill can be true at the same time and read differently. Nothing on the page turns a
+ * completed step into evidence, and the page says so in one line.
  *
- * **`needs_review` keeps its own row and its own total.** It is not demonstrated, and it is not folded
- * into `not_assessed`: the state the stored fold recorded is what the row reports, with the note that
- * IDD §5.2 produces it from disagreement rather than from strength.
+ * **One source order, read the same at every width.** The next step, then the steps as one ordered
+ * list of cards, then the recorded progress, then the change panel, then the evidence register and the
+ * provenance. Nothing on the page is a table, no card declares a minimum width, and the two progress
+ * panels sit side by side only from 48 rem — so a reader at 375 px reads a step's state, its
+ * prerequisite links and its action where they stand, instead of panning a wide table sideways.
+ *
+ * **`needs_review` keeps its own name and its own total.** It is not demonstrated, and it is not
+ * folded into `not_assessed`: the state the stored fold recorded is what the entry reports, with the
+ * note that IDD §5.2 produces it from disagreement rather than from strength.
  *
  * **Skipping a validation step is a learner act.** The control appears on a `validate` step that is
  * neither done nor skipped, carries the learner's own reason (or the page's fixed sentence when they
@@ -47,27 +53,33 @@ import type { ReadFailure } from "./pathFailure";
 import {
   FIXED_SKIP_REASON,
   SKIP_REASON_MAX_LENGTH,
-  STEP_KIND_LABELS,
-  STEP_KIND_NOTES,
-  STEP_STATE_LABELS,
-  STEP_STATE_NOTES,
-  canSkipStep,
   citedEvidence,
   evidenceAnchorId,
   nextStepKey,
   nextStepReason,
   skillGroups,
   skipReasonFor,
-  stepRows,
+  stepCardId,
+  stepCards,
 } from "./pathView";
-import type { StepRow } from "./pathView";
+import type { PathStepCard } from "./pathView";
 import { skipPathStep } from "./skipStep";
 import { PathChange } from "./PathChange";
 import { usePathRead, useProgressRead } from "./usePathState";
 import styles from "./PathPage.module.css";
 
-/** Address of the goal page, which the not-covered state offers. */
+/**
+ * Address of the goal page, which the not-covered state offers.
+ */
 const GOAL_PATH = "/app/journey";
+
+/**
+ * Address of the approved plan, which every next step that is not a validation is opened through.
+ *
+ * It is the same destination the no-plan state offers: a step whose work is scheduled by the plan is
+ * worked on there, and this page never invents an activity address of its own.
+ */
+const PLAN_PATH = "/app/journey/plan";
 
 /**
  * Address of the assessment step, which is how a `validate` step is answered.
@@ -127,32 +139,6 @@ function FailureNotice({ id, title, failure, onRetry }: FailureNoticeProps): JSX
   );
 }
 
-/** Props of the scroll container a table sits in. */
-type TableScrollProps = {
-  /** Accessible name of the container, so the scroll box is announced rather than unnamed. */
-  readonly label: string;
-  /** The table the box scrolls. */
-  readonly children: JSX.Element;
-};
-
-/**
- * Wraps one table in the box that scrolls it instead of widening the document.
- *
- * A table of prose columns is the one element on this page that can be wider than a phone screen. The
- * box is a named, focusable group: a keyboard user can focus it and scroll it with the arrow keys, so
- * no column is reachable only by touch. Nothing here hides content: the table keeps its own minimum
- * inline size and the box scrolls it.
- * @param props Accessible name of the box and the table inside it.
- * @returns The focusable scroll container.
- */
-function TableScroll({ label, children }: TableScrollProps): JSX.Element {
-  return (
-    <div aria-label={label} className={styles.tableScroll} role="group" tabIndex={0}>
-      {children}
-    </div>
-  );
-}
-
 /** Props of the "what you have done" column. */
 type DoneColumnProps = {
   /** The progress route's US-14 report, exactly as it was published. */
@@ -164,12 +150,13 @@ type DoneColumnProps = {
 /**
  * Renders the recorded work: learning time, completed activities and attempts, as separate figures.
  *
- * Each figure is its own row with a real row header, so nothing is summed into one "how am I doing"
- * number. The minutes are the approved plan's own estimate of the activities that carry a recorded
- * completion, and the note beside them says that; the activities are "of what was planned", so work
- * from an earlier plan version can neither exceed the plan nor stand in for it.
+ * Each figure is its own term and definition in one description list, so nothing is summed into one
+ * "how am I doing" number and no reader has to pan a table to reach a value. The minutes are the
+ * approved plan's own estimate of the activities that carry a recorded completion, and the note
+ * beside them says that; the activities are "of what was planned", so work from an earlier plan
+ * version can neither exceed the plan nor stand in for it.
  * @param props The report and the heading identifier.
- * @returns The column region with its own table.
+ * @returns The column region with its own list of figures.
  */
 function DoneColumn({ progress, titleId }: DoneColumnProps): JSX.Element {
   const { counts, learned_minutes: learned, planned_minutes: planned } = progress.progress_report;
@@ -182,55 +169,36 @@ function DoneColumn({ progress, titleId }: DoneColumnProps): JSX.Element {
         Recorded activity, kept apart from what you have shown. These figures count work; none of
         them is evidence.
       </p>
-      <TableScroll label="Recorded learning time, completed activities and attempts">
-        <table className={styles.table}>
-          <caption className={styles.caption}>
-            Recorded learning time, completed activities and attempts, at journal head{" "}
-            {progress.progress_report.watermark}.
-          </caption>
-          <thead>
-            <tr>
-              <th className={styles.rowHeader} scope="col">
-                Metric
-              </th>
-              <th scope="col">Recorded</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <th className={styles.rowHeader} scope="row">
-                Learning time
-              </th>
-              <td>
-                {learned} of {planned} estimated minutes. The plan's own estimate for the activities
-                that carry a completion, not a stopwatch.
-              </td>
-            </tr>
-            <tr>
-              <th className={styles.rowHeader} scope="row">
-                Activities completed
-              </th>
-              <td>
-                {counts.completed_activities} of {counts.planned_activities} planned activities.
-              </td>
-            </tr>
-            <tr>
-              <th className={styles.rowHeader} scope="row">
-                Attempts
-              </th>
-              <td>{counts.attempts} recorded attempts, whatever became of them.</td>
-            </tr>
-            <tr>
-              <th className={styles.rowHeader} scope="row">
-                Accepted judgements
-              </th>
-              <td>
-                {counts.accepted_evaluations} judgements that decided something about your work.
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </TableScroll>
+      <dl className={styles.metricFacts}>
+        <div className={styles.fact}>
+          <dt className={styles.factTerm}>Learning time</dt>
+          <dd className={styles.factValue}>
+            {learned} of {planned} estimated minutes. The plan's own estimate for the activities that
+            carry a completion, not a stopwatch.
+          </dd>
+        </div>
+        <div className={styles.fact}>
+          <dt className={styles.factTerm}>Activities completed</dt>
+          <dd className={styles.factValue}>
+            {counts.completed_activities} of {counts.planned_activities} planned activities.
+          </dd>
+        </div>
+        <div className={styles.fact}>
+          <dt className={styles.factTerm}>Attempts</dt>
+          <dd className={styles.factValue}>
+            {counts.attempts} recorded attempts, whatever became of them.
+          </dd>
+        </div>
+        <div className={styles.fact}>
+          <dt className={styles.factTerm}>Accepted judgements</dt>
+          <dd className={styles.factValue}>
+            {counts.accepted_evaluations} judgements that decided something about your work.
+          </dd>
+        </div>
+      </dl>
+      <p className={styles.hint}>
+        Read at journal head {progress.progress_report.watermark}.
+      </p>
       <p className={styles.rule}>
         Completed work is not evidence: finishing a step or an activity never demonstrates a skill.
         Only an accepted assessment under the evidence policy changes what a skill is demonstrated at.
@@ -255,9 +223,9 @@ type ShownColumnProps = {
  * The three US-14 totals are shown separately and each names the rows in that state, so
  * `needs_review` is never rounded up to `demonstrated` or down to `not_assessed`. A row that is not
  * `demonstrated` shows no evidence link, because the report names records for a demonstrated state
- * only; an empty report states its emptiness instead of an empty table.
+ * only; an empty report states its emptiness instead of an empty list.
  * @param props The report, the anchor prefix and the heading identifier.
- * @returns The column region with its totals and its skill table.
+ * @returns The column region with its totals and its skill list.
  */
 function ShownColumn({ progress, prefix, titleId }: ShownColumnProps): JSX.Element {
   const report = progress.progress_report;
@@ -297,89 +265,66 @@ function ShownColumn({ progress, prefix, titleId }: ShownColumnProps): JSX.Eleme
           </p>
         </EmptyState>
       ) : (
-        <TableScroll label="Stored skill states of this journey">
-          <table className={styles.table}>
-            <caption className={styles.caption}>
-              Stored skill states of this journey, at journal head {report.watermark}.
-            </caption>
-            <thead>
-              <tr>
-                <th className={styles.rowHeader} scope="col">
-                  Skill
-                </th>
-                <th scope="col">Skill state</th>
-                <th scope="col">Evidence that proved it</th>
-              </tr>
-            </thead>
-            <tbody>
-              {groups.map((group) => (
-                <tr key={group.state}>
-                  <th className={styles.rowHeader} scope="row">
-                    {group.label}: {group.rows.length}{" "}
-                    {group.rows.length === 1 ? "skill" : "skills"}
-                  </th>
-                  <td>
-                    {group.note}
-                    <ul className={styles.inlineList}>
-                      {group.rows.map((row) => (
-                        <li key={`${row.skill_id}:${String(row.watermark)}`}>
-                          <span className={styles.identifier}>{row.skill_id}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </td>
-                  <td>
+        <ul className={styles.skillList}>
+          {groups.map((group) => (
+            <li className={styles.skillGroup} key={group.state}>
+              <h3 className={styles.rowTitle}>
+                {group.label}: {group.rows.length} {group.rows.length === 1 ? "skill" : "skills"}
+              </h3>
+              <p className={styles.rowFact}>{group.note}</p>
+              <ul className={styles.inlineList}>
+                {group.rows.map((row) => (
+                  <li key={`${row.skill_id}:${String(row.watermark)}`}>
+                    <span className={styles.identifier}>{row.skill_id}</span>
                     {group.state === "demonstrated" ? (
-                      <ul className={styles.inlineList}>
-                        {group.rows.flatMap((row) =>
-                          row.evidence_ids.length === 0
-                            ? [
-                                <li key={`${row.skill_id}:none`} className={styles.hint}>
-                                  {row.skill_id} is reported demonstrated but names no record, so
-                                  this page shows no link rather than one it cannot resolve.
-                                </li>,
-                              ]
-                            : row.evidence_ids.map((evidenceId) => (
-                                <li key={`${row.skill_id}:${evidenceId}`}>
-                                  <a
-                                    className={styles.link}
-                                    href={`#${evidenceAnchorId(prefix, evidenceId)}`}
-                                  >
-                                    {evidenceId}
-                                  </a>
-                                </li>
-                              )),
-                        )}
-                      </ul>
+                      row.evidence_ids.length === 0 ? (
+                        <span className={styles.hint}>
+                          {" "}
+                          is reported demonstrated but names no record, so this page shows no link
+                          rather than one it cannot resolve.
+                        </span>
+                      ) : (
+                        <ul className={styles.inlineList}>
+                          {row.evidence_ids.map((evidenceId) => (
+                            <li key={evidenceId}>
+                              <a
+                                className={styles.link}
+                                href={`#${evidenceAnchorId(prefix, evidenceId)}`}
+                              >
+                                {evidenceId}
+                              </a>
+                            </li>
+                          ))}
+                        </ul>
+                      )
                     ) : (
                       <span className={styles.hint}>
-                        No evidence record supports this state, so none is shown.
+                        {" "}No evidence record supports this state, so none is shown.
                       </span>
                     )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </TableScroll>
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
+        </ul>
       )}
+      <p className={styles.hint}>Stored skill states of this journey, at journal head {report.watermark}.</p>
     </section>
   );
 }
 
-/** Props of one step row. */
-type StepRowViewProps = {
-  /** The step joined with the fold's entry for it. */
-  readonly row: StepRow;
+/** Props of one step card. */
+type StepCardProps = {
+  /** The step joined with the fold's entry for it, reduced to the card's own values. */
+  readonly card: PathStepCard;
   /** Whether the fold names this step as the next one. */
   readonly isNext: boolean;
-  /** Whether this step may be skipped from the page. */
-  readonly skippable: boolean;
   /** The reason the learner has typed for this step, or an empty string. */
   readonly reason: string;
   /** Whether a skip is being recorded for this step. */
   readonly busy: boolean;
-  /** Identifier prefix of the page instance, used for the reason control's label. */
+  /** Identifier prefix of the page instance, used for the reason control's identifiers. */
   readonly prefix: string;
   /** Records one change to the typed reason. */
   readonly onReasonChange: (stepKey: string, reason: string) => void;
@@ -388,82 +333,81 @@ type StepRowViewProps = {
 };
 
 /**
- * Renders one step: its position and key, kind, prerequisites, its own state and its next action.
+ * Renders one step as a single card: its position, kind and state, one state sentence, its
+ * prerequisite links, the action it supports and a labelled disclosure of its identifiers.
  *
- * The state column is headed as the step's own state on the table, and the cell repeats that a
- * completion is not a skill state, so the same word cannot be read as one. A fold that reports no
- * entry for the step says so instead of showing `not started`, because an absence is not a state.
- * @param props The row, the next-step flag, the skip controls and the callbacks.
- * @returns The table row.
+ * The card stacks its facts instead of laying out a row of columns, because a row of five facts is
+ * what pushed the state and the action off-screen at 375 px. The state it shows is the fold's own and
+ * never becomes a skill state; a step the fold does not report says so rather than reading as
+ * `not_started`, because an absence is not a state. Only one state sentence is printed: the fold's
+ * own reason when it gave one, otherwise the state's note, so a fold that repeats the note cannot
+ * print it twice. The raw step key, the skill, the activity and the minute hint sit inside the
+ * disclosure, so a reader meets the step's state and its action before its identifiers.
+ * @param props The card values, the next-step flag, the skip controls and the callbacks.
+ * @returns The step's list item.
  */
-function StepRowView({
-  row,
+function StepCard({
+  card,
   isNext,
-  skippable,
   reason,
   busy,
   prefix,
   onReasonChange,
   onSkip,
-}: StepRowViewProps): JSX.Element {
-  const state = row.progress === null ? null : row.progress.state;
-  const stateReason = row.progress === null ? null : row.progress.reason;
-  const rationaleId = `${prefix}-rationale-${encodeURIComponent(row.step.step_key)}`;
+}: StepCardProps): JSX.Element {
+  const rationaleId = `${prefix}-rationale-${encodeURIComponent(card.stepKey)}`;
   return (
-    <tr>
-      <th className={styles.rowHeader} scope="row">
-        {row.position}. <span className={styles.identifier}>{row.step.step_key}</span>
+    <li className={styles.card} id={stepCardId(prefix, card.position)}>
+      <p className={styles.cardLead}>
+        <span className={styles.cardPosition}>{card.position}.</span>{" "}
+        <span className={styles.kind}>{card.kindLabel}</span>{" "}
+        <span className={styles.badge}>{card.stateLabel}</span>
         {isNext ? <span className={styles.nextBadge}>Next step</span> : null}
-      </th>
-      <td>
-        <span className={styles.kind}>{STEP_KIND_LABELS[row.step.kind]}</span>{" "}
-        {STEP_KIND_NOTES[row.step.kind]}
-      </td>
-      <td>
-        {row.step.prerequisite_step_keys.length === 0 ? (
-          "The first step of this path; nothing comes before it."
-        ) : (
-          <ul className={styles.inlineList}>
-            {row.step.prerequisite_step_keys.map((key) => (
-              <li key={key}>
-                <span className={styles.identifier}>{key}</span>
+      </p>
+      <p className={styles.cardSentence}>{card.stateSentence}</p>
+      {card.prerequisites.length === 0 ? (
+        <p className={styles.cardFact}>The first step of this path; nothing comes before it.</p>
+      ) : (
+        <ul className={styles.prerequisiteList}>
+          {card.prerequisites.map((entry) =>
+            entry.href === null ? (
+              <li key={entry.stepKey}>
+                <span className={styles.identifier}>{entry.stepKey}</span>{" "}
+                <span className={styles.hint}>names no step this path version publishes.</span>
               </li>
-            ))}
-          </ul>
-        )}
-      </td>
-      <td>
-        {state === null ? (
-          "The fold reports no state for this step, so this page shows none rather than assuming one."
-        ) : (
-          <>
-            <span className={styles.badge}>{STEP_STATE_LABELS[state]}</span>{" "}
-            {STEP_STATE_NOTES[state]}
-            {stateReason === null ? null : <span className={styles.stateReason}>{stateReason}</span>}
-          </>
-        )}
-      </td>
-      <td>
-        {row.step.kind === "validate" ? (
-          <p className={styles.actionNote}>
-            A validation is answered through the assessment step: an accepted, unassisted judgement
-            is what confirms a self-reported skill.{" "}
-            <Link className={styles.link} to={ASSESSMENT_PATH}>
-              Open the assessment step
-            </Link>
-          </p>
-        ) : null}
-        {skippable ? (
+            ) : (
+              <li key={entry.stepKey}>
+                <a className={styles.link} href={entry.href}>
+                  After {entry.position}. {entry.kindLabel}
+                  {entry.stateLabel === null ? null : ` (${entry.stateLabel})`}
+                </a>
+              </li>
+            ),
+          )}
+        </ul>
+      )}
+      {card.kind === "validate" ? (
+        <p className={styles.actionNote}>
+          A validation is answered through the assessment step: an accepted, unassisted judgement is
+          what confirms a self-reported skill.{" "}
+          <Link className={styles.link} to={ASSESSMENT_PATH}>
+            Open the assessment step
+          </Link>
+        </p>
+      ) : null}
+      {card.action === "skip" ? (
+        <details className={styles.disclosure}>
+          <summary className={styles.summary}>Skip this validation step</summary>
           <div className={styles.skipForm}>
-            <label className={styles.label} htmlFor={`${prefix}-reason-${row.step.step_key}`}>
-              Why are you skipping {row.step.step_key}? You can leave this empty.
+            <label className={styles.label} htmlFor={`${prefix}-reason-${card.stepKey}`}>
+              Why are you skipping {card.stepKey}? You can leave this empty.
             </label>
             <textarea
               aria-describedby={rationaleId}
               className={styles.textarea}
-              id={`${prefix}-reason-${row.step.step_key}`}
+              id={`${prefix}-reason-${card.stepKey}`}
               onChange={(event) => {
-                onReasonChange(row.step.step_key, event.target.value);
+                onReasonChange(card.stepKey, event.target.value);
               }}
               rows={2}
               value={reason}
@@ -476,29 +420,78 @@ function StepRowView({
               className={styles.secondaryButton}
               disabled={busy}
               onClick={() => {
-                onSkip(row.step.step_key);
+                onSkip(card.stepKey);
               }}
               type="button"
             >
               Skip this validation step
             </button>
           </div>
-        ) : (
-          <span className={styles.hint}>
-            {row.step.kind === "validate"
-              ? "This step is already recorded, so nothing is left to skip."
-              : "Only a validation step can be skipped from this page."}
-          </span>
-        )}
-      </td>
-    </tr>
+        </details>
+      ) : (
+        <p className={styles.hint}>
+          {card.kind === "validate"
+            ? "This step is already recorded, so nothing is left to skip."
+            : "Only a validation step can be skipped from this page."}
+        </p>
+      )}
+      <details className={styles.disclosure}>
+        <summary className={styles.summary}>Step key and identifiers</summary>
+        <dl className={styles.facts}>
+          <div className={styles.fact}>
+            <dt className={styles.factTerm}>Step key</dt>
+            <dd className={styles.factValue}>
+              <span className={styles.identifier}>{card.stepKey}</span>
+            </dd>
+          </div>
+          <div className={styles.fact}>
+            <dt className={styles.factTerm}>Skill</dt>
+            <dd className={styles.factValue}>
+              <span className={styles.identifier}>{card.skillId}</span>
+            </dd>
+          </div>
+          <div className={styles.fact}>
+            <dt className={styles.factTerm}>Activity</dt>
+            <dd className={styles.factValue}>
+              {card.activityId === null ? (
+                "No activity is scheduled yet."
+              ) : (
+                <span className={styles.identifier}>{card.activityId}</span>
+              )}
+            </dd>
+          </div>
+          <div className={styles.fact}>
+            <dt className={styles.factTerm}>Minutes</dt>
+            <dd className={styles.factValue}>
+              {card.minutes === null
+                ? "No minute hint is published for this step."
+                : `${card.minutes} estimated minutes.`}
+            </dd>
+          </div>
+          {card.prerequisites.length === 0 ? null : (
+            <div className={styles.fact}>
+              <dt className={styles.factTerm}>Prerequisite keys</dt>
+              <dd className={styles.factValue}>
+                <ul className={styles.inlineList}>
+                  {card.prerequisites.map((entry) => (
+                    <li key={entry.stepKey}>
+                      <span className={styles.identifier}>{entry.stepKey}</span>
+                    </li>
+                  ))}
+                </ul>
+              </dd>
+            </div>
+          )}
+        </dl>
+      </details>
+    </li>
   );
 }
 
-/** Props of the path table. */
-type StepsTableProps = {
+/** Props of the ordered steps list. */
+type StepsListProps = {
   /** Every step of the path, in its deterministic order. */
-  readonly rows: readonly StepRow[];
+  readonly cards: readonly PathStepCard[];
   /** Key of the step the fold names next, or null. */
   readonly nextKey: string | null;
   /** Typed skip reasons, by step key. */
@@ -514,66 +507,50 @@ type StepsTableProps = {
 };
 
 /**
- * Renders the path's ordered steps, one row each, in the order the path published them.
+ * Renders the path's ordered steps as one list of cards, in the order the path published them.
  *
  * The page never re-sorts: the order is the deterministic topological order the server derived, and
- * the prerequisites are the keys it published, so a reader can check the order against them.
- * @param props The rows, the next step key and the skip controls.
- * @returns The labelled steps region with its table.
+ * the prerequisites are the keys it published, so a reader can check the order against them. The
+ * list is a real `ol` with a name of its own, so a screen reader announces the steps as an ordered
+ * list rather than as a run of cards; `role="list"` keeps that role where a browser would drop it
+ * for a list with no marker, because each card prints its own position instead.
+ * @param props The cards, the next step key and the skip controls.
+ * @returns The labelled steps region with its ordered list.
  */
-function StepsTable({
-  rows,
+function StepsList({
+  cards,
   nextKey,
   reasons,
   busyKey,
   prefix,
   onReasonChange,
   onSkip,
-}: StepsTableProps): JSX.Element {
+}: StepsListProps): JSX.Element {
+  const titleId = `${prefix}-steps-title`;
   return (
-    <section aria-labelledby={`${prefix}-steps-title`} className={styles.panel}>
-      <h2 className={styles.panelTitle} id={`${prefix}-steps-title`}>
+    <section aria-labelledby={titleId} className={styles.panel}>
+      <h2 className={styles.panelTitle} id={titleId}>
         The steps of this path
       </h2>
       <p className={styles.body}>
-        One row per step, in the order the server derived from the reviewed prerequisites. The state
-        column reports the step's own state: what finished it depends on the kind of work it asks for,
-        and no step state promotes the skill the step teaches.
+        One card per step, in the order the server derived from the reviewed prerequisites. Each card
+        reports the step's own state, never the skill's: what finishes a step depends on the kind of
+        work it asks for, and no step state promotes the skill the step teaches.
       </p>
-      <TableScroll label="The ordered steps of this path">
-        <table className={`${styles.table} ${styles.wideTable}`}>
-          <caption className={styles.caption}>
-            The ordered steps of this path version, with their kind, prerequisites and recorded step
-            state.
-          </caption>
-          <thead>
-            <tr>
-              <th className={styles.rowHeader} scope="col">
-                Step
-              </th>
-              <th scope="col">Kind of work</th>
-              <th scope="col">Prerequisites</th>
-              <th scope="col">This step's state (never the skill's)</th>
-              <th scope="col">Your action</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <StepRowView
-                busy={busyKey === row.step.step_key}
-                isNext={nextKey === row.step.step_key}
-                key={row.step.step_key}
-                onReasonChange={onReasonChange}
-                onSkip={onSkip}
-                prefix={prefix}
-                reason={reasons[row.step.step_key] ?? ""}
-                row={row}
-                skippable={canSkipStep(row)}
-              />
-            ))}
-          </tbody>
-        </table>
-      </TableScroll>
+      <ol aria-labelledby={titleId} className={styles.stepList} role="list">
+        {cards.map((card) => (
+          <StepCard
+            busy={busyKey === card.stepKey}
+            card={card}
+            isNext={nextKey === card.stepKey}
+            key={card.stepKey}
+            onReasonChange={onReasonChange}
+            onSkip={onSkip}
+            prefix={prefix}
+            reason={reasons[card.stepKey] ?? ""}
+          />
+        ))}
+      </ol>
     </section>
   );
 }
@@ -583,30 +560,34 @@ type NextStepProps = {
   /** The fold, which names the next step and states why. */
   readonly fold: ProgressCheck;
   /** Every step of the path, so the named step can be described rather than only keyed. */
-  readonly rows: readonly StepRow[];
+  readonly cards: readonly PathStepCard[];
   /** Heading identifier of the region. */
   readonly titleId: string;
 };
 
 /**
- * Renders the fold's next step with the reason the fold itself gave.
+ * Renders the fold's next step with the reason the fold itself gave, and one destination this page
+ * can support: the assessment step for a validation, the plan for every other kind.
  *
- * A fold that names no step is an answer, and its own reason says what remains — the blocked and
- * skipped steps it names. The page does not compute a next step, rank the remaining ones or call any
- * of them complete.
- * @param props The fold, the path's rows and the heading identifier.
+ * The panel is the first thing a reader meets, so it names the step by position and kind, states the
+ * fold's own sentence once, offers the minute hint only when the path published one, and keeps the
+ * raw step key inside a labelled disclosure. A fold that names no step is an answer, and its own
+ * reason says what remains — the blocked and skipped steps it names. The page does not compute a next
+ * step, rank the remaining ones or call any of them complete, and it offers no link at all when the
+ * fold named nothing.
+ * @param props The fold, the path's cards and the heading identifier.
  * @returns The next-step region.
  */
-function NextStep({ fold, rows, titleId }: NextStepProps): JSX.Element {
+function NextStep({ fold, cards, titleId }: NextStepProps): JSX.Element {
   const key = nextStepKey(fold);
   const reason = nextStepReason(fold);
-  const named = key === null ? null : (rows.find((row) => row.step.step_key === key) ?? null);
+  const named = key === null ? null : (cards.find((card) => card.stepKey === key) ?? null);
   return (
     <section aria-labelledby={titleId} className={styles.next}>
       <h2 className={styles.panelTitle} id={titleId}>
         What to work on next
       </h2>
-      {key === null ? (
+      {named === null ? (
         <>
           <p className={styles.nextLead}>The fold names no next step.</p>
           <p className={styles.body}>
@@ -618,18 +599,33 @@ function NextStep({ fold, rows, titleId }: NextStepProps): JSX.Element {
       ) : (
         <>
           <p className={styles.nextLead}>
-            <span className={styles.identifier}>{key}</span>
-            {named === null ? null : (
-              <>
-                {" — "}
-                <span className={styles.kind}>{STEP_KIND_LABELS[named.step.kind]}</span>
-              </>
-            )}
+            <span className={styles.cardPosition}>{named.position}.</span>{" "}
+            <span className={styles.kind}>{named.kindLabel}</span>{" "}
+            <span className={styles.badge}>{named.stateLabel}</span>
           </p>
+          {named.minutes === null ? null : (
+            <p className={styles.hint}>
+              {named.minutes} estimated minutes, the plan's own hint for this step.
+            </p>
+          )}
           <p className={styles.body}>
             <span className={styles.leadLabel}>Why this one: </span>
             {reason ??
               "The fold named this step and stated no reason, so this page adds none of its own."}
+          </p>
+          <details className={styles.disclosure}>
+            <summary className={styles.summary}>Step key</summary>
+            <p className={styles.cardFact}>
+              <span className={styles.identifier}>{named.stepKey}</span>
+            </p>
+          </details>
+          <p className={styles.linkRow}>
+            <Link
+              className={styles.link}
+              to={named.kind === "validate" ? ASSESSMENT_PATH : PLAN_PATH}
+            >
+              {named.kind === "validate" ? "Open the assessment step" : "Open your plan"}
+            </Link>
           </p>
         </>
       )}
@@ -640,8 +636,8 @@ function NextStep({ fold, rows, titleId }: NextStepProps): JSX.Element {
 /**
  * The path and progress page.
  * @param props The journey whose path and progress this page reads.
- * @returns The page's ordered steps, its two metric columns and its evidence register, or the state
- *   that stands in for them.
+ * @returns The next step, the ordered step cards, the recorded progress, the change panel and the
+ *   evidence register, or the state that stands in for them.
  */
 export function PathPage({ journeyId }: PathPageProps): JSX.Element {
   const { expireSession, session } = useSession();
@@ -664,7 +660,7 @@ export function PathPage({ journeyId }: PathPageProps): JSX.Element {
   const progressRead = useProgressRead(journeyId, path === null ? null : path.version);
   const progress = progressRead.state.kind === "ready" ? progressRead.state.progress : null;
   const fold = progress === null ? null : progress.progress_check;
-  const rows = path === null ? [] : stepRows(path, fold);
+  const cards = path === null ? [] : stepCards(path, fold, prefix);
   const nextKey = nextStepKey(fold);
 
   const [reasons, setReasons] = useState<Record<string, string>>({});
@@ -827,7 +823,7 @@ export function PathPage({ journeyId }: PathPageProps): JSX.Element {
                 figure is shown in its place.
               </p>
               <p className={styles.linkRow}>
-                <Link className={styles.link} to="/app/journey/plan">
+                <Link className={styles.link} to={PLAN_PATH}>
                   Open your plan
                 </Link>
               </p>
@@ -844,7 +840,7 @@ export function PathPage({ journeyId }: PathPageProps): JSX.Element {
           ) : null}
 
           {fold === null ? null : (
-            <NextStep fold={fold} rows={rows} titleId={`${prefix}-next-title`} />
+            <NextStep cards={cards} fold={fold} titleId={`${prefix}-next-title`} />
           )}
 
           {skipFailure === null ? null : (
@@ -859,6 +855,18 @@ export function PathPage({ journeyId }: PathPageProps): JSX.Element {
             </div>
           )}
 
+          <StepsList
+            busyKey={busyKey}
+            cards={cards}
+            nextKey={nextKey}
+            onReasonChange={changeReason}
+            onSkip={(stepKey) => {
+              void skipStep(stepKey);
+            }}
+            prefix={prefix}
+            reasons={reasons}
+          />
+
           {progress === null ? null : (
             <div className={styles.columns}>
               <DoneColumn progress={progress} titleId={`${prefix}-done-title`} />
@@ -869,18 +877,6 @@ export function PathPage({ journeyId }: PathPageProps): JSX.Element {
               />
             </div>
           )}
-
-          <StepsTable
-            busyKey={busyKey}
-            nextKey={nextKey}
-            onReasonChange={changeReason}
-            onSkip={(stepKey) => {
-              void skipStep(stepKey);
-            }}
-            prefix={prefix}
-            reasons={reasons}
-            rows={rows}
-          />
 
           <PathChange
             csrfToken={csrfToken}
