@@ -395,7 +395,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Acceptance: `uv run pytest tests/invariants/test_i5_isolation.py -q`.
   Allowlist: `backend/tests/invariants/test_i5_isolation.py`, `backend/tests/security/**`.
 
-- [ ] **I5.12 · Prove the golden engine journeys for three goals** · lane E · est 1.2 · deps: I5.10, L5.03, L5.06
+- [x] **I5.12 · Prove the golden engine journeys for three goals** · lane E · est 1.2 · deps: I5.10, L5.03, L5.06
+  <sub>Done at `e643576` (lane `b891a9a`): three journeys (role over the analysed backend-01 advert, project and new-stack over the reviewed templates, the last with a learner-added target) through `compose_i2_i4` over a migrated database, each reaching profile → goal → gap → path → plan → approval → pack → lesson → session → exposure → attempt → judgement → progress → export and restarting to identical bytes. It found three real seams rather than patching them: no operation files a first derived path (F-I5-GOLDEN-01), planning reads the analyst gap and never the goal gap (F-I5-GOLDEN-02), and `generate_plan` declares `PlanGenerationResult` while its handler returns a bare `PlanVersion` (F-I5-GOLDEN-03). 14 tests; gate 3726 backend, pyright 0. Cards: `F-GOLDEN-01/03` in flight; F-I5-GOLDEN-02 parked.</sub>
   Through the real factory over a migrated temporary database: role goal (job advert + profile),
   project goal (template), new-stack goal (template + learner-added target). Each runs profile →
   goal → gap → path → plan → lesson → attempt → progress → export, restarts over the same file and
