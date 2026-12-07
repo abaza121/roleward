@@ -515,7 +515,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `frontend/src/app/routes.tsx`, `frontend/src/api/skillProfile.ts`, `goal.ts`, `path.ts`,
   `progress.ts`, `frontend/src/app/**`.
 
-- [ ] **W5.10 · Run the browser journey for three goals** · lane E · est 1.2 · deps: W5.09b, W5.02, W5.03, W5.08
+- [x] **W5.10 · Run the browser journey for three goals** · lane E · est 1.2 · deps: W5.09b, W5.02, W5.03, W5.08
+  <sub>Done as `7c11e94` (lane `cb41fd7`): one 3,143-line spec and one contract-shaped fixture table answer 34 request paths including the notes read from the start. Nine legs pass: rail keyboard + reload, role goal with its analysed advert, project and new-stack goals, gap edit with stale recovery, path change preview/approve/decline, one assessment with progress read separately, export and journey deletion, plus a 375 px reduced-motion pass. axe is zero at every impact on 16 audited states; four refusals are tolerated by exact status and path (401 session, 404 goal, 404 skill-profile, 409 goal-targets) and every other 4xx/5xx fails the run. No `src/` change was needed. Gate: 85 Playwright, 721 Vitest, typecheck/lint/build/`gen:api` clean.</sub>
   Playwright over stubbed HTTP: rail (keyboard and reload), role goal with an advert, project goal,
   new-stack goal, gap edit, path, one assessment, progress, export, journey deletion. axe 0 at every
   impact, 375 px, no console error and no unexpected 4xx/5xx.
