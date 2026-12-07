@@ -330,7 +330,7 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | INF-D05 | B `terrapin` | `ff1ae6c` | `24dc8f8` | merged; 140 split/reuse/gap tests, 49 scope/journey/budget tests, ruff/format clean, mypy 192 files, pyright 0; recovery selects a compatible committed child, reuses its identifier and never runs its executable; gaps join only committed or reused children |
 | INF-A03 | F `blobfish` | — | — | dispatched: queued job over HTTP |
 | INF-A08 | E `sandworm` | — | — | dispatched: spend reservations for overlapping dispatches |
-| INF-C05 | C `skate` | — | — | dispatched: opt-in low reasoning profile |
+| INF-C05 | C `skate` | `2f13e91` | `d654631` | merged; 66 focused + 40 telemetry/gateway tests; scripted low command 6 unmeasured rows, live low refused redacted with zero calls; ruff/format/mypy clean, pyright 0. Limitation: `live.py` has no extra request-body seam, so live low stays refused and unmeasured |
 | INF-B03 | G `prawn` | — | — | dispatched: goal advert progress from the durable contract, with the synchronous fallback |
 
 ### Repair cards
