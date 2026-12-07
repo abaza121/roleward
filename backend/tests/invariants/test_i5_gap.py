@@ -45,6 +45,28 @@ selects:
 * **One row family again.** A revision writes one `goals` row: no requirement, evidence, projection,
   event, plan or catalogue row.
 
+I5.04 adds the gap clauses, in the `TestDerivedGap` group whose name is what `-k gap` selects:
+
+* **The closure is the targets plus every transitive prerequisite**, each skill once, read through
+  the composed catalogue rather than a graph document; a prerequisite no target names inherits the
+  basis and depth of the target that pulled it in, and one shared prerequisite takes the strongest
+  basis, then the stronger priority, then the lower target identifier.
+* **Coverage is decided at the target's depth and scope.** Accepted, unassisted evidence for a
+  `met` judgement whose objective's depth covers the target's marks a skill `evidenced`; narrow,
+  partial or assisted work leaves it `missing`; a broader target needs every required objective;
+  the compound reviewed depth `"explain and apply"` covers `"explain"` and `"apply"` and nothing
+  else.
+* **A self-report is its own state.** A skill the saved profile claims is `self_reported` and never
+  `evidenced`, and a skill nothing names at all is `unknown` rather than a confirmed gap.
+* **The report pins what it read.** Goal version, graph version, profile version, policy version
+  and the journal watermark travel on the document, and its four state counts are computed from its
+  own items.
+* **The cache is one derived row.** A second derivation at the same pins and watermark returns the
+  stored document and writes nothing; two runs of one record set are byte-identical; no skill-state,
+  evidence, profile or goal row changes.
+* **A target the graph does not know is refused**, with `UNKNOWN_REFERENCE` naming the skill, and a
+  foreign journey raises the identical argument-less `NOT_FOUND` a read raises.
+
 Everything is synthetic and offline. The database is a real migrated SQLite file copied from the
 session template, so WAL, foreign keys, the busy timeout and the version check behave exactly as the
 demo deployment does. Skill identifiers and template slugs are read from the composed reviewed
@@ -65,7 +87,10 @@ from pydantic import SecretStr, ValidationError
 from sqlalchemy import Engine, Table, func, insert, select
 
 from roleward.adapters.persistence.goals import SqliteGoalStore
+from roleward.adapters.persistence.paths import SqliteGoalGapStore
+from roleward.adapters.persistence.skill_profile import SqliteSkillProfileStore
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
+from roleward.adapters.persistence.sqlite.journal import NewEvent, append
 from roleward.adapters.persistence.sqlite.metadata import (
     CANONICAL_ALIASES,
     CANONICAL_ENTRIES,
@@ -83,18 +108,38 @@ from roleward.adapters.persistence.sqlite.store import (
     read_transaction,
     write_transaction,
 )
-from roleward.api.composition import EngineComposition
+from roleward.api.composition import DEFAULT_EVIDENCE_SCOPE, EngineComposition
 from roleward.api.settings import Settings
-from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.contracts.assessment import (
+    CriterionResult,
+    Evaluation,
+    EvaluatorProvenance,
+    ResponseExcerpt,
+)
+from roleward.engine.contracts.enums import ErrorCode, RubricOutcome
+from roleward.engine.contracts.evidence import (
+    EVIDENCE_POLICY_VERSION,
+    AssistanceLevel,
+    Evidence,
+    EvidenceClaimDirection,
+    EvidenceMethod,
+)
 from roleward.engine.contracts.goal import Goal, GoalTarget, GoalType, TargetBasis
+from roleward.engine.contracts.goal_gap import GoalGap, GoalGapItem, GoalGapState
 from roleward.engine.contracts.ids import RunId
 from roleward.engine.contracts.knowledge import KnowledgeStatus
+from roleward.engine.contracts.planning import LearningObjective
 from roleward.engine.contracts.requirements import (
     Requirement,
     RequirementBasis,
     RequirementPriority,
 )
 from roleward.engine.contracts.scope import Scope
+from roleward.engine.contracts.skill_profile import (
+    ProfileSkill,
+    SelfReportedLevel,
+    SkillProfileVersion,
+)
 from roleward.engine.contracts.sources import (
     SourceAccessState,
     SourceReusePolicy,
@@ -118,18 +163,28 @@ from roleward.engine.runtime.goal import (
     GoalService,
 )
 from roleward.engine.runtime.goal_catalog import GoalCatalog, load_goal_catalog
+from roleward.engine.runtime.goal_gap import (
+    GOAL_GAP_EVIDENCE_SCOPE,
+    GOAL_GAP_PROJECTION_KIND,
+    GoalGapService,
+    depth_covers,
+    gap_key,
+)
 from roleward.engine.runtime.goal_templates import GoalTemplate, GoalTemplateType
 from roleward.engine.runtime.input_text import NormalisedText
 from roleward.engine.runtime.operation_registry import (
+    DERIVE_GOAL_GAP,
     DESCRIBE_CONTRACTS,
     EDIT_GOAL_TARGETS,
     GET_GOAL,
     SET_GOAL,
+    DeriveGoalGapPayload,
     EditGoalTargetsPayload,
     GetGoalPayload,
     SetGoalPayload,
     reviewed_skill_ids,
 )
+from roleward.engine.runtime.projection import JourneyMilestone
 
 #: The owner every seeded row belongs to; the account anchor a journey hangs off.
 OWNER: Final[str] = "owner-i5-goal-lane-a"
@@ -1492,3 +1547,786 @@ class TestGoalTargets:
         # Nothing about the shared catalogue is writable from an operation at all, which is why the
         # two counters above cannot move: the service holds no catalogue store.
         assert not hasattr(service, "catalog_store")
+
+
+# --- The derived goal gap ------------------------------------------------------------------------
+#
+# I5.04. The group is a class because `-k gap` selects it by name, exactly as `TestGoalTargets` is
+# selected by `-k targets`: pytest's `-k` does not match the `test_` prefix. The members are
+# ordinary tests.
+#
+# The scenario is small and read from the reviewed documents: the graph states that
+# `skill:http-retry-with-backoff` has `skill:api-idempotency` as its prerequisite and that
+# `skill:api-idempotency` has `skill:concurrency-fundamentals`, so one target gives a chain three
+# links deep. `_CHAIN` states that chain once and every assertion reads it, so a graph review can
+# only make a positive case fail rather than pass for the wrong reason.
+
+#: The reviewed prerequisite chain every closure assertion reads, in the report's own skill order.
+_CHAIN: Final[tuple[str, ...]] = (
+    "skill:api-idempotency",
+    "skill:concurrency-fundamentals",
+    "skill:http-retry-with-backoff",
+)
+
+#: Two skills that share the reviewed prerequisite below, for the label tie-break.
+_SHARED: Final[tuple[str, str]] = ("skill:api-idempotency", "skill:transaction-isolation")
+
+#: Reviewed prerequisite the two skills above have in common.
+_SHARED_PREREQUISITE: Final[str] = "skill:concurrency-fundamentals"
+
+#: Objective identifiers addressing one skill, one of them the second required objective.
+OBJECTIVE_APPLY: Final[str] = "objective:gap-apply-the-skill"
+OBJECTIVE_SECOND: Final[str] = "objective:gap-explain-the-skill"
+
+#: A canonical `requirement:<uuid7>` identifier the employer target pins.
+GAP_REQUIREMENT: Final[str] = "requirement:0200a000-0000-7000-8000-000000000011"
+
+#: The activity and rubric the synthetic judgements name; no activity record is needed to judge.
+GAP_ACTIVITY: Final[str] = "activity:0200a000-0000-7000-8000-000000000051"
+GAP_RUBRIC: Final[str] = "rubric:gap-record"
+
+#: The rubric version every judged record in this section names.
+GAP_RUBRIC_VERSION: Final[str] = "gap-rubric-v1"
+
+#: The one journal event this section appends, so the report can pin a non-zero watermark.
+GAP_EVENT: Final[str] = "event:0200a000-0000-7000-8000-000000000061"
+
+#: Fixed instant the synthetic evidence claims it observed its answer at.
+GAP_OBSERVED_AT: Final[datetime] = datetime(2026, 12, 7, 11, 0, tzinfo=UTC)
+
+#: Tables a gap derivation must never add a row to: authoritative records, profiles and goals.
+GAP_UNTOUCHED_FAMILIES: Final[dict[str, Table]] = {
+    "records": RECORDS,
+    "events": EVENTS,
+    "skill_profiles": SKILL_PROFILES,
+    "goals": GOALS,
+    "plan_documents": PLAN_DOCUMENTS,
+}
+
+
+def _learner_target(
+    skill_id: str,
+    *,
+    depth: str = "apply",
+    priority: RequirementPriority = RequirementPriority.ESSENTIAL,
+) -> GoalTarget:
+    """Build one `learner_added` goal target, which names no requirement.
+
+    Args:
+        skill_id: Canonical skill the target requires.
+        depth: Depth the target asks for.
+        priority: Stated priority the gap's label order reads.
+
+    Returns:
+        The validated target carrying the learner's own basis.
+    """
+    return GoalTarget(
+        skill_id=skill_id,
+        basis=TargetBasis.LEARNER_ADDED,
+        priority=priority,
+        depth=depth,
+    )
+
+
+def _employer_target(
+    skill_id: str,
+    *,
+    depth: str = "apply",
+    priority: RequirementPriority = RequirementPriority.ESSENTIAL,
+) -> GoalTarget:
+    """Build one `job_requirement` goal target, the only basis shown as an employer requirement.
+
+    Args:
+        skill_id: Canonical skill the target requires.
+        depth: Depth the target asks for.
+        priority: Stated priority of the requirement behind it.
+
+    Returns:
+        The validated target pinning a requirement identifier and record version.
+    """
+    return GoalTarget(
+        skill_id=skill_id,
+        basis=TargetBasis.JOB_REQUIREMENT,
+        priority=priority,
+        depth=depth,
+        source_ref=GAP_REQUIREMENT,
+        source_version=1,
+    )
+
+
+def _gap_goal(*targets: GoalTarget, version: int = 1) -> Goal:
+    """Build one role goal version carrying exactly the given targets.
+
+    Args:
+        *targets: Targets the goal requires, in any order.
+        version: Goal version number the row is stored under.
+
+    Returns:
+        The validated goal whose `graph_version` is the catalogue's own.
+    """
+    return Goal(
+        type=GoalType.ROLE,
+        title="Ship a retry-safe payments API",
+        outcome="An API whose repeated request produces one effect, built and explained.",
+        graph_version=_catalog().graph_version(),
+        version=version,
+        targets=tuple(sorted(targets, key=lambda target: target.skill_id)),
+    )
+
+
+def _seed_goal(engine: Engine, goal: Goal) -> Goal:
+    """Store one goal version through the real goal adapter.
+
+    Args:
+        engine: This test's engine.
+        goal: Goal version to append.
+
+    Returns:
+        The stored version.
+    """
+    return SqliteGoalStore(engine, clock=_FixedClock()).append(_scope(), goal)
+
+
+def _seed_profile(engine: Engine, *skills: tuple[str, SelfReportedLevel]) -> None:
+    """Append profile version 1 with the given self-reported skills, in identifier order.
+
+    Args:
+        engine: This test's engine.
+        *skills: Pairs of canonical skill identifier and the level the learner claimed.
+    """
+    SqliteSkillProfileStore(engine).append(
+        _scope(),
+        SkillProfileVersion(
+            version=1,
+            skills=tuple(
+                ProfileSkill(skill_id=skill_id, level=level) for skill_id, level in sorted(skills)
+            ),
+            updated_at=FIRST_INSTANT,
+        ),
+    )
+
+
+def _seed_objective(
+    engine: Engine,
+    objective_id: str,
+    skill_id: str,
+    *,
+    depth: str | None,
+    essential: bool = True,
+) -> None:
+    """Store one current learning objective addressing a skill at a stated depth.
+
+    Args:
+        engine: This test's engine.
+        objective_id: Canonical `objective:` identifier of the outcome.
+        skill_id: Canonical skill the outcome is about.
+        depth: Approved depth of the outcome, or `None` when the record states none.
+        essential: Whether the objective is required for a plan's completeness.
+    """
+    _requirements(engine).put(
+        _scope(),
+        objective_id,
+        LearningObjective(
+            id=objective_id,
+            target_id=skill_id,
+            observable_action="Build the write path and explain why a repeat is safe.",
+            depth=depth,
+            essential=essential,
+            evidence_criteria=("A duplicate request receives the stored outcome.",),
+            version=1,
+        ),
+        created_at=FIRST_INSTANT,
+        expected_version=None,
+    )
+
+
+def _seed_judgement(
+    engine: Engine,
+    *,
+    evidence_id: str,
+    skill_id: str,
+    objective_id: str | None,
+    aggregate: RubricOutcome = RubricOutcome.MET,
+    method: EvidenceMethod = EvidenceMethod.OBJECTIVE_TEST_OR_HUMAN_REVIEW,
+    assistance: AssistanceLevel = AssistanceLevel.UNASSISTED,
+    serial: int = 1,
+) -> None:
+    """Store one evaluated attempt's judgement and the evidence record it minted.
+
+    The evidence record names the attempt and the rubric version, and the evaluation names the same
+    attempt with the published aggregate, so the store joins them exactly as the projection adapter
+    does: the verdict travels beside the record, and a `met` verdict on independent judged work is
+    what the gap reads as a demonstration.
+
+    Args:
+        engine: This test's engine.
+        evidence_id: `evidence:<uuid7>` identifier of the record to store.
+        skill_id: Canonical skill the record is about.
+        objective_id: Objective the evidence was gathered for, or `None` for a skill-level record.
+        aggregate: Verdict the evaluation published.
+        method: How the evidence was obtained.
+        assistance: Assistance the learner had while producing it.
+        serial: Trailing counter of the attempt and evaluation identifiers, so a second judgement in
+            one test is a distinct row rather than a superseding version of the first.
+    """
+    response = "A stored key replays one outcome."
+    excerpt = ResponseExcerpt.build(response_text=response, start=0, end=len(response))
+    serial_text = f"{serial:012x}"
+    evaluation = Evaluation(
+        id=f"evaluation:0200a000-0000-7000-8000-{serial_text}",
+        attempt_id=f"attempt:0200a000-0000-7000-8000-{serial_text}",
+        activity_id=GAP_ACTIVITY,
+        rubric_id=GAP_RUBRIC,
+        rubric_version=GAP_RUBRIC_VERSION,
+        criterion_results=(
+            CriterionResult(
+                criterion_id="rubric:gap-criterion",
+                outcome=aggregate,
+                response_excerpt=excerpt,
+                rationale="The answer shows the stored key and the outcome it replays.",
+            ),
+        ),
+        aggregate=aggregate,
+        feedback="The answer names the shared key and the outcome a duplicate request replays.",
+        provenance=EvaluatorProvenance(
+            prompt_version="assessor/v1",
+            model="scripted-assessor",
+            run_id="run:0200a000-0000-7000-8000-000000000071",
+        ),
+        evaluated_at=GAP_OBSERVED_AT,
+    )
+    store = _requirements(engine)
+    store.put(_scope(), evaluation.id, evaluation, created_at=FIRST_INSTANT, expected_version=None)
+    store.put(
+        _scope(),
+        evidence_id,
+        Evidence(
+            id=evidence_id,
+            skill_id=skill_id,
+            objective_id=objective_id,
+            scope=GOAL_GAP_EVIDENCE_SCOPE,
+            method=method,
+            claim_direction=EvidenceClaimDirection.SUPPORTS,
+            assistance_level=assistance,
+            attempt_id=evaluation.attempt_id,
+            rubric_version=GAP_RUBRIC_VERSION,
+            observed_at=GAP_OBSERVED_AT,
+        ),
+        created_at=FIRST_INSTANT,
+        expected_version=None,
+    )
+
+
+def _append_gap_event(engine: Engine) -> None:
+    """Append one journal event, so a derivation can pin a non-zero watermark.
+
+    Args:
+        engine: This test's engine.
+
+    Notes:
+        The event is journaled inside the repository's own write transaction, exactly as every
+        milestone is, so `events.event_seq` moves and the report's watermark becomes a real claim.
+    """
+    with write_transaction(engine) as connection:
+        append(
+            connection,
+            _scope(),
+            NewEvent(
+                event_id=GAP_EVENT,
+                event_type=JourneyMilestone.PLAN_APPROVED,
+                aggregate_type="plan",
+                aggregate_id="plan:0200a000-0000-7000-8000-000000000081",
+                payload={"version": 1},
+                aggregate_version=1,
+            ),
+            occurred_at=FIRST_INSTANT,
+        )
+
+
+def _gap_service(engine: Engine, *instants: datetime) -> GoalGapService:
+    """Build one frozen gap service over the real stores and a scripted clock.
+
+    Args:
+        engine: This test's engine.
+        *instants: Instants the service clock hands out, one per derivation reaching the write.
+
+    Returns:
+        The service whose single handler the composition binds.
+    """
+    return GoalGapService(
+        goals=SqliteGoalStore(engine, clock=_FixedClock()),
+        catalog=_catalog(),
+        profiles=SqliteSkillProfileStore(engine),
+        gaps=SqliteGoalGapStore(engine),
+        clock=_Clock(*instants),
+    )
+
+
+def _gap_payload(
+    goal_version: int | None = None, profile_version: int | None = None
+) -> DeriveGoalGapPayload:
+    """Build one `derive_goal_gap` payload with the pins a test states.
+
+    Args:
+        goal_version: Goal version to derive for, or `None` for the current one.
+        profile_version: Profile version to read, or `None` for the owner's current one.
+
+    Returns:
+        The validated payload model the handler narrows to.
+    """
+    return DeriveGoalGapPayload(goal_version=goal_version, profile_version=profile_version)
+
+
+def _items(gap: GoalGap) -> dict[str, GoalGapItem]:
+    """Index one gap's items by skill, so a test compares the states it cares about.
+
+    Args:
+        gap: The derived document.
+
+    Returns:
+        The items keyed by canonical skill identifier.
+    """
+    return {item.skill_id: item for item in gap.items}
+
+
+def _projection_rows(engine: Engine, kind: str) -> int:
+    """Count the stored projection rows of one family.
+
+    Args:
+        engine: This test's engine.
+        kind: `projections.kind` value to count.
+
+    Returns:
+        The number of rows stored under that kind.
+    """
+    statement = select(func.count()).select_from(PROJECTIONS).where(PROJECTIONS.c.kind == kind)
+    with read_transaction(engine) as connection:
+        return connection.execute(statement).scalar_one()
+
+
+class TestDerivedGap:
+    """`derive_goal_gap`: the closure, the coverage rule, the four states and the cache.
+
+    The class name is what `-k gap` selects, which is the selector this card's acceptance names; the
+    three test names the card states that mention a goal are still matched by `-k goal`, because
+    pytest's pattern is a case-insensitive substring match over the whole identifier.
+    """
+
+    def test_the_gap_covers_every_target_and_its_transitive_prerequisites(
+        self, engine: Engine
+    ) -> None:
+        """One target brings its whole reviewed prerequisite chain into the report, once each."""
+        _seed_profile(engine)
+        _seed_goal(engine, _gap_goal(_learner_target(_CHAIN[2])))
+
+        gap = _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+
+        # The chain is three links deep, and every link is reported exactly once even though the
+        # walk passes the middle skill on its way down.
+        assert [item.skill_id for item in gap.items] == list(_CHAIN)
+        assert gap.target_count == 1
+        assert len(gap.items) == 3
+
+    def test_a_prerequisite_inherits_the_basis_of_the_target_that_pulled_it_in(
+        self, engine: Engine
+    ) -> None:
+        """A prerequisite takes the basis of the target that needed it, strongest first."""
+        _seed_profile(engine)
+        _seed_goal(
+            engine,
+            _gap_goal(_learner_target(_SHARED[1]), _employer_target(_SHARED[0])),
+        )
+
+        gap = _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+
+        items = _items(gap)
+        # The shared prerequisite is pulled in twice and the employer basis outranks the learner's,
+        # so the item reports the only basis that is an employer requirement (D-27).
+        shared = items[_SHARED_PREREQUISITE]
+        assert shared.basis is TargetBasis.JOB_REQUIREMENT
+        assert shared.state is GoalGapState.UNKNOWN
+        # A skill the goal itself targets keeps its own basis and is never relabelled by the walk.
+        assert items[_SHARED[0]].basis is TargetBasis.JOB_REQUIREMENT
+        assert items[_SHARED[1]].basis is TargetBasis.LEARNER_ADDED
+        # The priority the label order read is the employer target's own, so the basis and the
+        # priority that chose it cannot disagree.
+        assert gap.target_count == 2
+
+    def test_evidence_at_the_target_depth_and_scope_marks_the_skill_evidenced(
+        self, engine: Engine
+    ) -> None:
+        """Accepted independent evidence at the target's depth marks the skill evidenced."""
+        # The gap compares at the journey's objective scope, which is the scope the assessment
+        # composition states for the records it mints. The engine may not import that module, so
+        # the two literals are pinned here instead of assumed equal.
+        assert GOAL_GAP_EVIDENCE_SCOPE == DEFAULT_EVIDENCE_SCOPE
+        _seed_profile(engine)
+        _seed_goal(engine, _gap_goal(_learner_target(_SHARED[0], depth="apply")))
+        _seed_objective(engine, OBJECTIVE_APPLY, _SHARED[0], depth="apply")
+        _seed_judgement(
+            engine,
+            evidence_id="evidence:0200a000-0000-7000-8000-000000000021",
+            skill_id=_SHARED[0],
+            objective_id=OBJECTIVE_APPLY,
+        )
+
+        gap = _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+
+        item = _items(gap)[_SHARED[0]]
+        assert item.state is GoalGapState.EVIDENCED
+        # The record that proves the coverage is named, so the goal page can link it.
+        assert item.evidence_ids == ("evidence:0200a000-0000-7000-8000-000000000021",)
+        assert item.objective_ids == (OBJECTIVE_APPLY,)
+        assert gap.evidenced_count == 1
+        # The prerequisite the target pulled in carries no evidence of its own.
+        assert _items(gap)[_SHARED_PREREQUISITE].state is GoalGapState.UNKNOWN
+
+    def test_a_compound_reviewed_depth_covers_each_of_its_single_depths(
+        self, engine: Engine
+    ) -> None:
+        """`"explain and apply"` covers `"apply"`, and a narrower single depth covers nothing."""
+        _seed_profile(engine)
+        _seed_goal(engine, _gap_goal(_learner_target(_SHARED[0], depth="apply")))
+        _seed_objective(engine, OBJECTIVE_APPLY, _SHARED[0], depth="explain and apply")
+        _seed_judgement(
+            engine,
+            evidence_id="evidence:0200a000-0000-7000-8000-000000000022",
+            skill_id=_SHARED[0],
+            objective_id=OBJECTIVE_APPLY,
+        )
+
+        covered = _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+
+        assert _items(covered)[_SHARED[0]].state is GoalGapState.EVIDENCED
+        # The depth rule is data, and it is exactly those three statements: exact equality, and the
+        # compound reviewed value covering its two halves. Nothing else is inferred.
+        assert depth_covers("apply", "apply")
+        assert depth_covers("explain and apply", "explain")
+        assert depth_covers("explain and apply", "apply")
+        assert not depth_covers("apply", "explain and apply")
+        assert not depth_covers("explain", "apply")
+        assert not depth_covers("apply and debug", "apply")
+        assert not depth_covers(None, "apply")
+
+    def test_narrow_partial_or_assisted_evidence_leaves_the_skill_missing(
+        self, engine: Engine
+    ) -> None:
+        """A narrower pass, a partial verdict or an assisted answer leaves the skill in the gap."""
+        _seed_profile(engine)
+        _seed_goal(engine, _gap_goal(_learner_target(_SHARED[0], depth="apply")))
+        # A narrow demonstration: the objective asked for less than the target does.
+        _seed_objective(engine, OBJECTIVE_APPLY, _SHARED[0], depth="explain")
+        _seed_judgement(
+            engine,
+            evidence_id="evidence:0200a000-0000-7000-8000-000000000023",
+            skill_id=_SHARED[0],
+            objective_id=OBJECTIVE_APPLY,
+        )
+
+        narrow = _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+
+        item = _items(narrow)[_SHARED[0]]
+        assert item.state is GoalGapState.MISSING
+        # A state that denies coverage names no evidence, so the report cannot contradict itself.
+        assert item.evidence_ids == ()
+
+    def test_a_partial_verdict_or_an_assisted_pass_never_evidences(self, engine: Engine) -> None:
+        """A `partially_met` verdict and a hinted answer both leave the skill in the gap."""
+        _seed_profile(engine)
+        _seed_goal(
+            engine,
+            _gap_goal(
+                _learner_target(_SHARED[0], depth="apply"),
+                _learner_target(_SHARED[1], depth="apply"),
+            ),
+        )
+        # A partial verdict at the target's own depth: the evaluation decided the required criteria
+        # were not all met, so the record demonstrates nothing whatever its method.
+        _seed_objective(engine, OBJECTIVE_APPLY, _SHARED[0], depth="apply")
+        _seed_judgement(
+            engine,
+            evidence_id="evidence:0200a000-0000-7000-8000-000000000024",
+            skill_id=_SHARED[0],
+            objective_id=OBJECTIVE_APPLY,
+            aggregate=RubricOutcome.PARTIALLY_MET,
+        )
+        # A hinted answer at the target's own depth is practice, never independent mastery.
+        _seed_objective(engine, OBJECTIVE_SECOND, _SHARED[1], depth="apply")
+        _seed_judgement(
+            engine,
+            evidence_id="evidence:0200a000-0000-7000-8000-000000000025",
+            skill_id=_SHARED[1],
+            objective_id=OBJECTIVE_SECOND,
+            assistance=AssistanceLevel.HINTS,
+            serial=2,
+        )
+
+        gap = _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+
+        items = _items(gap)
+        assert items[_SHARED[0]].state is GoalGapState.MISSING
+        assert items[_SHARED[1]].state is GoalGapState.MISSING
+        # Neither item names the record that fell short: a `missing` item claims no coverage.
+        assert items[_SHARED[0]].evidence_ids == ()
+        assert items[_SHARED[1]].evidence_ids == ()
+
+    def test_a_broader_target_needs_every_required_objective_demonstrated(
+        self, engine: Engine
+    ) -> None:
+        """One demonstrated objective is not enough when a second one addresses the same skill."""
+        _seed_profile(engine)
+        _seed_goal(engine, _gap_goal(_learner_target(_SHARED[0], depth="apply")))
+        _seed_objective(engine, OBJECTIVE_APPLY, _SHARED[0], depth="apply")
+        _seed_objective(engine, OBJECTIVE_SECOND, _SHARED[0], depth="apply")
+        _seed_judgement(
+            engine,
+            evidence_id="evidence:0200a000-0000-7000-8000-000000000026",
+            skill_id=_SHARED[0],
+            objective_id=OBJECTIVE_APPLY,
+        )
+
+        partial = _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+
+        # The conservative all-required rule: a target is met only when the whole of what it asks
+        # for is shown, so the uncovered objective keeps the skill in the gap.
+        assert _items(partial)[_SHARED[0]].state is GoalGapState.MISSING
+        _seed_judgement(
+            engine,
+            evidence_id="evidence:0200a000-0000-7000-8000-000000000027",
+            skill_id=_SHARED[0],
+            objective_id=OBJECTIVE_SECOND,
+            serial=3,
+        )
+
+        complete = _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+
+        item = _items(complete)[_SHARED[0]]
+        assert item.state is GoalGapState.EVIDENCED
+        # Both records are named, each once and in identifier order.
+        assert item.evidence_ids == (
+            "evidence:0200a000-0000-7000-8000-000000000026",
+            "evidence:0200a000-0000-7000-8000-000000000027",
+        )
+
+    def test_a_self_report_is_self_reported_and_never_evidenced(self, engine: Engine) -> None:
+        """A skill the saved profile claims is reported as a claim, never as evidence (D-26)."""
+        _seed_profile(engine, (_SHARED[1], SelfReportedLevel.REGULAR_USE))
+        _seed_goal(engine, _gap_goal(_learner_target(_SHARED[1], depth="apply")))
+
+        gap = _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+
+        items = _items(gap)
+        assert items[_SHARED[1]].state is GoalGapState.SELF_REPORTED
+        # A self-report establishes no coverage, so the item names no evidence at all.
+        assert items[_SHARED[1]].evidence_ids == ()
+        assert gap.self_reported_count == 1
+        assert gap.evidenced_count == 0
+        assert "never evidence" in items[_SHARED[1]].reason
+        # The prerequisite the claim pulled in is not claimed, so it stays unknown rather than
+        # borrowing the learner's level for a skill they never mentioned.
+        assert items[_SHARED_PREREQUISITE].state is GoalGapState.UNKNOWN
+
+    def test_no_evidence_and_no_self_report_is_unknown(self, engine: Engine) -> None:
+        """A skill nothing was gathered or claimed for stays unknown, not a confirmed gap."""
+        _seed_profile(engine)
+        _seed_goal(engine, _gap_goal(_learner_target(_CHAIN[2])))
+
+        gap = _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+
+        for item in gap.items:
+            assert item.state is GoalGapState.UNKNOWN
+            assert item.evidence_ids == ()
+        # An omission is unknown rather than a confirmed gap, and the count says so.
+        assert gap.unknown_count == len(gap.items)
+        assert gap.missing_count == 0
+
+    def test_the_counts_sum_to_the_items(self, engine: Engine) -> None:
+        """Every coverage count is computed from the item list it is stored with."""
+        _seed_profile(engine, (_SHARED[1], SelfReportedLevel.BASICS))
+        _seed_goal(engine, _gap_goal(_learner_target(_SHARED[0]), _learner_target(_SHARED[1])))
+        _seed_objective(engine, OBJECTIVE_APPLY, _SHARED[0], depth="apply")
+        _seed_judgement(
+            engine,
+            evidence_id="evidence:0200a000-0000-7000-8000-000000000028",
+            skill_id=_SHARED[0],
+            objective_id=OBJECTIVE_APPLY,
+        )
+
+        gap = _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+
+        counts = (
+            gap.evidenced_count,
+            gap.missing_count,
+            gap.unknown_count,
+            gap.self_reported_count,
+        )
+        assert sum(counts) == len(gap.items)
+        # Each count describes its own items, so a reader can trust either.
+        assert counts == (
+            sum(1 for item in gap.items if item.state is GoalGapState.EVIDENCED),
+            sum(1 for item in gap.items if item.state is GoalGapState.MISSING),
+            sum(1 for item in gap.items if item.state is GoalGapState.UNKNOWN),
+            sum(1 for item in gap.items if item.state is GoalGapState.SELF_REPORTED),
+        )
+        # The scenario states one skill of each of three states: evidenced, self-reported and
+        # unknown (the prerequisite nothing claims).
+        assert (gap.evidenced_count, gap.self_reported_count, gap.unknown_count) == (1, 1, 1)
+
+    def test_the_gap_pins_goal_graph_profile_policy_and_watermark(self, engine: Engine) -> None:
+        """The document names every version and the journal head it was actually derived from."""
+        catalog = _catalog()
+        _seed_profile(engine)
+        _seed_goal(engine, _gap_goal(_learner_target(_SHARED[0])))
+        _append_gap_event(engine)
+
+        service = _gap_service(engine, FIRST_INSTANT)
+
+        gap = service.derive(_scope(), _gap_payload())
+
+        # The service registers exactly the one operation it implements.
+        assert set(service.handlers()) == {DERIVE_GOAL_GAP}
+        assert gap.goal_version == 1
+        assert gap.profile_version == 1
+        # The graph version is the catalogue's own, pinned from the read that supplied the closure.
+        assert gap.graph_version == catalog.graph_version()
+        # The policy version is the one the evidence fold decides coverage under, not a new one.
+        assert gap.policy_version == EVIDENCE_POLICY_VERSION
+        # The watermark is the journal head the records were read at, so a later event makes a
+        # stored report visibly stale rather than silently current.
+        assert gap.watermark == 1
+        # Pinning the older versions keeps reading what those versions said.
+        pinned = _gap_service(engine, FIRST_INSTANT).derive(
+            _scope(), _gap_payload(goal_version=1, profile_version=1)
+        )
+        assert pinned.profile_version == 1 and pinned.goal_version == 1
+
+    def test_the_same_pins_and_watermark_return_the_stored_gap_without_a_second_row(
+        self, engine: Engine
+    ) -> None:
+        """A replay returns the stored document, writes no row and reads no commit instant."""
+        _seed_profile(engine)
+        _seed_goal(engine, _gap_goal(_learner_target(_SHARED[0])))
+        # The clock holds one instant: a second derivation that reached the write would exhaust it.
+        service = _gap_service(engine, FIRST_INSTANT)
+
+        first = service.derive(_scope(), _gap_payload())
+        rows_after_first = _projection_rows(engine, GOAL_GAP_PROJECTION_KIND)
+        second = service.derive(_scope(), _gap_payload())
+
+        assert first == second
+        assert rows_after_first == 1
+        assert _projection_rows(engine, GOAL_GAP_PROJECTION_KIND) == 1
+        # The stored row is the document the second call answered with, byte for byte, and it is
+        # filed under the key the pinned versions build.
+        stored = SqliteGoalGapStore(engine).stored_gap(
+            _scope(),
+            gap_key(
+                first.goal_version,
+                first.graph_version,
+                first.profile_version,
+                first.policy_version,
+            ),
+        )
+        assert stored is not None and stored.gap == first
+
+    def test_the_derivation_is_deterministic_across_two_runs(self, engine: Engine) -> None:
+        """Two derivations of one record set produce the same document, field for field."""
+        _seed_profile(engine, (_SHARED[1], SelfReportedLevel.PROJECT_USE))
+        _seed_goal(
+            engine,
+            _gap_goal(_employer_target(_SHARED[0]), _learner_target(_SHARED[1])),
+        )
+        _seed_objective(engine, OBJECTIVE_APPLY, _SHARED[0], depth="apply")
+        _seed_judgement(
+            engine,
+            evidence_id="evidence:0200a000-0000-7000-8000-000000000029",
+            skill_id=_SHARED[0],
+            objective_id=OBJECTIVE_APPLY,
+        )
+
+        first = _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+        second = _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+
+        assert first.model_dump(mode="json") == second.model_dump(mode="json")
+        assert first == second
+        # Items are sorted by skill, so the order is a property of the goal rather than of a walk.
+        assert [item.skill_id for item in first.items] == sorted(
+            item.skill_id for item in first.items
+        )
+
+    def test_a_goal_target_the_graph_does_not_know_is_refused(self, engine: Engine) -> None:
+        """A target the reviewed catalogue does not hold is `UNKNOWN_REFERENCE`, not an item."""
+        _seed_profile(engine)
+        _seed_goal(engine, _gap_goal(_learner_target(UNCATALOGUED_SKILL)))
+        service = _gap_service(engine, FIRST_INSTANT)
+
+        with pytest.raises(ValidationFailure) as raised:
+            service.derive(_scope(), _gap_payload())
+
+        assert raised.value.code is ErrorCode.UNKNOWN_REFERENCE
+        # The refusal names the skill, and no item is invented for a node nothing can describe.
+        assert dict(raised.value.details)["record_id"] == UNCATALOGUED_SKILL
+        assert _projection_rows(engine, GOAL_GAP_PROJECTION_KIND) == 0
+
+    def test_a_foreign_goal_raises_the_identical_not_found(self, engine: Engine) -> None:
+        """A journey with no goal and another owner's journey are indistinguishable refusals."""
+        _seed_profile(engine)
+        _seed_goal(engine, _gap_goal(_learner_target(_SHARED[0])))
+        service = _gap_service(engine, FIRST_INSTANT)
+
+        with pytest.raises(NotFoundFailure) as absent:
+            service.derive(_scope(journey_id=EMPTY_JOURNEY), _gap_payload())
+        with pytest.raises(NotFoundFailure) as foreign:
+            service.derive(_scope(journey_id=FOREIGN_JOURNEY), _gap_payload())
+
+        assert _failure_shape(absent.value) == _failure_shape(foreign.value)
+        assert absent.value.code is ErrorCode.NOT_FOUND
+        # The payload cannot name a journey, and an owner-scoped gap has no row to answer with.
+        with pytest.raises(ValidationError):
+            DeriveGoalGapPayload.model_validate({"journey_id": JOURNEY})
+        with pytest.raises(ValueError):
+            service.derive(_scope(journey_id=None), _gap_payload())
+        # A pinned version the journey does not hold is the same failure the store raises.
+        with pytest.raises(NotFoundFailure) as unpinned:
+            service.derive(_scope(), _gap_payload(goal_version=7))
+        assert unpinned.value.code is ErrorCode.NOT_FOUND
+
+    def test_a_journey_with_no_saved_profile_is_refused(self, engine: Engine) -> None:
+        """A report that cannot pin a profile version is refused rather than inventing one."""
+        _seed_goal(engine, _gap_goal(_learner_target(_SHARED[0])))
+
+        with pytest.raises(ValidationFailure) as raised:
+            _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+
+        assert raised.value.code is ErrorCode.POLICY_REJECTED
+        assert dict(raised.value.details)["field"] == "profile_version"
+        assert _projection_rows(engine, GOAL_GAP_PROJECTION_KIND) == 0
+
+    def test_the_gap_writes_no_skill_state_evidence_or_profile_row(self, engine: Engine) -> None:
+        """A derivation writes one derived `goal_gap` row and no authoritative row of any family."""
+        _seed_profile(engine, (_SHARED[1], SelfReportedLevel.BASICS))
+        _seed_goal(engine, _gap_goal(_learner_target(_SHARED[0]), _learner_target(_SHARED[1])))
+        _seed_objective(engine, OBJECTIVE_APPLY, _SHARED[0], depth="apply")
+        _seed_judgement(
+            engine,
+            evidence_id="evidence:0200a000-0000-7000-8000-00000000002a",
+            skill_id=_SHARED[0],
+            objective_id=OBJECTIVE_APPLY,
+        )
+        before = tuple(_row_count(engine, table) for table in GAP_UNTOUCHED_FAMILIES.values())
+        skill_state_before = _projection_rows(engine, "skill_state")
+        # The clock holds one instant, so a second derivation that reached the write would exhaust
+        # it: the replay below proves the no-write path reads no commit instant at all.
+        service = _gap_service(engine, FIRST_INSTANT)
+
+        first = service.derive(_scope(), _gap_payload())
+        replayed = service.derive(_scope(), _gap_payload())
+
+        after = tuple(_row_count(engine, table) for table in GAP_UNTOUCHED_FAMILIES.values())
+        # The goal, its profile, the objective, the judgement and the evidence record are exactly
+        # what they were; the derivation added no journal event either, on either call.
+        assert before == after
+        assert first == replayed
+        assert _projection_rows(engine, "skill_state") == skill_state_before == 0
+        # Exactly one row was written, and it is the derived gap.
+        assert _projection_rows(engine, GOAL_GAP_PROJECTION_KIND) == 1
