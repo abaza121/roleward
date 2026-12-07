@@ -3,13 +3,19 @@ import type { JSX, MouseEvent } from "react";
 import { CitationAnchor } from "../../components/CitationAnchor";
 import type { CitationRecord } from "../../components/CitationAnchor";
 import type { NotebookSource } from "../../api/notebook";
+import type { SessionView } from "../../api/client";
 import type { LessonCitation } from "../../api/sessions";
 import type { CitedSource } from "./citationSource";
 import { citationLocator, citationRecord } from "./citationSource";
+import { NotesPanel } from "./NotesPanel";
 import styles from "./NotebookPage.module.css";
 
 /** Props of the notebook rail. */
 export type NotebookRailProps = {
+  /** Journey whose private notes the panel reads and writes, from the caller's authorised scope. */
+  readonly journeyId: string;
+  /** The in-memory session view, or null when no session is presented. */
+  readonly session: SessionView | null;
   /** Every source the notebook read lists, or null before that read settles. */
   readonly sources: readonly NotebookSource[] | null;
   /** The citations the pinned lesson declares, offered one click each. */
@@ -35,16 +41,20 @@ export type NotebookRailProps = {
  * stored passage into the inspector. A citation the server did not validate keeps the shared
  * unavailable state rather than offering a control that could show no evidence.
  *
- * **Your notes.** The region is a labelled empty state on purpose. This card adds no notes read and
- * no notes write, so the placeholder says exactly that instead of drawing a panel that looks
- * broken, and it repeats the product rule that a note is never treated as evidence.
+ * **Your notes.** The region is the private preparation panel: the journey's notes, newest first as
+ * the server orders them, with the control that reads them, the composer that writes one and the
+ * in-place edit of a listed note. It is a labelled region of its own rather than a placeholder, and
+ * it repeats the product rule that a note is never treated as evidence.
  *
  * The rail is read-only with respect to the selection: changing it is a versioned write, so the
  * controls for it live in the research and selection drawer the rail opens.
- * @param props The notebook's sources, the lesson's citations, the lookup and the three actions.
+ * @param props The journey and session, the notebook's sources, the lesson's citations, the lookup
+ * and the three actions.
  * @returns The two labelled regions and their actions.
  */
 export function NotebookRail({
+  journeyId,
+  session,
   sources,
   citations,
   sourceOf,
@@ -56,7 +66,6 @@ export function NotebookRail({
   const materialTitleId = useId();
   const citationsTitleId = useId();
   const notesTitleId = useId();
-  const notesStateId = useId();
 
   return (
     <>
@@ -147,15 +156,8 @@ export function NotebookRail({
         <h2 className={styles.railTitle} id={notesTitleId}>
           Your notes
         </h2>
-        {/* A labelled empty state: this page reads no note, writes no note and cites none. */}
-        <p aria-describedby={notesStateId} className={styles.notice} role="status">
-          Notes are not part of this page yet. Nothing here reads, writes or holds a note, and a
-          note is never treated as evidence of your work.
-        </p>
-        <p className={styles.hint} id={notesStateId}>
-          This region is an empty state rather than a draft: the panel that lists and saves notes is
-          a separate piece of work, and this page makes no request for it.
-        </p>
+        {/* The panel names its own states; the region keeps its heading, id and heading level. */}
+        <NotesPanel journeyId={journeyId} session={session} />
       </section>
     </>
   );

@@ -1,15 +1,18 @@
 /**
- * Typed same-origin transport for one journey's notebook and the source pack its activity reads.
+ * Typed same-origin transport for one journey's notebook, its private notes and the source pack its
+ * activity reads.
  *
- * Six operations, all taken from `generated.d.ts`: the notebook read
+ * Nine operations, all taken from `generated.d.ts`: the notebook read
  * (`GET /api/v1/journeys/{journey_id}/notebook`), the selection revision
  * (`PUT /api/v1/journeys/{journey_id}/notebook/selection`), pack preparation
- * (`POST /api/v1/journeys/{journey_id}/activities/{activity_id}/prepare`) and the three
+ * (`POST /api/v1/journeys/{journey_id}/activities/{activity_id}/prepare`), the three
  * private-source operations the upload flow owns — a pasted-note preview, a URL preview and one
- * confirmation. Every path, request member and result member is a generated type, so a field the
- * server renames fails `npm run typecheck` here instead of reaching a learner as `undefined`; this
- * module hand-writes no response shape, and the whole committed document is the operation's own
- * `result`.
+ * confirmation — and the three private-note operations the notes panel owns: the listing
+ * (`GET /api/v1/journeys/{journey_id}/notes`), a create (`POST …/notes`) and a versioned rewrite
+ * (`PUT …/notes/{note_id}`). Every path, request member and result member is a generated type, so a
+ * field the server renames fails `npm run typecheck` here instead of reaching a learner as
+ * `undefined`; this module hand-writes no response shape, and the whole committed document is the
+ * operation's own `result`.
  *
  * **Two resources, two authorities.** The notebook read publishes the selection and one
  * metadata-only view per listed snapshot. The pack and the research run are published *only* by
@@ -33,11 +36,19 @@
  * takes one, from the caller, because that route documents a replay receipt. The journey and
  * activity identifiers come from the caller's authorised read, never from a form field.
  *
- * **Conflicts are typed results, not exceptions.** The one conflict the selection route documents
- * is `STALE_VERSION`: it is returned as a member of `SelectionOutcome` carrying both versions, so
- * a panel can show the version it asserted beside the version the server holds and keep the
- * learner's draft. Every other refusal stays the shell's `ApiError`, which the caller switches on
- * by `code` and `retryable` rather than by message text.
+ * **Conflicts are typed results, not exceptions.** The two conflicts the routes document are the
+ * selection's and a note rewrite's: both are `STALE_VERSION`, returned as a member of
+ * `SelectionOutcome` and of `NoteSaveOutcome` carrying both versions, so a panel can show the
+ * version it asserted beside the version the server holds and keep the learner's draft. Every other
+ * refusal stays the shell's `ApiError`, which the caller switches on by `code` and `retryable`
+ * rather than by message text.
+ *
+ * **A note is private preparation text, never evidence.** The three note operations publish and
+ * write the learner's own text with the version addressing it, and nothing here derives a skill, a
+ * count or a judgement from a note: the listing is returned in the server's order, each entry's
+ * `version` is the one a rewrite asserts, and this module mints no `note:<uuid7>` identifier — the
+ * create body names none, so identity stays the server's. The listing is proved member by member
+ * before a panel renders it, because a note's text is untrusted stored content.
  */
 import { ApiError } from "./client";
 import type { ApiErrorDetails } from "./client";
@@ -111,6 +122,17 @@ export type ResearchBudget = NonNullable<ResearchRun["budget"]>;
 /** Provider usage the run actually reported, or the unknown record when nothing was measured. */
 export type ResearchUsage = NonNullable<ResearchRun["usage"]>;
 
+/** The journey's private note listing `listJourneyNotes` publishes, newest first. */
+export type NotebookNoteList =
+  operations["listJourneyNotes"]["responses"][200]["content"]["application/json"]["result"];
+
+/** One versioned private note, as the notes listing and both writes publish it. */
+export type NotebookNoteVersion = NotebookNoteList["notes"][number];
+
+/** Body of a note create and of a note rewrite, exactly as the contract publishes it. */
+export type NotebookNoteBody =
+  operations["createJourneyNote"]["requestBody"]["content"]["application/json"];
+
 /** The committed selection revision `updateJourneyNotebookSelection` publishes. */
 export type NotebookSelectionResult =
   operations["updateJourneyNotebookSelection"]["responses"][200]["content"]["application/json"]["result"];
@@ -174,11 +196,39 @@ export type SelectionOutcome =
       readonly message: string;
     };
 
+/**
+ * What one note save reported: the stored note, or the one conflict the rewrite route types.
+ *
+ * A stale refusal keeps the learner's draft untouched, because nothing here rewrites or clears it:
+ * the outcome is a value the panel renders beside the text the learner is still editing and the
+ * version they read, so the panel can name both versions instead of retrying by itself.
+ */
+export type NoteSaveOutcome =
+  | {
+      /** The note was stored; the result carries its text, references and new version. */
+      readonly kind: "saved";
+      /** The stored note exactly as the route answered with it. */
+      readonly note: NotebookNoteVersion;
+    }
+  | {
+      /** The stored version moved on from the one this save asserted; nothing was written. */
+      readonly kind: "stale";
+      /** Version the request asserted, as the failure reported it, or null without the detail. */
+      readonly expectedVersion: number | null;
+      /** Version the server holds, as the failure reported it, or null without the detail. */
+      readonly actualVersion: number | null;
+      /** The server's safe explanation, rendered as text and never as markup. */
+      readonly message: string;
+    };
+
 /** Path template parameter the generated document publishes for a journey segment. */
 const JOURNEY_PARAM = "{journey_id}";
 
 /** Path template parameter the generated document publishes for an activity segment. */
 const ACTIVITY_PARAM = "{activity_id}";
+
+/** Path template parameter the generated document publishes for a note segment. */
+const NOTE_PARAM = "{note_id}";
 
 /** Path template of one journey's notebook read and selection collection. */
 const NOTEBOOK_PATH: Extract<keyof paths, `/api/v1/journeys/${string}/notebook`> =
@@ -217,6 +267,16 @@ const CONFIRM_PATH: Extract<
   keyof paths,
   `/api/v1/journeys/${string}/notebook/sources`
 > = "/api/v1/journeys/{journey_id}/notebook/sources";
+
+/** Path template of one journey's private-note collection: the listing and the create. */
+const NOTES_PATH: Extract<keyof paths, `/api/v1/journeys/${string}/notes`> =
+  "/api/v1/journeys/{journey_id}/notes";
+
+/** Path template of one stored private note: the versioned rewrite. */
+const NOTE_PATH: Extract<
+  keyof paths,
+  `/api/v1/journeys/${string}/notes/${string}`
+> = "/api/v1/journeys/{journey_id}/notes/{note_id}";
 
 /** Allowlisted detail key that carries the version the failed revision asserted. */
 const EXPECTED_VERSION_DETAIL = "expected_version";
@@ -387,6 +447,31 @@ function confirmPath(journeyId: string): string {
 }
 
 /**
+ * Builds the versioned path of one journey's private-note collection.
+ * @param journeyId Journey whose notes are read or written.
+ * @returns The concrete path the request is sent to.
+ */
+function notesPath(journeyId: string): string {
+  return NOTES_PATH.replace(JOURNEY_PARAM, encodeURIComponent(journeyId));
+}
+
+/**
+ * Builds the versioned path of one stored private note.
+ *
+ * The note identifier is the server's, read from a listing entry; encoding it into its one segment
+ * is the only thing this side does with it, so no identifier is ever assembled here.
+ * @param journeyId Journey the note belongs to.
+ * @param noteId `note:<uuid7>` identifier the listing published.
+ * @returns The concrete path the request is sent to.
+ */
+function notePath(journeyId: string, noteId: string): string {
+  return NOTE_PATH.replace(JOURNEY_PARAM, encodeURIComponent(journeyId)).replace(
+    NOTE_PARAM,
+    encodeURIComponent(noteId),
+  );
+}
+
+/**
  * Reads one allowlisted version detail, refusing anything that is not a reported version.
  *
  * The engine reports `0` for the version a party does not have — a first revision asserts no
@@ -409,6 +494,23 @@ function detailVersion(details: ApiErrorDetails, key: string): number | null {
  * @returns The typed stale outcome, or null for a failure that is not that conflict.
  */
 function stale(error: ApiError): SelectionOutcome | null {
+  if (error.status !== 409 || error.code !== "STALE_VERSION") {
+    return null;
+  }
+  return {
+    kind: "stale",
+    expectedVersion: detailVersion(error.details, EXPECTED_VERSION_DETAIL),
+    actualVersion: detailVersion(error.details, ACTUAL_VERSION_DETAIL),
+    message: error.message,
+  };
+}
+
+/**
+ * Translates the one conflict the note rewrite route documents into its typed outcome.
+ * @param error Failure the request reported.
+ * @returns The typed stale outcome, or null for a failure that is not that conflict.
+ */
+function staleNoteSave(error: ApiError): NoteSaveOutcome | null {
   if (error.status !== 409 || error.code !== "STALE_VERSION") {
     return null;
   }
@@ -658,4 +760,175 @@ export async function confirmNotebookSource(options: {
   });
   // The envelope check proves the discriminant; the payload is the generated receipt document.
   return result as NotebookSourceReceipt;
+}
+
+/**
+ * Reports whether a parsed member is a non-empty identifier.
+ * @param value Member of a parsed payload, still untrusted.
+ * @returns True when the value may be rendered as one identifier.
+ */
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+/**
+ * Reports whether a parsed member is a record version, the contract's positive-integer type.
+ * @param value Member of a parsed payload, still untrusted.
+ * @returns True when the value is an integer of at least one.
+ */
+function isRecordVersion(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1;
+}
+
+/**
+ * Reads one optional reference a note carries: a published identifier, an explicit null, or absent.
+ * @param value Member of a parsed payload, still untrusted.
+ * @returns True for `null`, `undefined` or a non-empty string.
+ */
+function isOptionalReference(value: unknown): value is string | null | undefined {
+  return value === null || value === undefined || isNonEmptyString(value);
+}
+
+/**
+ * Reports whether a parsed member carries every field of one versioned private note.
+ *
+ * The note's text is required and may be any string, including the whitespace the learner typed: a
+ * note is stored exactly as written, and a blank one is refused by the write route rather than
+ * silently dropped here. The optional references are proved as an identifier or an explicit null, so
+ * a malformed one is a refusal rather than an empty label.
+ * @param value Member of a parsed payload, still untrusted.
+ * @returns True when the value may be rendered as one private note with its version.
+ */
+function isNoteVersion(value: unknown): value is NotebookNoteVersion {
+  return (
+    isRecord(value) &&
+    value.schema_version === 1 &&
+    isNonEmptyString(value.id) &&
+    typeof value.text === "string" &&
+    isRecordVersion(value.version) &&
+    isOptionalReference(value.source_id) &&
+    isOptionalReference(value.objective_id)
+  );
+}
+
+/**
+ * Reports whether a parsed payload is the journey's private note listing.
+ * @param value Payload of the success envelope, still untrusted.
+ * @returns True when the listing's document version proves and every entry is one note version.
+ */
+function isNoteList(value: unknown): value is NotebookNoteList {
+  return (
+    isRecord(value) &&
+    value.schema_version === 1 &&
+    isRecordVersion(value.document_version) &&
+    Array.isArray(value.notes) &&
+    value.notes.every((entry: unknown) => isNoteVersion(entry))
+  );
+}
+
+/**
+ * Reads the journey's private notes, newest first, in the order the server published them.
+ *
+ * The listing is one journey's own preparation text: it carries no skill, count or judgement, and
+ * this module neither sorts nor folds it, because the store's commit instant is the order the
+ * contract states and the client cannot re-derive it. A note the journey lost is simply absent.
+ * @param journeyId Journey to read, from the caller's authorised scope.
+ * @returns The versioned listing, each entry proved member by member before it reaches a panel.
+ * @throws ApiError With `NOT_FOUND` for a journey this session cannot see, `UNAUTHENTICATED` for an
+ * expired session, `INVALID_DOCUMENT` (422) for a stored note row that no longer decodes, or
+ * `INTERNAL` for an unreadable response.
+ */
+export async function listJourneyNotes(journeyId: string): Promise<NotebookNoteList> {
+  const result = await request(notesPath(journeyId), {
+    method: "GET",
+    headers: { Accept: "application/json" },
+  });
+  // The payload is untrusted JSON, so the listing and every note in it are proved here.
+  if (!isNoteList(result)) {
+    throw ApiError.unreadable(200);
+  }
+  return result;
+}
+
+/**
+ * Creates one private note and returns it with the version the commit produced.
+ *
+ * A create names no identifier and no version: the runtime mints the `note:<uuid7>` value and the
+ * stored note starts at version 1, so neither is something this side may choose. The body carries
+ * exactly the learner's text and, when the caller has them, the source and objective the note is
+ * written against; nothing here trims, shortens or summarises the text.
+ * @param options Journey the note is written inside, the create body, and the session token the
+ * route requires in `X-CSRF-Token`.
+ * @returns The created note, with the identifier the runtime minted and version 1.
+ * @throws ApiError With `NOT_FOUND` for a journey this session cannot see, `UNAUTHENTICATED` for an
+ * expired session, `ACCESS_DENIED` for a rejected CSRF token, `INVALID_DOCUMENT` for a blank or
+ * over-long note, `UNKNOWN_REFERENCE` for a source or objective this journey does not hold,
+ * `PAYLOAD_TOO_LARGE` (413) for an over-sized request, or `INTERNAL` for an unreadable response.
+ */
+export async function createJourneyNote(options: {
+  readonly journeyId: string;
+  readonly body: NotebookNoteBody;
+  readonly csrfToken: string;
+}): Promise<NotebookNoteVersion> {
+  const result = await request(notesPath(options.journeyId), {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-CSRF-Token": options.csrfToken,
+    },
+    body: JSON.stringify(options.body),
+  });
+  // The payload is untrusted JSON, so the one note document is proved before it is returned.
+  if (!isNoteVersion(result)) {
+    throw ApiError.unreadable(201);
+  }
+  return result;
+}
+
+/**
+ * Rewrites one private note at the version the learner read, or reports the stale version.
+ *
+ * The identifier is the one a listing published and the version is the one the learner's copy
+ * carried, so a concurrent rewrite is the typed `stale` outcome naming both versions rather than an
+ * opaque refusal: nothing was written, and the outcome exists so a panel can keep the draft. The
+ * body repeats the complete note — its text and its references — because the route replaces what it
+ * stores rather than merging a delta.
+ * @param options Journey and note the rewrite addresses, the rewrite body, and the session token the
+ * route requires in `X-CSRF-Token`.
+ * @returns The stored note with its new version, or the typed stale refusal.
+ * @throws ApiError With `NOT_FOUND` for another journey's note or an unknown one, `UNAUTHENTICATED`
+ * for an expired session, `ACCESS_DENIED` for a rejected CSRF token, `INVALID_DOCUMENT` for a blank
+ * or over-long note, `UNKNOWN_REFERENCE` for a reference this journey does not hold,
+ * `PAYLOAD_TOO_LARGE` (413) for an over-sized request, or `INTERNAL` for an unreadable response.
+ */
+export async function updateJourneyNote(options: {
+  readonly journeyId: string;
+  readonly noteId: string;
+  readonly body: NotebookNoteBody;
+  readonly csrfToken: string;
+}): Promise<NoteSaveOutcome> {
+  let result: unknown;
+  try {
+    result = await request(notePath(options.journeyId, options.noteId), {
+      method: "PUT",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-CSRF-Token": options.csrfToken,
+      },
+      body: JSON.stringify(options.body),
+    });
+  } catch (error) {
+    const typed = error instanceof ApiError ? staleNoteSave(error) : null;
+    if (typed === null) {
+      throw error;
+    }
+    return typed;
+  }
+  // The payload is untrusted JSON, so the stored note is proved before it is returned.
+  if (!isNoteVersion(result)) {
+    throw ApiError.unreadable(200);
+  }
+  return { kind: "saved", note: result };
 }

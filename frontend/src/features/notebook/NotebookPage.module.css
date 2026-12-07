@@ -567,6 +567,68 @@
 }
 
 /*
+ * The notes panel inside the rail's `Your notes` region.
+ *
+ * The region is one column that shrinks inside the rail, which is 17–22rem wide on a wide viewport
+ * and the whole drawer width at 375 px, so nothing here declares a fixed width: a long note wraps,
+ * every action row wraps, and the entry list is a plain ordered list of bordered cards. The one
+ * badge that carries the evidence disclaimer is a word as well as a box, so the rule that a note is
+ * never evidence is never carried by colour or position alone.
+ */
+.notesPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.notesComposer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.notesList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-block: 0;
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.notesEntry {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  list-style: none;
+}
+
+.notesBadge {
+  display: block;
+  margin-block: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.notesLabel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-weight: 600;
+}
+
+.notesText {
+  margin-block: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/*
  * The extra mode panels. Each is one bordered block inside the "Other ways to work" region, so the
  * worked example and the mock interview are told apart by their headings and sentences rather than
  * by colour or position. Nothing here animates, so no reduced-motion branch is needed.
