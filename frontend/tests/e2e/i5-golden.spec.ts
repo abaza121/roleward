@@ -49,6 +49,13 @@ import type { CaptureEntry, CapturePage, CaptureViewport } from "./fixtures/i5Go
  * **Screenshots are opt-in.** Nothing is written unless `E2E_CAPTURE=1`, so an ordinary run measures
  * the pages and leaves the committed binary evidence alone. The captures are viewport-sized rather
  * than full-page, because a full-height data page measured 330 KB and the card's limit is 200 KB.
+ *
+ * **The rail's later two states are audited, and the journey form's date control is traversed.**
+ * G5.04 reported `heading-order` on the rail's skills step with one selected skill and on its review
+ * step, and a date control whose picker sub-field paints no ring, and fixed neither because that card
+ * forbade `src/` edits. Both are repaired at the surface, and this run is where the repair is
+ * measured: the two rail states join the axe matrix, and the keyboard leg walks all four sub-fields
+ * of the journey form's start date, asserting a visible indicator at every one of them.
  */
 
 /** Console text Chromium prints for one failed resource, as the gate parses it. */
@@ -284,6 +291,85 @@ type AuditedState = {
 /** The reviewed skill the gap editor's combobox is searched for, from the shared catalogue. */
 const GAP_SKILL_QUERY = "Fixture pipelines";
 
+/** Storage key of the onboarding rail's one device draft, which is what resumes a step. */
+const RAIL_DRAFT_KEY = "roleward.onboarding.draft";
+
+/** Version of the stored draft this run writes; the rail ignores an entry at any other version. */
+const RAIL_DRAFT_VERSION = 2;
+
+/** Canonical identifier of the reviewed skill the rail's skills state holds. */
+const RAIL_SELECTED_SKILL_ID = "skill:deterministic-fixtures";
+
+/** Label the shared catalogue publishes for that skill, which is also its selected title heading. */
+const RAIL_SELECTED_SKILL_LABEL = "Deterministic fixtures";
+
+/** The self-reported level the review state answers for that skill. */
+const RAIL_SELECTED_LEVEL = "project_use";
+
+/** The study weeks the review state's time budget answers. */
+const RAIL_STUDY_WEEKS = "6";
+
+/** The weekly hours the review state's time budget answers. */
+const RAIL_STUDY_HOURS = "4";
+
+/** One skill the seeded draft holds, as the rail's own draft reader expects it. */
+type RailDraftSkill = {
+  /** Canonical identifier from the reviewed catalogue. */
+  readonly skillId: string;
+  /** The learner's own level, or `null` before that question is answered. */
+  readonly level: string | null;
+  /** The device-local experience notes; the rail's own store keeps them unlisted here. */
+  readonly references: readonly string[];
+};
+
+/** The skill one seeded state selects: the reviewed entry's title is the heading under audit. */
+const RAIL_SELECTED_SKILL: RailDraftSkill = {
+  skillId: RAIL_SELECTED_SKILL_ID,
+  level: null,
+  references: [],
+};
+
+/**
+ * Seats the rail on one step by writing the device draft it resumes from.
+ *
+ * The rail restores the draft its own reader accepts and starts on the step that entry names, which
+ * is the only way a run can render a later step without walking the four before it; the answers that
+ * step validates are held by the same entry, so the state is one the rail could have produced. The
+ * write happens after the page has loaded, because the rail reads the entry once on mount.
+ * @param page The browser page under test, already showing the rail's address.
+ * @param step The step the rail is to resume.
+ * @param skills The selected skills that step renders.
+ */
+async function seedRailDraft(
+  page: Page,
+  step: "skills" | "review",
+  skills: readonly RailDraftSkill[],
+): Promise<void> {
+  const draft = {
+    version: RAIL_DRAFT_VERSION,
+    step,
+    goal: {
+      type: "role",
+      title: "Fixture rail role",
+      outcome: "Read one stored advert and publish a repeatable result.",
+    },
+    skills,
+    availability: {
+      mode: "career_transition",
+      durationWeeks: step === "review" ? RAIL_STUDY_WEEKS : "",
+      hoursPerWeek: step === "review" ? RAIL_STUDY_HOURS : "",
+      totalCapHours: "",
+    },
+  };
+  await page.evaluate(
+    ([key, value]) => {
+      window.localStorage.setItem(key ?? "", value ?? "");
+    },
+    [RAIL_DRAFT_KEY, JSON.stringify(draft)] as const,
+  );
+  await page.reload();
+}
+
 /** The weekly minute figure the path change panel is stated against. */
 const CHANGED_MINUTES = "120";
 
@@ -372,9 +458,14 @@ type MissingIndicator = {
  * stopping the walk.
  *
  * WCAG 2.4.7 asks for a visible indicator, not for one mechanism, so an outline and a `box-shadow`
- * ring both count; the values are read from the computed style, which is what the reader sees. The
- * walk records every stop at once so one run names all of the stops that lost their ring rather than
- * asking the reader to re-run for each.
+ * ring both count; the values are read from the computed style, which is what the reader sees. A
+ * browser may render one control as several focusable sub-fields inside one element — a date input's
+ * day, month, year and picker stops are the case this file met — and Chromium matches
+ * `:focus-visible` false on the picker stop, which is why a rule that rings the control's own field
+ * for `:focus-within` is the repair and why this reading follows the same two mechanisms on the
+ * field that contains the stop as well as on the stop itself. The walk records every stop at once so
+ * one run names all of the stops that lost their ring rather than asking the reader to re-run for
+ * each.
  * @param page The browser page under test.
  * @param misses Mutable list of stops that drew no indicator.
  * @param name Context for the failure message, for example the page and the control's role.
@@ -386,25 +477,76 @@ async function recordStop(page: Page, misses: MissingIndicator[], name: string):
     if (element === null) {
       return { control: "no focused element", visibleIndicator: false, indicator: "none" };
     }
+    /**
+     * Reads whether one element draws an outline or a ring the reader can see.
+     * @param target Element to read.
+     * @returns True when the computed style carries a visible indicator.
+     */
+    const drawsIndicator = (target: Element): boolean => {
+      const style = getComputedStyle(target);
+      const width = Number.parseFloat(style.outlineWidth);
+      const outline = style.outlineStyle !== "none" && !Number.isNaN(width) && width > 0;
+      const shadow = style.boxShadow !== "none" && style.boxShadow !== "";
+      return outline || shadow;
+    };
+    const field = element.closest("div");
+    const fieldDraws = field !== null && field !== element && drawsIndicator(field);
     const style = getComputedStyle(element);
-    const width = Number.parseFloat(style.outlineWidth);
-    const outline = style.outlineStyle !== "none" && !Number.isNaN(width) && width > 0;
-    const shadow = style.boxShadow !== "none" && style.boxShadow !== "";
     const label = (element.getAttribute("aria-label") ?? element.textContent ?? "")
       .trim()
       .replace(/\s+/gu, " ")
       .slice(0, 48);
     return {
       control: `${element.tagName.toLowerCase()}[${element.getAttribute("type") ?? ""}] "${label}"`,
-      visibleIndicator: outline || shadow,
+      visibleIndicator: drawsIndicator(element) || fieldDraws,
       indicator:
         `outline=${style.outlineStyle}/${style.outlineWidth}, ` +
-        `outline-offset=${style.outlineOffset}, box-shadow=${style.boxShadow === "none" ? "none" : "set"}`,
+        `outline-offset=${style.outlineOffset}, ` +
+        `box-shadow=${style.boxShadow === "none" ? "none" : "set"}, ` +
+        `field=${fieldDraws ? "ringed" : "unringed"}`,
     };
   });
   if (!stop.visibleIndicator) {
     misses.push({ control: `${name} → ${stop.control}`, indicator: stop.indicator });
   }
+}
+
+/**
+ * Walks all four focus stops Chromium renders inside one `input[type="date"]`, from the keyboard.
+ *
+ * The control is reached by Tab from the field before it, and every stop is asserted to be the same
+ * element — a date input is one element with four internal stops, so `document.activeElement` names
+ * the input each time — with its ring measured by `recordStop`. The last stop is the picker, the one
+ * Chromium treats as a pointer interaction and therefore never matches `:focus-visible` on; the walk
+ * exists to prove the indicator is drawn there as well. The saved value is returned untouched, so a
+ * later assertion can prove the traversal changed nothing.
+ * @param page The browser page under test.
+ * @param label Accessible name of the date control, which is its `<label>`.
+ * @param misses Mutable list of focus stops that drew no indicator.
+ */
+async function traverseDateField(
+  page: Page,
+  label: string,
+  misses: MissingIndicator[],
+): Promise<void> {
+  const control = page.getByLabel(label, { exact: true });
+  await expect(control).toBeVisible();
+  const before = await control.inputValue();
+  await tabTo(page, control);
+  const stops = ["day", "month", "year", "picker"];
+  for (const [index, stop] of stops.entries()) {
+    if (index > 0) {
+      await page.keyboard.press("Tab");
+    }
+    // A date input holds its sub-fields inside one element, so the same input is the active element
+    // at every stop; asserting it proves Tab never left the control between two sub-fields.
+    await expect(control).toBeFocused();
+    await recordStop(page, misses, `the journey form's start date, ${stop} sub-field`);
+  }
+  expect(
+    await control.inputValue(),
+    "traversing the start date changed the value it holds",
+  ).toBe(before);
 }
 
 /**
@@ -787,6 +929,13 @@ test("test_the_whole_journey_is_operable_with_the_keyboard_alone", async ({ page
   await tabTo(page, signOut);
   await recordStop(page, misses, "the rail's sign-out control");
 
+  // Act: the journey form's start date is walked from the keyboard, one sub-field at a time. A date
+  // input is one element with four focusable sub-fields, and Chromium matches `:focus-visible` false
+  // on the picker stop, so the walk is what proves the control keeps a visible indicator there.
+  await page.goto("/app/journey");
+  await expect(page.getByRole("heading", { level: 1, name: "Journey" })).toBeVisible();
+  await traverseDateField(page, "Start date", misses);
+
   // Act: the onboarding rail is walked with the keyboard from its own address, since it is a route
   // rather than a navigation entry, and its goal step is answered without a pointer.
   await page.goto("/app/onboarding");
@@ -969,6 +1118,45 @@ test("test_every_page_in_the_journey_has_zero_axe_violations_at_every_impact", a
       path: target.path,
       heading: target.heading,
     })),
+    {
+      label: "Set up your preparation — the skills step with one selected skill",
+      path: "/app/onboarding",
+      heading: "Set up your preparation",
+      // The rail resumes the step its device draft names, so the draft is what puts this state on
+      // screen: the goal is answered and one reviewed skill is chosen with its level still
+      // unanswered. The step therefore renders the skill's own title, which is the heading the
+      // `heading-order` finding named, instead of the account step's first paint.
+      reveal: async (target: Page): Promise<void> => {
+        await seedRailDraft(target, "skills", [RAIL_SELECTED_SKILL]);
+        await expect(
+          target.getByRole("heading", { level: 2, name: "Skills and experience" }),
+        ).toBeVisible();
+        await expect(
+          target.getByRole("heading", { level: 3, name: RAIL_SELECTED_SKILL_LABEL }),
+        ).toBeVisible();
+      },
+    },
+    {
+      label: "Set up your preparation — the review step",
+      path: "/app/onboarding",
+      heading: "Set up your preparation",
+      // The whole rail is answered rather than only seeded, so the review summarises a journey that
+      // could actually be created: one target skill at a self-reported level and a time budget.
+      reveal: async (target: Page): Promise<void> => {
+        await seedRailDraft(target, "skills", [
+          { ...RAIL_SELECTED_SKILL, level: RAIL_SELECTED_LEVEL },
+        ]);
+        await expect(
+          target.getByRole("heading", { level: 2, name: "Skills and experience" }),
+        ).toBeVisible();
+        await target.getByRole("button", { name: "Continue" }).click();
+        await expect(target.getByRole("heading", { level: 2, name: "Availability" })).toBeVisible();
+        await target.getByLabel("Study weeks").fill(RAIL_STUDY_WEEKS);
+        await target.getByLabel("Study hours each week").fill(RAIL_STUDY_HOURS);
+        await target.getByRole("button", { name: "Continue" }).click();
+        await expect(target.getByRole("heading", { level: 2, name: "Review" })).toBeVisible();
+      },
+    },
     {
       label: "Goal and gap — the goal editor open",
       path: "/app/journey/goal",

@@ -394,7 +394,9 @@ test("test_a_learner_sets_up_with_the_rail_keyboard_only_and_keeps_the_draft_acr
   // Enter chooses it, which is the pattern the control publishes.
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("heading", { level: 4, name: "Deterministic fixtures" })).toBeVisible();
+  // The chosen skill's title is the third level of the rail's outline: the step heading above it is
+  // an `h2`, so a title one level deeper would skip a level and fail axe's `heading-order` rule.
+  await expect(page.getByRole("heading", { level: 3, name: "Deterministic fixtures" })).toBeVisible();
   const firstLevel = page.getByRole("radio", { name: "Self-reported: never used it" });
   await tabTo(page, firstLevel);
   await page.keyboard.press("ArrowDown");

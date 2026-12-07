@@ -89,8 +89,10 @@
   max-width: 34rem;
 }
 
-/* Long identifiers and unbroken reference text wrap rather than widening the column. */
-.panel :is(p, li, dd, dt, h4) {
+/* Long identifiers and unbroken reference text wrap rather than widening the column. The third-level
+ * headings the skills and review panels render are included, because both can hold a canonical
+ * identifier that has no break opportunity. */
+.panel :is(p, li, dd, dt, h3) {
   overflow-wrap: break-word;
 }
 

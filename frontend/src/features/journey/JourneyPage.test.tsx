@@ -15,6 +15,7 @@ import {
 } from "../../test/apiStubs";
 import type { ApiStub, StubbedRequest } from "../../test/apiStubs";
 import { renderRoute } from "../../test/renderRoute";
+import styles from "./JourneyForm.module.css";
 import { todayIso } from "./journeyConstraints";
 
 /**
@@ -360,6 +361,61 @@ async function expectWrites(server: JourneyServer, count: number): Promise<void>
   await waitFor(() => {
     expect(server.writes).toHaveLength(count);
   }, { timeout: 4000 });
+}
+
+/**
+ * The one member of Node's file-system module the focus-indicator rule is read with.
+ *
+ * The module name is held in a variable because the application's `tsconfig` types the browser build
+ * only: a literal `import("node:fs")` would need Node's ambient types, which this package
+ * deliberately does not install.
+ */
+const NODE_FILE_SYSTEM = "node:fs";
+
+/**
+ * Reads the module stylesheet the form's controls are written to.
+ *
+ * The file is read from the test process rather than imported, because the focus indicator is a
+ * declaration and not a rendered style: jsdom computes no layout and applies no module stylesheet, so
+ * the browser leg in `i5-golden.spec.ts` measures the painted ring while this reading proves the rule
+ * exists and names the control it applies to.
+ * @returns The stylesheet text, or null when the file is not beside this test.
+ */
+async function readFormStylesheet(): Promise<string | null> {
+  const loaded: unknown = await import(NODE_FILE_SYSTEM);
+  if (
+    typeof loaded !== "object" ||
+    loaded === null ||
+    typeof (loaded as Record<string, unknown>).readFileSync !== "function"
+  ) {
+    return null;
+  }
+  const reader = loaded as { readFileSync: (path: string, encoding: "utf8") => string };
+  const testPath = expect.getState().testPath;
+  if (testPath === undefined) {
+    return null;
+  }
+  const directory = testPath.split(/[\\/]/u).slice(0, -1).join("/");
+  try {
+    return reader.readFileSync(`${directory}/JourneyForm.module.css`, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Splits a stylesheet into one entry per block, so a rule's own declarations can be read.
+ * @param css Stylesheet text.
+ * @returns One entry per selector block, with its declarations joined into one string.
+ */
+function blocksOf(css: string): readonly { selector: string; body: string }[] {
+  // A block comment sits between one rule and the next, so it is stripped first: otherwise a rule's
+  // selector would begin with the comment that explains it and no lookup would match.
+  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//gu, "");
+  return [...withoutComments.matchAll(/([^{}]+)\{([^{}]*)\}/gu)].map((match) => ({
+    selector: (match[1] ?? "").trim(),
+    body: match[2] ?? "",
+  }));
 }
 
 /** Identifiers a write must present. */
@@ -917,6 +973,48 @@ describe("JourneyPage", () => {
     expect(
       server.writes.filter((write) => write.method === "POST"),
     ).toHaveLength(0);
+  });
+
+  it("keeps a visible focus indicator on the start date's field for every sub-field", async () => {
+    // Arrange: a form with the start date on screen, which is a date input the browser renders as
+    // four focusable sub-fields inside one element.
+    serve(emptyServer());
+    renderRoute("/app/journey");
+    await screen.findByRole("button", { name: "Create journey" });
+    const date = input("Start date");
+
+    // Assert: the control sits in the field the rule names, and it is the element the rule matches.
+    const field = date.parentElement;
+    expect(field).not.toBeNull();
+    expect(field?.tagName).toBe("DIV");
+    expect(field?.className).toBe(styles.field);
+    expect(date.className).toBe(styles.input);
+    expect(date.getAttribute("type")).toBe("date");
+
+    // Assert: the stylesheet rings that field for `:focus-within`, which is the state every one of
+    // the four sub-fields reaches — including the picker stop, where Chromium matches
+    // `:focus-visible` false and the shell's own rule therefore paints nothing.
+    const css = await readFormStylesheet();
+    expect(css).not.toBeNull();
+    const blocks = blocksOf(css ?? "");
+    const rule = blocks.find((entry) =>
+      entry.selector.includes(":has(> .input[type=\"date\"]:focus-within)"),
+    );
+    expect(rule, "the date field has no :focus-within rule").toBeDefined();
+    // The selector is the stylesheet's own `.field` name, which the module hashes into the class the
+    // rendered control's wrapper carries; the two are the same rule, so the reading names both.
+    expect(rule?.selector).toMatch(/\.field(?=[\s:>])/u);
+    expect(rule?.body).toMatch(/outline:\s*2px solid var\(--roleward-focus\)/u);
+    expect(rule?.body).toMatch(/outline-offset:\s*2px/u);
+    // The ring is painted outside the box, so it adds no layout: no size, padding or margin changes.
+    expect(rule?.body).not.toMatch(/(?:^|[;\s])(?:width|height|padding|margin|border):/u);
+
+    // Assert: the target date the horizon's second radio reveals gets the same treatment, so the
+    // second date control on the form is not left out of the rule.
+    fireEvent.click(radio("End on a target date"));
+    const target = input("Target date");
+    expect(target.parentElement?.className).toBe(styles.field);
+    expect(target.getAttribute("type")).toBe("date");
   });
 
   it("mounts one start action for the saved journey it already read", async () => {
