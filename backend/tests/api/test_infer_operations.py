@@ -10,6 +10,8 @@ the card:
   and records no call at all;
 * the status document carries exactly the documented members, with the `job` stage rendered from the
   operation's own row and the pinned input versions the admission recorded;
+* a review's three child rows render as the three documented steps in workflow order, each with its
+  own recorded state, phase and child run identifier;
 * a row advanced through the registry is read back as `queued` → `running` → `complete`, which is
   the seam INF-A04 fills: a test-owned helper moves the stored row, and no thread, timer or poll
   loop is started by the application;
@@ -62,9 +64,17 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, Table, func, select, update
 
-from roleward.adapters.persistence.sqlite.analysis_runs import AnalysisRunStage
+from roleward.adapters.persistence.sqlite.analysis_runs import (
+    AnalysisRunPin,
+    AnalysisRunStage,
+    SqliteAnalysisRuns,
+)
 from roleward.adapters.persistence.sqlite.analysis_work_items import (
+    AnalysisWorkItem,
+    AnalysisWorkItemStore,
+    WorkItemKind,
     WorkItemPhase,
+    WorkItemStage,
     WorkItemState,
 )
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
@@ -116,6 +126,7 @@ from roleward.engine.ports.model_gateway import (
     TutorStream,
 )
 from roleward.engine.ports.store import CapturedSourceRecord, payload_content_hash
+from roleward.engine.runtime.extraction import InputPin
 from roleward.engine.runtime.input_text import NormalisedText
 
 #: Environment the fixture application reports. `test` is not `dev`, so no dev route is mounted.
@@ -156,6 +167,19 @@ CV_SOURCE_ID: Final[str] = "source:0190f3a0-0000-7000-8000-000000000101"
 
 #: An identifier no stored operation uses, so a read can prove the unknown case.
 UNKNOWN_RUN_ID: Final[str] = "run:0190f3a0-0000-7000-8000-0000000000ff"
+
+#: Run identifiers of the two extraction stages one review publishes.
+#:
+#: They sit outside every identifier source this module mints from — the admission's `run` sequence
+#: in group `2000` and the synchronous facade's in group `0000` — so a stage row can name a stored
+#: run without a worker reserving one in this process.
+CHILD_JOB_RUN_ID: Final[str] = "run:0190f3a0-3000-7000-8000-000000000001"
+CHILD_CANDIDATE_RUN_ID: Final[str] = "run:0190f3a0-3000-7000-8000-000000000002"
+
+#: Queue-row identifiers of the three stages a review records, one per stage.
+CHILD_JOB_WORK_ITEM_ID: Final[str] = "work:0190f3a0-3000-7000-8000-000000000001"
+CHILD_CANDIDATE_WORK_ITEM_ID: Final[str] = "work:0190f3a0-3000-7000-8000-000000000002"
+CHILD_GAPS_WORK_ITEM_ID: Final[str] = "work:0190f3a0-3000-7000-8000-000000000003"
 
 #: Replay keys, each inside the documented 8..128 character URL-safe set.
 JOB_KEY: Final[str] = "infer-operations-job-0001"
@@ -1137,6 +1161,172 @@ def test_the_status_route_answers_the_documented_summary_with_a_location_header(
         "phase": "queued",
         "run_id": summary["run_id"],
     }
+
+
+def _open_child_run(harness: _Harness, *, run_id: str, operation: str, source_id: str) -> None:
+    """Pin one review child's run through the store the workflow commits through.
+
+    A review's children each open a run of their own, and only INF-A06's workflow does that in the
+    product. This module runs no workflow, so the row those stages commit through is opened here
+    with the same pin the analyst path writes; the queue rows a status read renders then name a
+    stored run rather than an invented identifier.
+
+    Args:
+        harness: Served application and principals.
+        run_id: Identifier the child attempt commits through.
+        operation: Registered operation name the run belongs to.
+        source_id: Saved input the child reads, at version 1.
+    """
+    SqliteAnalysisRuns(harness.engine).open_run(
+        _scope(harness.learner),
+        AnalysisRunPin(
+            run_id=run_id,
+            operation=operation,
+            idempotency_key=f"synthetic-review-child-{run_id.rsplit('-', 1)[-1]}",
+            request={"kind": "review"},
+            inputs=(InputPin(source_id=source_id, version=1),),
+            policy_version=None,
+            prompt_version=None,
+            output_schema_name=None,
+            output_schema_version=None,
+            budget={},
+            started_at=START,
+        ),
+    )
+
+
+def _append_stage(
+    harness: _Harness,
+    *,
+    work_item_id: str,
+    parent_work_item_id: str,
+    stage: WorkItemStage,
+    state: WorkItemState,
+    phase: WorkItemPhase | None,
+    run_id: str | None,
+) -> None:
+    """Append one review child row through the registry's own append path.
+
+    Args:
+        harness: Served application and principals.
+        work_item_id: Identifier the child queue row holds.
+        parent_work_item_id: Review parent the row is a step of.
+        stage: Stage the child runs.
+        state: Closed state the child reports.
+        phase: Execution marker the child recorded, or `None` before one.
+        run_id: Run the child commits through, or `None` while it has no attempt.
+    """
+    AnalysisWorkItemStore(harness.engine).append(
+        AnalysisWorkItem(
+            work_item_id=work_item_id,
+            owner_id=harness.learner.owner_id,
+            journey_id=harness.learner.journey,
+            kind=WorkItemKind.REVIEW,
+            stage=stage,
+            parent_work_item_id=parent_work_item_id,
+            retry_of_work_item_id=None,
+            run_id=run_id,
+            state=state,
+            phase=phase,
+            revision=1,
+            attempt_generation=0,
+            lease_token=None,
+            lease_expires_at=None,
+            dispatch_started_at=None,
+            reservation_id=None,
+            reserved_cost_micros=None,
+            compatibility_digest=None,
+            error_code=None,
+            created_at=START,
+            updated_at=START,
+        ),
+        now=START,
+    )
+
+
+def test_the_review_status_publishes_the_three_stages_it_recorded(harness: _Harness) -> None:
+    """A review's recorded children render as the three documented steps, in workflow order."""
+    document, _location = _started(harness, _review_body(), REVIEW_KEY)
+    run_id = str(document["run_id"])
+    # A review publishes no step until its workflow creates a child: the start names the stages it
+    # will run, not stages whose rows do not exist.
+    assert document["steps"] == {}
+    parent = str(_work_item_of(harness, run_id)["work_item_id"])
+    _advance(
+        harness.engine,
+        run_id,
+        WorkItemState.RUNNING,
+        phase=WorkItemPhase.REQUESTING_MODEL,
+        revision=2,
+    )
+    _open_child_run(
+        harness, run_id=CHILD_JOB_RUN_ID, operation="analyse-job", source_id=JOB_SOURCE_ID
+    )
+    _open_child_run(
+        harness,
+        run_id=CHILD_CANDIDATE_RUN_ID,
+        operation="analyse-candidate",
+        source_id=CV_SOURCE_ID,
+    )
+    _append_stage(
+        harness,
+        work_item_id=CHILD_JOB_WORK_ITEM_ID,
+        parent_work_item_id=parent,
+        stage=WorkItemStage.JOB,
+        state=WorkItemState.COMPLETE,
+        phase=WorkItemPhase.READY,
+        run_id=CHILD_JOB_RUN_ID,
+    )
+    _append_stage(
+        harness,
+        work_item_id=CHILD_CANDIDATE_WORK_ITEM_ID,
+        parent_work_item_id=parent,
+        stage=WorkItemStage.CANDIDATE,
+        state=WorkItemState.RUNNING,
+        phase=WorkItemPhase.REQUESTING_MODEL,
+        run_id=CHILD_CANDIDATE_RUN_ID,
+    )
+    _append_stage(
+        harness,
+        work_item_id=CHILD_GAPS_WORK_ITEM_ID,
+        parent_work_item_id=parent,
+        stage=WorkItemStage.GAPS,
+        state=WorkItemState.PENDING,
+        phase=None,
+        run_id=None,
+    )
+
+    summary = _status(harness, run_id)
+
+    assert set(summary) == DOCUMENT_KEYS
+    assert summary["kind"] == "review"
+    assert summary["state"] == "running"
+    assert summary["revision"] == 2
+    assert summary["retryable"] is False
+    assert summary["error_code"] is None
+    # The gap stage has published no result, so nothing is advertised for a client to read.
+    assert summary["result_run_id"] is None
+    assert summary["steps"] == {
+        "job": {
+            "schema_version": 1,
+            "state": "complete",
+            "phase": "ready",
+            "run_id": CHILD_JOB_RUN_ID,
+        },
+        "candidate": {
+            "schema_version": 1,
+            "state": "running",
+            "phase": "requesting_model",
+            "run_id": CHILD_CANDIDATE_RUN_ID,
+        },
+        "gaps": {"schema_version": 1, "state": "pending", "phase": None, "run_id": None},
+    }
+    # The pinned inputs are the two saved documents the review reads, in the start's order.
+    inputs = cast("list[Mapping[str, object]]", summary["inputs"])
+    assert [(entry["source_id"], entry["version"]) for entry in inputs] == [
+        (JOB_SOURCE_ID, 1),
+        (CV_SOURCE_ID, 1),
+    ]
 
 
 def test_the_same_replay_answers_202_with_the_same_handle(harness: _Harness) -> None:
