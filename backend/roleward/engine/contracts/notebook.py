@@ -33,6 +33,14 @@ an optional *lesson* reference on a note; D-04 has no `lesson:` prefix either, s
 the objective it was written against and the missing prefix stays a recorded grammar gap instead of
 an invented identifier.
 
+`NotebookNoteVersion` and `NotebookNoteList` are the additive v4 documents the notes transport
+publishes (I5.14, plan §7.3). They exist because the frozen v1 record states a note's identity and
+text but not the version a write addressed: D-04 puts a record's version on the store row, so the
+version the notes surface must answer with is a fact no v1 document can carry. Both are new
+documents rather than a new field on `NotebookNote`, so no published v1 file changed shape and no
+contract version moved. Neither adds a field an evidence judgement could use, so a versioned note
+is exactly as impossible to read as evidence as the record it reports on.
+
 Serialisation for E2's manifests: a pack's or a citation's payload is
 `model.model_dump(mode="json")` and its bytes come from
 `roleward.engine.ports.store.canonical_json_bytes`, the repository's one canonical JSON encoder
@@ -836,6 +844,85 @@ class NotebookNote(StrictModel):
     text: NoteText
     source_id: SourceId | None = None
     objective_id: ObjectiveId | None = None
+
+
+class NotebookNoteVersion(StrictModel):
+    """One versioned private note, as the notes surface reads and writes it (LKRES §3, §8).
+
+    `NotebookNote` is the frozen record a note is stored as and deliberately carries no version:
+    D-04 puts a record's version on the store row, not inside the payload, so no v1 document gained
+    a field here. This model is the additive v4 document the notes transport publishes instead, and
+    it adds exactly the one fact the record cannot state: the version a write addressed.
+
+    It is still never evidence. It repeats `NotebookNote`'s field set plus `version` and nothing
+    else, so it carries no method, assistance or claim-direction field, and its `note:<uuid7>`
+    identifier cannot satisfy B3's `Evidence` any more than the record's can.
+
+    Attributes:
+        id: `note:<uuid7>` identifier (D-04).
+        text: The learner's own text, stored exactly as written and never extracted into a claim or
+            an evidence record (LKRES §3, §8). It is the record's own `NoteText` rule, so a blank
+            note is refused here exactly as it is refused before storage; the 8 KiB UTF-8 ceiling
+            is the notes operation's bound, applied before a version is mentioned.
+        source_id: Optional source the note is attached to (LKRES §3 "optional ... source
+            reference").
+        objective_id: Optional objective the note was written against, standing in for the optional
+            *lesson* reference LKRES §3 names: D-04 defines no `lesson:` prefix (finding F-03).
+        version: Stored version of the note record, at least 1. A create is version 1 and an update
+            writes the next version, so a stale write is a version the client can compare rather
+            than an opaque refusal.
+    """
+
+    id: NoteId
+    text: NoteText
+    source_id: SourceId | None = None
+    objective_id: ObjectiveId | None = None
+    version: RecordVersion
+
+
+class NotebookNoteList(StrictModel):
+    """The journey's private notes, newest first, with the version each one carries.
+
+    LKRES §3 makes a note private preparation text, so this read publishes exactly the notes the
+    journey holds and nothing folded, scored or inferred from them: no count of evidence, no skill
+    and no assessment appears here, because a note is never read as work.
+
+    The entries are ordered newest first by the store's own commit instant, which is row metadata
+    (plan §6.2) rather than a note field: a note carries no timestamp, so this document states the
+    order as a contract the adapter honours instead of a property it can re-derive.
+
+    Attributes:
+        document_version: Version of the note listing itself, so a client can tell one read of the
+            list from another without diffing the entries. It advances with the notes it lists and
+            is independent of any single note's version.
+        notes: The journey's notes, newest first and each identifier once. A note removed with its
+            journey is simply absent, and an empty tuple is the honest answer for a journey that
+            has written none yet.
+    """
+
+    document_version: RecordVersion
+    notes: tuple[NotebookNoteVersion, ...] = ()
+
+    @model_validator(mode="after")
+    def _notes_are_distinct(self) -> Self:
+        """Refuse a listing that names one note twice.
+
+        Returns:
+            The validated listing unchanged.
+
+        Raises:
+            ValueError: If one note identifier appears twice. A repeated note would show one private
+                note twice in the learner's own list (LKRES §3). The newest-first order is not
+                checked here because a note carries no timestamp of its own; the adapter orders by
+                the stored commit instant, which is row metadata and not a note field.
+        """
+        identifiers = [note.id for note in self.notes]
+        if len(set(identifiers)) != len(identifiers):
+            raise ValueError(
+                "a note listing names each private note once; a repeated note:<uuid7> identifier "
+                "would show one note twice in the learner's own list (LKRES §3)."
+            )
+        return self
 
 
 class LearningNotebook(StrictModel):

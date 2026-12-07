@@ -45,6 +45,7 @@ from roleward.engine.contracts.envelope import RecordVersion
 from roleward.engine.contracts.goal import Goal
 from roleward.engine.contracts.goal_gap import GoalGap
 from roleward.engine.contracts.ids import RunId
+from roleward.engine.contracts.notebook import NotebookNoteList, NotebookNoteVersion
 from roleward.engine.contracts.path import ProgressCheck, SkillPathVersion
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.skill_profile import SkillProfileVersion
@@ -63,8 +64,10 @@ from roleward.engine.runtime.operation_registry import (
     I5_OPERATION_SPECS,
     I5_OPERATIONS,
     LIST_GOAL_TEMPLATES,
+    LIST_NOTES,
     LIST_SKILL_CATALOG,
     PREVIEW_PATH_CHANGE,
+    SAVE_NOTE,
     SAVE_SKILL_PROFILE,
     SET_GOAL,
     OperationHandler,
@@ -537,6 +540,8 @@ def test_the_result_documents_the_i5_reads_claim_are_the_frozen_v4_types() -> No
         DELETE_SOURCE: DeleteSourceResult,
         LIST_SKILL_CATALOG: SkillCatalog,
         LIST_GOAL_TEMPLATES: GoalTemplateCatalog,
+        SAVE_NOTE: NotebookNoteVersion,
+        LIST_NOTES: NotebookNoteList,
     }
 
     for spec in I5_OPERATION_SPECS:

@@ -44,7 +44,7 @@ from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import JOURNEYS, NOTEBOOKS, OWNERS, RECORDS
 from roleward.adapters.persistence.sqlite.store import SqliteRecordStore, read_transaction
 from roleward.engine.contracts.enums import CoverageState, ErrorCode
-from roleward.engine.contracts.ids import SourceId
+from roleward.engine.contracts.ids import NoteId, SourceId
 from roleward.engine.contracts.notebook import (
     Citation,
     CitationValidationState,
@@ -53,6 +53,7 @@ from roleward.engine.contracts.notebook import (
     LearningNotebook,
     LessonSourcePack,
     LessonSourcePackStatus,
+    NotebookNote,
     NotebookSelectionRevision,
     SourcePackRef,
 )
@@ -319,6 +320,83 @@ class _RecordingLibrary:
         self.commits.append((notebook, expected_version))
         return self._delegate.commit_notebook(
             scope, notebook, expected_version=expected_version, created_at=created_at
+        )
+
+    def stored_note(self, scope: Scope, note_id: NoteId) -> notebook.StoredNote:
+        """Record the call and delegate the scoped note read.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+            note_id: `note:<uuid7>` identifier to read.
+
+        Returns:
+            The stored note beside its version.
+
+        Raises:
+            NotFoundFailure: If this scope holds no such note.
+        """
+        self.calls.append("stored_note")
+        return self._delegate.stored_note(scope, note_id)
+
+    def notes(self, scope: Scope) -> tuple[notebook.StoredNote, ...]:
+        """Record the call and delegate the note listing.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+
+        Returns:
+            The stored notes, newest first.
+        """
+        self.calls.append("notes")
+        return self._delegate.notes(scope)
+
+    def reference_exists(self, scope: Scope, reference: str) -> bool:
+        """Record the call and delegate the scoped reference check.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+            reference: Identifier a note names.
+
+        Returns:
+            True when this scope holds a current record under that identifier.
+        """
+        self.calls.append("reference_exists")
+        return self._delegate.reference_exists(scope, reference)
+
+    def commit_note(
+        self,
+        scope: Scope,
+        note: NotebookNote,
+        *,
+        expected_version: int | None,
+        notebook: LearningNotebook | None,
+        expected_notebook_version: int | None,
+        created_at: datetime,
+    ) -> int:
+        """Record the call and delegate the atomic note-and-notebook commit.
+
+        The parameter name `notebook` matches the protocol it satisfies, so the module of that name
+        is not reachable inside this body; every annotation here is therefore the imported model.
+
+        Args:
+            scope: Owner and journey the note belongs to.
+            note: The note payload to store.
+            expected_version: Version the caller read, or `None` for a create.
+            notebook: The notebook payload to write, or `None`.
+            expected_notebook_version: Version of the notebook row replaced.
+            created_at: Commit timestamp from the caller's clock.
+
+        Returns:
+            The committed note version.
+        """
+        self.calls.append("commit_note")
+        return self._delegate.commit_note(
+            scope,
+            note,
+            expected_version=expected_version,
+            notebook=notebook,
+            expected_notebook_version=expected_notebook_version,
+            created_at=created_at,
         )
 
 
