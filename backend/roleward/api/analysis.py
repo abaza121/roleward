@@ -448,9 +448,10 @@ MAX_FIXTURE_TOPICS: Final[int] = 3
 #: Prompt version the two analyst tasks resolve their prompt tree and scripted response with. The
 #: analysts are the only tasks this service calls, so the version is pinned here once and travels
 #: with the run pin, the gateway and the result; `contract-probe` and every other task stay on `v1`
-#: because no other gateway is constructed here. A missing `v2` entry raises the gateway's
-#: `MissingFixtureError`; there is no fallback to an earlier version.
-ANALYST_PROMPT_VERSION: Final[str] = "v2"
+#: because no other gateway is constructed here. A missing `v3` entry raises the gateway's
+#: `MissingFixtureError`; there is no fallback to an earlier version, and a stored result keeps the
+#: version it recorded so an earlier completed analysis stays readable.
+ANALYST_PROMPT_VERSION: Final[str] = "v3"
 
 #: Prompt version the Gap Analyst task resolves its prompt tree and scripted response with. The gap
 #: analysis is its own task with its own output document, so it pins its own version: a later gap
