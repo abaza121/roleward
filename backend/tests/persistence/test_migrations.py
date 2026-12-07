@@ -93,9 +93,10 @@ from roleward.engine.ports.store import InvalidDocumentFailure
 ALEMBIC_CONFIG_PATH: Final[Path] = Path(__file__).resolve().parents[2] / "alembic.ini"
 
 #: Application tables revision `0001_init`, revision `0002_accounts_and_sessions`, revision
-#: `0004_i1_records`, revision `0005_i2_i4_derived` and revision `0006_goal_layer` must create (plan
-#: section 6.2 plus H1's two auth tables, I1's catalog and checkpoints, the I2-I4 derived and
-#: accounting tables, and the two I5 versioned goal-layer tables).
+#: `0004_i1_records`, revision `0005_i2_i4_derived`, revision `0006_goal_layer` and revision
+#: `0007_analysis_work_items` must create (plan section 6.2 plus H1's two auth tables, I1's catalog
+#: and checkpoints, the I2-I4 derived and accounting tables, the two I5 versioned goal-layer tables
+#: and the analysis work registry the async inference work joins through).
 EXPECTED_TABLES: Final[frozenset[str]] = frozenset(
     {
         "owners",
@@ -118,6 +119,7 @@ EXPECTED_TABLES: Final[frozenset[str]] = frozenset(
         "spend_ledger",
         "goals",
         "skill_profiles",
+        "analysis_work_items",
     }
 )
 
@@ -183,8 +185,8 @@ EXPECTED_INDEXES: Final[dict[str, tuple[str, tuple[str, ...]]]] = {
     ),
 }
 
-#: Head revision the whole revision set produces; X5.04 appends `0006` to `0005`.
-EXPECTED_HEAD: Final[str] = "0006"
+#: Head revision the whole revision set produces; INF-A01 appends `0007` to `0006`.
+EXPECTED_HEAD: Final[str] = "0007"
 
 #: Tables owned by Alembic or SQLite rather than by a revision, so a downgrade leaves them.
 SYSTEM_TABLES: Final[frozenset[str]] = frozenset({"alembic_version", "sqlite_sequence"})
@@ -567,14 +569,16 @@ def test_upgrade_from_0001_adds_the_auth_tables_without_rebuilding_the_baseline(
         "spend_ledger",
         "goals",
         "skill_profiles",
+        "analysis_work_items",
     }
     assert _application_tables(database_path) == EXPECTED_TABLES
     upgraded_ddl = _stored_ddl(database_path)
     # Additive means additive: `0002` adds two tables and one index, `0003` the one-active index,
-    # `0004` three tables, four indexes and two nullable `operation_runs` columns, and `0005` seven
+    # `0004` three tables, four indexes and two nullable `operation_runs` columns, `0005` seven
     # tables, eight indexes, three FTS triggers and eight appended columns on `journeys` and
-    # `operation_runs`. Only the last two touch a `0001` object, and only by appending column
-    # definitions in place; no baseline table is rebuilt and no baseline index is recreated.
+    # `operation_runs`, and `0007` one table with its four indexes. Only the last two touch a `0001`
+    # object, and only by appending column definitions in place; no baseline table is rebuilt and no
+    # baseline index is recreated.
     assert set(upgraded_ddl) - set(baseline_ddl) == {
         "table:accounts",
         "table:sessions",
@@ -590,6 +594,7 @@ def test_upgrade_from_0001_adds_the_auth_tables_without_rebuilding_the_baseline(
         "table:spend_ledger",
         "table:goals",
         "table:skill_profiles",
+        "table:analysis_work_items",
         "index:ix_sessions_expires_at",
         "index:uq_journeys_one_active",
         "index:uq_records_source_single_version",
@@ -604,6 +609,10 @@ def test_upgrade_from_0001_adds_the_auth_tables_without_rebuilding_the_baseline(
         "index:ix_spend_ledger_owner_id_recorded_at",
         "index:ix_spend_ledger_run_id",
         "index:ix_operation_runs_status_lease_expires_at",
+        "index:ix_analysis_work_items_owner_id_journey_id_kind_created_at",
+        "index:ix_analysis_work_items_state_lease_expires_at",
+        "index:ix_analysis_work_items_parent_work_item_id_stage",
+        "index:ix_analysis_work_items_compatibility_digest",
         "trigger:trg_passages_fts_insert",
         "trigger:trg_passages_fts_delete",
         "trigger:trg_passages_fts_update",

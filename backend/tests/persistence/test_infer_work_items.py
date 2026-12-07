@@ -1,0 +1,834 @@
+"""INF-A01: the durable analysis work registry, its indexes, scope, ordering and cascades.
+
+Each test pins one clause of the card, and together they prove the additive seam the async analysis
+work depends on without any admission, worker or route.
+
+* **A fresh database has it.** An empty file migrates to the head revision with
+  `analysis_work_items`, every documented column in order, and the four documented indexes.
+* **An upgraded database keeps every earlier row.** A database written before this revision reads
+  back unchanged through the projection onto its own columns, records the new head, and accepts a
+  work item beside the analysis run it already stores.
+* **Append is idempotent and reads are scoped.** Re-appending one identifier returns the stored row
+  instead of overwriting its lease, and a foreign owner or journey is invisible.
+* **`latest` is deterministic.** The newest `created_at` wins and the identifier breaks the tie.
+* **`children` is ordered by stage.** `job`, `candidate`, `gaps` — the order the workflow runs them
+  — and a foreign parent's children stay invisible.
+* **Deletion cascades.** A journey deletion and an account deletion both remove the work recorded
+  against them, and a retry survives its predecessor with the link cleared.
+* **The registry stores no content.** The column set carries no request, source, prompt, model
+  output, URL or token column, so a status read has nothing private to redact.
+
+Everything is synthetic and offline. Databases are real migrated SQLite files: the fresh cases run
+`alembic upgrade` on a temporary path and the rest copy the session template through
+`migrated_db_path`, so WAL, foreign keys, the busy timeout and the check constraints behave exactly
+as the deployment does.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Final
+
+import pytest
+import sqlalchemy as sa
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import Engine, delete, insert, select
+
+from roleward.adapters.persistence.sqlite.analysis_work_items import (
+    AnalysisWorkItem,
+    AnalysisWorkItemStore,
+    WorkItemKind,
+    WorkItemPhase,
+    WorkItemStage,
+    WorkItemState,
+)
+from roleward.adapters.persistence.sqlite.engine import (
+    DATABASE_PATH_ENV,
+    connection_scope,
+    create_sqlite_engine,
+)
+from roleward.adapters.persistence.sqlite.metadata import (
+    ANALYSIS_WORK_ITEMS,
+    JOURNEYS,
+    OPERATION_RUNS,
+    OWNERS,
+)
+from roleward.adapters.persistence.sqlite.store import read_transaction, write_transaction
+from roleward.engine.contracts.enums import ErrorCode
+from roleward.engine.contracts.scope import Scope
+from roleward.engine.runtime.errors import NotFoundFailure
+
+#: Alembic configuration for this checkout: `backend/tests/persistence/` -> `backend/`.
+ALEMBIC_CONFIG_PATH: Final[Path] = Path(__file__).resolve().parents[2] / "alembic.ini"
+
+#: The table this revision adds and the one it must leave alone.
+WORK_TABLE: Final[str] = "analysis_work_items"
+
+#: Every column of `analysis_work_items`, in the physical order the revision creates them.
+EXPECTED_COLUMNS: Final[tuple[str, ...]] = (
+    "work_item_id",
+    "owner_id",
+    "journey_id",
+    "kind",
+    "stage",
+    "parent_work_item_id",
+    "retry_of_work_item_id",
+    "run_id",
+    "state",
+    "phase",
+    "revision",
+    "attempt_generation",
+    "lease_token",
+    "lease_expires_at",
+    "dispatch_started_at",
+    "reservation_id",
+    "reserved_cost_micros",
+    "compatibility_digest",
+    "error_code",
+    "created_at",
+    "updated_at",
+)
+
+#: The four documented query paths, with the columns each one covers.
+EXPECTED_INDEXES: Final[dict[str, tuple[str, ...]]] = {
+    "ix_analysis_work_items_owner_id_journey_id_kind_created_at": (
+        "owner_id",
+        "journey_id",
+        "kind",
+        "created_at",
+    ),
+    "ix_analysis_work_items_state_lease_expires_at": ("state", "lease_expires_at"),
+    "ix_analysis_work_items_parent_work_item_id_stage": ("parent_work_item_id", "stage"),
+    "ix_analysis_work_items_compatibility_digest": ("compatibility_digest",),
+}
+
+#: The store's one invariant about timestamps: every stored instant carries an offset.
+FIXED_TIME: Final[datetime] = datetime(2026, 12, 11, 9, 30, tzinfo=UTC)
+FIXED_TIMESTAMP: Final[str] = FIXED_TIME.isoformat()
+
+#: A later instant, so `latest` has a real order to decide rather than a tie.
+LATER_TIME: Final[datetime] = FIXED_TIME + timedelta(minutes=5)
+LATER_TIMESTAMP: Final[str] = LATER_TIME.isoformat()
+
+#: The two synthetic principals and their two journeys.
+OWNER: Final[str] = "owner:infer-work"
+OTHER_OWNER: Final[str] = "owner:infer-work-other"
+JOURNEY: Final[str] = "journey:0190f3a0-5000-7000-8000-0000000a0001"
+OTHER_JOURNEY: Final[str] = "journey:0190f3a0-5000-7000-8000-0000000a0002"
+STRANGER_JOURNEY: Final[str] = "journey:0190f3a0-5000-7000-8000-0000000a0003"
+
+#: The two scopes the store is called with.
+SCOPE: Final[Scope] = Scope(owner_id=OWNER, journey_id=JOURNEY)
+OTHER_SCOPE: Final[Scope] = Scope(owner_id=OTHER_OWNER, journey_id=STRANGER_JOURNEY)
+
+#: An owner-scoped call: the registry holds no owner-scoped row, so it must read nothing.
+OWNER_ONLY_SCOPE: Final[Scope] = Scope(owner_id=OWNER, journey_id=None)
+
+#: Registry identifiers, shaped `work:<uuid7>` as the card states.
+PARENT: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b0001"
+JOB_CHILD: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b0002"
+CANDIDATE_CHILD: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b0003"
+GAPS_CHILD: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b0004"
+RETRY: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b0005"
+LATEST_JOB: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b0006"
+EARLIER_JOB: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b0007"
+TIE_ONE: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b0008"
+TIE_TWO: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b0009"
+OTHER_PARENT: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b000a"
+OTHER_CHILD: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b000b"
+#: A job parent that belongs to this owner's second journey, because an identifier is global.
+SECOND_JOURNEY_JOB: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b000c"
+#: A retry of a work item of the account under deletion, scoped to another owner's journey.
+CROSS_OWNER_RETRY: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b000d"
+UNKNOWN: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b00ff"
+
+#: The analysis run a work item commits through, and its idempotency key.
+RUN: Final[str] = "run:0190f3a0-5000-7000-8000-0000000c0001"
+RUN_KEY: Final[str] = "infer-work-01:analyse-job:0001"
+
+#: Column-name fragments that would mean the registry had started storing content or a secret.
+#: `lease_token` is deliberately absent: it is the opaque claim fence the card requires, not a
+#: credential, and `token` as a bare fragment would also match the word inside unrelated columns.
+FORBIDDEN_COLUMN_FRAGMENTS: Final[tuple[str, ...]] = (
+    "text",
+    "payload",
+    "prompt",
+    "title",
+    "content",
+    "excerpt",
+    "message",
+    "url",
+    "uri",
+    "secret",
+    "password",
+    "body",
+    "markdown",
+    "snapshot",
+    "locator",
+    "response",
+    "reasoning",
+)
+
+
+def _alembic_config(monkeypatch: pytest.MonkeyPatch, database_path: Path) -> Config:
+    """Point one Alembic run at `database_path` through the documented environment variable.
+
+    Args:
+        monkeypatch: pytest patcher; the variable is restored when the test ends.
+        database_path: Database file the revision set should migrate.
+
+    Returns:
+        A config for `backend/alembic.ini`, whose script location is this checkout's migrations.
+    """
+    monkeypatch.setenv(DATABASE_PATH_ENV, str(database_path))
+    return Config(str(ALEMBIC_CONFIG_PATH))
+
+
+@contextmanager
+def _engine(database_path: Path) -> Generator[Engine]:
+    """Yield a production-shaped engine for one database and dispose it afterwards.
+
+    Args:
+        database_path: Database file to open; the pragma listener is attached by the factory.
+
+    Yields:
+        The engine. Disposal releases the file handle and checkpoints the WAL sidecar.
+    """
+    engine = create_sqlite_engine(database_path)
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+
+
+def _column_names(database_path: Path, table_name: str) -> tuple[str, ...]:
+    """Return one table's column names in the order SQLite stores them.
+
+    Args:
+        database_path: Database file to inspect.
+        table_name: Table whose columns are wanted.
+
+    Returns:
+        Column names as stored, which is the order the revision created and the metadata declares.
+    """
+    with _engine(database_path) as engine:
+        return tuple(str(column["name"]) for column in sa.inspect(engine).get_columns(table_name))
+
+
+def _indexes(database_path: Path, table_name: str) -> dict[str, tuple[str, ...]]:
+    """Return one table's indexes as name to covered columns.
+
+    Args:
+        database_path: Database file to inspect.
+        table_name: Table whose indexes are wanted.
+
+    Returns:
+        Index name to its column tuple, so an index's shape is asserted and not only its name.
+    """
+    with _engine(database_path) as engine:
+        return {
+            str(index["name"]): tuple(str(name) for name in index["column_names"])
+            for index in sa.inspect(engine).get_indexes(table_name)
+        }
+
+
+def _stored_ddl(database_path: Path) -> dict[str, str]:
+    """Return the DDL SQLite stored for every table and index of a database.
+
+    Args:
+        database_path: Database file to inspect.
+
+    Returns:
+        Mapping of `"<type>:<name>"` to its `CREATE` statement, excluding SQLite's own bookkeeping.
+        Comparing two snapshots is how an additive upgrade is proved.
+    """
+    with _engine(database_path) as engine, connection_scope(engine) as connection:
+        rows = (
+            connection.exec_driver_sql(
+                "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+            )
+            .mappings()
+            .all()
+        )
+    return {f"{row['type']}:{row['name']}": str(row["sql"] or "") for row in rows}
+
+
+def _row_snapshot(database_path: Path) -> dict[str, list[dict[str, object]]]:
+    """Read every row of every table as plain column values.
+
+    Args:
+        database_path: Database file to read.
+
+    Returns:
+        Table name to its rows in primary-key order. Two databases holding the same values produce
+        equal snapshots, which is how an upgrade proves it left every existing row alone.
+    """
+    snapshot: dict[str, list[dict[str, object]]] = {}
+    with _engine(database_path) as engine:
+        with connection_scope(engine) as connection:
+            names = [
+                str(row[0])
+                for row in connection.exec_driver_sql(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' "
+                    "AND name NOT LIKE 'sqlite_%' AND name != 'alembic_version'"
+                ).all()
+            ]
+        for table_name in sorted(names):
+            table = sa.Table(table_name, sa.MetaData(), autoload_with=engine)
+            with connection_scope(engine) as connection:
+                rows = connection.execute(select(table)).mappings().all()
+            snapshot[table_name] = [dict(row) for row in rows]
+    return snapshot
+
+
+def _head(database_path: Path) -> str:
+    """Return the revision one database records.
+
+    Args:
+        database_path: Database file to read.
+
+    Returns:
+        The recorded revision identifier.
+    """
+    with _engine(database_path) as engine, connection_scope(engine) as connection:
+        return str(
+            connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
+        )
+
+
+def _seed_principals(engine: Engine) -> None:
+    """Insert the two owners and their journeys, one migration revision's worth of scaffolding.
+
+    Args:
+        engine: This test's engine.
+    """
+    with write_transaction(engine) as connection:
+        for owner_id in (OWNER, OTHER_OWNER):
+            connection.execute(insert(OWNERS).values(owner_id=owner_id, created_at=FIXED_TIMESTAMP))
+        for journey_id, owner_id, title in (
+            (JOURNEY, OWNER, "Synthetic work-registry journey"),
+            (OTHER_JOURNEY, OWNER, "Synthetic second journey of the same owner"),
+            (STRANGER_JOURNEY, OTHER_OWNER, "Synthetic foreign journey"),
+        ):
+            connection.execute(
+                insert(JOURNEYS).values(
+                    journey_id=journey_id,
+                    owner_id=owner_id,
+                    mode="career_transition",
+                    status="paused",
+                    title=title,
+                    target_date=None,
+                    hours_per_week=6,
+                    capacity_minutes=[360],
+                    updated_at=FIXED_TIMESTAMP,
+                    version=1,
+                )
+            )
+
+
+def _insert_run(engine: Engine, *, run_id: str = RUN, journey_id: str = JOURNEY) -> None:
+    """Insert one completed analysis run a work item can name.
+
+    Args:
+        engine: This test's engine.
+        run_id: Run identifier to store.
+        journey_id: Journey the run is scoped to.
+    """
+    with write_transaction(engine) as connection:
+        connection.execute(
+            insert(OPERATION_RUNS).values(
+                run_id=run_id,
+                operation="analyse_job",
+                owner_id=OWNER,
+                journey_id=journey_id,
+                idempotency_key=RUN_KEY,
+                input_versions={"expected_versions": {}},
+                status="complete",
+                attempt_count=0,
+                started_at=FIXED_TIMESTAMP,
+                finished_at=FIXED_TIMESTAMP,
+            )
+        )
+
+
+def _item(
+    work_item_id: str,
+    *,
+    owner_id: str = OWNER,
+    journey_id: str = JOURNEY,
+    kind: WorkItemKind = WorkItemKind.REVIEW,
+    stage: WorkItemStage | None = None,
+    parent_work_item_id: str | None = None,
+    retry_of_work_item_id: str | None = None,
+    run_id: str | None = RUN,
+    state: WorkItemState = WorkItemState.QUEUED,
+    phase: WorkItemPhase | None = WorkItemPhase.QUEUED,
+    created_at: datetime | None = FIXED_TIME,
+    error_code: ErrorCode | None = None,
+) -> AnalysisWorkItem:
+    """Build one registry row with the fixture defaults a test does not override.
+
+    Args:
+        work_item_id: `work:<uuid7>` identifier of the row.
+        owner_id: Owner the row is scoped to.
+        journey_id: Journey the row is scoped to.
+        kind: Operation family of the row.
+        stage: Child stage, or `None` on a parent.
+        parent_work_item_id: Parent the row is a step of, or `None`.
+        retry_of_work_item_id: Attempt the row continues, or `None`.
+        run_id: Analysis run the row commits through, or `None`.
+        state: Outcome the row reports.
+        phase: Execution marker, or `None`.
+        created_at: Instant the row records, or `None` to default it from the caller's `now`.
+        error_code: Closed failure code, or `None`.
+
+    Returns:
+        A valid work item whose lease, hold and counters are the "nothing has happened yet" values.
+    """
+    return AnalysisWorkItem(
+        work_item_id=work_item_id,
+        owner_id=owner_id,
+        journey_id=journey_id,
+        kind=kind,
+        stage=stage,
+        parent_work_item_id=parent_work_item_id,
+        retry_of_work_item_id=retry_of_work_item_id,
+        run_id=run_id,
+        state=state,
+        phase=phase,
+        revision=1,
+        attempt_generation=0,
+        lease_token=None,
+        lease_expires_at=None,
+        dispatch_started_at=None,
+        reservation_id=None,
+        reserved_cost_micros=None,
+        compatibility_digest=None,
+        error_code=error_code,
+        created_at=created_at,
+        updated_at=created_at,
+    )
+
+
+@pytest.fixture()
+def engine(migrated_db_path: Path) -> Generator[Engine]:
+    """Open one engine on this test's private migrated database.
+
+    Args:
+        migrated_db_path: Copy of the session's upgraded template.
+
+    Yields:
+        The engine; it is disposed afterwards so the file and its WAL sidecar are released.
+    """
+    created = create_sqlite_engine(migrated_db_path)
+    try:
+        yield created
+    finally:
+        created.dispose()
+
+
+def test_a_fresh_database_has_the_work_item_registry_and_its_indexes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty file reaches the head with the registry, every column and the four indexes."""
+    database_path = tmp_path / "fresh.sqlite3"
+    config = _alembic_config(monkeypatch, database_path)
+
+    command.upgrade(config, "head")
+
+    with _engine(database_path) as engine:
+        assert WORK_TABLE in sa.inspect(engine).get_table_names()
+    assert _column_names(database_path, WORK_TABLE) == EXPECTED_COLUMNS
+    assert _indexes(database_path, WORK_TABLE) == EXPECTED_INDEXES
+    # The revision is the new head, and every table it did not touch is still there.
+    assert _head(database_path) == "0007"
+    ddl = _stored_ddl(database_path)
+    assert "table:owners" in ddl and "table:operation_runs" in ddl
+    work_ddl = ddl[f"table:{WORK_TABLE}"]
+    # The closed vocabularies, both cascade rules and the self-references are in the stored DDL,
+    # because SQLite reflection cannot report a check constraint.
+    assert "CONSTRAINT ck_analysis_work_items_kind_known" in work_ddl
+    assert "CONSTRAINT ck_analysis_work_items_stage_known" in work_ddl
+    assert "CONSTRAINT ck_analysis_work_items_state_known" in work_ddl
+    assert "CONSTRAINT ck_analysis_work_items_phase_known" in work_ddl
+    assert "CONSTRAINT ck_analysis_work_items_revision_positive" in work_ddl
+    assert "CONSTRAINT ck_analysis_work_items_attempt_generation_non_negative" in work_ddl
+    assert "CONSTRAINT ck_analysis_work_items_reserved_cost_non_negative" in work_ddl
+    assert "fk_analysis_work_items_owner_id_owners" in work_ddl
+    assert "fk_analysis_work_items_journey_id_journeys" in work_ddl
+    assert "fk_analysis_work_items_parent_work_item_id_analysis_work_items" in work_ddl
+    assert "fk_analysis_work_items_retry_of_work_item_id_analysis_work_items" in work_ddl
+    assert "fk_analysis_work_items_run_id_operation_runs" in work_ddl
+    assert work_ddl.count("ON DELETE CASCADE") == 4
+    assert work_ddl.count("ON DELETE SET NULL") == 1
+
+
+def test_an_upgraded_database_preserves_existing_analysis_runs_and_accepts_a_work_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A database at `0006` keeps every stored value and gains the registry on top of it."""
+    database_path = tmp_path / "from-0006.sqlite3"
+    config = _alembic_config(monkeypatch, database_path)
+
+    command.upgrade(config, "0006")
+    baseline_ddl = _stored_ddl(database_path)
+    with _engine(database_path) as engine, connection_scope(engine) as connection:
+        connection.execute(insert(OWNERS).values(owner_id=OWNER, created_at=FIXED_TIMESTAMP))
+        connection.execute(
+            insert(JOURNEYS).values(
+                journey_id=JOURNEY,
+                owner_id=OWNER,
+                mode="career_transition",
+                status="paused",
+                title="Synthetic pre-revision journey",
+                target_date=None,
+                hours_per_week=6,
+                capacity_minutes=[360],
+                updated_at=FIXED_TIMESTAMP,
+                version=1,
+            )
+        )
+        connection.execute(
+            insert(OPERATION_RUNS).values(
+                run_id=RUN,
+                operation="analyse_job",
+                owner_id=OWNER,
+                journey_id=JOURNEY,
+                idempotency_key=RUN_KEY,
+                input_versions={"expected_versions": {}},
+                status="complete",
+                attempt_count=0,
+                started_at=FIXED_TIMESTAMP,
+                finished_at=FIXED_TIMESTAMP,
+            )
+        )
+        connection.commit()
+    before = _row_snapshot(database_path)
+
+    command.upgrade(config, "head")
+
+    after = _row_snapshot(database_path)
+    for table_name, rows in before.items():
+        if not rows:
+            assert after[table_name] == [], table_name
+            continue
+        columns = tuple(rows[0])
+        assert len(after[table_name]) == len(rows), table_name
+        projected = [{column: row[column] for column in columns} for row in after[table_name]]
+        assert projected == rows, table_name
+    # The registry arrives empty: this revision stores no work item of its own.
+    assert after[WORK_TABLE] == []
+    # Additive means additive: only the new table and its indexes are new objects, and no earlier
+    # object's stored DDL changed at all.
+    upgraded_ddl = _stored_ddl(database_path)
+    added = set(upgraded_ddl) - set(baseline_ddl)
+    assert added == {f"table:{WORK_TABLE}", *(f"index:{name}" for name in EXPECTED_INDEXES)}
+    assert not [name for name in baseline_ddl if upgraded_ddl.get(name) != baseline_ddl[name]]
+    assert _head(database_path) == "0007"
+
+    # The upgraded database accepts work that names the run it preserved.
+    with _engine(database_path) as engine:
+        stored = AnalysisWorkItemStore(engine).append(_item(PARENT), now=FIXED_TIME)
+        assert stored.work_item_id == PARENT
+        assert stored.run_id == RUN
+        assert stored.revision == 1
+        assert stored.attempt_generation == 0
+        assert stored.created_at == FIXED_TIME
+        assert stored.updated_at == FIXED_TIME
+
+
+def test_append_is_idempotent_and_read_filters_by_owner_and_journey(
+    migrated_db_path: Path, engine: Engine
+) -> None:
+    """Re-appending one identifier returns the stored row, and a foreign scope sees nothing."""
+    _seed_principals(engine)
+    _insert_run(engine)
+    store = AnalysisWorkItemStore(engine)
+
+    first = store.append(_item(PARENT), now=FIXED_TIME)
+    # A second append of the same identifier carries a different state, and must not overwrite the
+    # first row's lease, generation or state: a retry is a new attempt, never an edit of this one.
+    changed = _item(PARENT, state=WorkItemState.RUNNING, phase=WorkItemPhase.REQUESTING_MODEL)
+    second = store.append(changed, now=LATER_TIME)
+
+    assert first == second
+    assert second.state is WorkItemState.QUEUED
+    assert second.phase is WorkItemPhase.QUEUED
+    assert second.updated_at == FIXED_TIME
+    assert store.read(SCOPE, PARENT) == first
+    # The foreign owner, the same owner's other journey and the owner-scoped call all read nothing,
+    # and each raises the one not-found that carries no details.
+    for scope in (OTHER_SCOPE, Scope(owner_id=OWNER, journey_id=OTHER_JOURNEY), OWNER_ONLY_SCOPE):
+        with pytest.raises(NotFoundFailure) as refused:
+            store.read(scope, PARENT)
+        assert refused.value.code is ErrorCode.NOT_FOUND
+        assert dict(refused.value.details) == {}
+        assert str(refused.value) == str(NotFoundFailure())
+    # An unknown identifier is the identical failure, so absence is not an oracle.
+    with pytest.raises(NotFoundFailure) as unknown:
+        store.read(SCOPE, UNKNOWN)
+    assert str(unknown.value) == str(refused.value)
+    # Appending a foreign row at the same identifier is a not-found too, not a second row.
+    with pytest.raises(NotFoundFailure):
+        store.append(
+            _item(
+                PARENT,
+                owner_id=OTHER_OWNER,
+                journey_id=STRANGER_JOURNEY,
+                run_id=None,
+            ),
+            now=FIXED_TIME,
+        )
+    with read_transaction(engine) as connection:
+        assert (
+            connection.execute(
+                select(sa.func.count()).select_from(ANALYSIS_WORK_ITEMS)
+            ).scalar_one()
+            == 1
+        )
+
+
+def test_latest_returns_the_newest_item_of_one_kind_in_scope(
+    migrated_db_path: Path, engine: Engine
+) -> None:
+    """`latest` picks the newest `created_at` of one kind, ties broken by the identifier."""
+    _seed_principals(engine)
+    _insert_run(engine)
+    store = AnalysisWorkItemStore(engine)
+
+    store.append(_item(EARLIER_JOB, kind=WorkItemKind.JOB, created_at=FIXED_TIME), now=FIXED_TIME)
+    store.append(
+        _item(LATEST_JOB, kind=WorkItemKind.JOB, created_at=LATER_TIME),
+        now=LATER_TIME,
+    )
+    # A review parent is a different family, so it never displaces the newest job.
+    store.append(_item(PARENT, kind=WorkItemKind.REVIEW), now=LATER_TIME)
+    # A second journey of the same owner is out of this scope's read.
+    store.append(
+        _item(
+            SECOND_JOURNEY_JOB,
+            journey_id=OTHER_JOURNEY,
+            kind=WorkItemKind.JOB,
+            created_at=LATER_TIME,
+            run_id=None,
+        ),
+        now=LATER_TIME,
+    )
+    assert store.latest(SCOPE, WorkItemKind.JOB.value) is not None
+    assert store.latest(SCOPE, WorkItemKind.JOB.value).work_item_id == LATEST_JOB  # type: ignore[union-attr]
+    assert store.latest(SCOPE, WorkItemKind.REVIEW.value).work_item_id == PARENT  # type: ignore[union-attr]
+    assert store.latest(OTHER_SCOPE, WorkItemKind.JOB.value) is None
+    assert (
+        store.latest(
+            Scope(owner_id=OWNER, journey_id=OTHER_JOURNEY), WorkItemKind.JOB.value
+        ).work_item_id
+        == SECOND_JOURNEY_JOB
+    )  # type: ignore[union-attr]
+
+    # Two rows at one frozen instant are decided by the identifier, so a reload sees one answer.
+    store.append(_item(TIE_ONE, kind=WorkItemKind.JOB, created_at=LATER_TIME), now=LATER_TIME)
+    store.append(_item(TIE_TWO, kind=WorkItemKind.JOB, created_at=LATER_TIME), now=LATER_TIME)
+    for _ in range(2):
+        newest = store.latest(SCOPE, WorkItemKind.JOB.value)
+        assert newest is not None
+        assert newest.work_item_id == TIE_TWO
+
+
+def test_children_are_ordered_by_stage_and_foreign_scope_is_invisible(
+    migrated_db_path: Path, engine: Engine
+) -> None:
+    """Children come back in workflow stage order, and another scope's children never appear."""
+    _seed_principals(engine)
+    _insert_run(engine)
+    store = AnalysisWorkItemStore(engine)
+
+    store.append(_item(PARENT, kind=WorkItemKind.REVIEW), now=FIXED_TIME)
+    # Inserted in an order that alphabetical sorting of the stage names would get wrong, so the
+    # assertion is about the workflow order rather than about SQLite's default collation.
+    for child, stage in (
+        (GAPS_CHILD, WorkItemStage.GAPS),
+        (CANDIDATE_CHILD, WorkItemStage.CANDIDATE),
+        (JOB_CHILD, WorkItemStage.JOB),
+    ):
+        store.append(
+            _item(
+                child,
+                kind=WorkItemKind.REVIEW,
+                stage=stage,
+                parent_work_item_id=PARENT,
+                state=WorkItemState.PENDING,
+                phase=None,
+            ),
+            now=FIXED_TIME,
+        )
+    # A child of a foreign parent, and a child of a parent of this owner's other journey.
+    store.append(
+        _item(
+            OTHER_PARENT,
+            owner_id=OTHER_OWNER,
+            journey_id=STRANGER_JOURNEY,
+            kind=WorkItemKind.REVIEW,
+            run_id=None,
+        ),
+        now=FIXED_TIME,
+    )
+    store.append(
+        _item(
+            OTHER_CHILD,
+            owner_id=OTHER_OWNER,
+            journey_id=STRANGER_JOURNEY,
+            kind=WorkItemKind.REVIEW,
+            stage=WorkItemStage.JOB,
+            parent_work_item_id=OTHER_PARENT,
+            run_id=None,
+        ),
+        now=FIXED_TIME,
+    )
+
+    children = store.children(SCOPE, PARENT)
+
+    assert tuple(child.stage for child in children) == (
+        WorkItemStage.JOB,
+        WorkItemStage.CANDIDATE,
+        WorkItemStage.GAPS,
+    )
+    assert tuple(child.work_item_id for child in children) == (
+        JOB_CHILD,
+        CANDIDATE_CHILD,
+        GAPS_CHILD,
+    )
+    # A foreign parent has no visible children, which is the same answer an unknown parent gives.
+    assert store.children(SCOPE, OTHER_PARENT) == ()
+    assert store.children(SCOPE, UNKNOWN) == ()
+    assert store.children(OWNER_ONLY_SCOPE, PARENT) == ()
+
+
+def test_journey_and_account_deletion_cascade_the_work_items(
+    engine: Engine,
+) -> None:
+    """Deleting a journey or an account removes its work; a retry survives its predecessor."""
+    _seed_principals(engine)
+    _insert_run(engine)
+    store = AnalysisWorkItemStore(engine)
+
+    store.append(_item(PARENT, kind=WorkItemKind.REVIEW), now=FIXED_TIME)
+    store.append(
+        _item(
+            JOB_CHILD,
+            kind=WorkItemKind.REVIEW,
+            stage=WorkItemStage.JOB,
+            parent_work_item_id=PARENT,
+            state=WorkItemState.PENDING,
+            phase=None,
+        ),
+        now=FIXED_TIME,
+    )
+    # A retry of the job child on a journey of the same owner, so it survives the first journey's
+    # deletion and its link to the removed attempt is cleared rather than its row being removed.
+    store.append(
+        _item(
+            RETRY,
+            journey_id=OTHER_JOURNEY,
+            kind=WorkItemKind.REVIEW,
+            stage=WorkItemStage.JOB,
+            retry_of_work_item_id=JOB_CHILD,
+            run_id=None,
+        ),
+        now=FIXED_TIME,
+    )
+    # A retry another owner holds pointing at this account's attempt: the attempt's deletion clears
+    # that link instead of removing a row this owner is still owed an answer for.
+    store.append(
+        _item(
+            CROSS_OWNER_RETRY,
+            owner_id=OTHER_OWNER,
+            journey_id=STRANGER_JOURNEY,
+            kind=WorkItemKind.REVIEW,
+            stage=WorkItemStage.CANDIDATE,
+            retry_of_work_item_id=PARENT,
+            run_id=None,
+        ),
+        now=FIXED_TIME,
+    )
+    store.append(
+        _item(
+            OTHER_PARENT,
+            owner_id=OTHER_OWNER,
+            journey_id=STRANGER_JOURNEY,
+            kind=WorkItemKind.REVIEW,
+            retry_of_work_item_id=None,
+            run_id=None,
+        ),
+        now=FIXED_TIME,
+    )
+
+    # Deleting the first journey removes its parent and child, and leaves the retry and the other
+    # account's rows alone with every link to a removed row cleared.
+    with write_transaction(engine) as connection:
+        connection.execute(delete(JOURNEYS).where(JOURNEYS.c.journey_id == JOURNEY))
+    with read_transaction(engine) as connection:
+        remaining = {
+            str(row.work_item_id): row.retry_of_work_item_id
+            for row in connection.execute(select(ANALYSIS_WORK_ITEMS)).all()
+        }
+    assert remaining == {RETRY: None, CROSS_OWNER_RETRY: None, OTHER_PARENT: None}
+    assert (
+        AnalysisWorkItemStore(engine)
+        .read(Scope(owner_id=OWNER, journey_id=OTHER_JOURNEY), RETRY)
+        .retry_of_work_item_id
+        is None
+    )
+
+    # Account deletion is sequenced: the journeys of the account go first — which is what removes
+    # the rest of its work through the journey rule — and only then the anchor row, because
+    # `journeys` deliberately refuses to cascade from `owners` (revision `0001`). Nothing of the
+    # other account's inventory is touched, even though one of its rows once continued this
+    # account's work.
+    with write_transaction(engine) as connection:
+        connection.execute(delete(JOURNEYS).where(JOURNEYS.c.owner_id == OWNER))
+    with read_transaction(engine) as connection:
+        after_journeys = sorted(
+            str(row.work_item_id) for row in connection.execute(select(ANALYSIS_WORK_ITEMS)).all()
+        )
+    assert after_journeys == sorted([OTHER_PARENT, CROSS_OWNER_RETRY])
+    with write_transaction(engine) as connection:
+        connection.execute(delete(OWNERS).where(OWNERS.c.owner_id == OWNER))
+    with read_transaction(engine) as connection:
+        survivors = sorted(
+            str(row.work_item_id) for row in connection.execute(select(ANALYSIS_WORK_ITEMS)).all()
+        )
+        owners = [str(row[0]) for row in connection.execute(select(OWNERS.c.owner_id)).all()]
+        journeys = [str(row[0]) for row in connection.execute(select(JOURNEYS.c.journey_id)).all()]
+    assert survivors == sorted([OTHER_PARENT, CROSS_OWNER_RETRY])
+    assert owners == [OTHER_OWNER]
+    assert journeys == [STRANGER_JOURNEY]
+
+
+def test_the_registry_has_no_content_or_provider_text_column() -> None:
+    """The registry's columns are membership, fence and hold only; none holds private text."""
+    columns = tuple(column.name for column in ANALYSIS_WORK_ITEMS.columns)
+
+    assert columns == EXPECTED_COLUMNS
+    for name in columns:
+        lowered = name.lower()
+        for fragment in FORBIDDEN_COLUMN_FRAGMENTS:
+            assert fragment not in lowered, f"{name} looks like a content column ({fragment})"
+    # The four content-free inspection points this card settles: no prompt, model, usage, request,
+    # source or provider column exists, so a status read cannot echo one.
+    for absent in (
+        "prompt",
+        "prompt_version",
+        "model",
+        "usage",
+        "request",
+        "request_hash",
+        "source_id",
+        "response_hash",
+        "provider",
+        "output_schema_name",
+    ):
+        assert absent not in columns

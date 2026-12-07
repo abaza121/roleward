@@ -482,7 +482,8 @@ def test_an_empty_database_upgrades_to_0005_with_every_documented_object(
         head = str(
             connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
         )
-    assert head == "0006"
+    # `0007_analysis_work_items` is the head the additive work registry brought with it.
+    assert head == "0007"
     # The derived FTS5 objects exist exactly once, and the virtual table carries the FTS5 module.
     stored = _sqlite_master(database_path)
     assert "table:passage_fts" in stored
@@ -581,7 +582,8 @@ def test_upgrading_0004_adds_the_derived_schema_without_changing_a_stored_row(
         head = str(
             connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
         )
-    assert head == "0006"
+    # The upgraded database records the head `0007_analysis_work_items` established.
+    assert head == "0007"
 
 
 def test_the_passage_index_builds_and_never_returns_an_out_of_scope_row(
