@@ -82,6 +82,34 @@ same-scope duplicate as a caller defect, and translates an invisible collision i
 `NotFoundFailure` a read raises. No owner, table or constraint name travels in the failure, and no
 driver exception escapes this module (D-06 rule 3, ADR-004 "No existence oracle").
 
+Reserving async work
+--------------------
+A change set may also carry one optional `analysis_work_item`: the queue membership of one admitted
+async analysis operation (INF-A02). It is written from the validated `AnalysisWorkItem` in step 5,
+after the idempotency row and after the run row it names, so a queue row can never point at a run
+that does not exist and a key can never resolve to work that was not queued. Such a change set
+writes no record version and appends no event: admission is administrative, and the authoritative
+records a run produces are written later by the operation itself.
+
+The run row an admission reserves is not terminal. `ChangeSet.run_status` states the status the
+commit writes: `complete` for every change set that produces a result, and `needs_input` for a
+reservation, which is the value a pinned-but-unfinished analysis run already stores. The reservation
+records the admission instant in both timing columns exactly as `analysis_runs` pins one; the
+operation writes the real finish instant when it completes or fails.
+
+An admission run's `input_versions` document gains one additional group beside the three documented
+ones: `admission`, which holds the intent digest the replay key is bound to and the exact
+`(kind, source_id, version, content_hash)` pin of every input. The three documented groups stay
+untouched, so every reader of that column — the receipt rebuild here and the run decoder in
+`analysis_runs` — keeps working unchanged. The pins are stored rather than re-derived, which is what
+lets a repeated key answer with its original pins after the catalog or the source moved on.
+
+An admission may also be *aliased*: a different replay key that describes the same intent joins work
+that is still queued or running, and writes a second `idempotency_keys` row pointing at the same run
+and the same receipt. `alias_admission` decides that inside one `BEGIN IMMEDIATE`, re-reading both
+the run's recorded admission and the queue row's state before the alias row is written, so a run
+that turned terminal or mismatched in between is never joined.
+
 Single-version records and run provenance
 -----------------------------------------
 A captured source has exactly one immutable version (Engine Spec §3.1), so `records` never grows a
@@ -109,8 +137,15 @@ from typing import ClassVar, Final, cast
 from sqlalchemy import Connection, Engine, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
+from roleward.adapters.persistence.sqlite.analysis_work_items import (
+    ACTIVE_WORK_STATES,
+    AnalysisWorkItem,
+    decoded_work_item,
+    write_work_item,
+)
 from roleward.adapters.persistence.sqlite.journal import NewEvent, append
 from roleward.adapters.persistence.sqlite.metadata import (
+    ANALYSIS_WORK_ITEMS,
     IDEMPOTENCY_KEYS,
     JOURNEYS,
     OPERATION_RUNS,
@@ -258,6 +293,24 @@ _COMMITTED_VERSIONS_KEY: Final[str] = "committed_versions"
 
 #: Key of the appended event identifiers inside an operation run's `input_versions` JSON.
 _EVENT_IDS_KEY: Final[str] = "event_ids"
+
+#: Key of the admission group inside a reserved run's `input_versions` JSON.
+#:
+#: The three documented groups stay as they are, so every existing reader of that column keeps
+#: working; an admission run adds this fourth group beside them.
+_ADMISSION_KEY: Final[str] = "admission"
+
+#: Key of the intent digest inside an admission group.
+_ADMISSION_INTENT_KEY: Final[str] = "intent_hash"
+
+#: Key of the pinned inputs inside an admission group.
+_ADMISSION_INPUTS_KEY: Final[str] = "inputs"
+
+#: Safe text a stored reservation whose admission group cannot be decoded carries.
+STORED_ADMISSION_MESSAGE: Final[str] = (
+    "The stored operation run does not carry the admission document this commit path writes; the "
+    "run was reserved outside the admission path or its input_versions row was changed by hand."
+)
 
 
 class IdempotencyConflictFailure(runtime_errors.ConflictFailure):
@@ -424,6 +477,167 @@ class OperationRun:
 
 
 @dataclass(frozen=True, slots=True)
+class AnalysisInputPin:
+    """One exact immutable input identity an admitted analysis run will read.
+
+    A pin is the whole identity of one authorised saved input: which kind of document it is, which
+    snapshot, which version and which text hash. It carries no text, which is what makes the pins
+    storable on the run row and repeatable in a queue read without a redaction pass.
+
+    Attributes:
+        kind: Documented source kind the role requires, for example `job_text`.
+        source_id: `source:<uuid7>` snapshot identifier.
+        version: Snapshot version the run will read; a captured source is single-version.
+        content_hash: SHA-256 of the exact stored text, so a later reuse can compare bytes.
+    """
+
+    kind: str
+    source_id: PersistedId
+    version: int
+    content_hash: str
+
+
+def _pins_document(pins: tuple[AnalysisInputPin, ...]) -> list[dict[str, object]]:
+    """Render one pin tuple as the canonical list an admission document stores.
+
+    Args:
+        pins: Pins to render, in the caller's order.
+
+    Returns:
+        One JSON-shaped mapping per pin, holding identifiers and integers only.
+    """
+    return [
+        {
+            "content_hash": pin.content_hash,
+            "kind": pin.kind,
+            "source_id": pin.source_id,
+            "version": pin.version,
+        }
+        for pin in pins
+    ]
+
+
+def _pins_of(document: object) -> tuple[AnalysisInputPin, ...]:
+    """Decode one stored pin list back into the frozen values it was written from.
+
+    Args:
+        document: Raw `inputs` entry of a stored admission group.
+
+    Returns:
+        The pins, in stored order.
+
+    Raises:
+        InvalidDocumentFailure: If the value is not a list of well-formed pins. A row written by
+            hand is refused rather than trusted, and no stored value is quoted in the failure.
+    """
+    if not isinstance(document, list):
+        raise _admission_mismatch(field="input_versions")
+    pins: list[AnalysisInputPin] = []
+    for entry in cast("list[object]", document):
+        if not isinstance(entry, Mapping):
+            raise _admission_mismatch(field="input_versions")
+        fields = cast("Mapping[object, object]", entry)
+        pins.append(
+            AnalysisInputPin(
+                kind=_require_text(fields.get("kind"), field="input_versions"),
+                source_id=_require_text(fields.get("source_id"), field="input_versions"),
+                version=_require_positive_version(fields.get("version")),
+                content_hash=_require_text(fields.get("content_hash"), field="input_versions"),
+            )
+        )
+    return tuple(pins)
+
+
+@dataclass(frozen=True, slots=True)
+class AnalysisAdmission:
+    """The admission facts one reserved run records: what it was reserved for, and from what.
+
+    The value is what a replay and a join compare, so it holds exactly the two facts that make one
+    reservation the same reservation: the digest of the intent the replay key was bound to, and the
+    exact pins the run will read. It is stored on the run row rather than re-derived, because a
+    re-derivation would answer from the current state of the inputs instead of from what the
+    original call reserved.
+
+    Attributes:
+        intent_hash: Digest of the normalised intent (scope, kind and input identifiers).
+        inputs: Exact pins the run was reserved with, in the request's order.
+    """
+
+    intent_hash: str
+    inputs: tuple[AnalysisInputPin, ...]
+
+
+def _admission_document(admission: AnalysisAdmission) -> dict[str, object]:
+    """Render one admission as the canonical group an operation run stores.
+
+    Args:
+        admission: Admission facts to render.
+
+    Returns:
+        A JSON-shaped mapping of the intent digest and the pin list.
+    """
+    return {
+        _ADMISSION_INTENT_KEY: admission.intent_hash,
+        _ADMISSION_INPUTS_KEY: _pins_document(admission.inputs),
+    }
+
+
+def _decode_admission(value: object) -> AnalysisAdmission:
+    """Decode one stored `input_versions` document into its admission facts.
+
+    Args:
+        value: Raw JSON value of the column, already decoded by the driver.
+
+    Returns:
+        The admission group the commit path wrote beside the three documented groups.
+
+    Raises:
+        InvalidDocumentFailure: If the value is not the documented mapping or carries no admission
+            group. A run that was not reserved by the admission path has nothing to replay.
+    """
+    if not isinstance(value, Mapping):
+        raise _admission_mismatch(field="input_versions")
+    document = cast("Mapping[object, object]", value)
+    group = document.get(_ADMISSION_KEY)
+    if not isinstance(group, Mapping):
+        raise _admission_mismatch(field="input_versions")
+    fields = cast("Mapping[object, object]", group)
+    return AnalysisAdmission(
+        intent_hash=_require_text(fields.get(_ADMISSION_INTENT_KEY), field="input_versions"),
+        inputs=_pins_of(fields.get(_ADMISSION_INPUTS_KEY)),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class AnalysisWorkItemWrite:
+    """One queue membership a change set writes beside the operation run it names.
+
+    Attributes:
+        item: Validated registry row; its `run_id` is the change set's own run.
+        inputs: Exact pins the run was reserved with, stored on the run's `input_versions`
+            document beside the queue row rather than on it, so the registry keeps no content.
+        intent_hash: Digest of the intent the replay key is bound to.
+    """
+
+    item: AnalysisWorkItem
+    inputs: tuple[AnalysisInputPin, ...]
+    intent_hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class StoredAdmission:
+    """What one replay key already reserved, decoded from its key row and its run row.
+
+    Attributes:
+        receipt: The receipt the original commit returned.
+        admission: The intent digest and pins the run recorded.
+    """
+
+    receipt: CommitReceipt
+    admission: AnalysisAdmission
+
+
+@dataclass(frozen=True, slots=True)
 class ChangeSet:
     """Everything one commit writes, prepared before the transaction opens.
 
@@ -434,18 +648,26 @@ class ChangeSet:
 
     Attributes:
         run: Durable operation state the commit records beside the change.
+        run_status: Status the run row is written with. `complete` for every change set that
+            produces a result, and `needs_input` for the reservation an admission makes: a run that
+            has been pinned and queued has not finished, and its result is written later.
         records: Record versions to write, in the order they are checked and inserted.
         events: Journal events to append, in the order they will be journaled.
         journey_projection: The `journeys` row to write beside the change set's one `Journey`
             record version, or `None` when the change set writes no journey. Journey create and
             update are CRUD, not Engine Spec section 3.4 workflow steps, so such a change set
             appends no event and passes an empty `events` tuple.
+        analysis_work_item: The queue membership an admission writes after the run row, or `None`
+            for every change set that is not an admission. Such a change set writes no record
+            version and appends no event: admission reserves work, it does not produce a result.
     """
 
     run: OperationRun
+    run_status: OperationStatus = OperationStatus.COMPLETE
     records: tuple[RecordChange, ...] = ()
     events: tuple[EventChange, ...] = ()
     journey_projection: JourneyProjectionWrite | None = None
+    analysis_work_item: AnalysisWorkItemWrite | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -526,6 +748,8 @@ def request_hash(
             record or event identifier, or an expected version that is neither `None` nor positive.
     """
     _require_well_formed(change_set, expected_versions)
+    if change_set.analysis_work_item is not None:
+        _require_admission(change_set)
     return payload_content_hash(_normalised_request(scope, change_set, expected_versions))
 
 
@@ -911,6 +1135,142 @@ class SqliteCommitter:
                 error_code=error_code,
             )
 
+    def stored_admission(
+        self, scope: Scope, operation: str, idempotency_key: str
+    ) -> StoredAdmission | None:
+        """Read what one replay key already reserved, before any input version is looked up.
+
+        This is the admission path's first read and the reason a replay wins over freshness: an
+        admitted key answers with the run and pins it reserved, so a start retried after the catalog
+        or the source moved on cannot be re-resolved into different inputs.
+
+        Args:
+            scope: Owner and optional journey the key belongs to; the lookup is filtered on it, so
+                another owner's key is simply not found.
+            operation: Registered operation name the key was used with, which pins the kind.
+            idempotency_key: Caller-supplied replay key.
+
+        Returns:
+            The stored receipt with the intent digest and pins its run recorded, or `None` when
+            this key has reserved nothing in the scope yet. Reading writes nothing.
+
+        Raises:
+            IdempotencyConflictFailure: If the key is already used under another journey of this
+                owner, which is the same conflict the commit path reports for the reuse.
+            InvalidDocumentFailure: If the stored run row is missing from the scope, its
+                `input_versions` document carries no admission group, or the rebuilt receipt does
+                not match the stored response hash. The row was changed outside this path.
+
+        Notes:
+            This is a read of the replay guard, not a second idempotency rule. Whether a repeated
+            key really describes the first request is still decided by comparing the stored intent
+            digest with the one the caller's request would reserve.
+        """
+        with read_transaction(self._engine) as connection:
+            stored = _stored_key(connection, scope, operation, idempotency_key)
+            if stored is None:
+                return None
+            try:
+                admission = _stored_admission(connection, scope, stored.run_id)
+            except NotFoundFailure:
+                # The key row is owner-scoped while the run it names is journey-scoped, so the same
+                # key reused in another journey of the same owner resolves to a run this journey
+                # cannot see. That is the conflict the commit path reports for the same reuse, never
+                # a replay of another journey's work.
+                raise IdempotencyConflictFailure(operation=operation) from None
+            return StoredAdmission(
+                receipt=_rebuild_receipt(connection, scope, stored, expected_versions=None),
+                admission=admission,
+            )
+
+    def admission_of_run(self, scope: Scope, run_id: RunId) -> AnalysisAdmission:
+        """Read the admission facts one reserved run recorded.
+
+        Args:
+            scope: Owner and optional journey the run is scoped to; the read is filtered on it.
+            run_id: Reserved run to read.
+
+        Returns:
+            The intent digest and the exact pins the run was reserved with.
+
+        Raises:
+            NotFoundFailure: If the run is not visible in this scope, identical to a read.
+            InvalidDocumentFailure: If the stored row carries no admission document.
+        """
+        with read_transaction(self._engine) as connection:
+            return _stored_admission(connection, scope, run_id)
+
+    def alias_admission(
+        self,
+        scope: Scope,
+        operation: str,
+        idempotency_key: str,
+        run_id: RunId,
+        *,
+        now: datetime,
+        expected: AnalysisAdmission,
+    ) -> bool:
+        """Record a second replay key for work that is still in flight, inside one write lock.
+
+        Two keys that describe the same intent should share one run: a learner who reloads and
+        presses again gets the work already queued instead of a second provider call. The alias row
+        is written only when the run still holds the pins and intent the caller compared, and only
+        while its queue row is still queued or running; both are re-read here, under the same
+        `BEGIN IMMEDIATE` that writes the key row, so a run that turned terminal in between is never
+        joined.
+
+        Args:
+            scope: Owner and optional journey the alias belongs to.
+            operation: Registered operation name the new key is scoped to, which pins the kind.
+            idempotency_key: The new caller key the alias row is written for.
+            run_id: Run the caller wants to join.
+            now: Instant the alias row records, from the caller's clock.
+            expected: The admission facts the caller compared with its own intent.
+
+        Returns:
+            True when the alias row was written, False when the run may not be joined: it is
+            terminal, invisible, or no longer records the pins and intent the caller compared.
+            Nothing is written in that case, and the caller reserves its own run.
+
+        Raises:
+            IdempotencyConflictFailure: If this key was concurrently used for a different request;
+                nothing is written.
+            RuntimeError: If the alias row is refused by a constraint the guarded read above does
+                not explain. The write lock makes a lost race impossible there, so it is a defect.
+            ValueError: If `now` is naive.
+        """
+        with write_transaction(self._engine) as connection:
+            stored = _stored_key(connection, scope, operation, idempotency_key)
+            if stored is not None:
+                # The key is already taken. A concurrent start with the same intent is a replay of
+                # what it wrote; any other request under it is the documented conflict.
+                stored_admission = _stored_admission(connection, scope, stored.run_id)
+                if stored_admission.intent_hash != expected.intent_hash:
+                    raise IdempotencyConflictFailure(operation=operation)
+                return stored.run_id == run_id
+            admission = _stored_admission(connection, scope, run_id)
+            if admission != expected:
+                return False
+            item = _stored_work_item(connection, scope, run_id)
+            if item is None or item.state not in ACTIVE_WORK_STATES:
+                return False
+            receipt = _rebuild_receipt(
+                connection,
+                scope,
+                _stored_key_for_run(connection, scope, run_id),
+                expected_versions=None,
+            )
+            _store_alias_key(
+                connection,
+                scope,
+                operation=operation,
+                idempotency_key=idempotency_key,
+                request_hash_value=receipt.request_hash,
+                receipt=receipt,
+                now=now,
+            )
+            return True
+
 
 def _review_analysis_version(receipt: CommitReceipt) -> tuple[str, int]:
     """Return the one gap analysis a review receipt committed, with its record version.
@@ -1125,6 +1485,220 @@ def _require_journey_projection(change_set: ChangeSet) -> None:
         raise ValueError("a journey projection needs a non-blank title")
     if projection.updated_at.utcoffset() is None:
         raise ValueError("a journey projection needs a timezone-aware updated_at")
+
+
+def _require_admission(change_set: ChangeSet) -> None:
+    """Reject an admission change set that cannot describe one reserved run.
+
+    Args:
+        change_set: Change set carrying a queue membership.
+
+    Raises:
+        ValueError: If the membership names another run than the change set's own, carries no pin
+            or a blank intent digest, or is written beside a record version or an event. Each case
+            is a caller defect: admission reserves work and produces no authoritative result, so a
+            change set that also writes records would report a result nobody computed.
+    """
+    membership = change_set.analysis_work_item
+    if membership is None:
+        return
+    if membership.item.run_id != change_set.run.run_id:
+        raise ValueError(
+            "an admission change set writes the queue membership of its own run; a membership that "
+            "names another run would queue work whose pins live in a row it does not point at"
+        )
+    if not membership.intent_hash.strip():
+        raise ValueError("an admission records the non-blank digest of the intent it reserves")
+    if not membership.inputs:
+        raise ValueError(
+            "an admission pins at least one saved input; work with no pin would read whatever the "
+            "store happens to hold when a worker starts it"
+        )
+    if change_set.records or change_set.events or change_set.journey_projection is not None:
+        raise ValueError(
+            "an admission reserves work and writes no record version, no event and no journey "
+            "projection; the authoritative result is written later by the operation itself"
+        )
+    if change_set.run_status is OperationStatus.FAILED:
+        raise ValueError(
+            "an admission reserves a run that is still queued; a failed status belongs to the "
+            "recovery write, not to the reservation"
+        )
+
+
+def _write_analysis_work_item(
+    connection: Connection,
+    run: OperationRun,
+    membership: AnalysisWorkItemWrite,
+) -> None:
+    """Insert one queue membership after the reserved run it names, in the caller's transaction.
+
+    Args:
+        connection: Connection inside the commit's write transaction.
+        run: The reserved run the membership names; it is already inserted.
+        membership: Validated registry row to write.
+
+    Raises:
+        NotFoundFailure: If the row's owner or journey is not visible in this transaction, which
+            would mean the reservation was authorised for a scope the registry cannot store.
+        RuntimeError: If the insert violates a constraint the guarded read does not explain. The
+            write lock makes a lost race impossible, so it is a defect (D-06).
+    """
+    write_work_item(connection, membership.item, now=run.finished_at)
+
+
+def _stored_admission(connection: Connection, scope: Scope, run_id: str) -> AnalysisAdmission:
+    """Read and decode the admission group one reserved run recorded, inside a transaction.
+
+    Args:
+        connection: Connection inside the caller's read or write transaction.
+        scope: Owner and optional journey the run is scoped to; the read is filtered on it.
+        run_id: Reserved run to read.
+
+    Returns:
+        The intent digest and the exact pins the run was reserved with.
+
+    Raises:
+        NotFoundFailure: If the run is not visible in this scope, identical to a read.
+        InvalidDocumentFailure: If the stored document carries no admission group, or the group
+            does not decode. A run this path did not reserve has nothing to replay.
+    """
+    statement = select(OPERATION_RUNS.c.input_versions).where(
+        OPERATION_RUNS.c.run_id == run_id,
+        OPERATION_RUNS.c.owner_id == scope.owner_id,
+    )
+    if scope.journey_id is not None:
+        statement = statement.where(OPERATION_RUNS.c.journey_id == scope.journey_id)
+    row = connection.execute(statement).one_or_none()
+    if row is None:
+        raise NotFoundFailure()
+    return _decode_admission(row[0])
+
+
+def _stored_key_for_run(connection: Connection, scope: Scope, run_id: str) -> _StoredKey:
+    """Read the replay key row a reserved run was committed under.
+
+    Args:
+        connection: Connection inside the alias write transaction.
+        scope: Owner the key is scoped to; the read is filtered on it, and the run it names is then
+            proved to be visible in the caller's journey by `_rebuild_receipt`.
+        run_id: Run the alias is written for.
+
+    Returns:
+        The key row the run was reserved under, so the alias records the same request hash and the
+        same response hash: the two keys are aliases of one request.
+
+    Raises:
+        NotFoundFailure: If no key row of this owner names the run.
+        InvalidDocumentFailure: If the stored hash or run identifier is not non-blank text.
+    """
+    statement = select(
+        IDEMPOTENCY_KEYS.c.request_hash,
+        IDEMPOTENCY_KEYS.c.run_id,
+        IDEMPOTENCY_KEYS.c.response_hash,
+    ).where(
+        IDEMPOTENCY_KEYS.c.owner_id == scope.owner_id,
+        IDEMPOTENCY_KEYS.c.run_id == run_id,
+    )
+    row = connection.execute(statement.limit(1)).one_or_none()
+    if row is None:
+        raise NotFoundFailure()
+    return _StoredKey(
+        request_hash=_require_text(row[0], field="request_hash"),
+        run_id=_require_text(row[1], field="run_id"),
+        response_hash=(None if row[2] is None else _require_text(row[2], field="response_hash")),
+    )
+
+
+def _stored_work_item(connection: Connection, scope: Scope, run_id: str) -> AnalysisWorkItem | None:
+    """Read the queue membership one run was admitted for, inside a transaction.
+
+    Args:
+        connection: Connection inside the alias write transaction.
+        scope: Owner and optional journey the row is scoped to; the read is filtered on it.
+        run_id: Run the membership names.
+
+    Returns:
+        The decoded row, or `None` when this scope holds none for the run. A missing membership is
+        a candidate this call declines to join rather than a failure, because the caller still has
+        its own reservation to make.
+
+    Raises:
+        InvalidDocumentFailure: If a stored column cannot be decoded.
+    """
+    statement = (
+        select(ANALYSIS_WORK_ITEMS)
+        .where(
+            ANALYSIS_WORK_ITEMS.c.owner_id == scope.owner_id,
+            ANALYSIS_WORK_ITEMS.c.run_id == run_id,
+        )
+        .limit(1)
+    )
+    if scope.journey_id is not None:
+        statement = statement.where(ANALYSIS_WORK_ITEMS.c.journey_id == scope.journey_id)
+    row = connection.execute(statement).one_or_none()
+    return None if row is None else decoded_work_item(row)
+
+
+def _store_alias_key(
+    connection: Connection,
+    scope: Scope,
+    *,
+    operation: str,
+    idempotency_key: str,
+    request_hash_value: str,
+    receipt: CommitReceipt,
+    now: datetime,
+) -> None:
+    """Insert the second replay key that points at work already in flight.
+
+    The alias row carries the same request hash and response hash as the key that made the
+    reservation, so either key replays the same receipt, and it records the caller's own instant
+    because it is a real row someone wrote now.
+
+    Args:
+        connection: Connection inside the alias write transaction.
+        scope: Owner the key is scoped to; part of the key.
+        operation: Registered operation name the new key is used with.
+        idempotency_key: The new caller key.
+        request_hash_value: Request hash the joined run recorded.
+        receipt: Receipt of the joined run, whose hash is stored as `response_hash`.
+        now: Instant the alias row records, from the caller's clock.
+
+    Raises:
+        ValueError: If `now` is naive.
+        RuntimeError: If the insert violates a constraint. The guarded lookup under the same write
+            lock makes a duplicate impossible, so it is a defect rather than a lost race.
+    """
+    try:
+        connection.execute(
+            insert(IDEMPOTENCY_KEYS).values(
+                owner_id=scope.owner_id,
+                operation=operation,
+                key=idempotency_key,
+                request_hash=request_hash_value,
+                run_id=receipt.run_id,
+                response_hash=payload_content_hash(_response_document(receipt, operation)),
+                created_at=_timestamp_text(now),
+            )
+        )
+    except IntegrityError as error:
+        raise RuntimeError(
+            "the alias key row collided inside BEGIN IMMEDIATE; the write lock should have made "
+            "the guarded lookup the only decision about this key"
+        ) from error
+
+
+def _admission_mismatch(*, field: str) -> InvalidDocumentFailure:
+    """Build the failure for a run that carries no decodable admission document.
+
+    Args:
+        field: Column that failed the check, an allowlisted detail value.
+
+    Returns:
+        A document-integrity failure with fixed safe text and no stored value in it.
+    """
+    return InvalidDocumentFailure(STORED_ADMISSION_MESSAGE, field=field)
 
 
 def _require_run(run: OperationRun) -> None:
@@ -1524,6 +2098,8 @@ def _write_change_set(
             inside `BEGIN IMMEDIATE`, the journey projection update touches no row, or a row
             violates another constraint. The write lock makes these impossible on the normal path,
             so each is a defect rather than a domain outcome (D-06).
+        ValueError: If the change set carries a queue membership that cannot describe one reserved
+            run; see `_require_admission`.
     """
     projection = change_set.journey_projection
     if projection is not None:
@@ -1581,15 +2157,29 @@ def _write_change_set(
         committed=committed_versions,
         event_ids=tuple(event_ids),
     )
+    membership = change_set.analysis_work_item
+    if membership is not None:
+        # The fourth group is added only for an admission, so every other run's document keeps
+        # exactly the shape it had before admission existed. The pins are stored rather than
+        # re-derived, which is what lets a repeated key answer after a source moved on.
+        input_versions[_ADMISSION_KEY] = _admission_document(
+            AnalysisAdmission(intent_hash=membership.intent_hash, inputs=membership.inputs)
+        )
     _insert_operation_run(
         connection,
         scope,
         change_set.run,
         idempotency_key=idempotency_key,
         input_versions=input_versions,
-        status=OperationStatus.COMPLETE,
+        status=change_set.run_status,
         error_code=None,
     )
+    if membership is not None:
+        # The queue row is written after the run row it names and before the transaction commits,
+        # so a key can never resolve to work that was not queued and a queue row can never point at
+        # a run that does not exist. A replay returns above, before this point, so it rewrites
+        # nothing.
+        _write_analysis_work_item(connection, change_set.run, membership)
     return receipt
 
 
