@@ -77,6 +77,7 @@ from roleward.engine.runtime.operation_registry import (
     GET_READINESS,
     I2_I4_OPERATION_SPECS,
     I2_I4_OPERATIONS,
+    I5_OPERATIONS,
     INTERNAL_OPERATIONS,
     MATERIALISE_LESSON,
     PREPARE_SOURCE_PACK,
@@ -808,7 +809,7 @@ def test_an_empty_composition_serves_the_probe_and_names_the_gap() -> None:
     composition = EngineComposition(settings=_settings(), new_run_id=SequenceRunIds())
 
     assert composition.operation_names() == (DESCRIBE_CONTRACTS,)
-    assert composition.unbound_operations() == I2_I4_OPERATIONS
+    assert composition.unbound_operations() == (*I2_I4_OPERATIONS, *I5_OPERATIONS)
     assert composition.live_model is None
 
 
@@ -822,7 +823,9 @@ def test_a_composition_binds_the_handlers_it_is_given_and_leaves_the_rest_unboun
 
     assert composition.operation_names() == (DESCRIBE_CONTRACTS, GET_NEXT_ACTION)
     assert GET_NEXT_ACTION not in composition.unbound_operations()
-    assert set(composition.unbound_operations()) == set(I2_I4_OPERATIONS) - {GET_NEXT_ACTION}
+    assert set(composition.unbound_operations()) == (
+        set(I2_I4_OPERATIONS) - {GET_NEXT_ACTION}
+    ) | set(I5_OPERATIONS)
 
 
 def test_live_mode_without_a_gateway_factory_is_refused_at_composition_time() -> None:
