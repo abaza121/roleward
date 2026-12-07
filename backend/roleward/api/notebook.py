@@ -87,6 +87,7 @@ from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import RecordVersion
 from roleward.engine.contracts.ids import (
     ActivityId,
+    NoteId,
     ObjectiveId,
     PlanId,
     RunId,
@@ -96,6 +97,8 @@ from roleward.engine.contracts.ids import (
 from roleward.engine.contracts.notebook import (
     LearningNotebook,
     LessonSourcePack,
+    NotebookNoteList,
+    NotebookNoteVersion,
     NotebookSelectionRevision,
     ResearchRun,
     SourceEvaluation,
@@ -119,6 +122,7 @@ from roleward.engine.runtime.input_text import MAX_INPUT_TEXT_BYTES, normalise_i
 from roleward.engine.runtime.notebook import (
     MAX_DOMAIN_HINT_CHARS,
     MAX_DOMAIN_HINTS,
+    MAX_NOTE_TEXT_BYTES,
     NOTEBOOK_ADMISSION_POLICY_VERSION,
     AdmittedNotebookSource,
     NotebookConfirmation,
@@ -868,6 +872,15 @@ MAX_PREVIEW_HANDLE_CHARS: Final[int] = 128
 #: Most snapshots one notebook revision may change on each side.
 MAX_NOTEBOOK_SELECTION_ENTRIES: Final[int] = 64
 
+#: Largest note body the notes routes accept, in bytes of the JSON request.
+#:
+#: The engine stores at most `MAX_NOTE_TEXT_BYTES` (8 KiB) of UTF-8 note text, and a JSON document
+#: can expand one stored character into up to six bytes of escaping (`\uXXXX`), so the transport cap
+#: is a little over six times the engine's bound. The two caps are the same rule at two layers: the
+#: route refuses an oversize body without parsing it, and the engine refuses oversize text that
+#: reached it through any other path.
+MAX_NOTE_BODY_BYTES: Final[int] = 6 * MAX_NOTE_TEXT_BYTES
+
 #: One non-blank display string, without surrounding whitespace.
 NonBlankNotebookText = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
 
@@ -1175,6 +1188,32 @@ class NotebookSelectionResult(StrictModel):
             raise ValueError("the notebook row excludes what the revision excluded")
         if self.notebook.active_packs != self.revision.active_packs:
             raise ValueError("the notebook row activates the packs the revision activates")
+
+
+class NotebookNoteBody(StrictModel):
+    """The body of one note create or update (plan §7.3; LKRES §3, §8).
+
+    The two writes share one body, so a client sends the same document either way. A create omits
+    `expected_version` and takes no identifier: the runtime mints the `note:<uuid7>` value and the
+    path names the note on an update. The membership rule that ties the two together lives on the
+    engine payload, so the transport and the engine cannot disagree about which write this is.
+
+    The text carries no `strip_whitespace` and no maximum here: a note is stored exactly as the
+    learner wrote it, the engine's `NoteText` rule refuses a blank one, and the byte bound is the
+    engine's `MAX_NOTE_TEXT_BYTES` rather than a character count the transport would approximate.
+
+    Attributes:
+        text: The learner's own note text, stored exactly as written.
+        expected_version: Version the client read, or `None` for a create. A stale version is a
+            `STALE_VERSION` refusal with both versions and the stored note unchanged.
+        source_id: Optional `source:<uuid7>` the note is attached to.
+        objective_id: Optional objective the note was written against.
+    """
+
+    text: Annotated[str, StringConstraints(min_length=1)]
+    expected_version: RecordVersion | None = None
+    source_id: SourceId | None = None
+    objective_id: ObjectiveId | None = None
 
 
 class NotebookTextPreviewBody(StrictModel):
@@ -1503,15 +1542,15 @@ class NotebookSourceReceiptDocument(StrictModel):
 
 @runtime_checkable
 class NotebookSurface(Protocol):
-    """The pack, notebook, selection and passage operations the transport calls.
+    """The pack, notebook, selection, note and passage operations the transport calls.
 
     X.10 implements this over the stored library and index.
 
     Every method takes the caller's `Scope` first and applies it inside the read or commit it runs,
-    so a pack, a notebook or a source belonging to another owner or journey is the identical
-    `NotFoundFailure` an absent one raises. A revision is refused with `STALE_VERSION` when the
-    expected version no longer matches, and a preparation occupies one bounded research run at most.
-    No method takes an owner, a journey or a replay key from a body.
+    so a pack, a notebook, a note or a source belonging to another owner or journey is the identical
+    `NotFoundFailure` an absent one raises. A revision or a note update is refused with
+    `STALE_VERSION` when the expected version no longer matches, and a preparation occupies one
+    bounded research run at most. No method takes an owner, a journey or a replay key from a body.
     """
 
     def prepare_pack(
@@ -1598,5 +1637,52 @@ class NotebookSurface(Protocol):
                 raise the identical failure, so the read never discloses whose row exists.
             InvalidDocumentFailure: If the stored row no longer decodes as a passage whose hash
                 describes its text.
+        """
+        ...
+
+    def save_note(
+        self, scope: Scope, note_id: NoteId | None, request: NotebookNoteBody
+    ) -> NotebookNoteVersion:
+        """Create or rewrite one private note and answer with its stored version.
+
+        A note is private preparation text and never assessment evidence (LKRES §3, §8), so this
+        method writes one `NotebookNote` record and nothing else: it appends no event, records no
+        assistance and returns no projection a fold could read as work.
+
+        Args:
+            scope: Owner and journey the note belongs to.
+            note_id: `note:<uuid7>` identifier the request rewrites, or `None` to create one. The
+                runtime mints the identifier of a create, so the transport never chooses it.
+            request: The note text, its optional references and the version being replaced.
+
+        Returns:
+            The stored note with the version this save produced.
+
+        Raises:
+            NotFoundFailure: If the journey is not visible in the caller's scope, or the identifier
+                names another journey's note: the identical failure an unknown identifier raises, so
+                the write is never an existence oracle (D-06/T22).
+            ConflictFailure: `STALE_VERSION` when the expected version is not the stored one; both
+                versions travel in the details and the stored note keeps its text.
+            ValidationFailure: `INVALID_DOCUMENT` for a blank or oversize note, and
+                `UNKNOWN_REFERENCE` for a source or objective this journey does not hold.
+            InvalidDocumentFailure: If a stored note or notebook row no longer decodes.
+        """
+        ...
+
+    def list_notes(self, scope: Scope) -> NotebookNoteList:
+        """Read the journey's private notes, newest first, with the version each one carries.
+
+        Args:
+            scope: Owner and journey to read inside.
+
+        Returns:
+            The listing of every note the journey holds, newest first. A note removed with its
+            journey is simply absent, and a journey that wrote none answers with an empty listing.
+
+        Raises:
+            NotFoundFailure: If the journey is not visible in the caller's scope. A foreign and an
+                unknown journey answer identically.
+            InvalidDocumentFailure: If a stored note row no longer decodes.
         """
         ...

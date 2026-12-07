@@ -55,6 +55,7 @@ from roleward.engine.contracts.deletion import DeleteSourceResult
 from roleward.engine.contracts.goal import Goal, GoalTarget, GoalType, TargetBasis
 from roleward.engine.contracts.goal_gap import GoalGap, GoalGapItem, GoalGapState
 from roleward.engine.contracts.knowledge import KnowledgeStatus
+from roleward.engine.contracts.notebook import NotebookNoteList, NotebookNoteVersion
 from roleward.engine.contracts.path import (
     PathChangePreview,
     PathChangeRequest,
@@ -86,6 +87,7 @@ EXPERIENCE_ID: Final[str] = "experience:0190f3a0-2000-7000-8000-000000000003"
 ACTIVITY_ID: Final[str] = "activity:0190f3a0-2000-7000-8000-000000000004"
 OBJECTIVE_ID: Final[str] = "objective:api-idempotency"
 RUBRIC_ID: Final[str] = "rubric:api-idempotency-written-answer"
+NOTE_ID: Final[str] = "note:0190f3a0-2000-7000-8000-000000000006"
 TEMPLATE_SLUG: Final[str] = "backend-service-project"
 GRAPH_VERSION: Final[str] = "1"
 POLICY_VERSION: Final[str] = "path-policy/v1"
@@ -110,7 +112,16 @@ I5_MODULES: Final[tuple[object, ...]] = (
 #: contract. The model is still a v4 document — the catalogue test requires every I5 result to be in
 #: `SCHEMA_I5_EXPORTS` — so the manifest test names it explicitly and proves it is neither
 #: discoverable through an I5 module nor an earlier publication.
-I5_MODELS_FROM_OLDER_MODULES: Final[tuple[str, ...]] = ("DeleteSourceResult",)
+#:
+#: I5.14 publishes its two note documents the same way and for the same reason:
+#: `NotebookNoteVersion` and `NotebookNoteList` belong beside the frozen `NotebookNote` they report
+#: on, in `contracts/notebook.py`, rather than in a module of their own. Both are additive v4
+#: documents, so a v4 model can live in a module that predates v4 without republishing a v1 file.
+I5_MODELS_FROM_OLDER_MODULES: Final[tuple[str, ...]] = (
+    "DeleteSourceResult",
+    "NotebookNoteVersion",
+    "NotebookNoteList",
+)
 
 #: Backend root, resolved from this file so no working directory is assumed.
 BACKEND_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
@@ -1073,6 +1084,24 @@ def test_every_i5_model_rejects_an_unknown_field_and_is_frozen() -> None:
             "removed_passages": 3,
             "removed_records": 1,
             "deleted_at": UPDATED_AT,
+        },
+        # The two note documents I5.14 publishes from `contracts/notebook.py`. A note is private
+        # preparation text, so its sample is invented learner prose and its version is a plain
+        # integer; neither carries a method, an assistance level or a claim direction.
+        NotebookNoteVersion: {
+            "id": NOTE_ID,
+            "text": "Re-read the container lifetime section before the next exercise.",
+            "version": 1,
+        },
+        NotebookNoteList: {
+            "document_version": 1,
+            "notes": (
+                {
+                    "id": NOTE_ID,
+                    "text": "Re-read the container lifetime section before the next exercise.",
+                    "version": 1,
+                },
+            ),
         },
     }
     published = {

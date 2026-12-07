@@ -2,8 +2,9 @@
 
 The engine needs four things from this adapter: the captured source documents of one scope, the
 current `LessonSourcePack` versions, the one notebook row of a journey, and the snapshot identifiers
-the learner excluded for that journey. This adapter supplies exactly those behind the runtime's
-`NotebookLibrary` protocol, so the engine holds no SQL and no driver (ADR-001).
+the learner excluded for that journey. It also stores and lists the journey's private notes
+(I5.14). This adapter supplies exactly those behind the runtime's `NotebookLibrary` protocol, so the
+engine holds no SQL and no driver (ADR-001).
 
 What it reuses
 --------------
@@ -44,10 +45,22 @@ captured source document, which is the capture-state half of the check.
 
 Transaction boundary
 --------------------
-`source_records`, `packs`, `notebook_exclusions` and `current_notebook` run in the store's deferred
-read transaction. `store_source`, `commit_pack` and `commit_notebook` use the store's own write
-transaction, which is the codebase's only `BEGIN IMMEDIATE`; this adapter opens no transaction of
-its own and never holds one across the engine's coverage or research work.
+`source_records`, `packs`, `notebook_exclusions`, `current_notebook`, `stored_note`, `notes` and
+`reference_exists` run in the store's deferred read transaction. `store_source`, `commit_pack`,
+`commit_notebook` and `commit_note` use the store's own write transaction, which is the codebase's
+only `BEGIN IMMEDIATE`; this adapter opens no transaction of its own and never holds one across the
+engine's coverage or research work.
+
+Private notes
+-------------
+A note is a `RecordType.NOTE` row in the same `records` table as every other versioned record, so
+this adapter adds no table, no column and no migration for it. `commit_note` writes the note and the
+notebook version that references it in one `BEGIN IMMEDIATE`: a note the notebook does not reference
+is unreachable through the notes panel, and a notebook referencing a note nothing stores is a
+dangling reference, so the two land together or not at all. `notes` orders by the stored commit
+instant descending with the identifier as the tie-break, because a note carries no timestamp of its
+own and row metadata is where its order comes from (plan §6.2). A note removed with its journey is
+absent by construction: `records.journey_id` cascades.
 
 What this adapter does not do
 -----------------------------
@@ -75,11 +88,17 @@ from roleward.adapters.persistence.sqlite.store import (
     _scope_filter,  # pyright: ignore[reportPrivateUsage]
     _timestamp_text,  # pyright: ignore[reportPrivateUsage]
     read_transaction,
+    write_record_version,
     write_transaction,
 )
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.ids import NoteId, SourceId
-from roleward.engine.contracts.notebook import LearningNotebook, LessonSourcePack, SourcePackRef
+from roleward.engine.contracts.notebook import (
+    LearningNotebook,
+    LessonSourcePack,
+    NotebookNote,
+    SourcePackRef,
+)
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import normalise_content_hash
 from roleward.engine.ports.store import (
@@ -90,7 +109,7 @@ from roleward.engine.ports.store import (
     RecordType,
     StoredRecord,
 )
-from roleward.engine.runtime.notebook import StoredNotebook
+from roleward.engine.runtime.notebook import StoredNote, StoredNotebook
 
 #: Safe text a second, different document under one captured source identifier carries.
 IMMUTABLE_SOURCE_MESSAGE: Final[str] = (
@@ -391,21 +410,6 @@ class SqliteNotebookLibrary:
             type(expected_version) is not int or expected_version < 1
         ):
             raise ValueError("an expected notebook version is a positive integer, or None")
-        version = 1 if expected_version is None else expected_version + 1
-        values: dict[str, object] = {
-            "owner_id": scope.owner_id,
-            "plan_id": notebook.plan_id,
-            "plan_version": notebook.plan_version,
-            "selected_snapshot_ids": list(notebook.selected_snapshot_ids),
-            "excluded_snapshot_ids": list(notebook.excluded_snapshot_ids),
-            "active_packs": [
-                {"pack_id": reference.pack_id, "version": reference.version}
-                for reference in notebook.active_packs
-            ],
-            "note_ids": list(notebook.note_ids),
-            "updated_at": _timestamp_text(created_at),
-            "version": version,
-        }
         with write_transaction(self._engine) as connection:
             if expected_version is None and not _journey_in_scope(connection, scope):
                 # The foreign key proves only that the journey exists, not that it is this owner's,
@@ -413,36 +417,168 @@ class SqliteNotebookLibrary:
                 # not-found a foreign read raises (D-06). The update path needs no separate check:
                 # its scope predicate already excludes every row this owner cannot see.
                 raise NotFoundFailure()
-            # The snapshot resolution runs before either write path: a revision naming a snapshot
-            # this scope does not hold is refused before the guarded statement can move the version.
+            # The snapshot resolution runs before the statement: a revision naming a snapshot this
+            # scope does not hold is refused before the guarded statement can move the version.
             _require_captured_sources(connection, scope, notebook)
-            statement = (
-                insert(NOTEBOOKS).values(journey_id=journey_id, **values)
-                if expected_version is None
-                else update(NOTEBOOKS)
-                .where(*_scope_predicates(scope), NOTEBOOKS.c.version == expected_version)
-                .values(**values)
+            return _write_notebook_version(
+                connection,
+                scope,
+                notebook,
+                expected_version=expected_version,
+                created_at=created_at,
             )
-            try:
-                matched = connection.execute(statement).rowcount
-            except IntegrityError as error:
-                # The row is keyed by the journey, so a refused insert means the journey already has
-                # a notebook this scope cannot see (primary key), or the journey is not one of this
-                # owner's (foreign key). A visible row is the lost create race; otherwise the two
-                # invisible cases are reported as the one not-found a read would raise.
-                visible = _visible_version(connection, scope)
-                if visible is None:
-                    raise NotFoundFailure() from error
-                raise ConflictFailure(expected_version=0, actual_version=visible) from error
-            if matched != 1:
-                # The guarded statement matched nothing, so the stored version is not the expected
-                # one. Raising here rolls the write transaction back: no half of the revision lands.
-                visible = _visible_version(connection, scope)
-                raise ConflictFailure(
-                    expected_version=0 if expected_version is None else expected_version,
-                    actual_version=0 if visible is None else visible,
+
+    def stored_note(self, scope: Scope, note_id: NoteId) -> StoredNote:
+        """Read one stored private note with the version it carries.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+            note_id: `note:<uuid7>` identifier to read.
+
+        Returns:
+            The stored note beside its current version.
+
+        Raises:
+            NotFoundFailure: If the identifier is not a note this scope holds. A note of another
+                owner or journey and an unknown identifier raise the identical failure, because the
+                statement filters on the scope and no second lookup distinguishes them (D-06/T22).
+            InvalidDocumentFailure: If the row does not decode as a `NotebookNote`, or its stored
+                type is not `note`.
+            ValueError: If the scope names no journey; a note belongs to exactly one journey.
+        """
+        if scope.journey_id is None:
+            raise ValueError("a note is read for one journey-scoped note")
+        return _stored_note(
+            self._records.read(scope, note_id),
+        )
+
+    def notes(self, scope: Scope) -> tuple[StoredNote, ...]:
+        """Return the private notes this scope's journey holds, newest first.
+
+        Newest first is the stored commit instant, descending, with the record identifier ascending
+        as the tie-break. Two notes committed at one instant therefore still have one fixed order,
+        so two reads of an unchanged journey return the same listing rather than an order the
+        database happened to pick.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+
+        Returns:
+            One entry per stored note, newest first; empty for a journey that holds none.
+
+        Raises:
+            ValueError: If the scope names no journey; a note belongs to exactly one journey.
+            InvalidDocumentFailure: If a stored row does not decode as a `NotebookNote`.
+        """
+        if scope.journey_id is None:
+            raise ValueError("notes are listed for one journey-scoped note")
+        statement = _RECORD_SELECT.where(
+            *_scope_filter(scope),
+            RECORDS.c.record_type == RecordType.NOTE.value,
+            RECORDS.c.superseded_by.is_(None),
+        ).order_by(RECORDS.c.created_at.desc(), RECORDS.c.record_id)
+        with read_transaction(self._engine) as connection:
+            rows = connection.execute(statement).all()
+        return tuple(_stored_note(_decode_record(row)) for row in rows)
+
+    def reference_exists(self, scope: Scope, reference: str) -> bool:
+        """Report whether one optional reference a note names is held inside the scope.
+
+        The statement carries the scope predicates and the current-version predicate, so a
+        reference of another owner, another journey or an older superseded version matches no row.
+        The answer is a boolean rather than a decoded payload: the caller needs existence and the
+        note stores only the identifier, so decoding a snapshot or an objective here would read
+        more than the save needs.
+
+        Args:
+            scope: Owner and journey-scoped authorisation.
+            reference: `source:<uuid7>` or `objective:<slug>` value the note names.
+
+        Returns:
+            True only when this scope holds a current record under that identifier.
+
+        Raises:
+            ValueError: If the scope names no journey; a note belongs to exactly one journey.
+        """
+        if scope.journey_id is None:
+            raise ValueError("a note reference is resolved for one journey-scoped note")
+        statement = (
+            select(RECORDS.c.record_id)
+            .where(
+                *_scope_filter(scope),
+                RECORDS.c.record_id == reference,
+                RECORDS.c.superseded_by.is_(None),
+            )
+            .limit(1)
+        )
+        with read_transaction(self._engine) as connection:
+            return connection.execute(statement).scalar_one_or_none() is not None
+
+    def commit_note(
+        self,
+        scope: Scope,
+        note: NotebookNote,
+        *,
+        expected_version: int | None,
+        notebook: LearningNotebook | None,
+        expected_notebook_version: int | None,
+        created_at: datetime,
+    ) -> int:
+        """Commit one note version and, when given, the notebook version that references it.
+
+        One `BEGIN IMMEDIATE` covers both writes, so a note and the notebook version that references
+        it land together or not at all. The note is written first: a notebook row reference is only
+        meaningful once the note it names exists, and a refusal on either write rolls both back.
+
+        Args:
+            scope: Owner and journey the note belongs to.
+            note: The note payload to store.
+            expected_version: Version the caller read, or `None` when it asserts none exists.
+            notebook: The notebook payload to write, or `None` to write the note alone.
+            expected_notebook_version: Version of the notebook row the payload replaces.
+            created_at: Commit timestamp supplied by the operation's clock.
+
+        Returns:
+            The committed note version.
+
+        Raises:
+            ConflictFailure: If either expected version does not match what is stored. Both
+                versions travel in the details and the whole write is rolled back.
+            NotFoundFailure: If the journey is not visible in the scope.
+            InvalidDocumentFailure: If a stored row no longer decodes, or the committed version
+                disagrees with the version the payload was built for.
+            ValueError: If the scope names no journey, a payload and its expected version disagree
+                about being present, or `created_at` is naive.
+        """
+        journey_id = scope.journey_id
+        if journey_id is None:
+            raise ValueError("a note is written for one journey-scoped note")
+        if (notebook is None) != (expected_notebook_version is None):
+            raise ValueError(
+                "a notebook payload and the version it replaces are written together, or neither "
+                "is written"
+            )
+        committed = 0
+        with write_transaction(self._engine) as connection:
+            if not _journey_in_scope(connection, scope):
+                raise NotFoundFailure()
+            committed = write_record_version(
+                connection,
+                scope,
+                note.id,
+                note,
+                created_at=created_at,
+                expected_version=expected_version,
+            )
+            if notebook is not None and expected_notebook_version is not None:
+                _write_notebook_version(
+                    connection,
+                    scope,
+                    notebook,
+                    expected_version=expected_notebook_version,
+                    created_at=created_at,
                 )
-        return version
+        return committed
 
     def _existing(self, scope: Scope, source_id: SourceId) -> CapturedSourceRecord | None:
         """Read one captured source in the scope, or `None` when it is not stored.
@@ -459,6 +595,118 @@ class SqliteNotebookLibrary:
         except NotFoundFailure:
             return None
         return _captured_source(stored)
+
+
+def _write_notebook_version(
+    connection: Connection,
+    scope: Scope,
+    notebook: LearningNotebook,
+    *,
+    expected_version: int | None,
+    created_at: datetime,
+) -> int:
+    """Write one notebook row version on a connection the caller already holds open.
+
+    Lifted out of `commit_notebook` so a note save can write the notebook version that references
+    the note inside the transaction that writes the note itself. Both callers therefore run the same
+    guarded statement, the same integrity-error mapping and the same version arithmetic, so neither
+    can drift from the other and there is no second copy of the revision rules.
+
+    Args:
+        connection: Connection inside the caller's write transaction, under the write lock the
+            caller took, so no other writer can move the version between the check and the update.
+        scope: Owner and journey the row is scoped to and written from; never a payload value.
+        notebook: The whole revised selection.
+        expected_version: Version the caller read, or `None` to insert a first revision.
+        created_at: Commit timestamp supplied by the caller's clock.
+
+    Returns:
+        The committed version: `1` for a first revision, otherwise `expected_version + 1`.
+
+    Raises:
+        ConflictFailure: If the stored version differs from `expected_version`, including a first
+            revision for a journey that already has a notebook. Both versions travel in the details
+            and the caller's transaction is rolled back.
+        NotFoundFailure: If the insert is refused and this scope sees no row, which is the same
+            failure an unknown or foreign journey raises (D-06/T22).
+        ValueError: If the scope names no journey. An expected version outside the positive
+            integers is refused by the caller that validated it.
+    """
+    journey_id = scope.journey_id
+    if journey_id is None:
+        raise ValueError("a notebook is written for one journey-scoped selection")
+    version = 1 if expected_version is None else expected_version + 1
+    values: dict[str, object] = {
+        "owner_id": scope.owner_id,
+        "plan_id": notebook.plan_id,
+        "plan_version": notebook.plan_version,
+        "selected_snapshot_ids": list(notebook.selected_snapshot_ids),
+        "excluded_snapshot_ids": list(notebook.excluded_snapshot_ids),
+        "active_packs": [
+            {"pack_id": reference.pack_id, "version": reference.version}
+            for reference in notebook.active_packs
+        ],
+        "note_ids": list(notebook.note_ids),
+        "updated_at": _timestamp_text(created_at),
+        "version": version,
+    }
+    statement = (
+        insert(NOTEBOOKS).values(journey_id=journey_id, **values)
+        if expected_version is None
+        else update(NOTEBOOKS)
+        .where(*_scope_predicates(scope), NOTEBOOKS.c.version == expected_version)
+        .values(**values)
+    )
+    try:
+        matched = connection.execute(statement).rowcount
+    except IntegrityError as error:
+        # The row is keyed by the journey, so a refused insert means the journey already has a
+        # notebook this scope cannot see (primary key), or the journey is not one of this owner's
+        # (foreign key). A visible row is the lost create race; otherwise the two invisible cases
+        # are reported as the one not-found a read would raise.
+        visible = _visible_version(connection, scope)
+        if visible is None:
+            raise NotFoundFailure() from error
+        raise ConflictFailure(expected_version=0, actual_version=visible) from error
+    if matched != 1:
+        # The guarded statement matched nothing, so the stored version is not the expected one.
+        # Raising here rolls the caller's write transaction back: no half of the revision lands.
+        visible = _visible_version(connection, scope)
+        raise ConflictFailure(
+            expected_version=0 if expected_version is None else expected_version,
+            actual_version=0 if visible is None else visible,
+        )
+    return version
+
+
+def _stored_note(record: StoredRecord[StrictModel]) -> StoredNote:
+    """Narrow one stored record to the versioned note the notes surface reads.
+
+    Args:
+        record: Record the store decoded for a `note:<uuid7>` identifier.
+
+    Returns:
+        The note payload beside the row version it was read at.
+
+    Raises:
+        InvalidDocumentFailure: If the record is not a `note` type, or its payload is not a
+            `NotebookNote`. Both are stored-content defects, never caller outcomes.
+    """
+    if record.record_type is not RecordType.NOTE:
+        # A `note:<uuid7>` identifier whose row stores another type is refused rather than read as
+        # a note: the identifier prefix and the stored type must agree about what this is.
+        raise InvalidDocumentFailure(
+            "a note identifier is stored under a record type that is not a note",
+            record_id=record.record_id,
+            field="record_type",
+        )
+    if not isinstance(record.payload, NotebookNote):
+        raise InvalidDocumentFailure(
+            "a stored note row does not decode as a NotebookNote",
+            record_id=record.record_id,
+            field="payload",
+        )
+    return StoredNote(note=record.payload, version=record.version)
 
 
 def _engine_form(record: CapturedSourceRecord) -> CapturedSourceRecord:

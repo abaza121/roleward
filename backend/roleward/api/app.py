@@ -156,6 +156,7 @@ from roleward.api.notebook import (
     NOTEBOOK_ADMISSION_ATTRIBUTE,
     NOTEBOOK_SURFACE_ATTRIBUTE,
     NotebookDocument,
+    NotebookNoteBody,
     NotebookSelectionBody,
     NotebookSelectionResult,
     NotebookSourceView,
@@ -223,6 +224,7 @@ from roleward.engine.contracts.ids import (
     ActivityId,
     AttemptId,
     EvaluationId,
+    NoteId,
     ObjectiveId,
     PlanId,
     RunId,
@@ -233,6 +235,8 @@ from roleward.engine.contracts.knowledge import ContractValidationError
 from roleward.engine.contracts.notebook import (
     LearningNotebook,
     LessonSourcePackStatus,
+    NotebookNoteList,
+    NotebookNoteVersion,
     ResearchBudget,
     SessionDraft,
     SourceEvaluationDecision,
@@ -295,6 +299,7 @@ from roleward.engine.runtime.lesson import (
 )
 from roleward.engine.runtime.notebook import (
     LivePackResearch,
+    NotebookNoteRequest,
     NotebookSelectionRequest,
     PackPreparationRequest,
     PackResearch,
@@ -302,8 +307,10 @@ from roleward.engine.runtime.notebook import (
     PackResearchResult,
     PackSearchMode,
     RetrievalBudget,
+    list_notes,
     prepare_source_pack,
     resolve_pack_search_mode,
+    save_note,
     select_notebook_sources,
 )
 from roleward.engine.runtime.operation_registry import (
@@ -563,6 +570,18 @@ def new_run_id() -> RunId:
         It is replaced when that port lands, without changing a route.
     """
     return f"run:{uuid.uuid7()}"
+
+
+def _mint_note_id() -> NoteId:
+    """Mint one private notebook note identifier for a note create.
+
+    Returns:
+        A fresh lowercase `note:<uuid7>` value, which is D-04's identifier space for a private note.
+        The runtime receives this authority as its `new_note_id` argument, so a note identifier is
+        never generated inside the engine, and a route can never choose one: an update names the
+        note it rewrites and a create has none to name.
+    """
+    return f"note:{uuid.uuid7()}"
 
 
 def _migrated_schema_present(engine: Engine, database_path: Path) -> bool:
@@ -2166,6 +2185,72 @@ class _NotebookSurface:
             content_hash=stored.content_hash,
             created_at=created_at,
         )
+
+    def save_note(
+        self, scope: Scope, note_id: NoteId | None, request: NotebookNoteBody
+    ) -> NotebookNoteVersion:
+        """Create or rewrite one private note and answer with its stored version.
+
+        The note is stored exactly as written and it is never evidence: this method writes one
+        `NotebookNote` record and the notebook version that references it, appends no event and
+        records no assistance, so no fold can read the save as work done (LKRES §3, §8).
+
+        Args:
+            scope: Owner and journey the note belongs to.
+            note_id: `note:<uuid7>` identifier the request rewrites, or `None` to create one.
+            request: The note text, its optional references and the version being replaced.
+
+        Returns:
+            The stored note, read back through the frozen `NotebookNoteVersion` document.
+
+        Raises:
+            NotFoundFailure: If the journey is not visible in the scope, or the identifier names
+                another journey's note: the identical failure an unknown identifier raises.
+            ConflictFailure: `STALE_VERSION` when the expected version is not the stored one; both
+                versions travel in the details and the stored note keeps its text.
+            ValidationFailure: `INVALID_DOCUMENT` for a blank or oversize note, and
+                `UNKNOWN_REFERENCE` for a source or objective this journey does not hold.
+            InvalidDocumentFailure: If a stored note or notebook row no longer decodes.
+        """
+        _require_journey_scope(scope)
+        saved = save_note(
+            scope,
+            NotebookNoteRequest(
+                text=request.text,
+                note_id=note_id,
+                expected_version=request.expected_version,
+                source_id=request.source_id,
+                objective_id=request.objective_id,
+            ),
+            library=self._stores.notebook,
+            clock=self._clock,
+            new_note_id=_mint_note_id,
+        )
+        return NotebookNoteVersion(
+            id=saved.note.id,
+            text=saved.note.text,
+            source_id=saved.note.source_id,
+            objective_id=saved.note.objective_id,
+            version=saved.version,
+        )
+
+    def list_notes(self, scope: Scope) -> NotebookNoteList:
+        """Read the journey's private notes, newest first, with the version each one carries.
+
+        Args:
+            scope: Owner and journey to read inside.
+
+        Returns:
+            The listing of every note the journey holds, newest first, through the frozen
+            `NotebookNoteList` document. A note removed with its journey is simply absent.
+
+        Raises:
+            NotFoundFailure: If the journey is not visible in the scope, identically to an unknown
+                one.
+            InvalidDocumentFailure: If a stored note row no longer decodes.
+        """
+        _require_journey_scope(scope)
+        return list_notes(scope, library=self._stores.notebook)
 
     def _fixture_adapter(self) -> PackResearch:
         """Return the configured fixture research adapter.

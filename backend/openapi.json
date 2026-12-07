@@ -4753,6 +4753,144 @@
         "title": "NotebookMaterial",
         "type": "string"
       },
+      "NotebookNoteEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of one saved private note.\n\nAttributes:\n    status: Always `complete`.\n    result: The stored note with the version this save produced, as the frozen v4\n        `NotebookNoteVersion` document publishes it.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/NotebookNoteVersion"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "NotebookNoteEnvelope",
+        "type": "object"
+      },
+      "NotebookNoteList": {
+        "additionalProperties": false,
+        "description": "The journey's private notes, newest first, with the version each one carries.\n\nLKRES §3 makes a note private preparation text, so this read publishes exactly the notes the\njourney holds and nothing folded, scored or inferred from them: no count of evidence, no skill\nand no assessment appears here, because a note is never read as work.\n\nThe entries are ordered newest first by the store's own commit instant, which is row metadata\n(plan §6.2) rather than a note field: a note carries no timestamp, so this document states the\norder as a contract the adapter honours instead of a property it can re-derive.\n\nAttributes:\n    document_version: Version of the note listing itself, so a client can tell one read of the\n        list from another without diffing the entries. It advances with the notes it lists and\n        is independent of any single note's version.\n    notes: The journey's notes, newest first and each identifier once. A note removed with its\n        journey is simply absent, and an empty tuple is the honest answer for a journey that\n        has written none yet.",
+        "properties": {
+          "document_version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          },
+          "notes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/NotebookNoteVersion"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "document_version"
+        ],
+        "title": "NotebookNoteList",
+        "type": "object"
+      },
+      "NotebookNoteListEnvelope": {
+        "additionalProperties": false,
+        "description": "Success envelope of the journey's private note listing.\n\nAttributes:\n    status: Always `complete`.\n    result: The listing of versioned notes, newest first.",
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/NotebookNoteList"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "const": "complete",
+            "default": "complete",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "NotebookNoteListEnvelope",
+        "type": "object"
+      },
+      "NotebookNoteVersion": {
+        "additionalProperties": false,
+        "description": "One versioned private note, as the notes surface reads and writes it (LKRES §3, §8).\n\n`NotebookNote` is the frozen record a note is stored as and deliberately carries no version:\nD-04 puts a record's version on the store row, not inside the payload, so no v1 document gained\na field here. This model is the additive v4 document the notes transport publishes instead, and\nit adds exactly the one fact the record cannot state: the version a write addressed.\n\nIt is still never evidence. It repeats `NotebookNote`'s field set plus `version` and nothing\nelse, so it carries no method, assistance or claim-direction field, and its `note:<uuid7>`\nidentifier cannot satisfy B3's `Evidence` any more than the record's can.\n\nAttributes:\n    id: `note:<uuid7>` identifier (D-04).\n    text: The learner's own text, stored exactly as written and never extracted into a claim or\n        an evidence record (LKRES §3, §8). It is the record's own `NoteText` rule, so a blank\n        note is refused here exactly as it is refused before storage; the 8 KiB UTF-8 ceiling\n        is the notes operation's bound, applied before a version is mentioned.\n    source_id: Optional source the note is attached to (LKRES §3 \"optional ... source\n        reference\").\n    objective_id: Optional objective the note was written against, standing in for the optional\n        *lesson* reference LKRES §3 names: D-04 defines no `lesson:` prefix (finding F-03).\n    version: Stored version of the note record, at least 1. A create is version 1 and an update\n        writes the next version, so a stale write is a version the client can compare rather\n        than an opaque refusal.",
+        "properties": {
+          "id": {
+            "pattern": "^note:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "objective_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Objective Id"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "text": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Text",
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/RecordVersion"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "version"
+        ],
+        "title": "NotebookNoteVersion",
+        "type": "object"
+      },
       "NotebookPreviewDocument": {
         "additionalProperties": false,
         "description": "One editable preview of private material, before any source is stored.\n\nThe document carries the exact text the learner edits and confirms, its content hash and the\nmetadata the snapshot will record. It is not a snapshot: the handle is process-local, nothing\nhas been written, and a confirmation names only this handle and hash.\n\nAttributes:\n    preview_id: Process-local `preview:<uuid7>` handle of this preview.\n    material: Which intake path produced the text (`text`, `pdf` or `url`).\n    text: The previewed text, already in the ingest offset space.\n    content_hash: Lowercase or uppercase SHA-256 of the stored UTF-8 bytes of `text`.\n    locator: Canonical or private locator the text came from.\n    title: Display title the snapshot will record.\n    applicability: What the material applies to.\n    publisher: Publisher or site name when known, otherwise `None`.\n    pages: Page locators for a previewed PDF, in page order; empty for other material.\n    page_count: Pages the parser reported for a PDF, or `None` when no parser ran.\n    parser: Parser identity the PDF gate reported, or `None`.\n    captured_at: Capture date the URL transport reported, or `None`.",
@@ -13408,6 +13546,406 @@
           }
         },
         "summary": "Preview one fixture URL as a private notebook source",
+        "tags": [
+          "notebook"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/notes": {
+      "get": {
+        "description": "Read every private note the journey holds, newest first, with the version each one carries and the version of the listing itself. A note is private preparation text and never assessment evidence (LKRES §3, §8), so the listing carries no skill, count or judgement derived from a note. A note removed with its journey is simply absent, and a journey that wrote none answers with an empty listing. Another account's journey and an unknown journey are answered identically, and the response is uncacheable.",
+        "operationId": "listJourneyNotes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotebookNoteListEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey with that path identifier is visible to the caller, or no note with that identifier is stored for this owner and journey. A note of another account or journey and an unknown note are answered identically."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The path does not satisfy the identifier grammar, or a stored notebook, pack or source no longer decodes; no content is returned."
+          }
+        },
+        "summary": "Read the journey's private notes, newest first",
+        "tags": [
+          "notebook"
+        ]
+      },
+      "post": {
+        "description": "Store one private note for the journey and reference it from the journey's notebook in one commit. The runtime mints the note:<uuid7> identifier, so the body names none, and the stored text is exactly the text submitted: it is never trimmed, truncated or summarised. A note over the 8 KiB bound is refused rather than stored short, a blank note is refused, and a source or objective this journey does not hold is an unknown reference that writes nothing. A note is never evidence, and the response is uncacheable.",
+        "operationId": "createJourneyNote",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "The body of one note create or update (plan §7.3; LKRES §3, §8).\n\nThe two writes share one body, so a client sends the same document either way. A create omits\n`expected_version` and takes no identifier: the runtime mints the `note:<uuid7>` value and the\npath names the note on an update. The membership rule that ties the two together lives on the\nengine payload, so the transport and the engine cannot disagree about which write this is.\n\nThe text carries no `strip_whitespace` and no maximum here: a note is stored exactly as the\nlearner wrote it, the engine's `NoteText` rule refuses a blank one, and the byte bound is the\nengine's `MAX_NOTE_TEXT_BYTES` rather than a character count the transport would approximate.\n\nAttributes:\n    text: The learner's own note text, stored exactly as written.\n    expected_version: Version the client read, or `None` for a create. A stale version is a\n        `STALE_VERSION` refusal with both versions and the stored note unchanged.\n    source_id: Optional `source:<uuid7>` the note is attached to.\n    objective_id: Optional objective the note was written against.",
+                "properties": {
+                  "expected_version": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/RecordVersion"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "objective_id": {
+                    "anyOf": [
+                      {
+                        "maxLength": 64,
+                        "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Objective Id"
+                  },
+                  "schema_version": {
+                    "const": 1,
+                    "default": 1,
+                    "title": "Schema Version",
+                    "type": "integer"
+                  },
+                  "source_id": {
+                    "anyOf": [
+                      {
+                        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Source Id"
+                  },
+                  "text": {
+                    "minLength": 1,
+                    "title": "Text",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ],
+                "title": "NotebookNoteBody",
+                "type": "object"
+              }
+            }
+          },
+          "description": "The learner's own note text, the optional source and objective it is attached to, and the version an update replaces. A create omits the version and names no identifier.",
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotebookNoteEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey with that path identifier is visible to the caller, or no note with that identifier is stored for this owner and journey. A note of another account or journey and an unknown note are answered identically."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body, path or header does not satisfy the request contract, or the request cannot be applied to this notebook. An unknown member, a repeated or contradictory source, a revision that changes nothing, a hash that does not describe the preview and an objective the pack cannot serve are all refused here. Nothing was written and the rejected value is never echoed."
+          }
+        },
+        "summary": "Create one private notebook note",
+        "tags": [
+          "notebook"
+        ]
+      }
+    },
+    "/api/v1/journeys/{journey_id}/notes/{note_id}": {
+      "put": {
+        "description": "Rewrite one private note's text and references, guarded by the version the learner read. A version that moved on is a stale-version refusal naming both versions, and the stored note keeps exactly the text it had. The note identifier must be a note this owner and journey hold: another journey's note and an unknown note are refused identically, so the write is not an existence oracle. A note is never evidence, and the response is uncacheable.",
+        "operationId": "updateJourneyNote",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "note_id",
+            "required": true,
+            "schema": {
+              "pattern": "^note:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Note Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "The body of one note create or update (plan §7.3; LKRES §3, §8).\n\nThe two writes share one body, so a client sends the same document either way. A create omits\n`expected_version` and takes no identifier: the runtime mints the `note:<uuid7>` value and the\npath names the note on an update. The membership rule that ties the two together lives on the\nengine payload, so the transport and the engine cannot disagree about which write this is.\n\nThe text carries no `strip_whitespace` and no maximum here: a note is stored exactly as the\nlearner wrote it, the engine's `NoteText` rule refuses a blank one, and the byte bound is the\nengine's `MAX_NOTE_TEXT_BYTES` rather than a character count the transport would approximate.\n\nAttributes:\n    text: The learner's own note text, stored exactly as written.\n    expected_version: Version the client read, or `None` for a create. A stale version is a\n        `STALE_VERSION` refusal with both versions and the stored note unchanged.\n    source_id: Optional `source:<uuid7>` the note is attached to.\n    objective_id: Optional objective the note was written against.",
+                "properties": {
+                  "expected_version": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/RecordVersion"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "objective_id": {
+                    "anyOf": [
+                      {
+                        "maxLength": 64,
+                        "pattern": "^objective:[a-z0-9]+(?:-[a-z0-9]+)*$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Objective Id"
+                  },
+                  "schema_version": {
+                    "const": 1,
+                    "default": 1,
+                    "title": "Schema Version",
+                    "type": "integer"
+                  },
+                  "source_id": {
+                    "anyOf": [
+                      {
+                        "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Source Id"
+                  },
+                  "text": {
+                    "minLength": 1,
+                    "title": "Text",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ],
+                "title": "NotebookNoteBody",
+                "type": "object"
+              }
+            }
+          },
+          "description": "The learner's own note text, the optional source and objective it is attached to, and the version an update replaces. A create omits the version and names no identifier.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotebookNoteEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey with that path identifier is visible to the caller, or no note with that identifier is stored for this owner and journey. A note of another account or journey and an unknown note are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The notebook moved on from the version the request states, so the code is `STALE_VERSION` with both versions in its details, or a key already committed a different request; nothing was written either way."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request body exceeded its byte cap and was refused without reading further, so the `PAYLOAD_TOO_LARGE` code is answered in the shared failure envelope; nothing was written."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The request declared a media type this route does not accept, so its body was not read; the `UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was written."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The body, path or header does not satisfy the request contract, or the request cannot be applied to this notebook. An unknown member, a repeated or contradictory source, a revision that changes nothing, a hash that does not describe the preview and an objective the pack cannot serve are all refused here. Nothing was written and the rejected value is never echoed."
+          }
+        },
+        "summary": "Rewrite one private notebook note at the version the learner read",
         "tags": [
           "notebook"
         ]

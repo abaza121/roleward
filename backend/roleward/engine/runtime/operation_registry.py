@@ -98,6 +98,7 @@ from roleward.engine.contracts.ids import (
     ActivityId,
     AttemptId,
     EvaluationId,
+    NoteId,
     ObjectiveId,
     PlanId,
     ResourceId,
@@ -111,6 +112,8 @@ from roleward.engine.contracts.knowledge import ContractValidationError
 from roleward.engine.contracts.notebook import (
     Lesson,
     LessonSourcePack,
+    NotebookNoteList,
+    NotebookNoteVersion,
     NotebookProse,
     NotebookSelectionRevision,
     RetrievalManifest,
@@ -1091,6 +1094,16 @@ LIST_SKILL_CATALOG: Final[str] = "list_skill_catalog"
 #: Registered name of the reviewed goal-template catalogue read operation.
 LIST_GOAL_TEMPLATES: Final[str] = "list_goal_templates"
 
+#: Registered name of the private notebook note save operation (plan §7.3; I5.14).
+#:
+#: A note is not goal-layer state and is not evidence (LKRES §3, §8), but plan §7.3 lists
+#: `save_note` in the same table, so it is an I5 catalogue name rather than a fourth catalogue. It
+#: takes no model call, writes no evidence and appends no event a fold reads as work.
+SAVE_NOTE: Final[str] = "save_note"
+
+#: Registered name of the journey's private note listing operation (plan §7.3; I5.14).
+LIST_NOTES: Final[str] = "list_notes"
+
 #: The closed I5 operation surface plan §7.3 freezes, in registration order.
 I5_OPERATIONS: Final[tuple[str, ...]] = (
     SAVE_SKILL_PROFILE,
@@ -1106,6 +1119,8 @@ I5_OPERATIONS: Final[tuple[str, ...]] = (
     DELETE_SOURCE,
     LIST_SKILL_CATALOG,
     LIST_GOAL_TEMPLATES,
+    SAVE_NOTE,
+    LIST_NOTES,
 )
 
 
@@ -1472,6 +1487,60 @@ class ListGoalTemplatesPayload(StrictModel):
     """
 
 
+class SaveNotePayload(StrictModel):
+    """Input of `save_note`: the note text, its optional references and the version it replaces.
+
+    A create and an update are one payload shape. `note_id` is absent on a create, because the
+    runtime mints the `note:<uuid7>` identifier and the transport cannot choose one; it names the
+    note being rewritten otherwise, and then `expected_version` is the version the learner read. The
+    journey is never a field: it arrives as the facade's `Scope`, so a note can never be written
+    into a journey other than the one the session proved.
+
+    Attributes:
+        text: The learner's own text, stored exactly as written. The operation refuses a blank note
+            and one over its byte bound, and never truncates either.
+        note_id: `note:<uuid7>` identifier the save rewrites, or `None` to create one.
+        expected_version: Version the caller read, or `None` on a create. A stale version is
+            `STALE_VERSION` and the stored note keeps its text.
+        source_id: Optional `source:<uuid7>` the note is attached to.
+        objective_id: Optional objective the note was written against, standing in for the optional
+            lesson reference D-04 has no prefix for (finding F-03).
+    """
+
+    text: Annotated[str, StringConstraints(min_length=1)]
+    note_id: NoteId | None = None
+    expected_version: RecordVersion | None = None
+    source_id: SourceId | None = None
+    objective_id: ObjectiveId | None = None
+
+    @model_validator(mode="after")
+    def _create_and_update_name_what_they_need(self) -> Self:
+        """Require an identifier and a version together, or neither.
+
+        Returns:
+            The validated payload unchanged.
+
+        Raises:
+            ValueError: If a note identifier is given without the version it replaces, or a version
+                is given without an identifier. The first would overwrite a note the learner has not
+                seen; the second would assert a version of a note that does not exist yet.
+        """
+        if (self.note_id is None) != (self.expected_version is None):
+            raise ValueError(
+                "a note save either creates a note, naming neither an identifier nor a version, "
+                "or updates the note it names at the version the learner read"
+            )
+        return self
+
+
+class ListNotesPayload(StrictModel):
+    """Input of `list_notes`: no fields, because the journey arrives as the facade's `Scope`.
+
+    The listing is every note the journey holds, newest first, so no field could narrow it without
+    inventing a filter LKRES §3 does not define. An unknown field fails validation.
+    """
+
+
 def _checked_i5_specs(specs: Sequence[OperationSpec]) -> tuple[OperationSpec, ...]:
     """Verify the I5 catalogue is exactly the closed goal-layer surface, once each, in plan order.
 
@@ -1518,6 +1587,8 @@ I5_OPERATION_SPECS: Final[tuple[OperationSpec, ...]] = _checked_i5_specs(
         OperationSpec(DELETE_SOURCE, DeleteSourcePayload, DeleteSourceResult),
         OperationSpec(LIST_SKILL_CATALOG, ListSkillCatalogPayload, SkillCatalog),
         OperationSpec(LIST_GOAL_TEMPLATES, ListGoalTemplatesPayload, GoalTemplateCatalog),
+        OperationSpec(SAVE_NOTE, SaveNotePayload, NotebookNoteVersion),
+        OperationSpec(LIST_NOTES, ListNotesPayload, NotebookNoteList),
     )
 )
 

@@ -35,6 +35,7 @@ from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.goal import GOAL_TITLE_MAX_LENGTH, Goal
 from roleward.engine.contracts.goal_gap import GoalGap
 from roleward.engine.contracts.knowledge import ContractValidationError
+from roleward.engine.contracts.notebook import NotebookNoteList, NotebookNoteVersion
 from roleward.engine.contracts.path import (
     PathChangePreview,
     PathChangeRequest,
@@ -58,9 +59,11 @@ from roleward.engine.runtime.operation_registry import (
     I5_OPERATION_SPECS,
     I5_OPERATIONS,
     LIST_GOAL_TEMPLATES,
+    LIST_NOTES,
     LIST_SKILL_CATALOG,
     OPERATION_NAME_PATTERN,
     PREVIEW_PATH_CHANGE,
+    SAVE_NOTE,
     SAVE_SKILL_PROFILE,
     SET_GOAL,
     ApplyPathChangePayload,
@@ -248,7 +251,7 @@ def _passing_payload(name: str) -> dict[str, object]:
 
     Raises:
         AssertionError: If the mapping has no example for that name. The helper is exhaustive on
-            purpose, so adding a thirteenth operation without an example fails here rather than
+            purpose, so adding an operation without an example fails here rather than
             silently skipping every table test below.
     """
     examples: Mapping[str, Callable[[], dict[str, object]]] = {
@@ -265,10 +268,32 @@ def _passing_payload(name: str) -> dict[str, object]:
         DELETE_SOURCE: _delete_source_payload,
         LIST_SKILL_CATALOG: _empty_payload,
         LIST_GOAL_TEMPLATES: _empty_payload,
+        SAVE_NOTE: _note_payload,
+        LIST_NOTES: _empty_payload,
     }
     builder = examples.get(name)
     assert builder is not None, f"no payload example exists for {name!r}"
     return builder()
+
+
+def _note_payload(**overrides: object) -> dict[str, object]:
+    """Return one valid `save_note` create payload over invented learner prose.
+
+    A create names no identifier, because the runtime mints the `note:<uuid7>` value, and no
+    expected version, because there is nothing yet to replace. The text is invented private prose
+    and carries no candidate data.
+
+    Args:
+        **overrides: Field values a test replaces on the minimal create.
+
+    Returns:
+        A mutable mapping the `save_note` payload model accepts.
+    """
+    payload: dict[str, object] = {
+        "text": "Re-read the container lifetime section before the next exercise.",
+    }
+    payload.update(overrides)
+    return payload
 
 
 def _empty_payload(**overrides: object) -> dict[str, object]:
@@ -306,8 +331,8 @@ def _path_change_request(**overrides: object) -> dict[str, object]:
 # --- The catalogue -----------------------------------------------------------------------------
 
 
-def test_the_catalogue_is_exactly_the_thirteen_goal_layer_operations_in_order() -> None:
-    """The closed surface is the twelve goal-layer operations plus `delete_source`, in order."""
+def test_the_catalogue_is_exactly_the_fifteen_goal_layer_operations_in_order() -> None:
+    """The closed surface is the twelve goal-layer operations plus deletion and the two notes."""
     assert I5_OPERATIONS == (
         "save_skill_profile",
         "get_skill_profile",
@@ -322,6 +347,8 @@ def test_the_catalogue_is_exactly_the_thirteen_goal_layer_operations_in_order() 
         "delete_source",
         "list_skill_catalog",
         "list_goal_templates",
+        "save_note",
+        "list_notes",
     )
     assert len(set(I5_OPERATIONS)) == len(I5_OPERATIONS)
     assert tuple(spec.name for spec in I5_OPERATION_SPECS) == I5_OPERATIONS
@@ -421,6 +448,8 @@ def test_every_read_result_is_the_frozen_v4_document_it_claims() -> None:
         DELETE_SOURCE: DeleteSourceResult,
         LIST_SKILL_CATALOG: SkillCatalog,
         LIST_GOAL_TEMPLATES: GoalTemplateCatalog,
+        SAVE_NOTE: NotebookNoteVersion,
+        LIST_NOTES: NotebookNoteList,
     }
 
     for spec in I5_OPERATION_SPECS:
@@ -510,6 +539,16 @@ def _is_a_canonical_reference(field_name: str) -> bool:
         "remove_skill_ids",
         "job_snapshot_ref",
         "source_id",
+        # A note save names the note an update rewrites and the objective the note was written
+        # against. Both address a record that already exists: the runtime mints a note's identifier
+        # and the path segment carries it, and an objective is a canonical `objective:<slug>` the
+        # plan already holds. The rule this test protects is "a caller cannot mint a record the
+        # engine owns", not "no payload may name a record", so the two are references rather than
+        # minting fields. `test_a_payload_cannot_create_a_note_under_a_client_chosen_identifier` in
+        # `tests/api/test_i5_notes.py` closes the hole this allowance could otherwise open: a
+        # caller-supplied `note:` identifier can address a stored note and can never create one.
+        "note_id",
+        "objective_id",
     }
 
 

@@ -110,6 +110,8 @@ from .notebook import (
     LessonSourcePack,
     ManifestPassage,
     NotebookNote,
+    NotebookNoteList,
+    NotebookNoteVersion,
     NotebookSelectionRevision,
     ResearchBudget,
     ResearchRun,
@@ -469,6 +471,10 @@ SCHEMA_I5_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     GoalTemplateCatalog,
     # Source deletion: the content-free receipt of one removed source (B5.04).
     DeleteSourceResult,
+    # Notes: the versioned private note and the newest-first listing the notes surface publishes
+    # (I5.14). Both are additive v4 documents, so the frozen v1 `NotebookNote` keeps its file.
+    NotebookNoteVersion,
+    NotebookNoteList,
 )
 
 
