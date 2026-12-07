@@ -2,13 +2,12 @@
  * Typed same-origin seam over the owner-scoped self-reported skill profile and the reviewed
  * skill-and-concept catalogue (ADR-015 §3; D-26).
  *
- * Three operations, none of them published by `generated.d.ts` yet: the profile read
+ * Three operations, all read from the generated document `generated.d.ts`: the profile read
  * (`GET /api/v1/skill-profile`), the profile save (`PUT /api/v1/skill-profile`) and the catalogue
  * read (`GET /api/v1/skills`). I5.10 publishes the two profile routes and I5.13 publishes the
- * catalogue read, so each path is a typed constant below naming its publisher instead of a string
- * invented at the call site. W5.09b replaces these constants with the generated templates and
- * proves there is no drift; until then the types in this module are a **provisional seam, not a
- * contract**, hand-mirrored from the frozen v4 documents rather than generated from them.
+ * catalogue read, so each path below is the generated template and each document type is the
+ * generated schema rather than a hand-mirrored copy: a route the server stops publishing, or a member
+ * it renames, fails `npm run typecheck` instead of becoming a 404 or a blank row at runtime.
  *
  * **What the profile is.** An immutable, versioned record of what the learner says about their own
  * skills. `version` is monotonic per owner and `updated_at` is the clock the commit was given, so a
@@ -33,74 +32,30 @@
  * no credential.
  */
 import { ApiError } from "./client";
-import type { components } from "./generated";
+import type { components, paths } from "./generated";
 
 /** Review lifecycle of one catalogue entry, from the contract's closed set (`KnowledgeStatus`). */
 export type KnowledgeStatus = components["schemas"]["KnowledgeStatus"];
 
-/** The closed self-reported level vocabulary; mirrors `schema/v4/SelfReportedLevel.json`. */
-export type SelfReportedLevel = "never" | "basics" | "project_use" | "regular_use";
+/** The closed self-reported level vocabulary, exactly as the generated document names it. */
+export type SelfReportedLevel = components["schemas"]["SelfReportedLevel"];
 
 /**
- * One skill the learner describes; mirrors `schema/v4/ProfileSkill.json`.
+ * One skill the learner describes, exactly as the generated document publishes it.
  *
  * `level` is the learner's own answer and the experience references are claims that support it,
  * not evidence of it.
  */
-export type ProfileSkill = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** Canonical `skill:<slug>` identifier; a self-report never mints canonical knowledge. */
-  readonly skill_id: string;
-  /** Closed self-reported level: how the learner has used the skill, never how good they are. */
-  readonly level: SelfReportedLevel;
-  /** Experience records the learner says support this level, each once. */
-  readonly experience_ids: readonly string[];
-  /** The learner's own bounded explanation of the level, or null. Never a credential. */
-  readonly note: string | null;
-};
+export type ProfileSkill = components["schemas"]["ProfileSkill"];
 
-/** One immutable profile version; mirrors `schema/v4/SkillProfileVersion.json`. */
-export type SkillProfileVersion = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** Monotonic version of this owner's profile, assigned by the commit that stored it. */
-  readonly version: number;
-  /** The owner's skills, each once, in the contract's canonical identifier order. */
-  readonly skills: readonly ProfileSkill[];
-  /** The learner's bounded corrections, an audit trail of intent rather than a payload copy. */
-  readonly corrections: readonly string[];
-  /** When the learner saved this version, from the commit's own clock. */
-  readonly updated_at: string;
-};
+/** One immutable profile version, exactly as the generated document publishes it. */
+export type SkillProfileVersion = components["schemas"]["SkillProfileVersion"];
 
-/** One reviewed shared skill or concept; mirrors `schema/v4/SkillCatalogEntry.json`. */
-export type SkillCatalogEntry = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** `skill:<slug>` or `concept:<slug>` identifier of the shared entity. */
-  readonly id: string;
-  /** Human-readable name the picker shows. */
-  readonly label: string;
-  /** What the entry is, in one reviewable paragraph. */
-  readonly definition: string;
-  /** Seeded domain family the entry belongs to, for grouping. */
-  readonly domain: string;
-  /** Where the entry applies as the reviewed content states it, or null. */
-  readonly applicability: string | null;
-  /** Review lifecycle of the entry; only `accepted` content may be chosen as a target. */
-  readonly status: KnowledgeStatus;
-};
+/** One reviewed shared skill or concept, exactly as the generated document publishes it. */
+export type SkillCatalogEntry = components["schemas"]["SkillCatalogEntry"];
 
-/** One version of the reviewed catalogue; mirrors `schema/v4/SkillCatalog.json`. */
-export type SkillCatalog = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** Version of the reviewed catalogue document these entries were read from. */
-  readonly document_version: number;
-  /** The reviewed entries, each identifier once. */
-  readonly entries: readonly SkillCatalogEntry[];
-};
+/** One version of the reviewed catalogue, exactly as the generated document publishes it. */
+export type SkillCatalog = components["schemas"]["SkillCatalog"];
 
 /** Arguments of the profile read. */
 export type SkillProfileRead = {
@@ -141,11 +96,11 @@ type PublishedRoute = {
   readonly path: string;
 };
 
-/** Path of the owner-scoped profile route, published with both its methods by I5.10. */
-const SKILL_PROFILE_PATH = "/api/v1/skill-profile";
+/** Path of the owner-scoped profile route, as the generated document publishes it for both methods. */
+const SKILL_PROFILE_PATH = "/api/v1/skill-profile" satisfies keyof paths;
 
-/** Path of the reviewed skill-and-concept catalogue read, published by I5.13. */
-const SKILLS_PATH = "/api/v1/skills";
+/** Path of the reviewed skill-and-concept catalogue read, as the generated document publishes it. */
+const SKILLS_PATH = "/api/v1/skills" satisfies keyof paths;
 
 /**
  * The method-and-path pair of every operation this module publishes.

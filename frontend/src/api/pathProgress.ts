@@ -2,13 +2,18 @@
  * Typed same-origin seam over one journey's path progress: the step fold and the US-14 report
  * (ADR-014 §7; D-29; PRD US-14, US-28).
  *
- * One operation, not yet published by `generated.d.ts`: the progress read
- * (`GET /api/v1/journeys/{journey_id}/path/progress`). I5.10 publishes the route on the unmounted
- * goal router, so the path is a typed constant below naming its publisher instead of a string
- * invented at the call site. W5.09b replaces the constant with the generated template and proves
- * there is no drift; until then the members below are a **provisional seam, not a contract**,
- * hand-mirrored from `backend/roleward/engine/contracts/path.py`, `.../runtime/progress.py` and the
- * route's own result document rather than generated from them.
+ * One operation, taken from the generated document `generated.d.ts`: the progress read
+ * (`GET /api/v1/journeys/{journey_id}/path/progress`). I5.10 publishes the route on the goal router,
+ * so the path below is the generated template and every document type is the generated schema rather
+ * than a hand-mirrored copy: a route the server stops publishing, or a member it renames, fails
+ * `npm run typecheck` instead of becoming a 404 or a blank row at runtime.
+ *
+ * **Two members are states, not mirrors.** `ProgressCheck`'s `next_step`/`reason` and
+ * `StepProgress`'s `reason` are optional in the generated document because the wire allows an
+ * absent member, and the v4 contract gives each a `null` default the server always serialises. The
+ * guards below refuse an absent one rather than reading it as an answer, so the two types here
+ * narrow those members to the form the guards prove and a page never has to distinguish `undefined`
+ * from a stated absence.
  *
  * **Why this module exists.** `api/progress.ts` reads the published next-action route and the
  * step-progress fold as the old route answered them, and `api/path.ts` reads ordered steps with no
@@ -43,103 +48,72 @@
  * cookie and no URL and keeps no credential.
  */
 import { ApiError } from "./client";
-import type { components } from "./generated";
+import type { components, paths } from "./generated";
 import type { ProgressCheck, StepProgress, StepState } from "./progress";
 
 /**
- * The closed skill states IDD §5.2 publishes, mirrored here because no client module exports them.
+ * The step fold's closed vocabularies and its two documents, published for the pages that read a
+ * path.
+ *
+ * The definitions live in `api/progress.ts` beside the next-action read it has always carried, and
+ * both are derived from the generated document: the step and skill state unions are the generated
+ * `StepState` and `SkillState`, and the fold is the generated `ProgressCheck` with the two members
+ * its guard proves made required. They are re-published here rather than declared a second time so
+ * that one fold has one type: a page that reads this route and a page that renders the recommendation
+ * must not disagree about what a fold is.
+ */
+export type { ProgressCheck, StepProgress, StepState } from "./progress";
+
+/**
+ * The closed skill states IDD §5.2 publishes, exactly as the generated document names them.
  *
  * The five members are the state vocabulary of a *skill*: `not_assessed`, `familiar`, `practising`,
  * `demonstrated` and `needs_review`. None of them is a step state (D-29), and `needs_review` is its
  * own state rather than a weak form of `demonstrated`: IDD §5.2 produces it from disagreement.
  */
-export type SkillState =
-  | "not_assessed"
-  | "familiar"
-  | "practising"
-  | "demonstrated"
-  | "needs_review";
+export type SkillState = components["schemas"]["SkillState"];
 
 /**
- * The recorded activity and attempt counts of US-14's second metric.
+ * The recorded activity and attempt counts of US-14's second metric, as the generated document
+ * publishes them.
  *
  * Every member is a count of stored rows, never a rate or a share: a rate would divide one learner's
  * work by another quantity, which is the blended number the report keeps apart.
  */
-export type ProgressCounts = {
-  /** Activities the approved plan version schedules. */
-  readonly planned_activities: number;
-  /** How many of those carry a recorded completion; a started activity is planned, not done. */
-  readonly completed_activities: number;
-  /** Immutable attempts recorded in the journey, whatever became of them. */
-  readonly attempts: number;
-  /** Judgements that decided something about the work; `insufficient_evidence` decided nothing. */
-  readonly accepted_evaluations: number;
-};
+export type ProgressCounts = components["schemas"]["ProgressCounts"];
 
 /**
- * One stored skill state, as US-14's third metric reports it; mirrors `SkillEvidenceRow`.
+ * One stored skill state, as US-14's third metric reports it.
  *
  * The row restates one stored `SkillStateProjection` at its own watermark and draws no conclusion of
  * its own: the state, the records it rests on and the objectives they demonstrated are copied from
  * the fold the evidence policy committed.
  */
-export type SkillEvidenceRow = {
-  /** Canonical `skill:<slug>` identifier the stored projection reports. */
-  readonly skill_id: string;
-  /** IDD §5.2 state the stored fold decided, verbatim. */
-  readonly state: SkillState;
-  /** Records the state rests on; empty for a state no evidence supports. */
-  readonly evidence_ids: readonly string[];
-  /** Objectives the stored row demonstrated; empty while nothing is demonstrated. */
-  readonly objective_ids: readonly string[];
-  /** Journal head the stored row was folded through. */
-  readonly watermark: number;
-};
+export type SkillEvidenceRow = components["schemas"]["SkillEvidenceRow"];
 
 /**
- * One journey's US-14 progress read; mirrors `ProgressReport`.
+ * One journey's US-14 progress read, as the generated document publishes it.
  *
  * Three metric groups, each in its own members, and none that mixes them: the learning time is
  * `learned_minutes`/`planned_minutes`, the completed work is `counts`, and the skill evidence is
- * `skills` with its three separate totals. The document carries no contract version of its own,
- * because it is the runtime's own report rather than a frozen wire document.
+ * `skills` with its three separate totals.
  */
-export type ProgressReport = {
-  /** Journal head the report covers; every skill row states a watermark at or below it. */
-  readonly watermark: number;
-  /** Version of the approved plan the minutes and activity counts come from. */
-  readonly plan_version: number;
-  /** Version of the derived path the read was resolved against. */
-  readonly path_version: number;
-  /** Activity and attempt counts of US-14's second metric. */
-  readonly counts: ProgressCounts;
-  /** Estimated effort, in exact integer minutes, of the plan's completed activities. */
-  readonly learned_minutes: number;
-  /** Estimated effort of the whole approved plan, in the same exact minutes. */
-  readonly planned_minutes: number;
-  /** One row per stored skill state, ordered by skill identifier. */
-  readonly skills: readonly SkillEvidenceRow[];
-  /** How many rows report `demonstrated`; never merged with the two totals beside it. */
-  readonly demonstrated: number;
-  /** How many rows report `needs_review`; counted apart and never rounded upwards. */
-  readonly needs_review: number;
-  /** How many rows report `not_assessed`, so an unassessed skill stays visible. */
-  readonly not_assessed: number;
-};
+export type ProgressReport = components["schemas"]["ProgressReport"];
 
 /**
  * The whole document the progress route answers with: the fold and the report, unmerged.
  *
  * The two members are deliberately not flattened: no member of this document holds a step state and
  * a skill state together, which is what makes a `done` step impossible to read as a demonstrated
- * skill.
+ * skill. The fold member is the `ProgressCheck` published beside the next-action read, so the two
+ * members this read proves are the same type everywhere a fold is named.
  */
-export type PathProgress = {
+export type PathProgress = Omit<
+  components["schemas"]["PathProgressResult"],
+  "progress_check"
+> & {
   /** The `get_progress` fold over one path version, exactly as the route published it. */
   readonly progress_check: ProgressCheck;
-  /** The US-14 read, exactly as the route published it. */
-  readonly progress_report: ProgressReport;
 };
 
 /** Arguments of the one path-progress read. */
@@ -164,8 +138,9 @@ type PublishedRoute = {
 /** Path template parameter the route uses for one journey segment. */
 const JOURNEY_PARAM = "{journey_id}";
 
-/** Path template of one journey's path-progress read, published by I5.10. */
-const PATH_PROGRESS_PATH = `/api/v1/journeys/${JOURNEY_PARAM}/path/progress`;
+/** Path template of one journey's path-progress read, as the generated document publishes it. */
+const PATH_PROGRESS_PATH =
+  `/api/v1/journeys/${JOURNEY_PARAM}/path/progress` satisfies keyof paths;
 
 /**
  * The method-and-path pair of the operation this module publishes.
@@ -181,10 +156,9 @@ export const PATH_PROGRESS_ROUTES = {
 /**
  * Every step state the fold publishes, in the contract's own order.
  *
- * `api/progress.ts` holds the same closed list for its own fold read, exactly as `api/readiness.ts`
- * and `api/goalGap.ts` each hold the guards their own document needs: this card's allowlist admits
- * one API module and re-declaring another module's private guards is not what either does. W5.09b
- * reconciles both to the generated contract.
+ * The list is the runtime half of the closed vocabulary the generated document names: a response is
+ * proved before it is read, so a state outside these five is refused rather than rendered as an
+ * unlabelled row.
  */
 const STEP_STATES: readonly StepState[] = [
   "not_started",
@@ -529,6 +503,7 @@ export async function getPathProgress(options: PathProgressReadOptions): Promise
     throw ApiError.unreadable(response.status);
   }
   return {
+    schema_version: payload.schema_version,
     progress_check: payload.progress_check,
     progress_report: payload.progress_report,
   };

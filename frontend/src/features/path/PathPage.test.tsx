@@ -13,6 +13,7 @@ import {
   successBody,
 } from "../../test/apiStubs";
 import type { ApiStub, StubbedRequest } from "../../test/apiStubs";
+import { renderRoute } from "../../test/renderRoute";
 import { SessionProvider } from "../auth/SessionProvider";
 import { PathPage } from "./PathPage";
 
@@ -302,8 +303,9 @@ function pageStubs(answers: PageAnswers & { requests: StubbedRequest[] }): ApiSt
  * Mounts the page inside the shell's real providers with one stubbed fetch table.
  *
  * The page takes the journey identifier as a prop and reads no router state for it, so a test renders
- * it inside a memory router instead of editing the application's route table (W5.09a/W5.09b wire that
- * route); the router exists only because the page's two states link to the goal and plan pages.
+ * it inside a memory router rather than through the application's route table, which one case below
+ * does assert; the router here exists only because the page's two states link to the goal and plan
+ * pages.
  * @param answers Overrides for the routes a test varies.
  * @returns The recorder and the container the page rendered into.
  */
@@ -871,5 +873,20 @@ describe("the path and progress page", () => {
     // The two columns sit side by side only where there is room, so a 375 px viewport reads the base
     // one-column rules and the phone case is the unqualified one.
     expect(text).toMatch(/@media \(min-width: 48rem\)/u);
+  });
+
+  it("test_the_page_is_reached_at_the_address_the_route_table_publishes", async () => {
+    // Arrange: the page mounted through the application's own route table rather than directly, so
+    // the address, the session guard and the journey resolver are all the shipped ones.
+    vi.stubGlobal("fetch", stubFetch(pageStubs({ requests: [] })));
+    const router = renderRoute("/app/journey/path");
+
+    // Act
+    const heading = await screen.findByRole("heading", { level: 1, name: "Your path and progress" });
+
+    // Assert: the address resolves this page and is not redirected elsewhere.
+    expect(router.state.location.pathname).toBe("/app/journey/path");
+    expect(heading).toBeDefined();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 });
