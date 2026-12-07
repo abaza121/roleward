@@ -38,6 +38,7 @@ import type { JSX } from "react";
 import { Link } from "react-router";
 import type { ProgressCheck } from "../../api/progress";
 import type { PathProgress } from "../../api/pathProgress";
+import type { SkillPathVersion } from "../../api/path";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingState } from "../../components/LoadingState";
 import { useSession } from "../auth/sessionContext";
@@ -61,6 +62,7 @@ import {
 } from "./pathView";
 import type { StepRow } from "./pathView";
 import { skipPathStep } from "./skipStep";
+import { PathChange } from "./PathChange";
 import { usePathRead, useProgressRead } from "./usePathState";
 import styles from "./PathPage.module.css";
 
@@ -649,7 +651,16 @@ export function PathPage({ journeyId }: PathPageProps): JSX.Element {
   const alertRef = useRef<HTMLDivElement>(null);
 
   const pathRead = usePathRead(journeyId);
-  const path = pathRead.state.kind === "ready" ? pathRead.state.path : null;
+  const loaded = pathRead.state.kind === "ready" ? pathRead.state.path : null;
+  // The page keeps the last path version it read on screen while a fresh read is in flight, so an
+  // approved change's confirmation and its steps are not lost to a loading label mid-write. Only a
+  // read in flight retains it: a refusal, a failure or a not-covered answer replaces it, because
+  // those are answers about the journey rather than a gap while one arrives.
+  const [lastPath, setLastPath] = useState<SkillPathVersion | null>(null);
+  if (loaded !== null && loaded !== lastPath) {
+    setLastPath(loaded);
+  }
+  const path = loaded ?? (pathRead.state.kind === "loading" ? lastPath : null);
   const progressRead = useProgressRead(journeyId, path === null ? null : path.version);
   const progress = progressRead.state.kind === "ready" ? progressRead.state.progress : null;
   const fold = progress === null ? null : progress.progress_check;
@@ -674,13 +685,13 @@ export function PathPage({ journeyId }: PathPageProps): JSX.Element {
   /**
    * Records one skipped validation step, then re-reads the fold.
    *
-   * The write carries the learner's own reason or the page's fixed sentence and one replay key per
-   * action; nothing here asserts the resulting state, because the fold read afterwards decides what
-   * the step reads as.
+   * The write carries the path version on the page, the learner's own reason or the page's fixed
+   * sentence and one replay key per action; nothing here asserts the resulting state, because the
+   * fold read afterwards decides what the step reads as.
    * @param stepKey Key of the `validate` step the learner skipped.
    */
   const skipStep = async (stepKey: string): Promise<void> => {
-    if (csrfToken === null) {
+    if (csrfToken === null || path === null) {
       expireSession();
       return;
     }
@@ -691,6 +702,7 @@ export function PathPage({ journeyId }: PathPageProps): JSX.Element {
       await skipPathStep({
         journeyId,
         stepKey,
+        pathVersion: path.version,
         reason: skipReasonFor(reasons[stepKey] ?? ""),
         csrfToken,
         idempotencyKey: crypto.randomUUID(),
@@ -731,7 +743,16 @@ export function PathPage({ journeyId }: PathPageProps): JSX.Element {
         {announcement}
       </p>
 
-      {pathRead.state.kind === "loading" ? <LoadingState label="Reading your path" /> : null}
+      {pathRead.state.kind === "loading" && path === null ? (
+        <LoadingState label="Reading your path" />
+      ) : null}
+
+      {pathRead.state.kind === "loading" && path !== null ? (
+        <p aria-live="polite" className={styles.status} role="status">
+          Reading your path again. The steps below are version {path.version}, the last one this
+          page read, and they are replaced by the server's answer when it arrives.
+        </p>
+      ) : null}
 
       {pathRead.state.kind === "refused" ? (
         <section aria-labelledby={`${prefix}-refused-title`} className={styles.panel}>
@@ -859,6 +880,17 @@ export function PathPage({ journeyId }: PathPageProps): JSX.Element {
             prefix={prefix}
             reasons={reasons}
             rows={rows}
+          />
+
+          <PathChange
+            csrfToken={csrfToken}
+            journeyId={journeyId}
+            onCommitted={() => {
+              pathRead.retry();
+            }}
+            onReadRequested={pathRead.retry}
+            onSessionExpired={expireSession}
+            path={path}
           />
 
           {progress === null ? null : (
