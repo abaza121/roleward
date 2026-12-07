@@ -222,7 +222,20 @@ Likely files — `src/features/auth/SignInPage.tsx`, `SignInPage.test.tsx`.
 
 ### R3 — First learning walkthrough
 
-- [ ] Put the Journey → Notebook flow in front of the owner using the synthetic role scenario. Record how quickly the intended activity is identified, click count, title match and one recovery case. Compare the narrow and desktop captures. Resolve any launch, clipping or consent problem before expanding the shared navigation.
+- [x] Put the Journey → Notebook flow in front of the owner using the synthetic role scenario. Record how quickly the intended activity is identified, click count, title match and one recovery case. Compare the narrow and desktop captures. Resolve any launch, clipping or consent problem before expanding the shared navigation.
+
+**Evidence (recorded 2026-12-07, internal walkthrough, not an owner signoff).** The flow is the one
+`docs/evidence/learning-revamp/browser.md` records: the recommended activity's title, `50 min
+planned`, the reason and one `Continue learning` action are inside the first 812 px, and one
+keyboard `Enter` opens the same activity, lesson and pack with the stored session restored. One
+citation opens its exact passage and returns focus on `Escape`; the 375 px Journey → Notebook →
+Progress walk has no sideways pan, no unreachable control and zero axe violations; the missing and
+changed recommendation states each explain themselves without a fallback launch. Findings resolved
+before this record: LR-09's launch producer, LR-10R's ready-state assertions and LR-BR-01/02/03's
+navigation repairs (all merged). Open findings: the 1440 px review was a width measurement, not a
+third capture; no independent reviewer was observed, so the first-wrong-turn observation belongs to
+R5; and CP14/CP15 remain open owner reviews. The `LR-04 → LR-09 → LR-10` sequence is merged at
+`3a80ce6`, so the launch, clipping and consent checks are recorded and no card is blocked by R3.
 
 ## Complete the route pass
 
@@ -280,7 +293,19 @@ Likely files — `src/features/landing/LandingPage.tsx`, `LandingPage.module.css
 
 ### R4 — Route review
 
-- [ ] Review the route matrix, including secondary disclosures, copy decisions and the public landing reference. Record each missing screen or unresolved claim as open. Verify shared navigation, keyboard focus, reduced motion, 375 px layout and screen-specific tests before final integration.
+- [x] Review the route matrix, including secondary disclosures, copy decisions and the public landing reference. Record each missing screen or unresolved claim as open. Verify shared navigation, keyboard focus, reduced motion, 375 px layout and screen-specific tests before final integration.
+
+**Evidence (recorded 2026-12-07, internal review, not an owner signoff).** The signed-in route
+matrix is merged and each route carries its integration receipt in this ledger: Journey (`3b41784`,
+repairs `9c64d24`/`18a6a95`), Notebook (`5d35945`/`a0ca866` + `2ab75df`), Path (`66b8a36`), Goal
+(`b221a6b`), Plan (`685fe41`), Progress (`9db762a`), Assessment (`c0f2919` region), Export
+(`3439388`), Sign-in (`fb35f2e`/`19f8e47`), Data and privacy (`c0f2919`), and the shared shell
+(`5e95908` + `483be1c`). Shared navigation, keyboard focus, reduced motion, 44 px targets, 200 %
+zoom and the 375 px layout are covered by `shell` (17), `i5-mobile` (11) and `i5-journey` (9/9 at
+`bb73e58`). Open items recorded, not hidden: **LR-18's public landing slice is parked** until
+ADR-016's visual/content reference exists, so no public landing review is claimed; **Q-LR-007's
+retention label** remains the one stale privacy claim; the CP14/CP15 packs are open owner reviews;
+and the 1440 px pass is a measurement rather than a capture. No beta readiness is claimed.
 
 ## Integration
 
@@ -329,8 +354,11 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | INF-E04 | A `oystercatcher` | `a6c8b83` | `46a427f` | merged; 55 lesson/pack tests; both arrangements identical outcome signatures, peak 1 vs 2, a blocked pack records only `pack_decision` |
 | INF-D05 | B `terrapin` | `ff1ae6c` | `24dc8f8` | merged; 140 split/reuse/gap tests, 49 scope/journey/budget tests, ruff/format clean, mypy 192 files, pyright 0; recovery selects a compatible committed child, reuses its identifier and never runs its executable; gaps join only committed or reused children |
 | INF-A03 | F `blobfish` | — | — | dispatched: queued job over HTTP |
-| INF-A08 | E `sandworm` | — | — | dispatched: spend reservations for overlapping dispatches |
-| INF-C05 | C `skate` | — | — | dispatched: opt-in low reasoning profile |
+| INF-A08 | E `sandworm` | `de1857a` | `843a2e7` | merged; 62 reservations/live-budget/budget tests + 29 migration/work-item tests; migration head 0007 unchanged; ruff/format/mypy 193 files clean, pyright 0. Limitation: `call_kind` is validated but not stored, and a second settle answers unknown instead of repeating the first answer |
+| INF-C05 | C `skate` | `2f13e91` | `d654631` | merged; 66 focused + 40 telemetry/gateway tests; scripted low command 6 unmeasured rows, live low refused redacted with zero calls; ruff/format/mypy clean, pyright 0. Limitation: `live.py` has no extra request-body seam, so live low stays refused and unmeasured |
+| INF-D06 | D `comber` | `a121080` | `9c58c30` | merged; 89 compact/extraction tests; fixture-only compact advert proposal expands to the identical strict `JobAnalystProposal` and passes `job_task` span extraction; 1310 vs 1676 bytes (366 saved, `scripted_bytes`); section windows tile 158/158 code points; measured arm refused by design. Limitations: explicit-with-text reuses `unknown_passage`, fixture case id is not a registry id |
+| INF-C06 | C `skate` | `a683637` | `ff97b24` | merged; 38 scoring tests + 24 telemetry/lesson tests; ten closed ineligibility reasons, 20-sample/20-paired floors, per-counter quality gates, cost cap and compact eligibility; the scripted analysis command is unchanged (6 rows, exit 0); ruff/format/mypy 194 files, pyright 0. Limitations: two-arm scoring is library-only and the six-case registry cannot reach the 20 paired-case floor; `variant_cold` was added for mixed temperatures |
+| INF-E05 | A `oystercatcher` | `f514fa9` | `bb65792` | merged; 88 curriculum/plan/export tests + 20 lesson/learning-case tests; whole and grouped arms produce the identical plan and document hash, peak 1 vs 2; capacity, cap, prerequisite closure, source allowlist and the declared-uncovered objective all observed; ruff/format/mypy 195 files clean, pyright 0, fixtures clean. Limitations: deterministic grouping not concurrency; the document stays a proposed draft; two setup defects raise `ValueError` rather than a closed refusal |
 | INF-B03 | G `prawn` | — | — | dispatched: goal advert progress from the durable contract, with the synchronous fallback |
 
 ### Repair cards

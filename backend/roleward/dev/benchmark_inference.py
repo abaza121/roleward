@@ -5,9 +5,10 @@ figures from one reproducible command before any promotion decision, and CP-INFE
 need that command to be offline, deterministic and impossible to mistake for a live measurement.
 This module is it. `python -m roleward.dev benchmark-inference --scenario analysis --mode scripted`
 loads the reviewed cases under `evaluations/inference/`, executes one arm over them and emits the
-report contract's rows through `roleward.dev.inference_report`. It adds no metric, no scoring model
-and no promotion rule: the rows are the deliverable and `report_document` is the only document
-shape.
+report contract's rows through `roleward.dev.inference_report`. The rows are the deliverable and
+`report_document` is the run's only document shape; `comparison_document` scores two arms' rows
+through `roleward.dev.inference_report.assess_promotion` and adds no CLI flag, no variant and no
+winner.
 
 What one run executes
 ---------------------
@@ -45,12 +46,40 @@ than a row body.
 Live mode is opt-in, bounded and refused at this base
 ---------------------------------------------------
 `--mode live` is refused — with a redacted message, before any gateway is constructed — unless
-`--i-approve-live-spend` is given together with a positive `--max-calls` and a positive
-`--max-spend-micros`, and an approved run stops when either bound is reached and records the
-remaining cases as `budget_exhausted` instead of overspending. An approved live run is itself
-refused at this base: the benchmark replays a reviewed label document, and it owns no provider-bound
-task asset a live model could answer, so wiring one is a later card's decision. The refusal happens
-before a gateway exists, which is why this command can make no live call at all.
+`--i-approve-live-spend` is given together with a positive `--max-calls`, a positive
+`--max-spend-micros` and a reasoning profile the provider documents and verifies. A run stops when
+its call, spend or elapsed ceiling is reached and records the remaining cases as `budget_exhausted`
+instead of overspending. An approved live run is itself refused at this base: the benchmark replays
+a reviewed label document and owns no provider-bound task asset a live model could answer, so
+wiring one is a later card's decision. The refusal happens before a gateway exists, which is why
+this command can make no live call at all.
+
+Reasoning policy is a gate, a fact and an accounting rule
+--------------------------------------------------------
+`--reasoning-effort` selects the policy a run compares. `default` asks for the provider's own
+policy and omits the reasoning member from every request; `low` adds the member plan §4 compares,
+and only from a profile `roleward.adapters.llm.inference_diagnostics` publishes as documented and
+verified, so an unsupported setting fails before a call rather than measuring a different policy
+under a `low` label. Every row states the policy, the profile's support fact, how that support is
+known and whether usage was reported, in its one closed note; the fact describes the published
+profile, never a measurement this run did not make.
+
+A live run's every admitted call is reserved before it is dispatched and settled after it, through
+an injected `BudgetReservation` port: this module holds no ledger and writes no spend record. The
+default live port refuses every stage, so an approved run whose caller injected none makes no call
+and records `budget_exhausted` instead. A call whose usage the provider did not report — a timeout,
+a refused repair, an unreported cost — settles as unknown and charges the conservative per-call
+ceiling, never zero, so a run of failures still moves the spend cap towards its limit.
+
+Scoring a comparison is a library surface, not a run
+----------------------------------------------------
+`comparison_document` renders the closed document the E lane publishes for a comparison: both arms'
+disclosed facts, the raw paired samples and their median, the required sample floor, the optional
+cost cap and the closed reasons the comparison cannot be promoted. Nothing in a run reaches it. One
+CLI invocation still produces one arm, so a caller that holds both runs' rows assembles the
+assessment; that is what keeps `--variant` and `--transport` meaning exactly what they already mean
+and what keeps a scripted replay ineligible. The scoring itself lives in
+`roleward.dev.inference_report`, so C07 and E06 publish their receipt under the same rules.
 
 Nothing is written unless asked
 -------------------------------
@@ -75,12 +104,19 @@ from enum import StrEnum
 from functools import cache
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Final, Literal, TypeGuard, cast
+from typing import Final, Literal, Protocol, TypeGuard, cast
 
 from pydantic import model_validator
 
 from roleward.adapters.llm.capabilities import SCRIPTED_CAPABILITIES
-from roleward.adapters.llm.live import validate_completion_text
+from roleward.adapters.llm.inference_diagnostics import (
+    DOCUMENTED_REASONING_MODEL,
+    NANOSECONDS_PER_MILLISECOND,
+    ReasoningEffort,
+    ReasoningProfile,
+    published_reasoning_profile,
+)
+from roleward.adapters.llm.live import LiveFailureKind, LiveProviderError, validate_completion_text
 from roleward.dev.fixtures import DEFAULT_EVALUATIONS_ROOT
 from roleward.dev.inference_report import (
     COMPLETE,
@@ -88,7 +124,9 @@ from roleward.dev.inference_report import (
     UNMEASURED,
     Clock,
     CountRecord,
+    JsonObject,
     PhaseTimer,
+    PromotionAssessment,
     ReportRow,
     TimingRecord,
     UsageRecord,
@@ -114,6 +152,8 @@ from roleward.engine.ports.model_gateway import (
     ModelResult,
     TutorStream,
 )
+from roleward.engine.runtime.errors import BudgetFailure, ProviderFailure
+from roleward.engine.runtime.live_budget import CallCeiling
 
 #: Directory under the evaluations root that holds the inference cases and their gold labels.
 INFERENCE_DIRECTORY: Final[str] = "inference"
@@ -166,6 +206,14 @@ GENERATION_LIMITS: Final[GenerationLimits] = GenerationLimits(
     max_repairs=0,
 )
 
+#: Conservative integer micro-USD one admitted call charges when the provider reported no usage.
+#:
+#: A call whose usage is unknown is not free (T30). It is priced at the whole context and completion
+#: ceiling at the published rates, so a run of unreported calls still reaches its spend cap. The
+#: figure is the same arithmetic `engine.runtime.live_budget` reserves with, and rounding up never
+#: understates a spend.
+CONSERVATIVE_CALL_MICROS: Final[int] = CallCeiling.for_limits(GENERATION_LIMITS).per_call_micro_usd
+
 #: Width of one scripted delta, matching the scripted gateway's replay width.
 DELTA_CHARS: Final[int] = 60
 
@@ -177,6 +225,18 @@ BUDGET_EXHAUSTED: Final[str] = "budget_exhausted"
 
 #: The closed kinds `validate_completion_text` returns, kept for a runtime membership test.
 FAILURE_KINDS: Final[tuple[str, ...]] = ("json_syntax", "schema", "business_rule")
+
+#: Closed row reasons one provider failure contributes, beside the adapter's validation kinds.
+TIMEOUT_REASON: Final[str] = "timeout"
+RATE_LIMITED_REASON: Final[str] = "rate_limited"
+PROVIDER_UNAVAILABLE_REASON: Final[str] = "provider_unavailable"
+
+#: Every closed reason a row's `failed:` note may carry, for a runtime membership test.
+PROVIDER_FAILURE_REASONS: Final[tuple[str, ...]] = (
+    TIMEOUT_REASON,
+    RATE_LIMITED_REASON,
+    PROVIDER_UNAVAILABLE_REASON,
+)
 
 #: Label checks the runner performs after validation, each a closed reason a row can carry.
 LABEL_FAILURES: Final[tuple[str, ...]] = ("citation", "coverage", "skill", "span")
@@ -306,6 +366,69 @@ class Transport(StrEnum):
     DIAGNOSTIC = "diagnostic"
 
 
+class BudgetReservation(Protocol):
+    """The one admission surface a live run needs, injected by whoever owns the ledger.
+
+    Plan §7.2 makes the spend ledger the hard cap and plan §7.3 puts the check before the call and
+    the record after it. This command owns neither: it asks the injected port whether one stage may
+    proceed, and tells it afterwards whether the call's usage was known, so a caller can settle a
+    reservation as unknown rather than as a free call. A port that refuses every stage is the
+    default for `--mode live`, which is what keeps an approved run unaccounted for by nobody from
+    making a call.
+    """
+
+    def reserve(self, stage: str) -> bool:
+        """Ask whether one case may dispatch a call under the current budget.
+
+        Args:
+            stage: The case identifier the call belongs to, a closed registry label.
+
+        Returns:
+            True only when the ledger can cover the call's conservative worst case.
+        """
+        ...
+
+    def settle(self, stage: str, *, usage_known: bool) -> None:
+        """Report to the port what one admitted call actually reported.
+
+        Args:
+            stage: The case identifier the settled call belonged to.
+            usage_known: Whether the provider reported complete usage figures. False means the
+                reservation must be settled as unknown, never released as a free call.
+        """
+        ...
+
+
+class RefusingBudgetReservation:
+    """Default live admission: refuse every stage, so no unaccounted call is ever dispatched.
+
+    An approved live run is refused at this base, so there is no ledger to inject. This port keeps
+    the run conservative instead of optimistic: every case is recorded `budget_exhausted` and the
+    gateway is never called, which is the same outcome the command's own refusal produces.
+    """
+
+    def reserve(self, stage: str) -> bool:
+        """Refuse one stage because no ledger is available to reserve against.
+
+        Args:
+            stage: Case identifier the call would have belonged to.
+
+        Returns:
+            False, always.
+        """
+        del stage
+        return False
+
+    def settle(self, stage: str, *, usage_known: bool) -> None:
+        """Accept a settlement that can never follow, because nothing was reserved.
+
+        Args:
+            stage: Case identifier the unused reservation would have named.
+            usage_known: Ignored; no call was admitted.
+        """
+        del stage, usage_known
+
+
 @dataclass(frozen=True, slots=True)
 class BenchmarkRequest:
     """One requested benchmark run, before any case is read.
@@ -319,6 +442,11 @@ class BenchmarkRequest:
         max_calls: Gateway-call ceiling of a live run, or `None` for an offline run.
         max_spend_micros: Spend ceiling of a live run in integer micro-USD, or `None`.
         live_approved: True only when the operator passed the explicit live approval flag.
+        reasoning_effort: Policy the run compares. `default` omits the provider's reasoning member;
+            `low` adds it and needs a profile that documents and verifies support.
+        budget: Reservation port a live run asks before each call and settles after it, or `None`
+            for an offline run or for the default refusing port. A scripted run never consults it.
+        max_elapsed_ms: Wall-clock milliseconds a live run may take, or `None` for no time bound.
     """
 
     scenario: Scenario
@@ -329,6 +457,9 @@ class BenchmarkRequest:
     max_calls: int | None
     max_spend_micros: int | None
     live_approved: bool
+    reasoning_effort: ReasoningEffort = "default"
+    budget: BudgetReservation | None = None
+    max_elapsed_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,11 +471,34 @@ class BenchmarkRun:
         rows: Every produced row, failures included.
         exit_code: `EXIT_OK` for a completed run. A row whose validation failed is the run's
             result, not a command failure, so it never changes the exit code.
+        admitted_calls: Gateway calls the run admitted, counting a repair as the second call it is.
+        spent_micros: Integer micro-USD the run charged against its spend ceiling, with an unknown
+            usage priced at :data:`CONSERVATIVE_CALL_MICROS` rather than at zero.
     """
 
     document: Mapping[str, object]
     rows: tuple[ReportRow, ...]
     exit_code: int
+    admitted_calls: int = 0
+    spent_micros: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _CaseOutcome:
+    """What one case produced and what it cost the run's declared ceilings.
+
+    Attributes:
+        row: The row the case reported, failures included.
+        admitted_calls: Gateway calls the attempt admitted; a repair is a second call.
+        spent_micros: Integer micro-USD the attempt charges, conservatively when usage is unknown.
+        usage_known: Whether the provider reported complete usage, which is what the reservation
+            port settles with. False is settled as unknown, never as a zero-cost call.
+    """
+
+    row: ReportRow
+    admitted_calls: int
+    spent_micros: int
+    usage_known: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -1248,7 +1402,8 @@ def _counts_for(reason: str) -> CountRecord:
     """Build the failure counts one closed reason contributes.
 
     Args:
-        reason: A `FAILURE_KINDS` or `LABEL_FAILURES` value, or a budget reason.
+        reason: A `FAILURE_KINDS` or `LABEL_FAILURES` value, a provider failure reason or a budget
+            reason.
 
     Returns:
         A count record with exactly the counter the reason belongs to set to one. A variant that
@@ -1264,7 +1419,111 @@ def _counts_for(reason: str) -> CountRecord:
         return CountRecord(citation_failures=1)
     if reason == "coverage":
         return CountRecord(coverage_failures=1)
+    if reason == TIMEOUT_REASON:
+        return CountRecord(timeouts=1)
+    if reason == RATE_LIMITED_REASON:
+        return CountRecord(rate_limited=1)
     return CountRecord()
+
+
+def _attempts(error: ModelGatewayError) -> int:
+    """Return how many gateway calls one failed attempt may have made, at least one.
+
+    Args:
+        error: Failure the gateway raised, whose allowlisted details record the attempt count.
+
+    Returns:
+        The recorded `attempts` when it is a positive integer, otherwise one. A repaired attempt
+        that then failed was billed twice, so counting both calls is what keeps the run's call and
+        spend ceilings honest.
+    """
+    details = cast("Mapping[str, object]", error.details)
+    attempts = details.get("attempts")
+    if isinstance(attempts, int) and attempts >= 1:
+        return attempts
+    return 1
+
+
+def _provider_reason(error: ProviderFailure) -> str:
+    """Return the closed reason one provider failure contributes to a row.
+
+    Args:
+        error: Failure a live call raised, translated by the adapter into the D-06 family.
+
+    Returns:
+        `timeout` for a read that exceeded the configured timeout, `rate_limited` for a refused
+        rate-limit response and `provider_unavailable` for every other provider failure. The value
+        is closed, so no provider message can reach a row.
+    """
+    if isinstance(error, LiveProviderError) and error.kind is LiveFailureKind.TIMEOUT:
+        return TIMEOUT_REASON
+    if isinstance(error, LiveProviderError) and error.kind is LiveFailureKind.RATE_LIMITED:
+        return RATE_LIMITED_REASON
+    return PROVIDER_UNAVAILABLE_REASON
+
+
+def _case_spend(request: BenchmarkRequest, usage: UsageRecord, admitted_calls: int) -> int:
+    """Return the integer micro-USD one case charges against the run's spend ceiling.
+
+    Args:
+        request: Run the case belongs to.
+        usage: Usage the attempt reported, with unknown figures kept `None`.
+        admitted_calls: Calls the attempt admitted.
+
+    Returns:
+        Zero for a replay, which spends nothing; the provider-reported spend when it priced the
+        call; otherwise the conservative per-call ceiling for every admitted call. An unreported
+        call therefore still consumes the budget it could have spent, never zero.
+    """
+    if request.mode is Mode.SCRIPTED:
+        return 0
+    if usage.spend_known and usage.spend_micros is not None:
+        return usage.spend_micros
+    return CONSERVATIVE_CALL_MICROS * admitted_calls
+
+
+def _probe_state(request: BenchmarkRequest, profile: ReasoningProfile) -> str:
+    """Return how one run's reasoning support is known.
+
+    Args:
+        request: Run the value describes.
+        profile: Published profile the run resolved.
+
+    Returns:
+        The profile's own `probe_mode` for a live run, and `unmeasured` for a scripted one, because
+        a replay probes nothing and must not borrow a measurement it did not make.
+    """
+    if request.mode is Mode.SCRIPTED:
+        return "unmeasured"
+    return profile.probe_mode
+
+
+def _profile_note(
+    request: BenchmarkRequest,
+    profile: ReasoningProfile,
+    *,
+    usage_known: bool,
+) -> str:
+    """Render the closed reasoning note every row carries.
+
+    Args:
+        request: Run the row belongs to, whose mode decides whether a probe measured anything.
+        profile: Published profile the run resolved for its reasoning policy.
+        usage_known: Whether the attempt's usage figures were reported.
+
+    Returns:
+        One printable line stating the policy, the profile's support fact, how that support is
+        known and whether usage was available. The support and probe values describe the published
+        profile, never a measurement this run did not make: a scripted row reports `unmeasured`
+        even when the published profile rests on a probe, and `scripted`/`unmeasured` already say
+        that. The keys are the vocabulary a receipt reads, not free text.
+    """
+    support = "supported" if profile.supported else "unsupported"
+    probe = _probe_state(request, profile)
+    availability = "known" if usage_known else "unknown"
+    return (
+        f"reasoning:{request.reasoning_effort} support:{support} probe:{probe} usage:{availability}"
+    )
 
 
 def _row_transport(transport: Transport) -> Literal["buffered", "streaming"]:
@@ -1381,8 +1640,9 @@ def _run_case(
     evaluations_root: Path,
     clock: Clock,
     gateway: ModelGateway,
-) -> tuple[ReportRow, int]:
-    """Execute one case on one arm and build its row.
+    profile: ReasoningProfile,
+) -> _CaseOutcome:
+    """Execute one case on one arm and build its row and its admitted cost.
 
     Args:
         request: Run the case belongs to.
@@ -1390,10 +1650,17 @@ def _run_case(
         evaluations_root: Root the analysis label's quoted paths resolve under.
         clock: Injected monotonic clock the timer reads.
         gateway: Gateway the arm replays or measures through.
+        profile: Published reasoning profile the run resolved.
 
     Returns:
-        The case's row and the micro-USD the call spent, which is zero for a replay. A refused or
-        invalid answer still produces a row with its closed reason and its failure counted.
+        The case's row, the calls its attempt admitted and the micro-USD it charges. A refused,
+        timed-out or invalid answer still produces a row with its closed reason, its failure
+        counted and its unknown usage settled conservatively.
+
+    Raises:
+        BudgetFailure: When the gateway's own budget check refuses the call before it is sent. The
+            caller records the case as `budget_exhausted`, because the ledger, not the model,
+            stopped it.
     """
     timer = PhaseTimer(clock)
     timer.start("click_to_rendered")
@@ -1408,8 +1675,8 @@ def _run_case(
     timer.start("provider_completion")
     reason: str | None = None
     output: StrictModel | None = None
-    usage = _scripted_usage()
-    spend_micros = 0
+    usage = _scripted_usage() if request.mode is Mode.SCRIPTED else UsageRecord()
+    admitted_calls = 1
     try:
         result = gateway.generate(
             task=REPLAY_TASK,
@@ -1419,11 +1686,15 @@ def _run_case(
         )
     except ModelGatewayError as error:
         reason = _failure_kind(error)
+        # A failed attempt that recorded two attempts was billed for a repair as well, so its whole
+        # cost is charged to the ceilings even though the provider reported no usage for it.
+        admitted_calls = _attempts(error)
+    except ProviderFailure as error:
+        reason = _provider_reason(error)
     else:
         output = result.output
         if request.mode is Mode.LIVE:
             usage = _live_usage(result.usage)
-            spend_micros = usage.spend_micros or 0
         if request.transport is Transport.DIAGNOSTIC:
             _replay_deltas(timer, clock, _recorded_text(output))
     timer.stop("provider_completion")
@@ -1432,7 +1703,23 @@ def _run_case(
         reason = _label_failure(case.scenario, output, evaluations_root)
         timer.stop("validating")
     timer.stop("click_to_rendered")
-    return _row(request, case, timings=timer.record(), reason=reason, usage=usage), spend_micros
+    # Usage is known only for a live call whose provider reported figures complete enough to price;
+    # a replay, a failure and an unreported cost all settle as unknown rather than as zero.
+    usage_known = request.mode is Mode.LIVE and usage.spend_known
+    return _CaseOutcome(
+        row=_row(
+            request,
+            case,
+            timings=timer.record(),
+            reason=reason,
+            usage=usage,
+            profile=profile,
+            usage_known=usage_known,
+        ),
+        admitted_calls=admitted_calls,
+        spent_micros=_case_spend(request, usage, admitted_calls),
+        usage_known=usage_known,
+    )
 
 
 def _recorded_text(output: StrictModel) -> str:
@@ -1454,6 +1741,8 @@ def _row(
     timings: TimingRecord,
     reason: str | None,
     usage: UsageRecord,
+    profile: ReasoningProfile,
+    usage_known: bool,
 ) -> ReportRow:
     """Build one report row from one case's measurement and outcome.
 
@@ -1463,10 +1752,13 @@ def _row(
         timings: Whole-millisecond phases of the attempt.
         reason: Closed failure reason, or `None` when the attempt completed.
         usage: Usage of the attempt, with unknown figures kept `None`.
+        profile: Published reasoning profile the run resolved.
+        usage_known: Whether the attempt's usage figures were reported.
 
     Returns:
         The row, labelled scripted or measured exactly as its mode requires. A scripted row is
-        never a live measurement, and an unmeasured row always states one closed reason.
+        never a live measurement, an unmeasured row always states one closed reason, and the note
+        always states the reasoning policy, its support fact and whether usage was available.
     """
     scripted = request.mode is Mode.SCRIPTED
     disposition: Literal["measured", "unmeasured"]
@@ -1475,7 +1767,10 @@ def _row(
         disposition, unmeasured_reason = UNMEASURED, "scripted_replay"
     else:
         disposition, unmeasured_reason = MEASURED, None
-    notes = "" if reason is None else f"failed:{reason}"
+    parts: list[str] = []
+    if reason is not None:
+        parts.append(f"failed:{reason}")
+    parts.append(_profile_note(request, profile, usage_known=usage_known))
     return ReportRow(
         case_id=case.case_id,
         case_version=case.case_version,
@@ -1490,16 +1785,19 @@ def _row(
         unmeasured_reason=unmeasured_reason,
         usage=usage,
         counts=_counts_for("" if reason is None else reason),
-        notes=notes,
+        notes=" ".join(parts),
     )
 
 
-def _unavailable_row(request: BenchmarkRequest, case: BenchmarkCase) -> ReportRow:
+def _unavailable_row(
+    request: BenchmarkRequest, case: BenchmarkCase, *, profile: ReasoningProfile
+) -> ReportRow:
     """Build the row of an arm that cannot run at this base.
 
     Args:
         request: Run the case belongs to.
         case: Case the arm would have executed.
+        profile: Published reasoning profile the run resolved.
 
     Returns:
         A failed row whose note is :data:`VARIANT_UNAVAILABLE` and whose reason is
@@ -1519,16 +1817,19 @@ def _unavailable_row(request: BenchmarkRequest, case: BenchmarkCase) -> ReportRo
         unmeasured_reason="capability_unsupported",
         usage=_scripted_usage() if request.mode is Mode.SCRIPTED else UsageRecord(),
         counts=CountRecord(),
-        notes=VARIANT_UNAVAILABLE,
+        notes=f"{VARIANT_UNAVAILABLE} {_profile_note(request, profile, usage_known=False)}",
     )
 
 
-def _budget_row(request: BenchmarkRequest, case: BenchmarkCase) -> ReportRow:
+def _budget_row(
+    request: BenchmarkRequest, case: BenchmarkCase, *, profile: ReasoningProfile
+) -> ReportRow:
     """Build the row of a live case that its run's declared ceiling left unattempted.
 
     Args:
         request: Run the case belongs to.
         case: Case the run did not attempt.
+        profile: Published reasoning profile the run resolved.
 
     Returns:
         A failed row whose reason is `budget_exhausted`, with unknown usage because no call was
@@ -1548,27 +1849,74 @@ def _budget_row(request: BenchmarkRequest, case: BenchmarkCase) -> ReportRow:
         unmeasured_reason=BUDGET_EXHAUSTED,
         usage=UsageRecord(),
         counts=CountRecord(),
-        notes=BUDGET_EXHAUSTED,
+        notes=f"{BUDGET_EXHAUSTED} {_profile_note(request, profile, usage_known=False)}",
     )
 
 
-def _budget_stopped(request: BenchmarkRequest, calls: int, spent_micros: int) -> bool:
-    """Report whether a live run has reached either of its declared ceilings.
+def _budget_stopped(
+    request: BenchmarkRequest,
+    calls: int,
+    spent_micros: int,
+    *,
+    started_ns: int,
+    clock: Clock,
+) -> bool:
+    """Report whether a live run has reached one of its declared ceilings.
 
     Args:
         request: Run the case belongs to.
-        calls: Gateway calls the run has made so far.
-        spent_micros: Integer micro-USD the run has spent so far.
+        calls: Gateway calls the run has admitted so far.
+        spent_micros: Integer micro-USD the run has charged so far.
+        started_ns: Clock reading taken when the run started; unused by a scripted run.
+        clock: Injected monotonic clock the elapsed ceiling is measured with.
 
     Returns:
-        True when the call ceiling or the spend ceiling has been reached, so the next case must not
-        make a call. A scripted run never stops, because a replay makes no provider call.
+        True when the call, spend or elapsed ceiling has been reached, so the next case must not
+        make a call. A scripted run never stops, because a replay makes no provider call and reads
+        no wall clock.
     """
     if request.mode is Mode.SCRIPTED:
         return False
     if request.max_calls is not None and calls >= request.max_calls:
         return True
-    return request.max_spend_micros is not None and spent_micros >= request.max_spend_micros
+    if request.max_spend_micros is not None and spent_micros >= request.max_spend_micros:
+        return True
+    if request.max_elapsed_ms is None:
+        return False
+    elapsed_ns = max(clock() - started_ns, 0)
+    return elapsed_ns // NANOSECONDS_PER_MILLISECOND >= request.max_elapsed_ms
+
+
+def _run_profile(request: BenchmarkRequest) -> ReasoningProfile:
+    """Return the published reasoning profile every row of one run states.
+
+    Args:
+        request: Run to resolve the profile for.
+
+    Returns:
+        The published profile for the pinned provider model and the run's policy. The fact belongs
+        to the provider profile the comparison targets, so a scripted row and a live row state the
+        same support fact while their `scripted` and `live_disposition` labels keep them apart.
+    """
+    return published_reasoning_profile(DOCUMENTED_REASONING_MODEL, request.reasoning_effort)
+
+
+def _reservation(request: BenchmarkRequest) -> BudgetReservation | None:
+    """Return the reservation port one run consults, if any.
+
+    Args:
+        request: Run to resolve the port for.
+
+    Returns:
+        `None` for a scripted run, which never consults a ledger, the injected port for a live run,
+        or the default refusing port when the caller injected none. A refused reservation means the
+        case is recorded as `budget_exhausted` instead of a call nobody accounted for.
+    """
+    if request.mode is Mode.SCRIPTED:
+        return None
+    if request.budget is not None:
+        return request.budget
+    return RefusingBudgetReservation()
 
 
 def run_benchmark(
@@ -1581,8 +1929,8 @@ def run_benchmark(
     """Execute one requested arm over one scenario's labelled cases.
 
     Args:
-        request: Run to execute; already validated by `main`, so a live request carries its
-            approval and both ceilings.
+        request: Run to execute. A live request is re-checked here, so a caller that skipped the
+            command gate cannot bypass the approval, ceiling or reasoning-profile rules.
         cases_root: Directory holding the inference registries.
         clock: Injected monotonic clock; a scripted run passes :class:`ScriptedClock` so two runs
             serialise identically.
@@ -1590,39 +1938,96 @@ def run_benchmark(
             :class:`ReplayGateway`, so it needs no provider and no credential.
 
     Returns:
-        The canonical document, every row it was built from and the exit code. A failed row stays
-        in the row set and in its arm's completion rate.
+        The canonical document, every row it was built from, the exit code and the admitted calls
+        and micro-USD the run charged. A failed row stays in the row set and in its arm's
+        completion rate.
 
     Raises:
-        BenchmarkRefusal: If the case registry or its expectation document cannot be read.
+        BenchmarkRefusal: If the request may not run live or the case registry or its expectation
+            document cannot be read.
     """
+    refusal = _refusal(request)
+    if refusal is not None:
+        raise BenchmarkRefusal(refusal)
     cases = load_cases(cases_root, request.scenario)
     evaluations_root = cases_root.parent
+    profile = _run_profile(request)
+    reservation = _reservation(request)
     rows: list[ReportRow] = []
+    # Only a live run reads the clock here: a scripted run's readings stay exactly the phases its
+    # timer records, so two replays still serialise identically.
+    started_ns = clock() if request.mode is Mode.LIVE else 0
     calls = 0
     spent_micros = 0
+    stopped = False
     for case in cases:
         if request.variant is Variant.TWO_WAY:
-            rows.append(_unavailable_row(request, case))
+            rows.append(_unavailable_row(request, case, profile=profile))
             continue
-        if _budget_stopped(request, calls, spent_micros):
-            rows.append(_budget_row(request, case))
+        if stopped or _budget_stopped(
+            request, calls, spent_micros, started_ns=started_ns, clock=clock
+        ):
+            rows.append(_budget_row(request, case, profile=profile))
             continue
-        row, case_spend = _run_case(
-            request,
-            case,
-            evaluations_root=evaluations_root,
-            clock=clock,
-            gateway=gateway,
-        )
-        calls += 1
-        spent_micros += case_spend
-        rows.append(row)
+        if reservation is not None and not reservation.reserve(case.case_id):
+            # A refusal means the ledger cannot cover the next call, so no later case can be
+            # admitted either and every remaining case is recorded, never silently dropped.
+            stopped = True
+            rows.append(_budget_row(request, case, profile=profile))
+            continue
+        usage_known = False
+        try:
+            outcome = _run_case(
+                request,
+                case,
+                evaluations_root=evaluations_root,
+                clock=clock,
+                gateway=gateway,
+                profile=profile,
+            )
+        except BudgetFailure:
+            # The adapter's own ledger check refused the call the run was about to make.
+            stopped = True
+            rows.append(_budget_row(request, case, profile=profile))
+        else:
+            rows.append(outcome.row)
+            calls += outcome.admitted_calls
+            spent_micros += outcome.spent_micros
+            usage_known = outcome.usage_known
+        if reservation is not None:
+            # Settled even when the attempt raised: a possibly billed call settles as unknown.
+            reservation.settle(case.case_id, usage_known=usage_known)
     return BenchmarkRun(
         document=report_document(rows),
         rows=tuple(rows),
         exit_code=EXIT_OK,
+        admitted_calls=calls,
+        spent_micros=spent_micros,
     )
+
+
+def comparison_document(assessment: PromotionAssessment) -> JsonObject:
+    """Render one promotion assessment as the closed, canonical comparison document.
+
+    Args:
+        assessment: Scored comparison `roleward.dev.inference_report.assess_promotion` produced.
+
+    Returns:
+        A mapping with the eight closed keys, sorted, holding both eligibility flags, the closed
+        reasons, both arms' facts, the pairing, the required completed-sample floor and the cost
+        cap. Every value is an identifier, a count, a closed label, an integer or `None`, so no
+        prompt, excerpt, URL, credential or reasoning text has a slot to occupy.
+    """
+    return {
+        "baseline": assessment.baseline.to_dict(),
+        "compact_eligible": assessment.compact_eligible,
+        "cost_cap_micros_per_completion": assessment.cost_cap_micros_per_completion,
+        "eligible": assessment.eligible,
+        "paired": assessment.paired.to_dict(),
+        "reasons": [reason.value for reason in assessment.reasons],
+        "required_completed_samples": assessment.required_completed_samples,
+        "variant": assessment.variant.to_dict(),
+    }
 
 
 def _report_refusal(path: Path) -> str | None:
@@ -1682,8 +2087,9 @@ def _refusal(request: BenchmarkRequest) -> str | None:
 
     Returns:
         A redacted reason, or `None` when the request may run. A live request needs the explicit
-        approval flag and both positive ceilings; an unapproved live request is refused before any
-        gateway exists, so it can make no call.
+        approval flag, both positive ceilings and, for an explicit policy, a reasoning profile the
+        provider documents and verifies. Everything is checked before a gateway exists, so an
+        unapproved, unbounded or unsupported live run can make no call at all.
     """
     if request.mode is Mode.SCRIPTED:
         return None
@@ -1693,6 +2099,15 @@ def _refusal(request: BenchmarkRequest) -> str | None:
         return "live mode needs a positive --max-calls ceiling; nothing was measured"
     if request.max_spend_micros is None or request.max_spend_micros < 1:
         return "live mode needs a positive --max-spend-micros ceiling; nothing was measured"
+    if request.max_elapsed_ms is not None and request.max_elapsed_ms < 1:
+        return "live mode needs a positive --max-elapsed-ms ceiling; nothing was measured"
+    profile = _run_profile(request)
+    if request.reasoning_effort != "default" and not profile.supported:
+        return (
+            "live mode needs a reasoning profile the provider documents and verifies; the pinned "
+            "model publishes no support for that policy, so nothing was measured and no call was "
+            "made"
+        )
     return None
 
 
@@ -1709,7 +2124,10 @@ def _gateway_for(request: BenchmarkRequest, cases_root: Path) -> ModelGateway:
 
     Raises:
         BenchmarkRefusal: If a live run's settings are not in live mode with a credential, or the
-            live gateway cannot be built. The message names no credential or endpoint.
+            live gateway cannot be built. The message names no credential or endpoint. This base
+            always refuses: the benchmark replays a reviewed label document and owns no
+            provider-bound task asset, and the merged `LiveGateway` stream seam carries no
+            reasoning member, so a `low` request could not honestly be measured yet.
     """
     if request.mode is Mode.SCRIPTED:
         return ReplayGateway(load_cases(cases_root, request.scenario))
@@ -1726,21 +2144,28 @@ def _summary(request: BenchmarkRequest, run: BenchmarkRun) -> dict[str, object]:
         run: Completed run.
 
     Returns:
-        Counts, the arm's closed labels, the 95th-percentile withholding reasons and the report
-        path. It carries no row body, no case input and no recorded answer.
+        Counts, the arm's closed labels, the reasoning policy and its published support, the calls
+        and spend the run admitted, the 95th-percentile withholding reasons and the report path. It
+        carries no row body, no case input and no recorded answer.
     """
     arms = summarise(run.rows)
     completed = sum(1 for row in run.rows if row.outcome == COMPLETE)
+    profile = _run_profile(request)
     return {
+        "admitted_calls": run.admitted_calls,
         "cases": len({row.case_id for row in run.rows}),
         "completed": completed,
         "failed": len(run.rows) - completed,
         "mode": request.mode.value,
         "p95_reasons": sorted({arm.p95_reason for arm in arms if arm.p95_reason is not None}),
+        "probe_mode": _probe_state(request, profile),
+        "reasoning_effort": request.reasoning_effort,
+        "reasoning_support": profile.supported,
         "report": None if request.report_path is None else str(request.report_path),
         "rows": len(run.rows),
         "scenario": request.scenario.value,
         "scripted": request.mode is Mode.SCRIPTED,
+        "spent_micros": run.spent_micros,
         "transport": request.transport.value,
         "unmeasured": sum(1 for row in run.rows if row.live_disposition != MEASURED),
         "variant": request.variant.value,
@@ -1787,6 +2212,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="transport the single-task arm uses; diagnostic records a scripted first delta",
     )
     parser.add_argument(
+        "--reasoning-effort",
+        choices=["default", "low"],
+        default="default",
+        help=(
+            "reasoning policy the run compares; default omits the provider member, and low sends "
+            "it only from a profile the provider documents and verifies"
+        ),
+    )
+    parser.add_argument(
         "--report",
         metavar="PATH",
         type=Path,
@@ -1810,6 +2244,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=None,
         help="integer micro-USD a live run may spend; required and positive for --mode live",
+    )
+    parser.add_argument(
+        "--max-elapsed-ms",
+        metavar="N",
+        type=int,
+        default=None,
+        help=(
+            "wall-clock milliseconds a live run may take; unset means the call and spend "
+            "ceilings bound the run"
+        ),
     )
     parser.add_argument(
         "--i-approve-live-spend",
@@ -1854,6 +2298,11 @@ def _request_from(arguments: argparse.Namespace) -> BenchmarkRequest:
         max_calls=cast("int | None", arguments.max_calls),
         max_spend_micros=cast("int | None", arguments.max_spend_micros),
         live_approved=bool(arguments.i_approve_live_spend),
+        reasoning_effort=cast("ReasoningEffort", arguments.reasoning_effort),
+        # A live reservation surface is injected by a caller that owns the ledger; the command
+        # itself never writes a spend record, so no port is built from the command line.
+        budget=None,
+        max_elapsed_ms=cast("int | None", arguments.max_elapsed_ms),
     )
 
 

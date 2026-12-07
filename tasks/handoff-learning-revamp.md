@@ -183,91 +183,76 @@ and commit the docs change on the revamp branch.
    notes with no commits and no invented cards, then end your turn. Do not design in the reply.
 
 
-## 11. Current state (2026-12-07, wave 3 open, handing over)
+## 11. Current state (2026-12-07, wave 3 closing, coordinator `term_3839503b-376d-4f64-96ce-1fa9ac9769dd`)
 
 **Run and binding.** `run_d2eb6be282d8`; integration checkout `C:/Python Projects/roleward`, branch
-`milestone-learning-revamp`; bind every shell invocation with
-`orca orchestration run-use --id run_d2eb6be282d8 --json`. Coordinator handing over:
-`term_78ad7325-f87e-4922-b4b7-487474c54622`.
+`milestone-learning-revamp`. Bind a shell with
+`orca orchestration run-use --id run_d2eb6be282d8 --json` before its orchestration commands. The
+binding is stored server-side, so `check` works afterwards from another shell.
 
-**Integration head:** `6d0a697`. Branch clean. `tasks/todo.md` and `tasks/todo-infer.md` are the
-ledgers; `.orca/state.json` key `learning-revamp` mirrors every card, lane and dispatch id.
+**Integration head:** `8757e67`. Branch clean. `.orca/state.json` key `learning-revamp` mirrors every
+card, lane and dispatch id; `tasks/todo.md` and `tasks/todo-infer.md` are the ledgers.
 
-**Checkpoints recorded (internal, never owner signoffs).**
-- **R1** design and feasibility: recorded.
-- **R2** foundations: recorded at `bb73e58` on a **101-passed** serial browser receipt
-  (`CI=1 npm run test:e2e`), with pyright 0, mypy clean, ruff/format clean.
-- **CP-INFER-0** baseline and seams: recorded at `ccfd59d` (A02/B02/C02/D02/E02 merged; migration head
-  `0007`; OpenAPI/schema checks clean; one correction published — A06 must reconcile A02's alias digest
-  with `analysis_reuse.compatibility_digest`).
-- **R3** is pending LR-19's evidence (Journey → Notebook at 375 and 1440). **R4**, **R5** pending.
+**Checkpoints recorded (internal, never owner signoffs).** R1 recorded; R2 at `bb73e58` on a
+101-passed serial browser receipt; **CP-INFER-0** at `ccfd59d`; **R3** is still pending LR-19's
+evidence — LR-19 is now merged (`3a80ce6`), and its `docs/evidence/learning-revamp/browser.md` is the
+receipt, so R3 can be recorded after LR-20 runs the full gate. **R4**, **R5** pending.
+
+**Merged this session (worker → merge).** INF-D05 `ff1ae6c` → `24dc8f8`; LR-19 `64a3e03` → `3a80ce6`;
+INF-C05 `2f13e91` → `d654631`. Earlier cards are unchanged: LR-01…LR-17 (except LR-18), LR-10R,
+LR-BR-01/02/03, LR-09R/09S, INF-A01/A02, INF-B01/B02, INF-C01…C04, INF-D01…D04, INF-E01…E04. The
+orchestrator repairs are `4296c04`, `80f01c1`, `7c48cbf`.
 
 **In flight — adopt, do not redispatch:**
-| Lane | Card | Dispatch | Terminal |
-| --- | --- | --- | --- |
-| B `terrapin` | INF-D05 resume from committed children | `ctx_81c93152f9c8` | `term_5f88d9f1` |
-| C `skate` | INF-C05 low reasoning profile | `ctx_f749d40961e9` | `term_c05` |
-| D `comber` | LR-19 browser evidence pack | `ctx_e59a6069111d` | `term_fe2c9ea6-4b8d-44bf-b4e9-65aa132b2c67` |
-| E `sandworm` | INF-A08 spend reservations | `ctx_5143251a327d` | `term_4e6a2a70` |
-| F `blobfish` | INF-A03 queued job over HTTP | `ctx_7e22b1996772` | `term_7e22b1996772-f` |
-| G `prawn` | INF-B03 goal advert progress | `ctx_6b12782f9e6e` | `term_860ca354-a2b0-4c40-b6a0-addd6d2bf47b` |
+| Lane | Card | Task | Dispatch | Terminal |
+| --- | --- | --- | --- | --- |
+| A `oystercatcher` | INF-E05 curriculum partitions | `task_d20980a80227` | `ctx_96ab85d68052` | `term_013ba2df-7f85-43cb-a9f3-18d03c8efa87` |
+| B `terrapin` | INF-A03 queued job over HTTP | `task_f3e13b0172bd` | `ctx_e7e6c014676c` | `term_015a83eb-9a8d-4eaa-b3e9-a373403ec9e8` |
+| C `skate` | INF-C06 score comparisons | `task_b813cab54cb5` | `ctx_1fff92b5b6fb` | `term_15a68efc-3eeb-4edf-987b-160f80b31a20` |
+| D `comber` | INF-D06 compact extraction | `task_210d55b5b2c4` | `ctx_6dcaeddfd8e4` | `term_d68fa2e3-5c1a-43ef-8704-0f43af00edb6` |
+| E `sandworm` | INF-A08 spend reservations | `task_f9fecae99842` | `ctx_5143251a327d` | `term_c34e35aa-59ab-430f-8179-0c6c765d3383` |
+| G `prawn` | INF-B03 goal advert progress | `task_a5682b1ca7e1` | `ctx_6b12782f9e6e` | `term_860ca354-a2b0-4c40-b6a0-addd6d2bf47b` |
 
-Task ids: D05 `task_a35b1c436bdc`; C05 `task_d3fa7d7799e4`; LR-19 `task_3527835d72c6`;
-A08 `task_f9fecae99842`; A03 `task_12b43af34bf2`; B03 `task_a5682b1ca7e1`.
-*(Terminals for E/F were recorded from the start results; re-read them with `worker-show` before acting
-on one.)*
+**Lane F `blobfish` is parked, not deleted.** Both INF-A03 attempts ended on
+`401 Invalid or expired token` from the Deploy provider with no file changed. `Q-LR-008` records the
+options and the recommendation; do not silently change F's model. A03 moved to B and is a new task;
+the old task `task_12b43af34bf2` is `failed: cancelled`.
 
-**Free lane:** **A `oystercatcher`** (`lr-a` at `6d0a697`), next card **INF-E05** (curriculum draft
-partitions; deps INF-E04, merged). **The INF-E05 spec is not written** — write it before dispatch, in
-the shape of `.orca/specs/INF-E04.md`, comparing a whole draft with bounded proposals partitioned by
-approved objective groups, merging by stable objective IDs, verifying coverage/dependency closure and
-using the deterministic scheduler and export projector; allowlist `dev/inference_curriculum.py` and
-`tests/invariants/test_infer_curriculum.py`.
+**Specs written and ready:** `.orca/specs/INF-E05.md`, `INF-C06.md`, `INF-D06.md`, `INF-A03.md`
+(retargeted to B). **Next ready cards:** INF-A04 after A03; INF-B04 after B03; INF-D06 is in flight;
+INF-E06 after E05 + C04 (C04 merged); INF-B05 after A07+B04; INF-A05 after A04+A08; INF-A06 after
+A05+D05; INF-C07 after C06+A06; **LR-20** after LR-19 (lane A, runs the milestone gates and writes
+`docs/evidence/learning-revamp/verification.md`). **LR-18 remains parked** until ADR-016's
+visual/content reference exists; never claim CP14/CP15 signoff or beta readiness.
 
-**Merged this milestone (worker → merge):** all of LR-01…LR-17 except LR-18, plus LR-10R, LR-BR-01/02/03,
-LR-09R, LR-09S; INF-A01/A02, INF-B01/B02, INF-C01…C04, INF-D01…D04, INF-E01…E04. Exact SHAs are in
-`tasks/todo.md`'s evidence lines and its two tables. Orchestrator repairs: `4296c04` and `80f01c1`
-(pyright gates), `7c48cbf` (orphaned panel).
-
-**Next ready cards once a lane frees (write the spec first):**
-- INF-A04 (after A03), INF-A05 (after A04+A08), INF-A06 (after A05+D05), INF-A07 (after A06).
-- INF-B04 (after B03), INF-B05 (after A07+B04), INF-B06 (after B05).
-- INF-C06 (after C05+D04), INF-C07 (after C06+A06).
-- INF-E05 (free lane A, now), INF-E06 (after E05 + C04).
-- Revamp: **LR-18** (landing only; **park the landing slice** until ADR-016's reference exists),
-  **LR-19** (in flight), **LR-20** (A, after LR-19; runs the milestone gates and writes
-  `docs/evidence/learning-revamp/verification.md`). Then **R3**, **R4**, **R5**.
-- CP-INFER-1 after A05/B04/C04/D04/E03 (C04, D04, E03 are merged; A05 and B04 are the gap).
-  CP-INFER-2 after A07/B06/C06/D06/E05. CP-INFER-3 is a written disposition; `unmeasured` is allowed.
+**Validation receipts this session.** D05: 140 split/reuse/gap + 49 scope/journey/budget, ruff/format
+clean, mypy 192 files, pyright 0. LR-19: learning-revamp 8/8, i5 regression 20/20, vitest 862,
+typecheck/lint/build/gen:api clean. C05: 66 + 40 tests, scripted low exit 0 (6 rows), live low exit 1
+(redacted, zero calls), ruff/format/mypy/pyright clean.
 
 **Gate commands (authoritative).** Frontend: `npm run typecheck`, `npm run lint`, `npm run test --
 --run`, `npm run build`, `npm run gen:api` (no diff), and the **serial** browser gate
-`CI=1 npm run test:e2e` (never the parallel default; `i2-i4-mobile` owns `127.0.0.1:8000`). Backend,
-with `PYTHONIOENCODING=utf-8`: `uv run pytest -q -p no:randomly`, `uv run ruff check .`,
-`uv run ruff format --check .`, `uv run mypy roleward`, `npx --no-install pyright` (**must be 0
-errors — require it in every backend spec**), `check-migrations`, `export-schemas --check`,
+`CI=1 npm run test:e2e`. Backend, with `PYTHONIOENCODING=utf-8`: `uv run pytest -q -p no:randomly`,
+`uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy roleward`,
+`npx --no-install pyright` (**must be 0 errors**), `check-migrations`, `export-schemas --check`,
 `export-openapi --check`, `check-fixtures`, `verify --db <temporary migrated database>`.
 
-**Owner questions.** `.orca/owner-questions.md` holds Q-LR-001…007. Q-LR-007 is open: the retention
-label (approved vs provisional) across the page, inventory, ADR-007 and CP15 — LR-17 deliberately left
-it unchanged. No CP14/CP15 approval and no beta readiness may be claimed.
+**Owner questions.** Q-LR-001…008. Q-LR-007 (retention label) is still open; Q-LR-008 is the Deploy
+credential and lane F. No CP14/CP15 approval and no beta readiness may be claimed.
 
 **Traps paid for (append, never replace):**
-- One browser suite at a time; the full gate is serial. Parallel local runs produce false failures.
+- One browser suite at a time; the full gate is serial. A foreign listener is reported, never killed.
 - Lane worktrees carry no `.orca/`; a spec must be self-contained and name its first file to read.
 - Measure a claimed baseline yourself: "70 pyright errors" was 4; "0 errors" was 0 only after a repair.
-- A new read breaks every legacy fixture server (shell → LR-09R, i1 → LR-09S). Sweep the whole browser
-  suite in the same wave.
-- Playwright name matching is substring: a nav group heading ("Site and account") collides with a
-  heading named "Account". Use `exact: true` where a collision is real, never speculatively.
-- A documented-but-visible 404 always logs a console error: name it with one narrow predicate, never
-  fabricate a `200` failure envelope.
-- A reorder can orphan a module; remove it in its own commit (LR-11's panel).
-- **Check the `model` field in the `worker-start` result.** I once dispatched with
-  `opencode-go/deepseek-v4-flash` (missing `.1`); the fix is `worker-stop`, `task-update --id <task>
-  --status ready`, then `worker-start` again with the verified id.
-- Spec symbols can be wrong: read the module before naming its classes (the report contract is
-  `PhaseTimer`/`report_document`, not `TimingCollector`).
-- INF-A06 must reconcile A02's admission digest with `analysis_reuse.compatibility_digest`; do not add
-  a third digest.
+- A new read breaks every legacy fixture server; sweep the whole browser suite in the same wave.
+- Playwright name matching is substring; use `exact: true` only where a collision is real.
+- A documented-but-visible 404 always logs a console error: name it with one narrow predicate.
+- A reorder can orphan a module; remove it in its own commit.
+- **Check the `model` field in every `worker-start` result.** A missing `.1` silently changes model.
+- Spec symbols can be wrong: read the module before naming its classes.
+- INF-A06 must reconcile A02's admission digest with `analysis_reuse.compatibility_digest`; no third.
 - LR-17 must not change the retention label or `docs/evidence/i5/cp15/**`.
+- A worker turn can end without `worker_done`; check `worker-show`/`worker-read` before assuming a
+  stall. A genuine provider 401 needs a fresh dispatch or a recorded park, not an endless retry.
+- `task-update --status failed` needs the supervised dispatch stopped first.
+- A task's dependency list cannot be edited; create the corrected task and cancel the wrong one.

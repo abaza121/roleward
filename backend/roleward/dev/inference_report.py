@@ -35,6 +35,19 @@ percentile is withheld below :data:`P95_MINIMUM_COMPLETED` completed samples per
 deltas use only case ids completed in both arms, publish the raw pairs and their median, and make no
 significance claim and no model judgement.
 
+**A promotion comparison is scored from rows, never from a claim.** `assess_promotion` reads two
+arms' rows and publishes one `PromotionAssessment`: both arms' transports, temperatures, sample
+counts, completion rates, quality counters, spend figures and the raw paired samples, plus the
+closed reasons a comparison cannot be promoted. Every gate fails closed. A variant that mixes the
+transport or the temperature of its baseline, replays scripted answers, lacks spend evidence,
+completes fewer samples than `P95_MINIMUM_COMPLETED`, pairs fewer cases than that floor, completes
+a smaller share of its attempts, raises any of the five quality counters, spends more per completed
+result than the declared cap, or does not lower the paired median stays ineligible; the scoring
+claims no significance, no confidence interval and no winner, because the promotion decision is an
+operator's recorded decision. `promotion_baseline` states what the baseline data must contain
+before any variant result means anything, and `PromotionAssessment.compact_eligible` is the one
+flag the optional compact-proposal experiment may be reported under.
+
 **Nothing private can reach a row.** A row has a closed field set: identifiers are lowercase labels,
 vocabulary values come from closed literals, every duration and count is an integer, and the only
 free text is a short single-line reviewer note that refuses a URL and a credential shape. There is
@@ -48,6 +61,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from types import MappingProxyType
 from typing import Final, Literal
 
@@ -65,6 +79,27 @@ P95_MINIMUM_COMPLETED: Final[int] = 20
 
 #: Reason a 95th percentile is absent: the arm holds fewer completed samples than the minimum.
 SAMPLE_TOO_SMALL: Final[str] = "sample_too_small"
+
+#: The five quality counters a variant must never raise above its baseline, sorted by counter name.
+QUALITY_COUNTERS: Final[tuple[str, ...]] = (
+    "citation_failures",
+    "coverage_failures",
+    "schema_failures",
+    "skill_failures",
+    "span_failures",
+)
+
+#: Every count a comparison discloses, sorted: the eight closed `CountRecord` keys.
+COUNT_KEYS: Final[tuple[str, ...]] = (
+    "citation_failures",
+    "coverage_failures",
+    "rate_limited",
+    "retries",
+    "schema_failures",
+    "skill_failures",
+    "span_failures",
+    "timeouts",
+)
 
 #: Decimal places a reported rate keeps, so two runs of the same rows print the same figure.
 RATE_DECIMALS: Final[int] = 4
@@ -728,6 +763,220 @@ class ArmSummary:
         }
 
 
+class PromotionReason(StrEnum):
+    """One disclosed reason a comparison cannot be promoted.
+
+    Every reason is a gate that fails closed: the scoring adds the reason and the assessment stays
+    ineligible, so a faster variant that lost quality, completion or evidence is reported instead of
+    promoted. A value is a machine-readable label, never a sentence about a provider or a result.
+
+    Attributes:
+        MIXED_TRANSPORT: The two arms were measured over different transports, so neither is the
+            other's baseline: a buffered arm is a separate baseline from a diagnostic arm.
+        MIXED_TEMPERATURE: The two arms were measured at different temperatures; a cold run and a
+            warmed run are reported separately and never compared.
+        SCRIPTED_ONLY: The comparison replays recorded answers, so no figure is a measurement.
+        MISSING_BUDGET_EVIDENCE: The caller declared no budget evidence, or an arm has a row whose
+            spend is unknown.
+        FEWER_COMPLETED_SAMPLES: An arm holds fewer completed samples than the tail floor.
+        TOO_FEW_TAIL_SAMPLES: The two arms hold fewer paired cases than the tail floor.
+        LOWER_COMPLETE_RATE: The variant completed a smaller share of its attempts.
+        QUALITY_REGRESSION: A quality counter, or the five together, is higher than the baseline's.
+        NO_LATENCY_GAIN: The paired median latency did not improve.
+        COST_CAP_EXCEEDED: Spend per completed result is above the declared cap.
+    """
+
+    MIXED_TRANSPORT = "mixed_transport"
+    MIXED_TEMPERATURE = "mixed_temperature"
+    SCRIPTED_ONLY = "scripted_only"
+    MISSING_BUDGET_EVIDENCE = "missing_budget_evidence"
+    FEWER_COMPLETED_SAMPLES = "fewer_completed_samples"
+    TOO_FEW_TAIL_SAMPLES = "too_few_tail_samples"
+    LOWER_COMPLETE_RATE = "lower_complete_rate"
+    QUALITY_REGRESSION = "quality_regression"
+    NO_LATENCY_GAIN = "no_latency_gain"
+    COST_CAP_EXCEEDED = "cost_cap_exceeded"
+
+
+@dataclass(frozen=True, slots=True)
+class ArmFacts:
+    """One arm's disclosed facts: its summary, temperature, accounting and quality counters.
+
+    Attributes:
+        summary: The arm's attempt count, completion count and completed-result latency.
+        cold: Caller-declared arm temperature, never inferred from the rows. A cold run and a
+            warmed run are reported separately and are not each other's baseline.
+        timeouts: Calls of the arm that timed out.
+        rate_limited: Calls the provider refused with a rate-limit response.
+        spend_micros: Summed recorded spend in integer micro-USD, or `None` when any row's spend is
+            unknown. Zero is a measured zero, never a substitute for an unknown.
+        spend_known: True only when every row of the arm reported a recorded spend.
+        quality_failures: Total of the five :data:`QUALITY_COUNTERS` figures.
+        failure_counts: Every closed count key mapped to its arm total, sorted by key.
+    """
+
+    summary: ArmSummary
+    cold: bool
+    timeouts: int
+    rate_limited: int
+    spend_micros: int | None
+    spend_known: bool
+    quality_failures: int
+    failure_counts: Mapping[str, int]
+
+    def __post_init__(self) -> None:
+        """Freeze the counter map and refuse facts that contradict each other.
+
+        Raises:
+            ValueError: If a counter map does not carry exactly the closed count keys, a count is
+                negative, a duplicated figure disagrees with the map, or a spend contradicts its
+                `spend_known` flag.
+        """
+        counts = dict(self.failure_counts)
+        if tuple(sorted(counts)) != COUNT_KEYS:
+            raise ValueError(f"failure_counts must carry exactly the keys {COUNT_KEYS}")
+        if any(value < 0 for value in counts.values()):
+            raise ValueError("arm counters must not be negative")
+        if counts["timeouts"] != self.timeouts or counts["rate_limited"] != self.rate_limited:
+            raise ValueError("timeouts and rate_limited must agree with the failure counts")
+        if sum(counts[key] for key in QUALITY_COUNTERS) != self.quality_failures:
+            raise ValueError("quality_failures must total the five quality counters")
+        if self.spend_known and self.spend_micros is None:
+            raise ValueError("a known spend carries its spend_micros amount")
+        if not self.spend_known and self.spend_micros is not None:
+            raise ValueError("an unknown spend carries no amount")
+        if self.spend_micros is not None and self.spend_micros < 0:
+            raise ValueError(f"spend_micros must not be negative: {self.spend_micros}")
+        object.__setattr__(self, "failure_counts", MappingProxyType(counts))
+
+    def to_dict(self) -> JsonObject:
+        """Render the arm as a JSON object with sorted, closed keys.
+
+        Returns:
+            A JSON-serialisable mapping of the arm summary, its temperature, its accounting and its
+            counter map, sorted by key, so two assessments over the same rows serialise identically.
+        """
+        rendered: dict[str, object] = {
+            **self.summary.to_dict(),
+            "cold": self.cold,
+            "counts": {key: self.failure_counts[key] for key in COUNT_KEYS},
+            "quality_failures": self.quality_failures,
+            "rate_limited": self.rate_limited,
+            "spend_known": self.spend_known,
+            "spend_micros": self.spend_micros,
+            "timeouts": self.timeouts,
+        }
+        return {key: rendered[key] for key in sorted(rendered)}
+
+
+@dataclass(frozen=True, slots=True)
+class BaselineRequirement:
+    """What a promotion comparison needs from its baseline data before a result means anything.
+
+    Attributes:
+        completed_samples_per_arm: Completed samples each arm needs before its tail is reported.
+        paired_cases: Cases both arms must complete, which is the same tail floor.
+        cold_and_warm_separate: Whether a cold and a warmed run are reported separately.
+        same_transport: Whether one comparison measures both arms over one transport.
+        live_spend_evidence: Whether every row of both arms must report a recorded spend.
+        quality_counters: The five closed quality counter names a variant must not raise.
+        cost_cap_micros_per_completion: Ceiling in integer micro-USD per completed result, or
+            `None` when the comparison declares no cap.
+        statement: One printable sentence that names the numbers. It carries no URL, prompt or
+            source text.
+    """
+
+    completed_samples_per_arm: int
+    paired_cases: int
+    cold_and_warm_separate: bool
+    same_transport: bool
+    live_spend_evidence: bool
+    quality_counters: tuple[str, ...]
+    cost_cap_micros_per_completion: int | None
+    statement: str
+
+    def __post_init__(self) -> None:
+        """Refuse a requirement whose floors, counters or sentence are not what they claim.
+
+        Raises:
+            ValueError: If a floor is below one, the counter names are not the five closed names,
+                the cost cap is negative, or the statement is not one printable line without a URL
+                or a credential shape.
+        """
+        if self.completed_samples_per_arm < 1 or self.paired_cases < 1:
+            raise ValueError("a baseline floor is at least one completed and one paired sample")
+        if tuple(sorted(self.quality_counters)) != QUALITY_COUNTERS:
+            raise ValueError(f"quality_counters must be exactly {QUALITY_COUNTERS}")
+        if self.cost_cap_micros_per_completion is not None:
+            _require_non_negative(self.cost_cap_micros_per_completion, "cost cap")
+        _require_statement(self.statement)
+
+    def to_dict(self) -> JsonObject:
+        """Render the requirement as a JSON object with sorted, closed keys.
+
+        Returns:
+            A JSON-serialisable mapping of the floors, the flags, the counter names, the cost cap
+            and the one statement, sorted by key.
+        """
+        return {
+            "cold_and_warm_separate": self.cold_and_warm_separate,
+            "completed_samples_per_arm": self.completed_samples_per_arm,
+            "cost_cap_micros_per_completion": self.cost_cap_micros_per_completion,
+            "live_spend_evidence": self.live_spend_evidence,
+            "paired_cases": self.paired_cases,
+            "quality_counters": list(self.quality_counters),
+            "same_transport": self.same_transport,
+            "statement": self.statement,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PromotionAssessment:
+    """One comparison's disclosed facts and the closed reasons it is not promotable.
+
+    The record states no significance, no confidence interval and no winner. It carries identifiers,
+    counts, closed reason values, integer milliseconds and micros only, plus the optional compact
+    eligibility flag, so no prompt, excerpt, URL or reasoning text can reach it.
+
+    Attributes:
+        eligible: True only when `reasons` is empty, so every gate passed.
+        baseline: The baseline arm's facts.
+        variant: The variant arm's facts.
+        paired: The cases both arms completed, with both raw latencies and their median difference.
+        reasons: Every failed gate, in :class:`PromotionReason` declaration order.
+        required_completed_samples: The completed-sample floor the comparison was scored against.
+        cost_cap_micros_per_completion: The declared spend ceiling per completed result, or `None`.
+        compact_eligible: True only for a compact-proposal experiment that is eligible and whose
+            two arms carry no quality failure at all. Every other comparison is not compact
+            eligible, so the optional experiment stays report-ineligible behind these gates.
+    """
+
+    eligible: bool
+    baseline: ArmFacts
+    variant: ArmFacts
+    paired: PairedDelta
+    reasons: tuple[PromotionReason, ...]
+    required_completed_samples: int
+    cost_cap_micros_per_completion: int | None
+    compact_eligible: bool
+
+    def __post_init__(self) -> None:
+        """Refuse an assessment whose flags or figures contradict its reasons.
+
+        Raises:
+            ValueError: If eligibility disagrees with the reasons, compact eligibility is claimed
+                without eligibility, a floor is below one, or the cost cap is negative.
+        """
+        if self.eligible != (not self.reasons):
+            raise ValueError("eligible is true exactly when no promotion reason is set")
+        if self.compact_eligible and not self.eligible:
+            raise ValueError("compact eligibility needs an eligible comparison")
+        if self.required_completed_samples < 1:
+            raise ValueError("a required sample floor is at least one completed sample")
+        if self.cost_cap_micros_per_completion is not None:
+            _require_non_negative(self.cost_cap_micros_per_completion, "cost cap")
+
+
 @dataclass(frozen=True)
 class PairedSample:
     """One case's latency in both arms and the difference between them.
@@ -904,8 +1153,161 @@ def paired_delta(rows_a: Sequence[ReportRow], rows_b: Sequence[ReportRow]) -> Pa
     return PairedDelta(pairs=pairs, p50_delta_ms=_nearest_rank(deltas, 50))
 
 
+def arm_facts(rows: Sequence[ReportRow], *, cold: bool) -> ArmFacts:
+    """Collect one arm's disclosed facts from the rows the arm produced.
+
+    Args:
+        rows: Every row of one arm, failures included. No row is dropped, so a completion rate is
+            always measured over every attempt the arm made.
+        cold: Caller-declared arm temperature. It is never inferred from a probe, a cache or the
+            row shapes, because only the caller knows how the arm was run.
+
+    Returns:
+        The arm's summary, its temperature, its timeout and rate-limit counts, its summed known
+        spend, its quality total and every closed count key.
+
+    Raises:
+        ValueError: If the rows mix several arms, the sequence is empty, or an arm's spend figures
+            contradict each other.
+    """
+    _require_single_arm(rows, "arm")
+    summaries = summarise(rows)
+    if not summaries:
+        raise ValueError("an arm needs at least one row to score")
+
+    counts: dict[str, int] = {key: 0 for key in COUNT_KEYS}
+    spend_known = True
+    spend_micros = 0
+    for row in rows:
+        for key, value in _counts_of(row).items():
+            counts[key] += value
+        # One unknown spend makes the whole total unknown; it is never summed as a zero.
+        spend_known = spend_known and row.usage.spend_known
+        if spend_known:
+            spend_micros += _recorded_spend(row)
+
+    return ArmFacts(
+        summary=summaries[0],
+        cold=cold,
+        timeouts=counts["timeouts"],
+        rate_limited=counts["rate_limited"],
+        spend_micros=spend_micros if spend_known else None,
+        spend_known=spend_known,
+        quality_failures=sum(counts[key] for key in QUALITY_COUNTERS),
+        failure_counts=counts,
+    )
+
+
+def promotion_baseline(
+    case_count: int, *, cost_cap_micros_per_completion: int | None = None
+) -> BaselineRequirement:
+    """State what a promotion comparison needs from its baseline data.
+
+    Args:
+        case_count: How many labelled cases the comparison runs. Every one of them must complete
+            live in both arms; a case that fails stays in its arm's denominator.
+        cost_cap_micros_per_completion: Ceiling in integer micro-USD per completed result, or
+            `None` when the comparison declares none.
+
+    Returns:
+        The two-sample floor of :data:`P95_MINIMUM_COMPLETED` completed samples and paired cases per
+        arm, the separate cold and warmed arms, the one-transport rule, the live spend evidence,
+        the five quality counters, the optional cost cap and one printable sentence naming them.
+
+    Raises:
+        ValueError: If the case count is below one or the cost cap is negative.
+    """
+    if case_count < 1:
+        raise ValueError(f"a comparison needs at least one labelled case, got {case_count}")
+    if cost_cap_micros_per_completion is not None:
+        _require_non_negative(cost_cap_micros_per_completion, "cost cap")
+    return BaselineRequirement(
+        completed_samples_per_arm=P95_MINIMUM_COMPLETED,
+        paired_cases=P95_MINIMUM_COMPLETED,
+        cold_and_warm_separate=True,
+        same_transport=True,
+        live_spend_evidence=True,
+        quality_counters=QUALITY_COUNTERS,
+        cost_cap_micros_per_completion=cost_cap_micros_per_completion,
+        statement=_baseline_statement(
+            case_count, cost_cap_micros_per_completion=cost_cap_micros_per_completion
+        ),
+    )
+
+
+def assess_promotion(
+    rows_baseline: Sequence[ReportRow],
+    rows_variant: Sequence[ReportRow],
+    *,
+    live: bool,
+    budget_evidence: bool,
+    cold: bool,
+    variant_cold: bool | None = None,
+    cost_cap_micros_per_completion: int | None = None,
+    compact_experiment: bool = False,
+) -> PromotionAssessment:
+    """Score one complete-result comparison and publish why it is or is not promotable.
+
+    The comparison is between two arms, not two arbitrary row sets: both sequences must hold one
+    variant on one transport. Every gate fails closed and adds its :class:`PromotionReason`; an
+    empty reason tuple is the only eligible outcome, and even then the record claims no
+    significance, no confidence interval and no winner.
+
+    Args:
+        rows_baseline: Every row of the baseline arm, failures included.
+        rows_variant: Every row of the variant arm, failures included.
+        live: True only when both arms measured a provider. A scripted comparison is never
+            eligible, whatever its figures look like.
+        budget_evidence: True only when the caller holds recorded spend evidence for the comparison.
+        cold: Caller-declared temperature of the baseline arm.
+        variant_cold: Caller-declared temperature of the variant arm, or `None` when both arms were
+            run at `cold`'s temperature. A different value is disclosed and makes the comparison
+            ineligible, because a cold run is not a warmed run's baseline.
+        cost_cap_micros_per_completion: Ceiling in integer micro-USD per completed result, or
+            `None` for no cap. It is checked only when the variant's spend is known, which the
+            budget gate already covers.
+        compact_experiment: True only when the variant is the optional compact-proposal
+            experiment, whose eligibility is published in `compact_eligible`.
+
+    Returns:
+        The assessment with both arms' disclosed facts, the raw paired samples and their median,
+        every failed gate, the sample floor it was scored against, the cost cap and the compact
+        eligibility flag.
+
+    Raises:
+        ValueError: If either sequence mixes arms, an arm is empty, or the cost cap is negative.
+    """
+    if cost_cap_micros_per_completion is not None:
+        _require_non_negative(cost_cap_micros_per_completion, "cost cap")
+    _require_single_arm(rows_baseline, "arm_baseline")
+    _require_single_arm(rows_variant, "arm_variant")
+
+    baseline = arm_facts(rows_baseline, cold=cold)
+    variant = arm_facts(rows_variant, cold=cold if variant_cold is None else variant_cold)
+    paired = paired_delta(rows_baseline, rows_variant)
+    reasons = _promotion_reasons(
+        baseline,
+        variant,
+        paired,
+        live=live,
+        budget_evidence=budget_evidence,
+        cost_cap_micros_per_completion=cost_cap_micros_per_completion,
+    )
+    eligible = not reasons
+    return PromotionAssessment(
+        eligible=eligible,
+        baseline=baseline,
+        variant=variant,
+        paired=paired,
+        reasons=reasons,
+        required_completed_samples=P95_MINIMUM_COMPLETED,
+        cost_cap_micros_per_completion=cost_cap_micros_per_completion,
+        compact_eligible=compact_experiment and eligible and _quality_is_clean(baseline, variant),
+    )
+
+
 def _require_single_arm(rows: Sequence[ReportRow], label: str) -> None:
-    """Refuse a row sequence that mixes arms before it is paired.
+    """Refuse a row sequence that mixes arms before it is paired or scored.
 
     Args:
         rows: Candidate arm rows.
@@ -938,3 +1340,225 @@ def _first_completed_by_case(rows: Sequence[ReportRow]) -> dict[str, int]:
             continue
         first.setdefault(row.case_id, latency)
     return first
+
+
+def _counts_of(row: ReportRow) -> Mapping[str, int]:
+    """Return one row's counts keyed by the closed :data:`COUNT_KEYS` names.
+
+    Args:
+        row: Report row whose failure, retry, timeout and rate-limit counts are read.
+
+    Returns:
+        The row's eight counts keyed by name, in sorted key order.
+    """
+    return {
+        "citation_failures": row.counts.citation_failures,
+        "coverage_failures": row.counts.coverage_failures,
+        "rate_limited": row.counts.rate_limited,
+        "retries": row.counts.retries,
+        "schema_failures": row.counts.schema_failures,
+        "skill_failures": row.counts.skill_failures,
+        "span_failures": row.counts.span_failures,
+        "timeouts": row.counts.timeouts,
+    }
+
+
+def _recorded_spend(row: ReportRow) -> int:
+    """Return one row's recorded spend in integer micro-USD.
+
+    Args:
+        row: Report row whose usage is read.
+
+    Returns:
+        The row's recorded spend. It is only called for a row whose `spend_known` flag is set, which
+        `UsageRecord` already guarantees to carry an amount.
+
+    Raises:
+        ValueError: If a row claims a known spend without an amount, which would silently total as
+            an unknown figure.
+    """
+    spend = row.usage.spend_micros
+    if spend is None:
+        raise ValueError("a known spend carries its spend_micros amount")
+    return spend
+
+
+def _require_non_negative(value: int, label: str) -> None:
+    """Refuse a negative ceiling or count that no caller meant to declare.
+
+    Args:
+        value: Candidate integer figure such as a spend cap.
+        label: Name the message uses for the figure.
+
+    Raises:
+        ValueError: If the value is negative.
+    """
+    if value < 0:
+        raise ValueError(f"{label} must not be negative: {value}")
+
+
+def _require_statement(statement: str) -> None:
+    """Refuse a baseline statement that is not one printable line of plain text.
+
+    Args:
+        statement: Candidate sentence describing what a promotion baseline needs.
+
+    Raises:
+        ValueError: If the statement is empty, spans several lines, carries a control character, or
+            contains a URL or credential-header shape.
+    """
+    if not statement:
+        raise ValueError("a baseline requirement states one sentence")
+    if any(character in "\r\n\t" or not character.isprintable() for character in statement):
+        raise ValueError("a baseline statement must be one printable line")
+    lowered = statement.lower()
+    if any(fragment in lowered for fragment in _FORBIDDEN_NOTE_FRAGMENTS):
+        raise ValueError("a baseline statement must not carry a URL or a credential")
+
+
+def _baseline_statement(case_count: int, *, cost_cap_micros_per_completion: int | None) -> str:
+    """Build the one printable sentence that states a promotion baseline's requirement.
+
+    Args:
+        case_count: How many labelled cases the comparison runs.
+        cost_cap_micros_per_completion: Ceiling in integer micro-USD per completed result, or
+            `None` when the comparison declares none.
+
+    Returns:
+        One sentence naming the sample floor, the case count, the transport and temperature rules,
+        the spend evidence and the five quality counters, with the optional cost cap appended. It
+        names counts and closed counter labels only: no URL, prompt, source text or provider name.
+    """
+    names = [key.removesuffix("_failures") for key in QUALITY_COUNTERS]
+    counters = ", ".join(names[:-1]) + " and " + names[-1]
+    sentence = (
+        f"Promotion needs at least {P95_MINIMUM_COMPLETED} live completed samples and "
+        f"{P95_MINIMUM_COMPLETED} paired cases per arm from {case_count} labelled cases, one "
+        "transport per comparison, cold and warmed runs reported separately, recorded spend for "
+        f"every completion, and no more than the baseline in {counters} failures"
+    )
+    if cost_cap_micros_per_completion is not None:
+        sentence += f", at no more than {cost_cap_micros_per_completion} micro-USD per completion"
+    return sentence + "."
+
+
+def _promotion_reasons(
+    baseline: ArmFacts,
+    variant: ArmFacts,
+    paired: PairedDelta,
+    *,
+    live: bool,
+    budget_evidence: bool,
+    cost_cap_micros_per_completion: int | None,
+) -> tuple[PromotionReason, ...]:
+    """Collect every gate a comparison failed, in the reason enum's declaration order.
+
+    Args:
+        baseline: The baseline arm's facts.
+        variant: The variant arm's facts.
+        paired: The cases both arms completed.
+        live: Whether both arms measured a provider.
+        budget_evidence: Whether the caller holds recorded spend evidence.
+        cost_cap_micros_per_completion: Ceiling in integer micro-USD per completed result, or
+            `None`.
+
+    Returns:
+        The failed gates as one deterministic tuple. Every gate fails closed: a missing figure or an
+        unpaired sample set adds its reason rather than passing silently.
+    """
+    failed: set[PromotionReason] = set()
+    if baseline.summary.transport != variant.summary.transport:
+        failed.add(PromotionReason.MIXED_TRANSPORT)
+    if baseline.cold != variant.cold:
+        failed.add(PromotionReason.MIXED_TEMPERATURE)
+    if not live:
+        failed.add(PromotionReason.SCRIPTED_ONLY)
+    if not budget_evidence or not baseline.spend_known or not variant.spend_known:
+        failed.add(PromotionReason.MISSING_BUDGET_EVIDENCE)
+    completed = (baseline.summary.completed_count, variant.summary.completed_count)
+    if min(completed) < P95_MINIMUM_COMPLETED:
+        failed.add(PromotionReason.FEWER_COMPLETED_SAMPLES)
+    if paired.case_count < P95_MINIMUM_COMPLETED:
+        failed.add(PromotionReason.TOO_FEW_TAIL_SAMPLES)
+    if _completes_less_often(variant.summary, baseline.summary):
+        failed.add(PromotionReason.LOWER_COMPLETE_RATE)
+    if _quality_regressed(baseline, variant):
+        failed.add(PromotionReason.QUALITY_REGRESSION)
+    if paired.p50_delta_ms is None or paired.p50_delta_ms >= 0:
+        failed.add(PromotionReason.NO_LATENCY_GAIN)
+    if _over_cost_cap(variant, cost_cap_micros_per_completion):
+        failed.add(PromotionReason.COST_CAP_EXCEEDED)
+    return tuple(reason for reason in PromotionReason if reason in failed)
+
+
+def _completes_less_often(variant: ArmSummary, baseline: ArmSummary) -> bool:
+    """Say whether the variant completed a strictly smaller share of its attempts.
+
+    Args:
+        variant: The variant arm's summary.
+        baseline: The baseline arm's summary.
+
+    Returns:
+        True when the variant's completion rate is below the baseline's. The comparison is exact
+        integer cross-multiplication, so two equal rates of different sample sizes never disagree by
+        a floating-point rounding, and a failed row can never leave the denominator.
+    """
+    return (
+        variant.completed_count * baseline.sample_count
+        < baseline.completed_count * variant.sample_count
+    )
+
+
+def _quality_regressed(baseline: ArmFacts, variant: ArmFacts) -> bool:
+    """Say whether any quality counter, or the five in total, rose above the baseline.
+
+    Args:
+        baseline: The baseline arm's facts.
+        variant: The variant arm's facts.
+
+    Returns:
+        True when a single one of the five quality counters is higher than the baseline's, or when
+        the five together are higher. Validity is therefore a gate per counter and not a net total
+        a variant could trade one failure against another with.
+    """
+    if variant.quality_failures > baseline.quality_failures:
+        return True
+    return any(
+        variant.failure_counts[key] > baseline.failure_counts[key] for key in QUALITY_COUNTERS
+    )
+
+
+def _over_cost_cap(variant: ArmFacts, cost_cap_micros_per_completion: int | None) -> bool:
+    """Say whether the variant spent more than the declared cap on each completed result.
+
+    Args:
+        variant: The variant arm's facts.
+        cost_cap_micros_per_completion: Ceiling in integer micro-USD per completed result, or
+            `None`.
+
+    Returns:
+        True only when a cap is declared, the variant's spend is known and at least one result
+        completed, and the spend per completion exceeds the cap. An unknown spend is not reported
+        here: it already fails the budget-evidence gate, which is the honest reason.
+    """
+    if cost_cap_micros_per_completion is None or variant.spend_micros is None:
+        return False
+    completed = variant.summary.completed_count
+    if completed == 0:
+        return False
+    return variant.spend_micros > cost_cap_micros_per_completion * completed
+
+
+def _quality_is_clean(baseline: ArmFacts, variant: ArmFacts) -> bool:
+    """Say whether both arms carry no quality failure at all.
+
+    Args:
+        baseline: The baseline arm's facts.
+        variant: The variant arm's facts.
+
+    Returns:
+        True when every one of the five quality counters is zero in both arms. The optional compact
+        experiment is report-eligible only behind a comparison with no quality failure to explain
+        away.
+    """
+    return all(arm.quality_failures == 0 for arm in (baseline, variant))

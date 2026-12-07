@@ -30,6 +30,24 @@ Four rules keep it a measurement rather than a second production path.
   A caller constructs it explicitly, which is why the benchmark cards (INF-C04, INF-C05) own the
   only construction sites and the report row.
 
+Reasoning policy is published data, never an assumption
+-------------------------------------------------------
+Plan §4 compares the provider's default reasoning policy with an explicit `low` profile on the same
+input, prompt and ceiling, and only when the provider documents and verifies the setting. This
+module carries that policy: `ReasoningProfile` states per model and profile whether the provider
+documents support and whether a capability probe measured it, and `REASONING_PROFILES` publishes
+the recorded pairs as plain data, so no request sends a member because a deployment hoped it would
+be accepted. `default` omits the member entirely; `low` sends it only from a profile that documents
+and verifies support, and a request for any other profile raises a redacted `LiveProviderError`
+with a closed kind before a transport is opened. A published profile a test can replace is what
+makes that gate provable without a network.
+
+The member a profile adds reaches the provider through `ReasoningBodyTransport`, the one additive
+seam this module asks an adapter for: `LiveGateway.open_diagnostic_stream` sends the buffered body
+with only the streaming members and has no argument for another one. No adapter implements the seam
+yet, so a `low` request against a gateway without one refuses rather than measuring the provider's
+default under a `low` label.
+
 A stream is read as Server-Sent Events: `data:` lines carry JSON chunks, and comments (`:`), blank
 lines, `event:`/`id:`/`retry:` fields, heartbeats and the `[DONE]` sentinel are protocol, not answer
 text. Role-only deltas, empty-string content and provider reasoning fields are counted and ignored
@@ -41,7 +59,8 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Final, Literal, cast
+from types import MappingProxyType
+from typing import Final, Literal, Protocol, cast
 
 import httpx
 
@@ -55,7 +74,13 @@ from roleward.engine.ports.model_gateway import (
 )
 
 from . import live
-from .live import LiveFailureKind, LiveGateway, LiveProviderError, ProviderUsage
+from .live import (
+    DiagnosticStreamAttempt,
+    LiveFailureKind,
+    LiveGateway,
+    LiveProviderError,
+    ProviderUsage,
+)
 
 #: Whole milliseconds in one clock tick, matching the inference report's monotonic clock unit.
 NANOSECONDS_PER_MILLISECOND: Final[int] = 1_000_000
@@ -86,6 +111,172 @@ TERMINATIONS: Final[frozenset[Termination]] = frozenset(
     {"done", "eof", "timeout", "malformed", "unsupported_delta"}
 )
 
+#: Closed reasoning policy one diagnostic request may ask a provider for.
+#:
+#: `default` is the provider's own policy: the request carries no reasoning member at all. `low`
+#: sends the provider's documented low-effort member, and only from a profile that documents and
+#: verifies support, because an unsupported value would be refused by the provider or ignored.
+type ReasoningEffort = Literal["default", "low"]
+
+#: Every value :data:`ReasoningEffort` allows, for a runtime membership check.
+REASONING_EFFORTS: Final[tuple[ReasoningEffort, ...]] = ("default", "low")
+
+#: The provider's documented reasoning member; a `low` profile is the only value this module sends.
+REASONING_EFFORT_MEMBER: Final[str] = "reasoning_effort"
+
+#: Closed statement of how one reasoning profile's support is known.
+#:
+#: `probe_measured` means a capability probe measured the provider accepting the member and the
+#: measurement is recorded, `documented_only` means only the provider's documentation states it,
+#: `not_required` means the profile sends no member so nothing has to be supported, and
+#: `unmeasured` means neither documentation nor a probe establishes support, which is a refusal.
+type ProbeMode = Literal["probe_measured", "documented_only", "not_required", "unmeasured"]
+
+#: Every value :data:`ProbeMode` allows, for a runtime membership check.
+PROBE_MODES: Final[frozenset[ProbeMode]] = frozenset(
+    {"probe_measured", "documented_only", "not_required", "unmeasured"}
+)
+
+#: Provider model the published reasoning profile describes (D-19, ADR-013).
+#:
+#: The adapter records whatever identifier a deployment configures; this constant names the pinned
+#: Deploy model the repository's evidence was gathered against, so the published facts belong to a
+#: model rather than to "the provider" in general. A deployment configured with another model must
+#: publish its own profile; an unpublished model supports `default` only.
+DOCUMENTED_REASONING_MODEL: Final[str] = "zai-org/glm-5.3-flash"
+
+
+@dataclass(frozen=True, slots=True)
+class ReasoningProfile:
+    """Published support facts for one provider model and one reasoning policy.
+
+    A profile is data rather than a decision taken at call time, because plan §4 compares an
+    explicit `low` effort only when the provider documents it and a measurement verifies it. The
+    record states both facts separately: documentation alone is not verification, and a probe is
+    only meaningful for a member the provider documents. `default` needs neither, because it sends
+    no member and therefore asks the provider for nothing beyond its own policy.
+
+    Attributes:
+        model: Provider model identifier the facts belong to, as the adapter records it.
+        effort: The reasoning policy these facts describe.
+        documented: Whether the provider's own documentation states support for this profile.
+        verified: Whether a capability probe measured the provider accepting the member.
+        probe_mode: How this support is known, from the closed :data:`ProbeMode` vocabulary.
+    """
+
+    model: str
+    effort: ReasoningEffort
+    documented: bool
+    verified: bool
+    probe_mode: ProbeMode
+
+    @property
+    def supported(self) -> bool:
+        """Report whether the provider both documents and verifies this profile.
+
+        Returns:
+            True only when both facts hold, so an undocumented or unverified profile is refused
+            rather than tried and hoped for.
+        """
+        return self.documented and self.verified
+
+    def body_members(self) -> Mapping[str, str]:
+        """Return the request-body members this profile adds to one generation request.
+
+        Returns:
+            An empty mapping for `default`, which omits the member entirely, and the one
+            documented member for `low`. The mapping is the whole difference between the two
+            requests, so a test can assert it without reading a provider body.
+        """
+        if self.effort == "default":
+            return {}
+        return {REASONING_EFFORT_MEMBER: self.effort}
+
+
+#: Published reasoning profiles, keyed by model and effort: the data a gate reads and a test edits.
+#:
+#: Only a profile that sends a member needs an entry. The pinned Deploy model's `low` profile is
+#: documented by the provider and was measured as accepted by the LIVE.05/LIVE.06 capability probe
+#: (`docs/evidence/i2/internal-0/README.md`, finding F-LIVE-02), which is what makes `verified` true
+#: rather than assumed. Replacing this mapping is how a test adds or removes support with no network
+#: and no credential.
+REASONING_PROFILES: Mapping[tuple[str, ReasoningEffort], ReasoningProfile] = MappingProxyType(
+    {
+        (DOCUMENTED_REASONING_MODEL, "low"): ReasoningProfile(
+            model=DOCUMENTED_REASONING_MODEL,
+            effort="low",
+            documented=True,
+            verified=True,
+            probe_mode="probe_measured",
+        ),
+    }
+)
+
+
+def published_reasoning_profile(model: str, effort: ReasoningEffort) -> ReasoningProfile:
+    """Return the published profile for one model and reasoning policy.
+
+    Args:
+        model: Provider model identifier the adapter records for the configured deployment.
+        effort: Reasoning policy a request asks for.
+
+    Returns:
+        The published record, or a record stating that neither documentation nor a probe
+        establishes support. `default` needs no published entry: it sends no member, so it is
+        supported for every model by construction. An unpublished `low` profile is unsupported, so
+        a caller refuses it instead of sending a member nobody verified.
+    """
+    if effort == "default":
+        return ReasoningProfile(
+            model=model,
+            effort=effort,
+            documented=True,
+            verified=True,
+            probe_mode="not_required",
+        )
+    published = REASONING_PROFILES.get((model, effort))
+    if published is not None:
+        return published
+    return ReasoningProfile(
+        model=model,
+        effort=effort,
+        documented=False,
+        verified=False,
+        probe_mode="unmeasured",
+    )
+
+
+class ReasoningBodyTransport(Protocol):
+    """The additive seam a reasoning-profile diagnostic needs from an adapter.
+
+    `LiveGateway.open_diagnostic_stream` sends the buffered generation body with the two streaming
+    members and has no argument for another one, so `reasoning_effort` cannot travel through it.
+    This protocol is the seam a `low` request needs: a transport that accepts the members a
+    profile adds and sends them in the same request. No adapter implements it at this base, which
+    is recorded rather than hidden: a `low` request without one refuses before a transport opens,
+    so the provider's default policy is never measured under a `low` label.
+    """
+
+    def open_diagnostic_stream(
+        self,
+        task: str,
+        context: str,
+        limits: GenerationLimits,
+        body_members: Mapping[str, object],
+    ) -> DiagnosticStreamAttempt:
+        """Open one streamed request carrying the given extra request-body members.
+
+        Args:
+            task: Task slug selecting the versioned prompt asset.
+            context: Prompt-ready engine context. Untrusted data (T09): never parsed or logged.
+            limits: Generation budget; the same ceiling the buffered call asks for.
+            body_members: Members the reasoning profile adds to the buffered body.
+
+        Returns:
+            The unread response and the provenance its result would record.
+        """
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class StreamObservation:
@@ -110,6 +301,11 @@ class StreamObservation:
         terminated: True only when the stream's own `[DONE]` sentinel was read. A stream that closed
             at EOF, timed out or carried bytes this diagnostic refuses is not terminated.
         termination: How the stream ended, from the closed :data:`Termination` vocabulary.
+        reasoning_effort: The reasoning policy the request actually asked for, so a receipt states
+            the policy that was measured instead of assuming the provider's default.
+        probe_mode: How the profile's support is known, from the closed :data:`ProbeMode`
+            vocabulary. It says what evidence stands behind the policy, not what this call
+            measured, and `usage` being `None` remains the measurement of usage availability.
     """
 
     request_to_first_delta_ms: int | None
@@ -122,6 +318,8 @@ class StreamObservation:
     usage: ProviderUsage | None
     terminated: bool
     termination: Termination
+    reasoning_effort: ReasoningEffort
+    probe_mode: ProbeMode
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +342,7 @@ class DiagnosticCompletion[ProposalT: StrictModel]:
 
 @dataclass(frozen=True, slots=True)
 class DiagnosticRequest:
-    """The three inputs one diagnostic call reuses from the buffered generation.
+    """The three inputs one diagnostic call reuses from the buffered generation, and its policy.
 
     The record exists so the streamed request is built from the same members the buffered request is
     built from, rather than from a second, drifting description of a generation.
@@ -155,11 +353,14 @@ class DiagnosticRequest:
             user message and is never parsed, counted, logged or echoed.
         limits: Generation budget; only `max_output_tokens` reaches the request, as the same ceiling
             the buffered call sends.
+        reasoning_effort: Reasoning policy the call asks for. `default` omits the provider member
+            entirely; `low` adds it, and only from a profile that documents and verifies support.
     """
 
     task: str
     context: str
     limits: GenerationLimits
+    reasoning_effort: ReasoningEffort = "default"
 
 
 @dataclass(slots=True)
@@ -183,10 +384,14 @@ class _Tally:
         usage: Usage document of the last chunk that carried one, or `None`.
         terminated: Whether the `[DONE]` sentinel was read.
         termination: How the stream ended.
+        reasoning_effort: Reasoning policy the request asked for, carried into the observation.
+        probe_mode: How the resolved profile's support is known, carried into the observation.
     """
 
     started_ns: int
     clock: Clock
+    reasoning_effort: ReasoningEffort
+    probe_mode: ProbeMode
     parts: list[str] = field(default_factory=list[str])
     first_delta_ns: int | None = None
     content_deltas: int = 0
@@ -236,6 +441,8 @@ class _Tally:
             usage=self.usage,
             terminated=self.terminated,
             termination=self.termination,
+            reasoning_effort=self.reasoning_effort,
+            probe_mode=self.probe_mode,
         )
 
 
@@ -421,13 +628,25 @@ class StreamingDiagnosticGateway:
     cannot repair either: a diagnostic measures one call, so a stream whose assembled text fails
     validation raises instead of spending a second call on a repair.
 
+    Reasoning policy is resolved before any transport is opened. A `low` request is measured only
+    from a profile that documents and verifies support, and only through a
+    :class:`ReasoningBodyTransport`, because the merged stream seam cannot carry the member. A
+    gateway without that seam refuses a `low` request instead of measuring the provider's default
+    under a `low` label.
+
     Attributes:
         last_observation: The observation of the most recent call, including one that raised, so a
             failed measurement is still publishable.
     """
 
-    def __init__(self, *, gateway: LiveGateway, clock: Clock) -> None:
-        """Bind one live gateway and the monotonic clock a measurement reads.
+    def __init__(
+        self,
+        *,
+        gateway: LiveGateway,
+        clock: Clock,
+        reasoning_transport: ReasoningBodyTransport | None = None,
+    ) -> None:
+        """Bind one live gateway, the monotonic clock a measurement reads and the member seam.
 
         Args:
             gateway: The live adapter whose request builder, endpoint, headers, timeout, model,
@@ -436,9 +655,15 @@ class StreamingDiagnosticGateway:
             clock: Injected monotonic clock returning integer nanoseconds. It is read once before
                 the request, once at the first content delta and once at the end, so a test supplies
                 a fake clock and the same sequence always produces the same observation.
+            reasoning_transport: Optional transport that can carry the request-body members a
+                reasoning profile adds. `LiveGateway.open_diagnostic_stream` has no argument for
+                them, so this stays `None` until an adapter implements
+                :class:`ReasoningBodyTransport`; a `low` request then refuses before any transport
+                opens.
         """
         self._gateway = gateway
         self._clock = clock
+        self._reasoning_transport = reasoning_transport
         self._last_observation: StreamObservation | None = None
 
     @property
@@ -460,8 +685,8 @@ class StreamingDiagnosticGateway:
         """Measure one streamed call and validate the text it assembled.
 
         Args:
-            request: Task, untrusted context and budget; the same three inputs the buffered
-                generation takes, so the two transports can be compared on matched calls.
+            request: Task, untrusted context, budget and reasoning policy; the same inputs the
+                buffered generation takes, so the two transports can be compared on matched calls.
             output_schema: Strict proposal model the assembled text must satisfy. A subclass check
                 is not repeated here because `live.validate_completion_text` validates against the
                 model itself and
@@ -472,10 +697,12 @@ class StreamingDiagnosticGateway:
             proposal is only a proposal and this module has no commit path.
 
         Raises:
-            LiveProviderError: When the probe has not run, the budget check refuses the call, the
-                provider answers a non-2xx status, the body is not a Server-Sent Events completion,
-                a delta cannot be assembled, or the read exceeds the configured timeout. Every one
-                of them is redacted to a closed kind and a status.
+            LiveProviderError: When the reasoning profile is not documented and verified, no
+                transport can carry its member, the probe has not run or has measured the member as
+                refused, the budget check refuses the call, the provider answers a non-2xx status,
+                the body is not a Server-Sent Events completion, a delta cannot be assembled, or
+                the read exceeds the configured timeout. Every one of them is redacted to a closed
+                kind and a status.
             ModelGatewayError: `INVALID_MODEL_OUTPUT` when the assembled text is not JSON or does
                 not satisfy the strict model. Token presence never produces a result.
             ValueError: If the budget exceeds Deploy's documented completion ceiling, or the
@@ -483,11 +710,20 @@ class StreamingDiagnosticGateway:
             MissingFixtureError: When the pinned prompt asset is absent.
         """
         self._last_observation = None
-        request_started_ns = self._clock()
-        attempt = self._gateway.open_diagnostic_stream(
-            request.task, request.context, request.limits
+        profile = published_reasoning_profile(
+            self._gateway.capabilities().model, request.reasoning_effort
         )
-        tally = _Tally(started_ns=request_started_ns, clock=self._clock)
+        # The profile gate runs before the clock and before any transport: an unsupported policy
+        # must cost nothing, so no probe, request or budget check may happen first.
+        self._require_profile(profile)
+        request_started_ns = self._clock()
+        attempt = self._open(request, profile)
+        tally = _Tally(
+            started_ns=request_started_ns,
+            clock=self._clock,
+            reasoning_effort=request.reasoning_effort,
+            probe_mode=profile.probe_mode,
+        )
         try:
             self._read(attempt.response, tally)
         finally:
@@ -511,6 +747,77 @@ class StreamingDiagnosticGateway:
                 usage=usage.to_contract_usage(),
                 repairs=0,
             ),
+        )
+
+    def _require_profile(self, profile: ReasoningProfile) -> None:
+        """Refuse a reasoning profile the provider does not document, verify and measure.
+
+        The published profile is the first gate: an undocumented or unverified `low` policy raises
+        before a transport exists. The second gate is the process's own capability measurement,
+        which can only strengthen the published fact: a probe that recorded the provider refusing
+        the member wins over a documented profile, because plan §4 verifies the live configuration
+        at run time rather than trusting documentation alone.
+
+        Args:
+            profile: Published profile the request resolved to.
+
+        Raises:
+            LiveProviderError: With the closed `PROBE_MISMATCH` kind when the profile is not
+                supported or the cached probe measured the member as refused. The message names
+                only closed values and the model identifier.
+        """
+        if profile.effort == "default":
+            return
+        if not profile.supported:
+            raise LiveProviderError(
+                ErrorCode.PROVIDER_UNAVAILABLE,
+                f"the published profile for model {profile.model!r} does not document and verify "
+                f"the {profile.effort!r} reasoning policy; the diagnostic refused before opening a "
+                "transport",
+                kind=LiveFailureKind.PROBE_MISMATCH,
+            )
+        measured = self._gateway.probe_record
+        if measured is not None and not measured.supports_reasoning_effort:
+            raise LiveProviderError(
+                ErrorCode.PROVIDER_UNAVAILABLE,
+                "the capability probe measured that the provider refuses the reasoning_effort "
+                "field; the diagnostic refused rather than measuring the provider's default "
+                "policy under another label",
+                kind=LiveFailureKind.PROBE_MISMATCH,
+            )
+
+    def _open(
+        self, request: DiagnosticRequest, profile: ReasoningProfile
+    ) -> DiagnosticStreamAttempt:
+        """Open one streamed request that asks for exactly the members its profile adds.
+
+        Args:
+            request: Task, untrusted context, budget and reasoning policy.
+            profile: Published profile the request resolved to.
+
+        Returns:
+            The unread response and the provenance its result would record.
+
+        Raises:
+            LiveProviderError: With the closed `PROBE_MISMATCH` kind when the profile sends a
+                member and no transport can carry it, so the provider's default policy is never
+                measured under a `low` label.
+        """
+        members = profile.body_members()
+        if not members:
+            return self._gateway.open_diagnostic_stream(
+                request.task, request.context, request.limits
+            )
+        transport = self._reasoning_transport
+        if transport is None:
+            raise LiveProviderError(
+                ErrorCode.PROVIDER_UNAVAILABLE,
+                f"no diagnostic transport can carry the {profile.effort!r} reasoning member; the "
+                "diagnostic refused rather than sending the provider's default policy",
+                kind=LiveFailureKind.PROBE_MISMATCH,
+            )
+        return transport.open_diagnostic_stream(
+            request.task, request.context, request.limits, members
         )
 
     def _read(self, response: httpx.Response, tally: _Tally) -> None:
