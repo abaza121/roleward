@@ -13116,6 +13116,112 @@
         ]
       }
     },
+    "/api/v1/journeys/{journey_id}/analysis-operations/{run_id}/retry": {
+      "post": {
+        "description": "Continue one failed or interrupted job operation over the exact input versions it pinned. The retry is the only path that creates a second attempt: a status read, a reload and every poll never do. A retry that finds a complete, compatible, still-authorised result over the same pins adopts it instead of paying for another call, so the answer names an existing run and writes nothing. The request must carry an Idempotency-Key; the same key answers the attempt it already admitted, and a second key pressed for the same operation joins the attempt already queued rather than creating a second one. A review operation, an operation that is still in flight or already finished, a deleted pinned input and one that moved or was withdrawn are all refused, and nothing is queued. The answer is uncacheable and carries a Location header addressing the status route of the handle it names.",
+        "operationId": "retryJourneyAnalysisOperation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^run:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "journey_id",
+            "required": true,
+            "schema": {
+              "pattern": "^journey:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "title": "Journey Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 8,
+              "pattern": "^[A-Za-z0-9._~-]+$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisOperationEnvelope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No valid session was presented, in the standard failure envelope."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The X-CSRF-Token header did not match the session; the session stays valid and nothing was queued."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "No journey, saved input or analysis operation with that identifier is visible to the caller, or the journey holds no operation of the requested kind. An identifier of another account or journey and an unknown identifier are answered identically."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "A pinned input moved past the version the operation reserved or was withdrawn, so the retry refused to re-pin it, or the idempotency key already reserved another retry; nothing was queued."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FailureEnvelope"
+                }
+              }
+            },
+            "description": "The operation is not retryable in its current state, a review parent was named before its executor exists, or the identifier does not satisfy its grammar; nothing was queued."
+          }
+        },
+        "summary": "Queue one explicit retry of a failed or interrupted operation",
+        "tags": [
+          "analysis-operations"
+        ]
+      }
+    },
     "/api/v1/journeys/{journey_id}/attempts": {
       "post": {
         "description": "Save the learner's work as one immutable attempt against the exact lesson and rubric versions they saw, with its assistance classification and its one-based ordinal. The answer is stored as data and never executed, fetched or sent to a shell; pasted code is reviewed statically and a link stays an unassessed artefact. A repeated request with the same Idempotency-Key returns the attempt the first attempt committed, so a retry writes no second record; the same key with a different answer is a conflict. A lesson or rubric version that moved on is refused as stale, with both versions and nothing written.",
