@@ -1,0 +1,60 @@
+/*
+ * The notebook drawer: one dialog over the page, styled from the shell's design tokens.
+ *
+ * The layer is a side sheet fixed to the viewport's end edge rather than a full-screen modal, so
+ * the page behind it keeps its own position and nothing here locks the document's scroll: the
+ * drawer scrolls, the document still scrolls, and closing the drawer leaves the reader exactly
+ * where they were. Its width is bounded by the reading measure the notebook already uses, and at a
+ * narrow viewport it takes the whole width so no content is pushed sideways.
+ *
+ * No transition is declared. The drawer is in the document or it is not, which is complete on the
+ * frame it happens and leaves nothing for a reduced-motion preference to remove.
+ */
+.layer {
+  position: fixed;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 2;
+  box-sizing: border-box;
+  width: min(32rem, 100vw);
+  overflow-y: auto;
+  padding: 1rem;
+  border-inline-start: 2px solid var(--roleward-border);
+  background-color: var(--roleward-surface);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-block-size: 100%;
+}
+
+.panel:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+/* The close control is its own 44px target and is the first stop inside the dialog. */
+.close {
+  box-sizing: border-box;
+  align-self: flex-end;
+  min-block-size: var(--roleward-target-min);
+  padding-inline: 0.9rem;
+  padding-block: 0.45rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  color: var(--roleward-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.close:hover {
+  background-color: var(--roleward-surface);
+}
+
+.close:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}

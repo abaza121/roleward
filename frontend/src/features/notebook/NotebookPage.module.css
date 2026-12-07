@@ -4,17 +4,123 @@
  * Every colour, radius and font comes from the shell's design tokens, so the page inherits the
  * application's palette instead of redefining one. No state is carried by colour alone: every badge
  * and status line also holds its published token and a sentence, and the provisional block is
- * distinguished by its label as well as by its border. Focus is always visible, the layout is one
- * column that widens on large screens, and nothing here animates, so no reduced-motion branch is
- * needed.
+ * distinguished by its label as well as by its border. Focus is always visible on every interactive
+ * state, and nothing here animates, so no reduced-motion branch is needed.
+ *
+ * **One column below 60rem, three above it.** The page is the whole width its shell gives it, so the
+ * workspace can lay out a tutor column and a rail side by side without either of them scrolling the
+ * document sideways. The rail is the third column on a wide viewport and a drawer below it, which is
+ * a behaviour the page decides (see `NARROW_NOTEBOOK_QUERY`), so the breakpoint here and that query
+ * are two statements of one number.
  */
 
 .page {
   display: flex;
   flex-direction: column;
   gap: var(--roleward-space-block);
-  max-width: 48rem;
+  max-width: 64rem;
   padding-block: var(--roleward-space-block);
+}
+
+/*
+ * The workspace: the tutor column, and the rail beside it above the breakpoint.
+ *
+ * `minmax(0, 1fr)` on the chat column is what keeps a long identifier or a wide table from widening
+ * the grid: without it a grid item's minimum is its content's minimum, and one unbroken string would
+ * push the rail out of the viewport.
+ */
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--roleward-space-block);
+  align-items: start;
+}
+
+@media (min-width: 60rem) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr) minmax(17rem, 22rem);
+  }
+}
+
+.chatColumn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--roleward-space-block);
+  min-width: 0;
+}
+
+/*
+ * The rail is a region of the page rather than a second navigation, so it is styled as one column of
+ * labelled regions and never as a menu. It sticks beside the conversation on a tall viewport and
+ * falls back to its own place in the flow when there is not room for both.
+ */
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--roleward-space-block);
+  min-width: 0;
+}
+
+.railRegion {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+}
+
+.railTitle {
+  margin-block: 0;
+  font-size: 1.15rem;
+}
+
+.railSubregion {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-block-start: 0.75rem;
+  border-block-start: 1px solid var(--roleward-border);
+}
+
+.railSubtitle {
+  margin-block: 0;
+  font-size: 1rem;
+}
+
+.railList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-block: 0;
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.railItem {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+  list-style: none;
+}
+
+.railItemTitle {
+  margin-block: 0 0.25rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* The rail's opener is only rendered below the breakpoint, where the rail itself is a drawer. */
+.railOpener {
+  display: flex;
+}
+
+@media (min-width: 60rem) {
+  .railOpener {
+    display: none;
+  }
 }
 
 .header {
@@ -331,12 +437,36 @@
   overflow-wrap: anywhere;
 }
 
+/*
+ * The composer is docked: it is the last thing in the chat column and stays at the bottom of the
+ * viewport while the conversation scrolls above it, so the message box is reachable from anywhere in
+ * a long transcript. It is opaque for the same reason — a transcript passing behind it would make
+ * the box unreadable — and it inherits the surface colour rather than a new one. No motion is
+ * involved, so there is no reduced-motion branch here.
+ */
 .composer {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-  padding-block-start: 0.75rem;
-  border-block-start: 1px solid var(--roleward-border);
+  padding-block: 0.75rem;
+  padding-inline: 1rem;
+  margin-inline: -0.25rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+}
+
+/*
+ * The compact action strip: the assistance controls and the two mode disclosures on one wrapped
+ * row, so the conversation keeps the column and the modes no longer form a block of their own.
+ */
+.chatActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 
 .textarea {

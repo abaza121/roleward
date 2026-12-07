@@ -84,6 +84,18 @@
   font-family: var(--roleward-font-mono);
 }
 
+/*
+ * The shell's own measure: the width the two-column body is held to.
+ *
+ * A reading column alone fits in 64rem, but the notebook lays out a tutor column and a sources rail
+ * side by side inside `main`, and that needs more width before the rail has to fold. The value is
+ * one custom property so the page that needs the extra room and the shell that grants it cannot
+ * drift apart, and the padded box below still takes its padding out of the same width.
+ */
+:root {
+  --roleward-layout-max: 96rem;
+}
+
 .body {
   display: grid;
   grid-template-columns: 14rem minmax(0, 1fr);
@@ -95,7 +107,7 @@
    */
   box-sizing: border-box;
   width: 100%;
-  max-width: 64rem;
+  max-width: var(--roleward-layout-max);
   margin-inline: auto;
   padding: 1.5rem;
 }
