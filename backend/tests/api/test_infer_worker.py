@@ -15,7 +15,7 @@ the card against a real migrated SQLite file, the committed synthetic fixtures a
 * status reads answer while the scripted provider call is in flight, inside the same thread, and the
   phases published are the boundaries the attempt really crossed;
 * a failed run publishes its closed error code and stores no result;
-* a durable dispatch marker without a committed receipt reports `interrupted` and calls nothing;
+* a dispatch marker without a committed receipt reports `interrupted` and calls nothing;
 * a review parent stays `queued`, because only `job` has an executor in this card;
 * the worker is off by default and, when enabled, stops inside the lifespan's join bound;
 * the typed service's pinned entry point accepts the operation name the admission recorded and
@@ -23,6 +23,13 @@ the card against a real migrated SQLite file, the committed synthetic fixtures a
 * a queued job the worker completes is readable through the requirements route with the same
   document the synchronous path returns, while a review parent stays refused and a run of another
   account stays invisible.
+
+INF-A05 adds the dispatch transaction and the explicit retry's evidence: the spend hold is taken and
+the dispatch marker stamped before the provider call and the hold is settled once after it; an
+expired dispatch with no receipt is recovered as `interrupted` with the unknown charge recorded at
+the hold's ceiling; a status poll after that recovery calls nothing; a budget refusal publishes a
+closed failure with no call and no marker; and a second settlement of one hold answers `unknown` and
+never recharges.
 
 Every fixture is synthetic: the database is a copy of the migrated template from
 `tests/conftest.py`, the advert and CV text is the frozen `backend-01` scenario, the gateway is the
@@ -45,12 +52,19 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, delete, func, select, update
 
+from roleward.adapters.persistence.spend_reservations import (
+    Reservation,
+    ReservationRequest,
+    SpendReservationPort,
+    SqliteSpendReservations,
+)
 from roleward.adapters.persistence.sqlite.analysis_runs import (
     AnalysisRunStage,
     SqliteAnalysisRuns,
     StoredAnalysisRun,
 )
 from roleward.adapters.persistence.sqlite.analysis_work_items import (
+    RETRYABLE_WORK_STATES,
     AnalysisWorkItem,
     AnalysisWorkItemStore,
     WorkItemKind,
@@ -84,7 +98,12 @@ from roleward.api.analysis_operations import (
     AdmittedOperation,
     AnalysisOperationAdmission,
 )
-from roleward.api.analysis_worker import AnalysisWorker, WorkerLimits, WorkerTick
+from roleward.api.analysis_worker import (
+    AnalysisWorker,
+    DispatchBudget,
+    WorkerLimits,
+    WorkerTick,
+)
 from roleward.api.app import (
     ANALYSIS_WORKER_JOIN_SECONDS,
     ANALYSIS_WORKER_THREAD_NAME,
@@ -145,6 +164,7 @@ SECOND_JOB_KEY: Final[str] = "infer-worker-job-0002"
 REVIEW_KEY: Final[str] = "infer-worker-review-0001"
 SYNC_JOB_KEY: Final[str] = "infer-worker-sync-0001"
 FOREIGN_KEY: Final[str] = "infer-worker-foreign-0001"
+RETRY_JOB_KEY: Final[str] = "infer-worker-retry-0001"
 
 #: A second owner, and its one active journey, that this module's reads never address.
 FOREIGN_OWNER: Final[str] = "owner:0190f3a0-0000-7000-8000-0000000000b3"
@@ -458,6 +478,7 @@ def _worker(
     holder: str,
     clock: _Clock | None = None,
     work_items: AnalysisWorkItemStore | None = None,
+    budget: DispatchBudget | None = None,
 ) -> AnalysisWorker:
     """Build one worker with fresh stores, which is what a restarted process has.
 
@@ -466,6 +487,8 @@ def _worker(
         holder: Claimant identity the worker claims under.
         clock: Clock the worker and its service read, or this harness's clock.
         work_items: Registry to claim through, or a fresh one over the harness engine.
+        budget: Spend port and worst-case ceiling the worker reserves before its call, or `None`
+            for a worker with no budget admission.
 
     Returns:
         The composed worker. Nothing is running until `run_once` or `run` is called.
@@ -477,6 +500,7 @@ def _worker(
         clock=harness.clock if clock is None else clock,
         holder=holder,
         limits=WorkerLimits(lease_seconds=LEASE_SECONDS),
+        budget=budget,
     )
 
 
@@ -1254,3 +1278,345 @@ def test_a_committed_queued_job_is_readable_through_the_requirements_route(
         assert foreign_read.status_code == 404
         foreign_refusal = cast("dict[str, object]", foreign_read.json()["result"])
         assert foreign_refusal["code"] == ErrorCode.NOT_FOUND.value
+
+
+class _RecordingReservations:
+    """Reservation port double that records every admission and settlement a tick makes.
+
+    It wraps the real aggregate port so the figures a test asserts on are the ones the port actually
+    stored, and it records the calls in one ordered list with the gateway hook, which is what proves
+    the hold was taken before the provider call and settled once after it.
+
+    Attributes:
+        events: `(action, reason)` pairs, in call order, where action is `reserve`, `settle` or
+            `generate` and reason is the port's closed answer (or `call` for the gateway).
+        holds: Reservation identifiers the port admitted, in admission order.
+    """
+
+    def __init__(self, inner: SpendReservationPort) -> None:
+        """Bind the double to the port that performs the real admission.
+
+        Args:
+            inner: Aggregate port over this test's engine and budget.
+        """
+        self._inner = inner
+        self.events: list[tuple[str, str]] = []
+        self.holds: list[str] = []
+
+    def reserve(self, request: ReservationRequest, *, now: datetime) -> Reservation:
+        """Record one admission and answer as the real port does.
+
+        Args:
+            request: Owner, journey, run, work item, ceiling and call kind to hold.
+            now: Admission instant.
+
+        Returns:
+            The port's answer, unchanged.
+        """
+        answer = self._inner.reserve(request, now=now)
+        self.events.append(("reserve", answer.reason))
+        if answer.admitted:
+            self.holds.append(answer.reservation_id)
+        return answer
+
+    def settle(
+        self,
+        reservation_id: str,
+        *,
+        usage_known: bool,
+        spent_micros: int | None,
+        now: datetime,
+    ) -> Reservation:
+        """Record one settlement and answer as the real port does.
+
+        Args:
+            reservation_id: Hold to close.
+            usage_known: Whether the caller holds a charge or measured a zero.
+            spent_micros: The known charge, or `None` when usage is unknown.
+            now: Settlement instant.
+
+        Returns:
+            The port's answer, unchanged; `unknown` means the hold was already closed.
+        """
+        answer = self._inner.settle(
+            reservation_id, usage_known=usage_known, spent_micros=spent_micros, now=now
+        )
+        self.events.append(("settle", answer.reason))
+        return answer
+
+
+def _aggregate_port(
+    harness: _Harness, *, cap_micro_usd: int, opening: int = 0
+) -> SpendReservationPort:
+    """Build the aggregate reservation port over this test's engine.
+
+    Args:
+        harness: Engine and scope of this test.
+        cap_micro_usd: The owner's cap for the budget scope.
+        opening: Spend that predates the ledger, so a call can be refused without a ledger write.
+
+    Returns:
+        The atomic port a worker reserves through.
+    """
+    return SqliteSpendReservations(
+        harness.engine,
+        cap_micro_usd=cap_micro_usd,
+        per_call_ceiling_micro_usd=0,
+        opening_charge_micro_usd=opening,
+    )
+
+
+def _dispatch_request(
+    harness: _Harness, item: AnalysisWorkItem, ceiling: int
+) -> ReservationRequest:
+    """Build the hold one dispatch of this row reserves.
+
+    Args:
+        harness: Harness whose scope the request is scoped to.
+        item: Claimed row about to be dispatched.
+        ceiling: Worst-case cost of the call in integer micro-USD.
+
+    Returns:
+        The reservation request.
+    """
+    assert item.run_id is not None, "a dispatchable row names its run"
+    return ReservationRequest(
+        owner_id=item.owner_id,
+        journey_id=item.journey_id,
+        run_id=item.run_id,
+        work_item_id=item.work_item_id,
+        max_cost_micros=ceiling,
+        call_kind="job",
+    )
+
+
+def _stage_dispatch(
+    harness: _Harness,
+    *,
+    holder: str,
+    ceiling: int,
+) -> tuple[AnalysisWorkItem, str]:
+    """Leave behind exactly what a process killed after its dispatch would leave.
+
+    The claim, the hold and the marker are written the way a tick writes them, and then nothing: no
+    provider call, no settlement and no published outcome. A later tick has to recover it.
+
+    Args:
+        harness: Harness whose stores are written.
+        holder: Claimant identity the staged claim is recorded under.
+        ceiling: Worst-case cost of the call the marker records.
+
+    Returns:
+        The claimed row as the marker left it, and the open hold's identifier.
+    """
+    claimed = harness.work_items.claim_next(
+        holder=holder, now=harness.clock.now, lease_seconds=LEASE_SECONDS
+    )
+    assert claimed is not None
+    port = _aggregate_port(harness, cap_micro_usd=10_000)
+    held = port.reserve(_dispatch_request(harness, claimed, ceiling), now=harness.clock.now)
+    assert held.admitted
+    marked = harness.work_items.begin_dispatch(
+        claimed,
+        holder=holder,
+        generation=claimed.attempt_generation,
+        now=harness.clock.now,
+        reservation_id=held.reservation_id,
+    )
+    return marked, held.reservation_id
+
+
+def test_a_dispatch_marker_and_hold_are_written_before_the_provider_call(
+    harness: _Harness,
+) -> None:
+    """The hold and the marker precede the call, and exactly one settlement follows it."""
+    admitted = _start_job(harness)
+    reservations = _RecordingReservations(_aggregate_port(harness, cap_micro_usd=10_000))
+    observed: list[tuple[datetime | None, str | None]] = []
+
+    def observe() -> None:
+        """Record what the row says at the instant the provider call is entered."""
+        reservations.events.append(("generate", "call"))
+        item = _work_item(harness, admitted.run_id)
+        observed.append((item.dispatch_started_at, item.reservation_id))
+
+    harness.gateway.on_generate = observe
+    worker = _worker(harness, holder="worker:one", budget=DispatchBudget(reservations, 900))
+
+    tick = worker.run_once(now=harness.clock.now)
+
+    assert tick.state is WorkItemState.COMPLETE
+    assert tick.called_provider is True
+    assert [action for action, _reason in reservations.events] == [
+        "reserve",
+        "generate",
+        "settle",
+    ]
+    assert reservations.events[0] == ("reserve", "admitted")
+    assert reservations.events[2] == ("settle", "admitted")
+    # At the moment of the call both the marker and the open hold are already durable.
+    assert observed == [(START, reservations.holds[0])]
+    # The settlement is the conservative one: this worker holds no recorded charge, so the call is
+    # recorded at its ceiling rather than as free.
+    item = _work_item(harness, admitted.run_id)
+    assert item.dispatch_started_at == START
+    assert item.reservation_id is None
+    assert item.reserved_cost_micros == 900
+    assert len(harness.gateway.calls) == 1
+
+
+def test_an_expired_dispatch_without_a_receipt_reads_interrupted_with_unknown_usage(
+    harness: _Harness,
+) -> None:
+    """A killed dispatch is recovered as interrupted and its hold settles at the ceiling."""
+    admitted = _start_job(harness)
+    _stage_dispatch(harness, holder="worker:killed", ceiling=900)
+    assert harness.gateway.calls == []
+    later = harness.clock.plus(LEASE_SECONDS + 1)
+
+    recovery = _worker(
+        harness,
+        holder="worker:recovery",
+        clock=later,
+        budget=DispatchBudget(_aggregate_port(harness, cap_micro_usd=10_000), 900),
+    )
+    tick = recovery.run_once(now=later.now)
+
+    assert tick.claimed == admitted.work_item_id
+    assert tick.state is WorkItemState.INTERRUPTED
+    assert tick.called_provider is False
+    assert harness.gateway.calls == []
+    item = _work_item(harness, admitted.run_id)
+    assert item.state is WorkItemState.INTERRUPTED
+    assert item.lease_token is None
+    assert item.lease_expires_at is None
+    # The unknown outcome is never free: the hold closed at its own ceiling, not at zero.
+    assert item.reservation_id is None
+    assert item.reserved_cost_micros == 900
+    # The evidence says the attempt has no committed analysis, so the A03 summary is retryable.
+    assert _stored_run(harness, admitted.run_id).checkpoints == ()
+    summary = harness.admission.read(harness.scope, admitted.run_id).summary
+    assert summary.state is WorkItemState.INTERRUPTED
+    assert summary.error_code is None
+    assert summary.state in RETRYABLE_WORK_STATES
+
+
+def test_a_status_poll_after_interruption_initiates_no_provider_call(harness: _Harness) -> None:
+    """After the recovery tick, reading or polling the operation never calls a provider."""
+    admitted = _start_job(harness)
+    _stage_dispatch(harness, holder="worker:killed", ceiling=900)
+    later = harness.clock.plus(LEASE_SECONDS + 1)
+    worker = _worker(
+        harness,
+        holder="worker:recovery",
+        clock=later,
+        budget=DispatchBudget(_aggregate_port(harness, cap_micro_usd=10_000), 900),
+    )
+    recovered = worker.run_once(now=later.now)
+    assert recovered.state is WorkItemState.INTERRUPTED
+    generation = _work_item(harness, admitted.run_id).attempt_generation
+
+    # Every read a reload or a poll performs: the status read, the newest-by-kind reattachment and a
+    # second tick of the same worker.
+    summary = harness.admission.read(harness.scope, admitted.run_id).summary
+    latest = harness.admission.latest(harness.scope, "job")
+    idle = worker.run_once(now=later.plus(1).now)
+
+    assert summary.state is WorkItemState.INTERRUPTED
+    assert latest is not None
+    assert latest.summary.state is WorkItemState.INTERRUPTED
+    assert idle == WorkerTick(claimed=None, state=None, called_provider=False)
+    assert harness.gateway.calls == []
+    unchanged = _work_item(harness, admitted.run_id)
+    assert unchanged.state is WorkItemState.INTERRUPTED
+    # Reading does not re-claim: the generation only moves when a claimant takes the row.
+    assert unchanged.attempt_generation == generation
+
+
+def test_a_budget_refusal_publishes_a_closed_failure_and_makes_no_call(harness: _Harness) -> None:
+    """A refused hold publishes `failed` with the closed budget code and no call or marker."""
+    admitted = _start_job(harness)
+    # One micro-USD of pre-existing spend leaves no room for a 900 micro-USD call inside the cap.
+    port = _aggregate_port(harness, cap_micro_usd=1_000, opening=200)
+
+    tick = _worker(harness, holder="worker:one", budget=DispatchBudget(port, 900)).run_once(
+        now=harness.clock.now
+    )
+
+    assert tick.claimed == admitted.work_item_id
+    assert tick.state is WorkItemState.FAILED
+    assert tick.called_provider is False
+    assert harness.gateway.calls == []
+    item = _work_item(harness, admitted.run_id)
+    assert item.state is WorkItemState.FAILED
+    assert item.error_code is ErrorCode.BUDGET_EXCEEDED
+    # A refused dispatch marks nothing and holds nothing, so a later tick can still run the row.
+    assert item.dispatch_started_at is None
+    assert item.reservation_id is None
+    assert item.reserved_cost_micros is None
+    assert item.lease_token is None
+    assert _stored_run(harness, admitted.run_id).checkpoints == ()
+    assert item.state in RETRYABLE_WORK_STATES
+
+
+def test_a_second_settlement_answers_unknown_and_never_recharges(harness: _Harness) -> None:
+    """A hold closes once: settling it again answers `unknown` and writes nothing."""
+    admitted = _start_job(harness)
+    reservations = _RecordingReservations(_aggregate_port(harness, cap_micro_usd=10_000))
+    tick = _worker(harness, holder="worker:one", budget=DispatchBudget(reservations, 900)).run_once(
+        now=harness.clock.now
+    )
+    assert tick.state is WorkItemState.COMPLETE
+    hold = reservations.holds[0]
+    settled = _work_item(harness, admitted.run_id)
+    assert settled.reserved_cost_micros == 900
+    assert settled.updated_at is not None
+
+    later = harness.clock.plus(60)
+    second = reservations.settle(hold, usage_known=True, spent_micros=0, now=later.now)
+
+    assert second.admitted is False
+    assert second.reason == "unknown"
+    # The stored disposition is the first settlement's: a repeated settlement cannot re-open,
+    # re-charge or release anything.
+    unchanged = _work_item(harness, admitted.run_id)
+    assert unchanged.reservation_id is None
+    assert unchanged.reserved_cost_micros == 900
+    assert unchanged.updated_at == settled.updated_at
+    assert len(harness.gateway.calls) == 1
+
+
+def test_a_retried_operation_is_executable_by_the_worker(harness: _Harness) -> None:
+    """The attempt an explicit retry queues is claimed and executed by the same pinned path."""
+    admitted = _start_job(harness)
+    # A previous attempt failed on a provider refusal: the state an explicit retry continues.
+    with write_transaction(harness.engine) as connection:
+        connection.execute(
+            update(ANALYSIS_WORK_ITEMS)
+            .where(ANALYSIS_WORK_ITEMS.c.run_id == admitted.run_id)
+            .values(
+                state=WorkItemState.FAILED.value,
+                phase=None,
+                revision=2,
+                error_code=ErrorCode.PROVIDER_UNAVAILABLE.value,
+                lease_token=None,
+                lease_expires_at=None,
+            )
+        )
+
+    retried = harness.admission.retry(
+        harness.scope, admitted.run_id, RETRY_JOB_KEY, now=harness.clock.now
+    )
+
+    assert retried.run_id != admitted.run_id
+    assert retried.summary.state is WorkItemState.QUEUED
+    assert _stored_run(harness, retried.run_id).operation == "analysis_operation:retry"
+    tick = _worker(harness, holder="worker:retry").run_once(now=harness.clock.now)
+    assert tick.claimed == retried.work_item_id
+    assert tick.state is WorkItemState.COMPLETE
+    assert tick.called_provider is True
+    assert len(harness.gateway.calls) == 1
+    # The retried attempt committed its own result, under its own reserved run identifier.
+    document = _result_document(harness, retried.run_id)
+    assert document["analysis_run_id"] == retried.run_id
+    assert _stored_run(harness, admitted.run_id).checkpoints == ()

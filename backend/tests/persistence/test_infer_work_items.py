@@ -148,6 +148,13 @@ SECOND_JOURNEY_JOB: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b000c"
 CROSS_OWNER_RETRY: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b000d"
 UNKNOWN: Final[str] = "work:0190f3a0-5000-7000-8000-0000000b00ff"
 
+#: Two distinct compatibility digests, so the retry's adoption read is narrowed by the digest.
+DIGEST: Final[str] = "3f" * 32
+OTHER_DIGEST: Final[str] = "4a" * 32
+
+#: The `rsv:<uuid7>` identifier an open spend hold is named by.
+HOLD_ID: Final[str] = "rsv:0190f3a0-5000-7000-8000-0000000e0f01"
+
 #: The analysis run a work item commits through, and its idempotency key.
 RUN: Final[str] = "run:0190f3a0-5000-7000-8000-0000000c0001"
 RUN_KEY: Final[str] = "infer-work-01:analyse-job:0001"
@@ -1029,3 +1036,133 @@ def test_renew_extends_only_the_claim_it_was_given(engine: Engine) -> None:
         store.claim_next(holder="worker:three", now=FIXED_TIME, lease_seconds=0)
     with pytest.raises(ValueError):
         store.claim_next(holder="worker:three", now=datetime(2026, 12, 11, 9, 30), lease_seconds=60)
+
+
+def _hold(engine: Engine, work_item_id: str, *, reservation_id: str, ceiling: int) -> None:
+    """Record the open spend hold a reservation port would have written.
+
+    The port owns these two columns; this helper writes them directly because the accessor under
+    test must prove that a dispatch marker never exists for a call nobody budgeted.
+
+    Args:
+        engine: This test's engine.
+        work_item_id: Row the hold belongs to.
+        reservation_id: `rsv:<uuid7>` identifier of the open hold.
+        ceiling: Held ceiling in integer micro-USD.
+    """
+    with write_transaction(engine) as connection:
+        connection.execute(
+            sa.update(ANALYSIS_WORK_ITEMS)
+            .where(ANALYSIS_WORK_ITEMS.c.work_item_id == work_item_id)
+            .values(reservation_id=reservation_id, reserved_cost_micros=ceiling)
+        )
+
+
+def test_begin_dispatch_marks_only_a_claim_that_names_its_open_hold(engine: Engine) -> None:
+    """The marker needs the live claim and the admitted hold, and is written exactly once."""
+    _seed_principals(engine)
+    store = AnalysisWorkItemStore(engine)
+    _insert_run(engine)
+    _queued_job(store, EARLIER_JOB, created_at=FIXED_TIME)
+    claimed = store.claim_next(holder="worker:one", now=FIXED_TIME, lease_seconds=60)
+    assert claimed is not None
+
+    # No hold is open on the row, so a marker naming one is refused: no call may follow a claim
+    # whose budget was never admitted.
+    with pytest.raises(StaleLeaseFailure):
+        store.begin_dispatch(
+            claimed,
+            holder="worker:one",
+            generation=claimed.attempt_generation,
+            now=FIXED_TIME,
+            reservation_id=HOLD_ID,
+        )
+    assert store.read(SCOPE, EARLIER_JOB).dispatch_started_at is None
+
+    _hold(engine, EARLIER_JOB, reservation_id=HOLD_ID, ceiling=900)
+    marked = store.begin_dispatch(
+        claimed,
+        holder="worker:one",
+        generation=claimed.attempt_generation,
+        now=LATER_TIME,
+        reservation_id=HOLD_ID,
+    )
+
+    assert marked.dispatch_started_at == LATER_TIME
+    assert marked.revision == claimed.revision + 1
+    assert marked.state is WorkItemState.RUNNING
+    assert marked.reservation_id == HOLD_ID
+    assert marked.reserved_cost_micros == 900
+    # A marker is written once: a second dispatch of the same attempt writes nothing.
+    with pytest.raises(StaleLeaseFailure):
+        store.begin_dispatch(
+            marked,
+            holder="worker:one",
+            generation=marked.attempt_generation,
+            now=LATER_TIME,
+            reservation_id=HOLD_ID,
+        )
+
+    # Publishing the interrupted outcome keeps the settlement the port wrote: an outcome write never
+    # restates the hold columns it read before the settlement ran.
+    with write_transaction(engine) as connection:
+        connection.execute(
+            sa.update(ANALYSIS_WORK_ITEMS)
+            .where(ANALYSIS_WORK_ITEMS.c.work_item_id == EARLIER_JOB)
+            .values(reservation_id=None, reserved_cost_micros=900)
+        )
+    published = store.publish(
+        marked,
+        holder="worker:one",
+        generation=marked.attempt_generation,
+        now=LATER_TIME,
+        state=WorkItemState.INTERRUPTED,
+    )
+
+    assert published.state is WorkItemState.INTERRUPTED
+    assert published.lease_token is None
+    assert published.dispatch_started_at == LATER_TIME
+    assert published.reservation_id is None
+    assert published.reserved_cost_micros == 900
+
+
+def test_result_ready_with_digest_returns_only_finished_work_of_one_digest(engine: Engine) -> None:
+    """The retry's adoption read returns finished rows carrying exactly the digest it asks for."""
+    _seed_principals(engine)
+    store = AnalysisWorkItemStore(engine)
+    _insert_run(engine)
+    store.append(
+        replace(_item(EARLIER_JOB, kind=WorkItemKind.JOB), compatibility_digest=DIGEST),
+        now=FIXED_TIME,
+    )
+    store.append(
+        replace(
+            _item(LATEST_JOB, kind=WorkItemKind.JOB, state=WorkItemState.COMPLETE),
+            compatibility_digest=DIGEST,
+        ),
+        now=FIXED_TIME,
+    )
+    store.append(
+        replace(_item(PARENT, state=WorkItemState.COMPLETE), compatibility_digest=OTHER_DIGEST),
+        now=FIXED_TIME,
+    )
+    store.append(
+        replace(
+            _item(
+                RETRY,
+                kind=WorkItemKind.JOB,
+                state=WorkItemState.FAILED,
+                error_code=ErrorCode.PROVIDER_UNAVAILABLE,
+            ),
+            compatibility_digest=DIGEST,
+        ),
+        now=FIXED_TIME,
+    )
+
+    found = store.result_ready_with_digest(SCOPE, "job", DIGEST)
+
+    # Only the finished job with this digest: the queued attempt, the failed one and the other
+    # digest's completed row are all outside the read.
+    assert [row.work_item_id for row in found] == [LATEST_JOB]
+    assert store.result_ready_with_digest(OTHER_SCOPE, "job", DIGEST) == ()
+    assert store.result_ready_with_digest(SCOPE, "job", OTHER_DIGEST) == ()

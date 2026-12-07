@@ -256,6 +256,25 @@ ACTIVE_WORK_STATES: Final[frozenset[WorkItemState]] = frozenset(
     {WorkItemState.QUEUED, WorkItemState.RUNNING}
 )
 
+#: The states an explicit retry may continue, and the only ones a status read calls retryable.
+#:
+#: `failed` ended without an authoritative result and `interrupted` was dispatched and never
+#: resolved; both are continuable by a new attempt over the same pins. `needs_input` is excluded
+#: because its next step is the caller's input, not another dispatch, and every other state is
+#: either still in flight or already has an outcome a second attempt would duplicate.
+RETRYABLE_WORK_STATES: Final[frozenset[WorkItemState]] = frozenset(
+    {WorkItemState.FAILED, WorkItemState.INTERRUPTED}
+)
+
+#: The states whose work already produced a result an explicit retry may adopt.
+#:
+#: `partial` is included because a partial result is still a committed outcome; the reuse decision
+#: refuses it (`incomplete`), so listing it here only lets that decision state its reason instead of
+#: hiding the row from it.
+RESULT_READY_WORK_STATES: Final[frozenset[WorkItemState]] = frozenset(
+    {WorkItemState.COMPLETE, WorkItemState.PARTIAL}
+)
+
 
 @dataclass(frozen=True, slots=True)
 class AnalysisWorkItem:
@@ -579,6 +598,50 @@ class AnalysisWorkItemStore:
             ).all()
         return tuple(_decoded(row) for row in rows)
 
+    def result_ready_with_digest(
+        self, scope: Scope, kind: str, digest: str
+    ) -> tuple[AnalysisWorkItem, ...]:
+        """Read the work one compatibility digest already finished with a result.
+
+        This is the read an explicit retry performs before it pays for the same analysis again: a
+        prior attempt may have been interrupted while a *compatible* attempt over the same pins
+        committed its result, and that committed work is what the retry adopts instead of
+        dispatching. `complete` and `partial` are the registry's result-ready states; whether the
+        run's result document really exists is the caller's read, because only the run store knows.
+
+        Args:
+            scope: Authenticated owner and journey; the statement filters on both.
+            kind: Operation family to narrow to, one of `WorkItemKind`'s values.
+            digest: Minimal compatibility digest the retry recomputed from the prior pins.
+
+        Returns:
+            The rows of this scope and family that carry that digest and report a result-ready
+            state, newest first, with the identifier breaking a tie.
+
+        Raises:
+            ValidationFailure: `INVALID_DOCUMENT` with `field="kind"` when the kind is outside the
+                closed vocabulary.
+            InvalidDocumentFailure: If a stored column cannot be decoded.
+        """
+        family = _kind(kind)
+        with read_transaction(self._engine) as connection:
+            rows = connection.execute(
+                select(ANALYSIS_WORK_ITEMS)
+                .where(
+                    *_scope_filters(scope),
+                    ANALYSIS_WORK_ITEMS.c.kind == family.value,
+                    ANALYSIS_WORK_ITEMS.c.compatibility_digest == digest,
+                    ANALYSIS_WORK_ITEMS.c.state.in_(
+                        sorted(state.value for state in RESULT_READY_WORK_STATES)
+                    ),
+                )
+                .order_by(
+                    ANALYSIS_WORK_ITEMS.c.created_at.desc(),
+                    ANALYSIS_WORK_ITEMS.c.work_item_id.desc(),
+                )
+            ).all()
+        return tuple(_decoded(row) for row in rows)
+
     def claim_next(
         self,
         *,
@@ -721,7 +784,9 @@ class AnalysisWorkItemStore:
         keeps its stored value, which is what lets one tick move a phase without restating a state.
 
         Publishing a terminal state clears the claim's token and expiry, because a finished row
-        holds no lease; a row that stays in flight keeps the fence that protects it.
+        holds no lease; a row that stays in flight keeps the fence that protects it. The two hold
+        columns are never written here: they belong to the reservation port, and an outcome write
+        that restated the values this claim read would undo a settlement that ran in between.
 
         Args:
             item: The claimed row read by this claim.
@@ -755,12 +820,88 @@ class AnalysisWorkItemStore:
             lease_expires_at=None if terminal else item.lease_expires_at,
             updated_at=now,
         )
+        changes = _written_columns(updated, now=now)
+        # The two hold columns belong to the reservation port, which writes them in its own
+        # transaction: a publish that restated the values this claim read would undo a settlement
+        # that ran between that read and this write, re-opening a closed hold. The outcome write
+        # therefore never carries them.
+        del changes["reservation_id"]
+        del changes["reserved_cost_micros"]
         return self._write_claim(
             item,
             holder=holder,
             generation=generation,
-            changes=_written_columns(updated, now=now),
+            changes=changes,
         )
+
+    def begin_dispatch(
+        self,
+        item: AnalysisWorkItem,
+        *,
+        holder: str,
+        generation: int,
+        now: datetime,
+        reservation_id: str | None,
+    ) -> AnalysisWorkItem:
+        """Stamp the durable dispatch marker on one live claim, proving its spend hold.
+
+        This is the write that stands between a budget decision and a provider call: after it, the
+        row states that a call may have been made, so a process that dies without publishing an
+        outcome leaves an *interrupted* dispatch rather than a silently reclaimable row. The hold
+        and the marker are two adjacent short transactions, never one without the other: the
+        reservation port commits the hold under its own `BEGIN IMMEDIATE`, which is the budget
+        decision, and this statement then writes the marker under the registry's write lock while
+        requiring the row's stored `reservation_id` to be exactly the identifier the port answered
+        (`NULL` for a serial scope that holds nothing). No marker can therefore describe a call
+        nobody budgeted, and a caller whose hold was refused never reaches this method. A process
+        that dies between the two leaves a hold with no marker, which the next claim re-admits as
+        `already_reserved` and then marks: the hold is neither leaked nor paid for twice.
+
+        Args:
+            item: The row this tick claimed, whose generation and token are the fence.
+            holder: Claimant identity the row's token must name.
+            generation: Attempt generation this claim was given by `claim_next`.
+            now: Instant the dispatch is marked, recorded as the marker and the row's last change.
+            reservation_id: Open hold the port admitted for this call, or `None` when the scope
+                admits the call serially and holds nothing.
+
+        Returns:
+            The stored row, decoded from the same transaction, now carrying its marker.
+
+        Raises:
+            StaleLeaseFailure: If the claim is no longer live, the row already carries a marker, or
+                its hold is not the one named; nothing is written and no provider call may follow.
+            ValueError: If `now` is naive or the named hold identifier is blank.
+            InvalidDocumentFailure: If a stored column cannot be decoded.
+        """
+        _require_claim(item, holder)
+        if reservation_id is not None and not reservation_id.strip():
+            raise ValueError("a dispatch marker names a non-blank hold identifier or none at all")
+        held = (
+            ANALYSIS_WORK_ITEMS.c.reservation_id.is_(None)
+            if reservation_id is None
+            else ANALYSIS_WORK_ITEMS.c.reservation_id == reservation_id
+        )
+        with write_transaction(self._engine) as connection:
+            changed = connection.execute(
+                update(ANALYSIS_WORK_ITEMS)
+                .where(
+                    *_claim_filters(item, generation),
+                    ANALYSIS_WORK_ITEMS.c.dispatch_started_at.is_(None),
+                    held,
+                )
+                .values(
+                    dispatch_started_at=_timestamp_text(now),
+                    revision=item.revision + 1,
+                    updated_at=_timestamp_text(now),
+                )
+            ).rowcount
+            if changed != 1:
+                raise StaleLeaseFailure(operation=item.kind.value)
+            written = _row_for(connection, item.work_item_id)
+        if written is None:
+            raise StaleLeaseFailure(operation=item.kind.value)
+        return _decoded(written)
 
     def release(
         self, item: AnalysisWorkItem, *, holder: str, generation: int, now: datetime
