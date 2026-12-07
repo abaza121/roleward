@@ -29,14 +29,14 @@ land first.
 | Item | Status | Evidence or card |
 |---|---|---|
 | Start, health check, migrate and stop the local shape | pass | Process shape run here; `deploy/README.md`; [operations.md](operations.md) |
-| Container shape (compose parses, daemon present, no image built by this pack) | partial | `docker compose config` exit 0; [operations.md](operations.md) §1c |
+| Container shape (compose resolves, both images build, api and web healthy) | pass | [operations.md](operations.md) §1c; container run recorded in [the CP14 deploy receipt](../cp14/deploy-image.md) |
 | Manual backup (`VACUUM INTO`) | partial | Command and checks exercised on an empty schema; no schedule and no expiry; [backup-drill.md](backup-drill.md) |
 | Backup command as a product surface | pending B5.03 | Not merged; no `backup` command exists |
 | Restore proved on a copy | partial | Manual path only (`alembic upgrade head`, `PRAGMA integrity_check`); [backup-drill.md](backup-drill.md) |
 | Retention purge job (90-day journey content) | pending B5.01 | No purge job exists; [retention.md](retention.md) |
 | Telemetry 30-day helper | partial | `purge_expired` exists, no scheduler calls it; [retention.md](retention.md) |
 | Backup expiry (14 days) | pending B5.03 | Nothing enforces it |
-| The three retention values in validated settings | pending B5.01 | No `ROLEWARD_*` setting carries them |
+| The three retention values in validated settings | pass | X5.07 merged: `retention_journey_days`, `retention_telemetry_days`, `retention_backup_days`; the purge job itself is B5.01 |
 | Application rollback | pass | Documented procedure; [operations.md](operations.md) §7a |
 | Schema rollback | partial | Forward-only rule with restore as the recovery; one `downgrade -1` exercised on a scratch database |
 | Incident response ownership | partial | Single-operator roles, no on-call rotation; [operations.md](operations.md) §8 |
@@ -61,9 +61,11 @@ land first.
 - It does not claim a cloud deployment, a TLS certificate, a domain, a managed database or more than
   one worker process exists. The tree is a local production shape.
 - It does not claim a purge job, a backup schedule, backup expiry or provider-side deletion exists.
-- It does not claim a container served a request: the compose file parses and the Docker daemon is
-  present, but this pack built no image. An earlier reading of this machine found the daemon down; that
-  reading is recorded in `deploy/README.md` as history, not repeated here as a current fact.
+- It does not claim a container served a request **in this pack**: B5.09 built none. The orchestrator's
+  later container check (both images built, `migrate` exited 0, `api` and `web` healthy, `/healthz`,
+  the served shell and the same-origin `/api/` forward) is recorded in
+  [the CP14 deploy receipt](../cp14/deploy-image.md); read that for the container evidence, not this
+  pack.
 - It does not claim a live journey completes. The last live run stopped at the candidate analysis with
   `INVALID_MODEL_OUTPUT` ([the CP14 live journey](../cp14/live-journey.md)).
 - It does not claim certification, assessment validity outside the frozen rubric, or any hiring
