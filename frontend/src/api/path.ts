@@ -2,14 +2,13 @@
  * Typed same-origin seam over the deterministic learning path, its change preview and its approval
  * (ADR-014 §5, §8; D-28, D-40).
  *
- * Three operations, none of them published by `generated.d.ts` yet: the path read
+ * Three operations, all read from the generated document `generated.d.ts`: the path read
  * (`GET /api/v1/journeys/{journey_id}/path`), the change preview
  * (`POST /api/v1/journeys/{journey_id}/path/preview-change`) and the change approval
  * (`POST /api/v1/journeys/{journey_id}/path/apply-change`). I5.10 publishes all three, so each path
- * is a typed constant below naming its publisher instead of a string invented at the call site.
- * W5.09b replaces these constants with the generated templates and proves there is no drift; until
- * then the types here are a **provisional seam, not a contract**, hand-mirrored from the frozen v4
- * documents rather than generated from them.
+ * below names the generated template and each document type is the generated schema rather than a
+ * hand-mirrored copy: a route the server stops publishing, or a document member it renames, fails
+ * `npm run typecheck` instead of becoming a 404 or a blank row at runtime.
  *
  * **The path is derived, so this seam derives nothing.** The order, the step keys and the content
  * hash come from the server's own topological order over the reviewed prerequisite edges. Nothing
@@ -39,91 +38,28 @@
  * URL, and keeps no credential.
  */
 import { ApiError } from "./client";
-import type { components } from "./generated";
+import type { components, operations, paths } from "./generated";
 
-/** The closed kinds of work one path step asks for; mirrors `schema/v4/StepKind.json`. */
-export type StepKind = "learn" | "practise" | "assess" | "validate";
+/** The closed kinds of work one path step asks for. */
+export type StepKind = components["schemas"]["StepKind"];
 
 /**
- * One step of a learning path; mirrors `schema/v4/PathStep.json`.
+ * One step of a learning path, exactly as the generated document publishes it.
  *
  * The plan-dependent members are empty or null until an approved plan exists, so a page renders
  * "no activity scheduled yet" rather than an invented slot.
  */
-export type PathStep = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** Stable key `f"{skill_id}:{kind}"`; progress and plan links address the step by this value. */
-  readonly step_key: string;
-  /** Canonical `skill:<slug>` identifier the step teaches. */
-  readonly skill_id: string;
-  /** Kind of work the step asks for. */
-  readonly kind: StepKind;
-  /** Keys of the steps that come before this one, each once. */
-  readonly prerequisite_step_keys: readonly string[];
-  /** Learning objectives the plan covers for this step, each once; empty until a plan exists. */
-  readonly objective_ids: readonly string[];
-  /** `activity:<uuid7>` of the plan activity that schedules this step, or null. */
-  readonly activity_id: string | null;
-  /** Rough minute budget of the step, or null until an approved plan exists. */
-  readonly minutes: number | null;
-};
+export type PathStep = components["schemas"]["PathStep"];
 
-/** One immutable path version; mirrors `schema/v4/SkillPathVersion.json`. */
-export type SkillPathVersion = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** Monotonic version of this path, assigned by the commit that stored it. */
-  readonly version: number;
-  /** Goal version the path was derived for, pinned so a later goal cannot re-aim it. */
-  readonly goal_version: number;
-  /** Reviewed graph document version the topological order was read from. */
-  readonly graph_version: string;
-  /** Skill profile version whose self-reports shaped the steps. */
-  readonly profile_version: number;
-  /** Path policy version the derivation followed, for example `path-policy/v1`. */
-  readonly policy_version: string;
-  /** The ordered steps, each skill-and-kind pair once, in the deterministic order. */
-  readonly steps: readonly PathStep[];
-  /** Lowercase SHA-256 over the canonical steps, so two derivations compare equal. */
-  readonly content_hash: string;
-};
+/** One immutable path version, exactly as the generated document publishes it. */
+export type SkillPathVersion = components["schemas"]["SkillPathVersion"];
 
-/** A requested path change, stated against the versions the learner reviewed; mirrors `PathChangeRequest.json`. */
-export type PathChangeRequest = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** Path version the learner is looking at; a mismatch is `STALE_VERSION` before any write. */
-  readonly expected_path_version: number;
-  /** Goal version the change is aimed at. */
-  readonly goal_version: number;
-  /** Skill profile version the change was reasoned from. */
-  readonly profile_version: number;
-  /** Minutes per week the learner now has, or null when the change leaves availability alone. */
-  readonly availability_minutes: number | null;
-  /** The learner's own bounded word on why they want the change, or null. */
-  readonly note: string | null;
-};
+/** A requested path change, exactly as the generated request body publishes it. */
+export type PathChangeRequest =
+  operations["previewJourneyPathChange"]["requestBody"]["content"]["application/json"];
 
-/** The read-only difference a requested change would make; mirrors `PathChangePreview.json`. */
-export type PathChangePreview = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** Path version the preview was computed against, copied from the request. */
-  readonly expected_path_version: number;
-  /** Step keys the change would add, each once. */
-  readonly added: readonly string[];
-  /** Step keys the change would remove, each once. */
-  readonly removed: readonly string[];
-  /** Step keys whose position changes while they stay in the path, each once. */
-  readonly reordered: readonly string[];
-  /** Net change in the rough minute budget, or null when the change does not alter it. */
-  readonly minutes_delta: number | null;
-  /** Evidence records the change puts out of the path's scope; nothing is deleted. */
-  readonly affected_evidence_ids: readonly string[];
-  /** Rubrics whose activity the change would re-place, each once. */
-  readonly affected_rubric_ids: readonly string[];
-};
+/** The read-only difference a requested change would make, as the generated document publishes it. */
+export type PathChangePreview = components["schemas"]["PathChangePreview"];
 
 /**
  * What the path resource answers: its current version, or the explicit not-covered state.
@@ -198,14 +134,16 @@ type PublishedRoute = {
 /** Path template parameter the routes use for one journey segment. */
 const JOURNEY_PARAM = "{journey_id}";
 
-/** Path template of one journey's path read, published by I5.10. */
-const PATH_PATH = `/api/v1/journeys/${JOURNEY_PARAM}/path`;
+/** Path template of one journey's path read, as the generated document publishes it. */
+const PATH_PATH = `/api/v1/journeys/${JOURNEY_PARAM}/path` satisfies keyof paths;
 
-/** Path template of one journey's change preview, published by I5.10. */
-const PREVIEW_CHANGE_PATH = `/api/v1/journeys/${JOURNEY_PARAM}/path/preview-change`;
+/** Path template of one journey's change preview, as the generated document publishes it. */
+const PREVIEW_CHANGE_PATH =
+  `/api/v1/journeys/${JOURNEY_PARAM}/path/preview-change` satisfies keyof paths;
 
-/** Path template of one journey's change approval, published by I5.10. */
-const APPLY_CHANGE_PATH = `/api/v1/journeys/${JOURNEY_PARAM}/path/apply-change`;
+/** Path template of one journey's change approval, as the generated document publishes it. */
+const APPLY_CHANGE_PATH =
+  `/api/v1/journeys/${JOURNEY_PARAM}/path/apply-change` satisfies keyof paths;
 
 /**
  * The method-and-path pair of every operation this module publishes.

@@ -1,12 +1,11 @@
 /**
  * Typed same-origin seam over one journey's goal gap (ADR-014 §4; D-26, D-27).
  *
- * One operation, not yet published by `generated.d.ts`: the gap read
- * (`GET /api/v1/journeys/{journey_id}/goal-gap`). I5.10 publishes the route on the unmounted goal
- * router, so the path is a typed constant below naming its publisher instead of a string invented at
- * the call site. W5.09b replaces the constant with the generated template and proves there is no
- * drift; until then the types here are a **provisional seam, not a contract**, hand-mirrored from
- * `schema/v4/GoalGap.json` and its two `$defs` rather than generated from them.
+ * One operation, read from the generated document `generated.d.ts`: the gap read
+ * (`GET /api/v1/journeys/{journey_id}/goal-gap`). I5.10 publishes the route on the goal router, so the
+ * path below is the generated template and the document types are the generated schemas rather than
+ * hand-mirrored copies: a route the server stops publishing, or a member it renames, fails
+ * `npm run typecheck` instead of becoming a 404 or a blank row at runtime.
  *
  * **Why this module exists.** Neither `api/goal.ts` nor `api/path.ts` publishes the gap: the goal
  * seam reads one goal version and its labelled targets, and the path seam reads ordered steps. The
@@ -43,62 +42,22 @@
  * URL and keeps no credential.
  */
 import { ApiError } from "./client";
-import type { components } from "./generated";
+import type { components, paths } from "./generated";
 import type { TargetBasis } from "./goal";
 
 /**
- * The closed coverage state of one skill in a goal gap; mirrors `schema/v4/GoalGapState.json`.
+ * The closed coverage state of one skill in a goal gap, exactly as the generated document names it.
  *
  * The four members are ADR-014 §4's list and none of them is a percentage, a confidence figure or a
  * mastery claim: the report says whether the goal's need for the skill is met.
  */
-export type GoalGapState = "evidenced" | "missing" | "unknown" | "self_reported";
+export type GoalGapState = components["schemas"]["GoalGapState"];
 
-/** One skill of a goal gap; mirrors `schema/v4/GoalGapItem.json`. */
-export type GoalGapItem = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** Canonical `skill:<slug>` identifier of the goal target or of one of its prerequisites. */
-  readonly skill_id: string;
-  /** Where the requirement for this skill came from; only `job_requirement` is employer-stated. */
-  readonly basis: TargetBasis;
-  /** Closed coverage state of this skill. */
-  readonly state: GoalGapState;
-  /** Accepted evidence covering the skill, each once; empty for every state but `evidenced`. */
-  readonly evidence_ids: readonly string[];
-  /** Learning objectives addressing the skill, each once; empty until a plan exists. */
-  readonly objective_ids: readonly string[];
-  /** Why this state holds, including what remains uncovered; never a score. */
-  readonly reason: string;
-};
+/** One skill of a goal gap, exactly as the generated document publishes it. */
+export type GoalGapItem = components["schemas"]["GoalGapItem"];
 
-/** One derived goal-gap projection; mirrors `schema/v4/GoalGap.json`. */
-export type GoalGap = {
-  /** Contract version of this document, always `1`. */
-  readonly schema_version: 1;
-  /** Goal version the gap was derived for, pinned so a later goal cannot re-aim the report. */
-  readonly goal_version: number;
-  /** Reviewed graph document version the prerequisite closure was read from. */
-  readonly graph_version: string;
-  /** Skill profile version whose self-reports produced the `self_reported` states. */
-  readonly profile_version: number;
-  /** Evidence policy version the coverage was decided under. */
-  readonly policy_version: string;
-  /** Event watermark the projection was rebuilt to. */
-  readonly watermark: number;
-  /** Number of goal targets the gap covers. */
-  readonly target_count: number;
-  /** Number of items in the `evidenced` state. */
-  readonly evidenced_count: number;
-  /** Number of items in the `missing` state. */
-  readonly missing_count: number;
-  /** Number of items in the `unknown` state. */
-  readonly unknown_count: number;
-  /** Number of items in the `self_reported` state. */
-  readonly self_reported_count: number;
-  /** The reported skills, each once. */
-  readonly items: readonly GoalGapItem[];
-};
+/** One derived goal-gap projection, exactly as the generated document publishes it. */
+export type GoalGap = components["schemas"]["GoalGap"];
 
 /** Arguments of the one gap read. */
 export type GoalGapReadOptions = {
@@ -122,8 +81,8 @@ type PublishedRoute = {
 /** Path template parameter the route uses for one journey segment. */
 const JOURNEY_PARAM = "{journey_id}";
 
-/** Path template of one journey's goal-gap read, published by I5.10. */
-const GOAL_GAP_PATH = `/api/v1/journeys/${JOURNEY_PARAM}/goal-gap`;
+/** Path template of one journey's goal-gap read, as the generated document publishes it. */
+const GOAL_GAP_PATH = `/api/v1/journeys/${JOURNEY_PARAM}/goal-gap` satisfies keyof paths;
 
 /**
  * The method-and-path pair of the operation this module publishes.

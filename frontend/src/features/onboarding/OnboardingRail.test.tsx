@@ -6,11 +6,13 @@ import {
   failureBody,
   jsonResponse,
   journeyDetail,
+  metaResponse,
   SESSION_VIEW,
   successBody,
 } from "../../test/apiStubs";
 import type { StubbedRequest } from "../../test/apiStubs";
 import { AppProviders } from "../../app/providers";
+import { renderRoute } from "../../test/renderRoute";
 import { SessionProvider } from "../auth/SessionProvider";
 import { OnboardingRail } from "./OnboardingRail";
 
@@ -21,8 +23,9 @@ import { OnboardingRail } from "./OnboardingRail";
  * token are obvious placeholders, and the reviewed catalogue is two invented skills plus one entry
  * that is not yet accepted. Nothing here describes a real person, a real employer or a real advert.
  *
- * The rail is mounted directly rather than through the route table, because W5.09b owns the route that
- * hosts it: the completion callback is the seam this card is asked to keep.
+ * The rail is mounted directly here so each case owns only its own seam — the completion callback is
+ * what the hosting route supplies — and one case below renders it through the route table instead, to
+ * prove the address that hosts it resolves at all.
  */
 
 /** One reviewed catalogue entry the rail may offer. */
@@ -96,6 +99,14 @@ const CATALOG_PATH = "/api/v1/skills";
 
 /** Path of the journey create. */
 const JOURNEYS_PATH = "/api/v1/journeys";
+
+/**
+ * The failure envelope the account's journey list answers with when it holds none.
+ *
+ * The shell's data page and the journey resolver both read that list; the route test below mounts no
+ * page that does, but the shell is allowed to ask, and this is the contract's own answer.
+ */
+const NO_JOURNEY_YET = failureBody("NOT_FOUND", "No journey is visible for this account.");
 
 /**
  * How long a wait for a rendered step may take.
@@ -985,6 +996,44 @@ describe("OnboardingRail", () => {
 
     // Assert: the new step's heading took focus, so a keyboard user lands on the step it announced.
     expect(document.activeElement).toBe(focusable);
+  });
+
+  it("test_the_rail_is_reached_at_the_address_the_route_table_publishes", async () => {
+    // Arrange: the rail mounted through the application's own route table rather than directly, so
+    // the address, the session guard and the shell are all the shipped ones. The shell reads the
+    // build metadata and the account's journey list, which the table answers beside the rail's own.
+    vi.stubGlobal(
+      "fetch",
+      stubRailFetch([
+        { path: "/api/v1/meta", respond: metaResponse },
+        {
+          path: "/api/v1/auth/session",
+          respond: () => jsonResponse(200, successBody(SESSION_VIEW)),
+        },
+        { path: JOURNEYS_PATH, respond: () => jsonResponse(404, NO_JOURNEY_YET) },
+        {
+          path: CATALOG_PATH,
+          respond: () =>
+            jsonResponse(
+              200,
+              successBody({ schema_version: 1, document_version: 1, entries: CATALOG }),
+            ),
+        },
+      ]),
+    );
+    const router = renderRoute("/app/onboarding");
+
+    // Act
+    const heading = await screen.findByRole(
+      "heading",
+      { level: 1, name: "Set up your preparation" },
+      STEP_WAIT,
+    );
+
+    // Assert: the address resolves the rail and is not redirected elsewhere.
+    expect(router.state.location.pathname).toBe("/app/onboarding");
+    expect(heading).toBeDefined();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 });
 
