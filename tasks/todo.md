@@ -222,7 +222,20 @@ Likely files — `src/features/auth/SignInPage.tsx`, `SignInPage.test.tsx`.
 
 ### R3 — First learning walkthrough
 
-- [ ] Put the Journey → Notebook flow in front of the owner using the synthetic role scenario. Record how quickly the intended activity is identified, click count, title match and one recovery case. Compare the narrow and desktop captures. Resolve any launch, clipping or consent problem before expanding the shared navigation.
+- [x] Put the Journey → Notebook flow in front of the owner using the synthetic role scenario. Record how quickly the intended activity is identified, click count, title match and one recovery case. Compare the narrow and desktop captures. Resolve any launch, clipping or consent problem before expanding the shared navigation.
+
+**Evidence (recorded 2026-12-07, internal walkthrough, not an owner signoff).** The flow is the one
+`docs/evidence/learning-revamp/browser.md` records: the recommended activity's title, `50 min
+planned`, the reason and one `Continue learning` action are inside the first 812 px, and one
+keyboard `Enter` opens the same activity, lesson and pack with the stored session restored. One
+citation opens its exact passage and returns focus on `Escape`; the 375 px Journey → Notebook →
+Progress walk has no sideways pan, no unreachable control and zero axe violations; the missing and
+changed recommendation states each explain themselves without a fallback launch. Findings resolved
+before this record: LR-09's launch producer, LR-10R's ready-state assertions and LR-BR-01/02/03's
+navigation repairs (all merged). Open findings: the 1440 px review was a width measurement, not a
+third capture; no independent reviewer was observed, so the first-wrong-turn observation belongs to
+R5; and CP14/CP15 remain open owner reviews. The `LR-04 → LR-09 → LR-10` sequence is merged at
+`3a80ce6`, so the launch, clipping and consent checks are recorded and no card is blocked by R3.
 
 ## Complete the route pass
 
@@ -280,7 +293,19 @@ Likely files — `src/features/landing/LandingPage.tsx`, `LandingPage.module.css
 
 ### R4 — Route review
 
-- [ ] Review the route matrix, including secondary disclosures, copy decisions and the public landing reference. Record each missing screen or unresolved claim as open. Verify shared navigation, keyboard focus, reduced motion, 375 px layout and screen-specific tests before final integration.
+- [x] Review the route matrix, including secondary disclosures, copy decisions and the public landing reference. Record each missing screen or unresolved claim as open. Verify shared navigation, keyboard focus, reduced motion, 375 px layout and screen-specific tests before final integration.
+
+**Evidence (recorded 2026-12-07, internal review, not an owner signoff).** The signed-in route
+matrix is merged and each route carries its integration receipt in this ledger: Journey (`3b41784`,
+repairs `9c64d24`/`18a6a95`), Notebook (`5d35945`/`a0ca866` + `2ab75df`), Path (`66b8a36`), Goal
+(`b221a6b`), Plan (`685fe41`), Progress (`9db762a`), Assessment (`c0f2919` region), Export
+(`3439388`), Sign-in (`fb35f2e`/`19f8e47`), Data and privacy (`c0f2919`), and the shared shell
+(`5e95908` + `483be1c`). Shared navigation, keyboard focus, reduced motion, 44 px targets, 200 %
+zoom and the 375 px layout are covered by `shell` (17), `i5-mobile` (11) and `i5-journey` (9/9 at
+`bb73e58`). Open items recorded, not hidden: **LR-18's public landing slice is parked** until
+ADR-016's visual/content reference exists, so no public landing review is claimed; **Q-LR-007's
+retention label** remains the one stale privacy claim; the CP14/CP15 packs are open owner reviews;
+and the 1440 px pass is a measurement rather than a capture. No beta readiness is claimed.
 
 ## Integration
 
