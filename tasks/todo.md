@@ -325,7 +325,7 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | INF-C03 | E `sandworm` | `c2cf26a` | `50df146` | merged; 53 adapter+telemetry tests; stream observation with TTFT None when no content delta, usage None when unreported, assembled text through the same strict validation |
 | INF-C04 | E `sandworm` | `58ddd05` | `8bdd57e` | merged; 20 benchmark+report tests; `analysis` 6/6 and `learning` 5/5 scripted rows, live refused with zero calls |
 | INF-E04 | A `oystercatcher` | `a6c8b83` | `46a427f` | merged; 55 lesson/pack tests; both arrangements identical outcome signatures, peak 1 vs 2, a blocked pack records only `pack_decision` |
-| INF-D05 | B `terrapin` | — | — | dispatched: resume from committed child work |
+| INF-D05 | B `terrapin` | `ff1ae6c` | `24dc8f8` | merged; 140 split/reuse/gap tests, 49 scope/journey/budget tests, ruff/format clean, mypy 192 files, pyright 0; recovery selects a compatible committed child, reuses its identifier and never runs its executable; gaps join only committed or reused children |
 | INF-A03 | F `blobfish` | — | — | dispatched: queued job over HTTP |
 | INF-A08 | E `sandworm` | — | — | dispatched: spend reservations for overlapping dispatches |
 | INF-C05 | C `skate` | — | — | dispatched: opt-in low reasoning profile |
