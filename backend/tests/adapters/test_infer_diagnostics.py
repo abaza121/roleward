@@ -18,6 +18,9 @@ The properties, in the order the card asks for them:
 * a non-event-stream body, a body whose first non-blank line is not `data:` and a read timeout each
   fail with a redacted closed kind;
 * the observation carries no prompt, delta, URL or credential, and its field set has no text field;
+* a reasoning profile is published as data: `default` omits the member from the body, `low` sends it
+  only from a supported profile through the member seam, and an unsupported profile refuses before
+  any transport opens;
 * the buffered `LiveGateway` path still returns its validated result and its typed failure envelope.
 """
 
@@ -34,15 +37,21 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from roleward.adapters.llm import inference_diagnostics
 from roleward.adapters.llm.inference_diagnostics import (
+    PROBE_MODES,
+    REASONING_EFFORTS,
     TERMINATIONS,
     DiagnosticCompletion,
     DiagnosticRequest,
+    ReasoningEffort,
+    ReasoningProfile,
     StreamingDiagnosticGateway,
     StreamObservation,
 )
 from roleward.adapters.llm.live import (
     PROBE_MAX_OUTPUT_TOKENS,
+    DiagnosticStreamAttempt,
     LiveFailureKind,
     LiveGateway,
     LiveProviderError,
@@ -418,16 +427,75 @@ def _diagnostic(
     return StreamingDiagnosticGateway(gateway=gateway, clock=clock), clock
 
 
-def _request(task: str = "analysis") -> DiagnosticRequest:
+def _request(task: str = "analysis", effort: ReasoningEffort = "default") -> DiagnosticRequest:
     """Build the diagnostic request every test sends.
 
     Args:
         task: Task slug whose prompt asset the stream must use.
+        effort: Reasoning policy the request asks for.
 
     Returns:
-        The request record with the synthetic context and the shared budget.
+        The request record with the synthetic context, the shared budget and that policy.
     """
-    return DiagnosticRequest(task=task, context=SYNTHETIC_CONTEXT, limits=LIMITS)
+    return DiagnosticRequest(
+        task=task, context=SYNTHETIC_CONTEXT, limits=LIMITS, reasoning_effort=effort
+    )
+
+
+class RecordingReasoningTransport:
+    """Member seam double that records the request members a reasoning profile asks for.
+
+    `LiveGateway.open_diagnostic_stream` cannot carry an extra body member, so this records what a
+    supported `low` profile would add and answers with one prepared event stream. Nothing here
+    contacts a provider: it is the seam, not a transport.
+    """
+
+    def __init__(self, response: httpx.Response) -> None:
+        """Prepare the one response this transport answers with.
+
+        Args:
+            response: Event-stream response the diagnostic reads.
+        """
+        self.members: list[Mapping[str, object]] = []
+        self._response = response
+
+    def open_diagnostic_stream(
+        self,
+        task: str,
+        context: str,
+        limits: GenerationLimits,
+        body_members: Mapping[str, object],
+    ) -> DiagnosticStreamAttempt:
+        """Record the members and return the prepared response.
+
+        Args:
+            task: Task slug the diagnostic asked for; unused.
+            context: Untrusted request context; unused.
+            limits: Generation budget; unused.
+            body_members: Members the reasoning profile adds.
+
+        Returns:
+            The prepared unread response with scripted provenance.
+        """
+        del task, context, limits
+        self.members.append(dict(body_members))
+        return DiagnosticStreamAttempt(
+            response=self._response, prompt_version="v1", model_version=LIVE_MODEL
+        )
+
+
+def _publish(monkeypatch: pytest.MonkeyPatch, profile: ReasoningProfile) -> None:
+    """Publish one reasoning profile as data, so a gate is provable with no network.
+
+    Args:
+        monkeypatch: Fixture restoring the published registry after the test.
+        profile: The one profile the diagnostic may resolve for its model and effort.
+    """
+    monkeypatch.setattr(
+        inference_diagnostics,
+        "REASONING_PROFILES",
+        {(profile.model, profile.effort): profile},
+    )
 
 
 def test_the_stream_adds_only_stream_and_usage_members_to_the_buffered_request(
@@ -462,6 +530,164 @@ def test_the_stream_adds_only_stream_and_usage_members_to_the_buffered_request(
     assert completion.result.prompt_version == "v1"
     assert completion.result.model_version == LIVE_MODEL
     assert completion.result.repairs == 0
+
+
+def test_the_default_profile_omits_the_reasoning_member_from_the_body(tmp_path: Path) -> None:
+    """The default policy asks for no reasoning member and the observation says so."""
+    _write_prompt(tmp_path, "analysis")
+    provider = DiagnosticProvider(streams=[_sse_response([_text_event(json.dumps(dict(ANSWER)))])])
+    gateway = _probed_gateway(provider, tmp_path)
+    diagnostics, _ = _diagnostic(gateway, 0, 1_000_000, 2_000_000)
+
+    request = _request()
+    assert request.reasoning_effort == "default"
+    completion = diagnostics.complete(request, output_schema=DiagnosticProposal)
+
+    streamed_body = _request_document(provider.generation_requests()[0])
+    assert "reasoning_effort" not in streamed_body
+    assert completion.observation.reasoning_effort == "default"
+    assert completion.observation.probe_mode == "not_required"
+    assert completion.result.output == DiagnosticProposal(
+        headline="synthetic", items=("delta", "stream")
+    )
+
+
+def test_the_low_profile_sends_the_member_only_to_a_supported_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A supported `low` profile adds exactly its documented member, and only on that policy."""
+    _write_prompt(tmp_path, "analysis")
+    _publish(
+        monkeypatch,
+        ReasoningProfile(
+            model=LIVE_MODEL,
+            effort="low",
+            documented=True,
+            verified=True,
+            probe_mode="probe_measured",
+        ),
+    )
+    answer = json.dumps(dict(ANSWER))
+    provider = DiagnosticProvider(streams=[_sse_response([_text_event(answer)])])
+    gateway = _probed_gateway(provider, tmp_path)
+    transport = RecordingReasoningTransport(_sse_response([_text_event(answer)]))
+    clock = FakeClock(0, 1_000_000, 2_000_000)
+    diagnostics = StreamingDiagnosticGateway(
+        gateway=gateway, clock=clock, reasoning_transport=transport
+    )
+
+    completion = diagnostics.complete(_request(effort="low"), output_schema=DiagnosticProposal)
+
+    assert transport.members == [{"reasoning_effort": "low"}]
+    assert completion.observation.reasoning_effort == "low"
+    assert completion.observation.probe_mode == "probe_measured"
+    assert completion.result.output == DiagnosticProposal(
+        headline="synthetic", items=("delta", "stream")
+    )
+    # The default policy never touches the member seam and never adds the member to the body.
+    default = diagnostics.complete(_request(), output_schema=DiagnosticProposal)
+    assert default.observation.reasoning_effort == "default"
+    assert default.observation.probe_mode == "not_required"
+    assert transport.members == [{"reasoning_effort": "low"}]
+    assert "reasoning_effort" not in _request_document(provider.generation_requests()[0])
+    # Without a transport that can carry the member the profile refuses instead of silently
+    # measuring the provider's default policy under a `low` label.
+    sealed, _ = _diagnostic(gateway, 0, 1_000_000, 2_000_000)
+    with pytest.raises(LiveProviderError) as caught:
+        sealed.complete(_request(effort="low"), output_schema=DiagnosticProposal)
+    assert caught.value.kind is LiveFailureKind.PROBE_MISMATCH
+    assert sealed.last_observation is None
+    assert len(provider.generation_requests()) == 1
+
+
+def test_an_unsupported_profile_refuses_before_the_transport_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A documented but unverified `low` profile refuses with no request and no observation."""
+    _write_prompt(tmp_path, "analysis")
+    _publish(
+        monkeypatch,
+        ReasoningProfile(
+            model=LIVE_MODEL,
+            effort="low",
+            documented=True,
+            verified=False,
+            probe_mode="documented_only",
+        ),
+    )
+    provider = DiagnosticProvider(streams=[])
+    gateway = _probed_gateway(provider, tmp_path)
+    transport = RecordingReasoningTransport(_sse_response([_text_event(json.dumps(dict(ANSWER)))]))
+    diagnostics = StreamingDiagnosticGateway(
+        gateway=gateway, clock=FakeClock(0, 1_000_000), reasoning_transport=transport
+    )
+
+    with pytest.raises(LiveProviderError) as caught:
+        diagnostics.complete(_request(effort="low"), output_schema=DiagnosticProposal)
+
+    error = caught.value
+    assert error.kind is LiveFailureKind.PROBE_MISMATCH
+    assert error.code is ErrorCode.PROVIDER_UNAVAILABLE
+    assert error.status is None
+    assert error.retryable is False
+    assert REDACTION_MARKER not in str(error)
+    assert SYNTHETIC_CREDENTIAL not in repr(error)
+    assert transport.members == []
+    assert provider.generation_requests() == []
+    assert diagnostics.last_observation is None
+
+
+def test_the_observation_records_the_effort_probe_mode_and_usage_availability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The observation states the policy, the evidence behind it and whether usage was reported."""
+    _write_prompt(tmp_path, "analysis")
+    _publish(
+        monkeypatch,
+        ReasoningProfile(
+            model=LIVE_MODEL,
+            effort="low",
+            documented=True,
+            verified=True,
+            probe_mode="probe_measured",
+        ),
+    )
+    answer = json.dumps(dict(ANSWER))
+    provider = DiagnosticProvider(
+        streams=[
+            _sse_response([_text_event(answer), _usage_event(REPORTED_USAGE)]),
+            _sse_response([_text_event(answer)]),
+        ]
+    )
+    gateway = _probed_gateway(provider, tmp_path)
+    transport = RecordingReasoningTransport(_sse_response([_text_event(answer)]))
+    diagnostics = StreamingDiagnosticGateway(
+        gateway=gateway, clock=FakeClock(0, 1_000_000, 2_000_000), reasoning_transport=transport
+    )
+
+    reported = diagnostics.complete(_request(), output_schema=DiagnosticProposal)
+    unreported = diagnostics.complete(_request(effort="low"), output_schema=DiagnosticProposal)
+
+    assert (reported.observation.reasoning_effort, reported.observation.probe_mode) == (
+        "default",
+        "not_required",
+    )
+    assert reported.observation.usage is not None
+    assert reported.result.usage.input_tokens == 5
+    assert reported.result.usage.output_tokens == 2
+    assert (unreported.observation.reasoning_effort, unreported.observation.probe_mode) == (
+        "low",
+        "probe_measured",
+    )
+    assert unreported.observation.usage is None
+    assert unreported.result.usage.input_tokens is None
+    assert unreported.result.usage.unknown is True
+    observation = unreported.observation
+    assert observation.reasoning_effort in REASONING_EFFORTS
+    assert observation.probe_mode in PROBE_MODES
+    assert {item.name for item in fields(StreamObservation)}.isdisjoint(
+        {"prompt", "context", "delta", "text", "content"}
+    )
 
 
 def test_the_first_nonempty_content_delta_is_the_first_token_time(tmp_path: Path) -> None:
@@ -751,6 +977,8 @@ def test_the_observation_carries_no_prompt_delta_text_or_credential(tmp_path: Pa
         "usage",
         "terminated",
         "termination",
+        "reasoning_effort",
+        "probe_mode",
     }
     assert completion.observation.termination in TERMINATIONS
     # The assembled text did reach validation, so the marker was read, not dropped.
