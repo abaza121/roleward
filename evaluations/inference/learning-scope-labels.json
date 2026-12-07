@@ -1,0 +1,149 @@
+{
+  "document": "roleward.inference-learning-scope",
+  "schema_version": 1,
+  "synthetic": true,
+  "created_at": "2026-12-07T00:00:00Z",
+  "notes": "Closed generation-scope labels for learning-lesson-001 version 1. These labels are fixture pins, not measurements: they state which objective, reviewed skill mapping, reviewed prerequisite and citation keys a generation stage may name, and which must be refused, without replaying a model, a clock, a network or a database. The two citation candidates copy the snapshot, start and end of the lesson case's two acceptable passages in learning-expectations.json, the excluded source is the lesson case's third pinned source version, the requirement identifier and its reviewed skill mapping are the inferred requirement of the frozen backend-01 annotation, and the prerequisite is the reviewed skill edge of the committed knowledge graph. No passage text, excerpt, URL, locator, rubric prompt or learner datum is copied here.",
+  "scope": {
+    "case_id": "learning-lesson-001",
+    "case_version": 1,
+    "requirement": {
+      "requirement_id": "requirement:01a24276-7600-71e9-a083-f938a911854c",
+      "version": 1,
+      "mapped_skill_ids": [
+        "skill:api-idempotency"
+      ],
+      "prerequisite_skill_id": "skill:concurrency-fundamentals"
+    },
+    "objective_id": "objective:api-reliability-under-retry",
+    "citation_candidates": [
+      {
+        "source_id": "source:0192c0de-1000-7000-8000-0000000003e9",
+        "snapshot_id": "source:0192c0de-1000-7000-8000-0000000003e9",
+        "version": 1,
+        "span_start": 412,
+        "span_end": 880,
+        "facet": null
+      },
+      {
+        "source_id": "source:0192c0de-1000-7000-8000-0000000003ea",
+        "snapshot_id": "source:0192c0de-1000-7000-8000-0000000003ea",
+        "version": 1,
+        "span_start": 429,
+        "span_end": 867,
+        "facet": null
+      }
+    ],
+    "excluded_source_id": "source:0192c0de-1000-7000-8000-0000000003eb"
+  },
+  "samples": [
+    {
+      "sample_id": "pinned-requirement",
+      "kind": "requirement",
+      "expect": "permit",
+      "reason": "exact_pin",
+      "requirement_id": "requirement:01a24276-7600-71e9-a083-f938a911854c",
+      "version": 1
+    },
+    {
+      "sample_id": "wrong-requirement-version",
+      "kind": "requirement",
+      "expect": "refuse",
+      "reason": "version_mismatch",
+      "requirement_id": "requirement:01a24276-7600-71e9-a083-f938a911854c",
+      "version": 2
+    },
+    {
+      "sample_id": "reviewed-mapped-skill",
+      "kind": "skill",
+      "expect": "permit",
+      "reason": "reviewed_mapping",
+      "requirement_id": "requirement:01a24276-7600-71e9-a083-f938a911854c",
+      "version": 1,
+      "skill_id": "skill:api-idempotency"
+    },
+    {
+      "sample_id": "unrelated-skill",
+      "kind": "skill",
+      "expect": "refuse",
+      "reason": "unmapped_skill",
+      "requirement_id": "requirement:01a24276-7600-71e9-a083-f938a911854c",
+      "version": 1,
+      "skill_id": "skill:distributed-systems"
+    },
+    {
+      "sample_id": "reviewed-prerequisite",
+      "kind": "prerequisite",
+      "expect": "permit",
+      "reason": "reviewed_edge",
+      "skill_id": "skill:concurrency-fundamentals"
+    },
+    {
+      "sample_id": "unreviewed-prerequisite",
+      "kind": "prerequisite",
+      "expect": "refuse",
+      "reason": "no_reviewed_edge",
+      "skill_id": "skill:game-loop-architecture"
+    },
+    {
+      "sample_id": "valid-alternative-primary",
+      "kind": "citation",
+      "expect": "permit",
+      "reason": "exact_candidate",
+      "source_id": "source:0192c0de-1000-7000-8000-0000000003e9",
+      "snapshot_id": "source:0192c0de-1000-7000-8000-0000000003e9",
+      "version": 1,
+      "span_start": 412,
+      "span_end": 880,
+      "facet": null
+    },
+    {
+      "sample_id": "valid-alternative-secondary",
+      "kind": "citation",
+      "expect": "permit",
+      "reason": "exact_candidate",
+      "source_id": "source:0192c0de-1000-7000-8000-0000000003ea",
+      "snapshot_id": "source:0192c0de-1000-7000-8000-0000000003ea",
+      "version": 1,
+      "span_start": 429,
+      "span_end": 867,
+      "facet": null
+    },
+    {
+      "sample_id": "wrong-source-version",
+      "kind": "citation",
+      "expect": "refuse",
+      "reason": "version_mismatch",
+      "source_id": "source:0192c0de-1000-7000-8000-0000000003e9",
+      "snapshot_id": "source:0192c0de-1000-7000-8000-0000000003e9",
+      "version": 2,
+      "span_start": 412,
+      "span_end": 880,
+      "facet": null
+    },
+    {
+      "sample_id": "shifted-span",
+      "kind": "citation",
+      "expect": "refuse",
+      "reason": "not_a_candidate",
+      "source_id": "source:0192c0de-1000-7000-8000-0000000003e9",
+      "snapshot_id": "source:0192c0de-1000-7000-8000-0000000003e9",
+      "version": 1,
+      "span_start": 413,
+      "span_end": 881,
+      "facet": null
+    },
+    {
+      "sample_id": "excluded-passage",
+      "kind": "citation",
+      "expect": "refuse",
+      "reason": "excluded_source",
+      "source_id": "source:0192c0de-1000-7000-8000-0000000003eb",
+      "snapshot_id": "source:0192c0de-1000-7000-8000-0000000003eb",
+      "version": 1,
+      "span_start": 412,
+      "span_end": 880,
+      "facet": null
+    }
+  ]
+}
