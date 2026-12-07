@@ -362,8 +362,9 @@ def test_an_empty_database_migrates_to_the_head(
         head = str(
             connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
         )
-    # The metadata and the revision set agree, so `alembic check` has nothing to report.
-    assert head == "0006"
+    # The metadata and the revision set agree, so `alembic check` has nothing to report. `head` is
+    # `0007_analysis_work_items`, which adds no goal-layer object and leaves this layer untouched.
+    assert head == "0007"
     assert command.check(config) is None
     assert set(METADATA.tables) >= NEW_TABLES
 
@@ -422,15 +423,25 @@ def test_the_goal_layer_applies_on_top_of_0005(
         assert len(after[table_name]) == len(rows), table_name
         projected = [{column: row[column] for column in columns} for row in after[table_name]]
         assert projected == rows, table_name
-    # The new tables arrive empty: the revision stores no goal or profile of its own.
-    for table_name in NEW_TABLES:
+    # The new tables arrive empty: the revision stores no goal, profile or work item of its own.
+    for table_name in (*NEW_TABLES, "analysis_work_items"):
         assert after[table_name] == [], table_name
     # The additive columns are the only new keys of the altered tables.
     assert _column_names(database_path, "journeys")[-2:] == JOURNEY_POINTERS
     assert _column_names(database_path, "deletion_receipts")[-4:] == RECEIPT_COUNTS
     upgraded_ddl = _stored_ddl(database_path)
     added = set(upgraded_ddl) - set(baseline_ddl)
-    assert added == {"table:goals", "table:skill_profiles"}
+    # `0006` adds the two goal-layer tables; `0007_analysis_work_items` adds the async work registry
+    # and its four query-path indexes on top, and touches no `0005` object.
+    assert added == {
+        "table:goals",
+        "table:skill_profiles",
+        "table:analysis_work_items",
+        "index:ix_analysis_work_items_owner_id_journey_id_kind_created_at",
+        "index:ix_analysis_work_items_state_lease_expires_at",
+        "index:ix_analysis_work_items_parent_work_item_id_stage",
+        "index:ix_analysis_work_items_compatibility_digest",
+    }
     # Three earlier tables have new DDL text: `journeys` and `deletion_receipts` gained appended
     # columns, and `projections` was recreated to state the closed kind vocabulary. No other object
     # this revision did not add changed at all.
@@ -785,7 +796,8 @@ def test_the_migration_is_additive_and_moves_no_v1_to_v5_byte() -> None:
     manifest = cli.check_revision_manifest()
 
     assert manifest.problems == ()
-    assert manifest.checked == 6
+    # Six released revisions plus `0007_analysis_work_items`, which this additivity proof covers.
+    assert manifest.checked == 7
     versions_directory = cli.MIGRATIONS_DIRECTORY / "versions"
     digests = {
         name: hashlib.sha256(
