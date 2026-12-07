@@ -307,7 +307,7 @@ names so no module CSS has to change in the same commit:
 | `--roleward-surface-muted` | `var(--rw-color-surface-muted)` |
 | `--roleward-border` | `var(--rw-color-border-strong)` |
 | `--roleward-focus` | `var(--rw-color-focus)` |
-| `--roleward-space-block` | `var(--rw-space-6)` |
+| `--roleward-space-block` | `var(--rw-space-5)` (1.5rem, unchanged) |
 | `--roleward-danger` (defined locally in `JourneyPage.module.css`) | `var(--rw-color-danger)` |
 | `--roleward-radius`, `--roleward-target-min` | unchanged (not colour tokens) |
 

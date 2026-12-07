@@ -80,11 +80,21 @@ claimed.
 
 ### LR-04 — Add shared visual tokens
 
-- [ ] **A · 1–1.5 h · S · LR-01.** Add semantic aliases for layout surfaces, actions, focus, spacing and type in the existing CSS entry point. Scope adoption so the first route demonstrates the direction and independent features can migrate in place.
-- [ ] **Accept** when the shared tokens support body and display type, one primary action, default/hover/focus/disabled states and a readable warm palette. Existing app and public shell landmarks still operate.
-- [ ] **Verify** `npm run build`, focused `Layout` tests and manual 375/1440 px contrast and focus checks on the integrated shell.
+- [x] **A · 1–1.5 h · S · LR-01.** Add semantic aliases for layout surfaces, actions, focus, spacing and type in the existing CSS entry point. Scope adoption so the first route demonstrates the direction and independent features can migrate in place.
+- [x] **Accept** when the shared tokens support body and display type, one primary action, default/hover/focus/disabled states and a readable warm palette. Existing app and public shell landmarks still operate.
+- [x] **Verify** `npm run build`, focused `Layout` tests and manual 375/1440 px contrast and focus checks on the integrated shell.
 
 Likely files — `src/app/App.module.css`, `src/components/Layout.module.css`.
+
+**Evidence.** Lane A `892977e`, merged `2153b6d`. Added the 18 colour tokens, the type and spacing
+scales, and aliased every existing `--roleward-*` name; adopted them in `App`, `Layout`,
+`PrimaryNavigation` and `ShellSession` CSS only. Integration checks: `npm run build` exit 0;
+`npm run test -- --run src/components/Layout.test.tsx src/features/auth` → 4 files, 55 tests passed;
+legacy-hex grep in the four files → no matches. Rendered 375×812 and 1440×1024 Journey captures in
+`.orca/evidence/lr04/` show the warm canvas/surface and display serif; a keyboard-focused **Start
+learning** control computes `2px solid rgb(31, 78, 90)` at `2px` offset. `--roleward-space-block` is
+kept at 1.5rem (`--rw-space-5`) and `--roleward-border` maps to the strong boundary; the LR-01 alias
+table was corrected to match. Palette remains provisional, not owner-approved.
 
 ### LR-05 — Validate a named Notebook launch
 
