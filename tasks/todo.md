@@ -719,7 +719,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Acceptance: the receipt is committed under `docs/evidence/i5/cp14/`.
   Allowlist: `docs/evidence/i5/cp14/**`.
 
-- [ ] **G5.02 · Prove two-actor isolation across every new boundary** · lane E · est 0.8 · deps: I5.11, B5.04
+- [x] **G5.02 · Prove two-actor isolation across every new boundary** · lane D · est 0.8 · deps: I5.11, B5.04
+  <sub>Done as `4dcc6a5` (lane `d62d4a9`): 16 isolation tests (was 8) seed A three journeys with notes, two indexed sources and an attempt, serve the six routers over one composition, and add the note, source, journey-deletion and account-deletion probes; `tests/security` grew to 73 with the three note paths in the unsafe matrix and the oversize gate. 17 denial rows are identical to the unknown-id response in status, body and headers with row counts unchanged; logs carry no content. One honest limitation is recorded: the account route addresses its target only from the session, so that boundary is a body-member refusal plus a no-path-parameter assertion, not a foreign-vs-unknown pair. Gate: 3747 backend passed, 1 skipped, 2 deselected; ruff, format, mypy 181 files, pyright 0; four drift gates clean.</sub>
   Two accounts, two goals, complete material for A: profile, goal, gap, targets, path, preview,
   apply, progress, source delete and account delete. Every denial equals the unknown-id response in
   status, body and headers; row counts unchanged; logs carry no content.
