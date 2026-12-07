@@ -38,7 +38,10 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import Engine, delete, select, update
 
-from roleward.adapters.persistence.spend_reservations import SpendReservationPort
+from roleward.adapters.persistence.spend_reservations import (
+    SpendReservationPort,
+    sqlite_spend_ledger,
+)
 from roleward.adapters.persistence.spend_reservations import (
     SqliteSpendReservations as SqliteSpendReservationsPort,
 )
@@ -672,11 +675,13 @@ def _review_budget(harness: _Harness, *, cap_micro_usd: int = 10_000) -> Dispatc
         cap_micro_usd: The owner's cap for the budget scope.
 
     Returns:
-        The budget value the worker admits and settles through.
+        The budget value the worker admits and settles through, whose ledger is the production one
+        over this harness's engine, so a settled child records its charge where the port reads it.
     """
     return DispatchBudget(
         reservations=_aggregate_port(harness, cap_micro_usd=cap_micro_usd),
         max_cost_micros=1_000,
+        ledger=sqlite_spend_ledger(harness.engine),
     )
 
 

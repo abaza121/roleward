@@ -140,7 +140,10 @@ from roleward.adapters.persistence.projections import (
     SqliteProjectionStore,
 )
 from roleward.adapters.persistence.skill_profile import SqliteSkillProfileStore
-from roleward.adapters.persistence.spend_reservations import SqliteSpendReservations
+from roleward.adapters.persistence.spend_reservations import (
+    SqliteSpendReservations,
+    sqlite_spend_ledger,
+)
 from roleward.adapters.persistence.sqlite.analysis_runs import SqliteAnalysisRuns
 from roleward.adapters.persistence.sqlite.analysis_work_items import AnalysisWorkItemStore
 from roleward.adapters.persistence.sqlite.commit import SqliteCommitter
@@ -968,6 +971,7 @@ def _dispatch_budget(engine: Engine, settings: Settings) -> DispatchBudget:
             per_call_ceiling_micro_usd=_ANALYSIS_CALL_CEILING.per_call_micro_usd,
         ),
         max_cost_micros=_ANALYSIS_DISPATCH_CEILING.estimate_micro_usd,
+        ledger=sqlite_spend_ledger(engine),
     )
 
 

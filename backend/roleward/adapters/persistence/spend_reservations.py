@@ -300,6 +300,28 @@ class SpendReservationPort(Protocol):
         ...
 
 
+def sqlite_spend_ledger(engine: Engine) -> SpendLedger:
+    """Return the SQLite spend ledger over `engine`, for a caller that may not import the adapter.
+
+    The API layer composes the queued executor's budget and records the charge a settled dispatch
+    made, but its import graph must stay free of the live ledger adapter and the live spend policy
+    (`tests/invariants/test_live_budget.py`; INF-A05). This module is already the spend surface that
+    layer may import, so the one construction it needs lives here rather than being repeated there:
+    the API builds the ledger through this function and the recorded/estimated/unknown rule keeps
+    exactly one owner.
+
+    Args:
+        engine: Engine returned by `create_sqlite_engine`; the ledger borrows it per statement and
+            opens no connection here.
+
+    Returns:
+        The SQLite spend ledger over that engine. It is the same implementation the guard writes
+        and the reservation ports total through, so nothing about the ledger's behaviour changes
+        with the caller.
+    """
+    return SqliteSpendLedger(engine)
+
+
 class _BudgetScopedReservations:
     """The configured budget and the one spend read both implementations share.
 

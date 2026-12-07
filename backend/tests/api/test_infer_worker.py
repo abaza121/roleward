@@ -37,6 +37,13 @@ the hold's ceiling; a status poll after that recovery calls nothing; a budget re
 closed failure with no call and no marker; and a second settlement of one hold answers `unknown` and
 never recharges.
 
+INF-A05R2 closes the budget-safety gap that settlement left: a settled dispatch also appends one
+spend-ledger row for its run, priced from the usage that run recorded or `unknown` with no figure
+when it recorded none, so recorded spend is what the next admission counts. These tests read the
+`spend_ledger` rows a tick wrote: a known settlement appends one priced row, an unreported one an
+`unknown` row that is never zero, a repeated settlement appends nothing, and two sequential
+dispatches can no longer both spend the final allocation because the first one's charge is visible.
+
 INF-A06R leaves the review coverage with the executor that now runs it: the worker claims a review
 parent, appends its stages and calls the scripted model, so nothing an admission queues is left
 unclaimed. The same repair composes `ReviewOptions` from the published two-way setting, which is why
@@ -53,8 +60,9 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Final, cast
 
@@ -64,6 +72,7 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, delete, func, select, update
 
+from roleward.adapters.persistence.spend import SqliteSpendLedger
 from roleward.adapters.persistence.spend_reservations import (
     Reservation,
     ReservationRequest,
@@ -93,6 +102,7 @@ from roleward.adapters.persistence.sqlite.metadata import (
     OPERATION_RUNS,
     OWNERS,
     SESSIONS,
+    SPEND_LEDGER,
 )
 from roleward.adapters.persistence.sqlite.store import (
     SqliteRecordStore,
@@ -111,6 +121,7 @@ from roleward.api.analysis_operations import (
     AnalysisOperationAdmission,
 )
 from roleward.api.analysis_worker import (
+    UNREPORTED_MODEL,
     AnalysisWorker,
     DispatchBudget,
     ReviewOptions,
@@ -127,6 +138,8 @@ from roleward.api.settings import Settings, TelemetryMode
 from roleward.dev.fixtures import load_scenario
 from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
+from roleward.engine.contracts.envelope import Usage
+from roleward.engine.contracts.live import SpendBasis
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
     SourceAccessState,
@@ -149,6 +162,7 @@ from roleward.engine.runtime.errors import ProviderFailure, ValidationFailure
 from roleward.engine.runtime.ingestion import mint_run_id
 from roleward.engine.runtime.input_text import NormalisedText
 from roleward.engine.runtime.live_budget import CallCeiling
+from roleward.engine.runtime.llm_pricing import price_micro_usd
 
 #: Environment the fixture application reports. `test` is not `dev`, so no dev route is mounted.
 TEST_ENVIRONMENT: Final[str] = "test"
@@ -246,6 +260,8 @@ class _RecordingGateway:
         calls: Task slug of every generation, in call order.
         on_generate: Hook run at the start of each generation, or `None`.
         failure: Typed failure to raise instead of answering, or `None` to answer normally.
+        reported_usage: Usage the answer should report instead of the scripted one, or `None` to
+            report exactly what the fixture recorded.
     """
 
     def __init__(self, inner: ModelGateway) -> None:
@@ -258,6 +274,7 @@ class _RecordingGateway:
         self.calls: list[str] = []
         self.on_generate: Callable[[], None] | None = None
         self.failure: ProviderFailure | None = None
+        self.reported_usage: Usage | None = None
 
     def capabilities(self) -> Capabilities:
         """Return the capability record the scripted gateway reports.
@@ -283,7 +300,9 @@ class _RecordingGateway:
             limits: Generation budget.
 
         Returns:
-            The scripted gateway's validated result.
+            The scripted gateway's validated result, reported with the usage a test asked for when
+            it set one: a fixture records no usage, so a test that proves a priced ledger row
+            supplies the figures itself.
 
         Raises:
             ProviderFailure: The configured failure, when one was set.
@@ -293,7 +312,10 @@ class _RecordingGateway:
             self.on_generate()
         if self.failure is not None:
             raise self.failure
-        return self._inner.generate(task, context, output_schema, limits)
+        result = self._inner.generate(task, context, output_schema, limits)
+        if self.reported_usage is None:
+            return result
+        return replace(result, usage=self.reported_usage)
 
     def stream(self, task: str, context: str, limits: GenerationLimits) -> TutorStream:
         """Refuse to stream, because no fixture analysis streams.
@@ -1417,7 +1439,11 @@ class _RecordingReservations:
 
 
 def _aggregate_port(
-    harness: _Harness, *, cap_micro_usd: int, opening: int = 0
+    harness: _Harness,
+    *,
+    cap_micro_usd: int,
+    opening: int = 0,
+    per_call_ceiling: int = 0,
 ) -> SpendReservationPort:
     """Build the aggregate reservation port over this test's engine.
 
@@ -1425,6 +1451,8 @@ def _aggregate_port(
         harness: Engine and scope of this test.
         cap_micro_usd: The owner's cap for the budget scope.
         opening: Spend that predates the ledger, so a call can be refused without a ledger write.
+        per_call_ceiling: Micro-USD the port charges for one `unknown` ledger row, which is how an
+            unreported call becomes spend rather than a free call.
 
     Returns:
         The atomic port a worker reserves through.
@@ -1432,9 +1460,77 @@ def _aggregate_port(
     return SqliteSpendReservations(
         harness.engine,
         cap_micro_usd=cap_micro_usd,
-        per_call_ceiling_micro_usd=0,
+        per_call_ceiling_micro_usd=per_call_ceiling,
         opening_charge_micro_usd=opening,
     )
+
+
+def _budget(
+    harness: _Harness,
+    reservations: SpendReservationPort,
+    max_cost_micros: int,
+) -> DispatchBudget:
+    """Build one dispatch budget over this harness's own spend ledger.
+
+    Args:
+        harness: Engine the ledger is built over.
+        reservations: Port the hold is taken and settled through.
+        max_cost_micros: Worst-case cost of one dispatch in integer micro-USD.
+
+    Returns:
+        The budget a worker reserves, settles and records through. Its ledger is the production
+        SQLite one over the same engine, so a recorded charge is the spend the next admission reads.
+    """
+    return DispatchBudget(
+        reservations=reservations,
+        max_cost_micros=max_cost_micros,
+        ledger=SqliteSpendLedger(harness.engine),
+    )
+
+
+def _ledger_rows(harness: _Harness) -> list[dict[str, object]]:
+    """Read every spend row this harness's owner recorded, oldest first.
+
+    Args:
+        harness: Engine whose ledger is read.
+
+    Returns:
+        One mapping per row, carrying exactly the columns a charge is judged on: the run it belongs
+        to, the model, the basis and its figures, the cost and the instant it was recorded.
+    """
+    with read_transaction(harness.engine) as connection:
+        rows = (
+            connection.execute(
+                select(
+                    SPEND_LEDGER.c.run_id,
+                    SPEND_LEDGER.c.model,
+                    SPEND_LEDGER.c.basis,
+                    SPEND_LEDGER.c.input_tokens,
+                    SPEND_LEDGER.c.output_tokens,
+                    SPEND_LEDGER.c.cached_input_tokens,
+                    SPEND_LEDGER.c.cost_micro_usd,
+                    SPEND_LEDGER.c.recorded_at,
+                )
+                .where(SPEND_LEDGER.c.owner_id == OWNER)
+                .order_by(SPEND_LEDGER.c.ledger_seq)
+            )
+            .mappings()
+            .all()
+        )
+    return [dict(row) for row in rows]
+
+
+def _ledger_totals(harness: _Harness) -> tuple[int, int, int]:
+    """Read the owner-wide figures the cap decision is made from.
+
+    Args:
+        harness: Engine whose ledger is totalled through the production ledger seam.
+
+    Returns:
+        `(records, recorded_cost_micro_usd, unknown_calls)` exactly as admission reads them.
+    """
+    totals = SqliteSpendLedger(harness.engine).totals(Scope(owner_id=OWNER, journey_id=None))
+    return (totals.records, totals.recorded_cost_micro_usd, totals.unknown_calls)
 
 
 def _dispatch_request(
@@ -1512,7 +1608,7 @@ def test_a_dispatch_marker_and_hold_are_written_before_the_provider_call(
         observed.append((item.dispatch_started_at, item.reservation_id))
 
     harness.gateway.on_generate = observe
-    worker = _worker(harness, holder="worker:one", budget=DispatchBudget(reservations, 900))
+    worker = _worker(harness, holder="worker:one", budget=_budget(harness, reservations, 900))
 
     tick = worker.run_once(now=harness.clock.now)
 
@@ -1549,7 +1645,7 @@ def test_an_expired_dispatch_without_a_receipt_reads_interrupted_with_unknown_us
         harness,
         holder="worker:recovery",
         clock=later,
-        budget=DispatchBudget(_aggregate_port(harness, cap_micro_usd=10_000), 900),
+        budget=_budget(harness, _aggregate_port(harness, cap_micro_usd=10_000), 900),
     )
     tick = recovery.run_once(now=later.now)
 
@@ -1564,6 +1660,12 @@ def test_an_expired_dispatch_without_a_receipt_reads_interrupted_with_unknown_us
     # The unknown outcome is never free: the hold closed at its own ceiling, not at zero.
     assert item.reservation_id is None
     assert item.reserved_cost_micros == 900
+    # And the interrupted dispatch recorded its charge once, as an `unknown` row with no figure.
+    rows = _ledger_rows(harness)
+    assert len(rows) == 1
+    assert rows[0]["basis"] == SpendBasis.UNKNOWN.value
+    assert rows[0]["run_id"] == admitted.run_id
+    assert rows[0]["cost_micro_usd"] is None
     # The evidence says the attempt has no committed analysis, so the A03 summary is retryable.
     assert _stored_run(harness, admitted.run_id).checkpoints == ()
     summary = harness.admission.read(harness.scope, admitted.run_id).summary
@@ -1581,7 +1683,7 @@ def test_a_status_poll_after_interruption_initiates_no_provider_call(harness: _H
         harness,
         holder="worker:recovery",
         clock=later,
-        budget=DispatchBudget(_aggregate_port(harness, cap_micro_usd=10_000), 900),
+        budget=_budget(harness, _aggregate_port(harness, cap_micro_usd=10_000), 900),
     )
     recovered = worker.run_once(now=later.now)
     assert recovered.state is WorkItemState.INTERRUPTED
@@ -1610,7 +1712,7 @@ def test_a_budget_refusal_publishes_a_closed_failure_and_makes_no_call(harness: 
     # One micro-USD of pre-existing spend leaves no room for a 900 micro-USD call inside the cap.
     port = _aggregate_port(harness, cap_micro_usd=1_000, opening=200)
 
-    tick = _worker(harness, holder="worker:one", budget=DispatchBudget(port, 900)).run_once(
+    tick = _worker(harness, holder="worker:one", budget=_budget(harness, port, 900)).run_once(
         now=harness.clock.now
     )
 
@@ -1634,9 +1736,9 @@ def test_a_second_settlement_answers_unknown_and_never_recharges(harness: _Harne
     """A hold closes once: settling it again answers `unknown` and writes nothing."""
     admitted = _start_job(harness)
     reservations = _RecordingReservations(_aggregate_port(harness, cap_micro_usd=10_000))
-    tick = _worker(harness, holder="worker:one", budget=DispatchBudget(reservations, 900)).run_once(
-        now=harness.clock.now
-    )
+    tick = _worker(
+        harness, holder="worker:one", budget=_budget(harness, reservations, 900)
+    ).run_once(now=harness.clock.now)
     assert tick.state is WorkItemState.COMPLETE
     hold = reservations.holds[0]
     settled = _work_item(harness, admitted.run_id)
@@ -1655,6 +1757,209 @@ def test_a_second_settlement_answers_unknown_and_never_recharges(harness: _Harne
     assert unchanged.reserved_cost_micros == 900
     assert unchanged.updated_at == settled.updated_at
     assert len(harness.gateway.calls) == 1
+
+
+# --- INF-A05R2: a settled dispatch records its charge in the spend ledger -----------------------
+#
+# Settlement closed the hold on the work item but wrote no `spend_ledger` row, and the reservation
+# port reads recorded spend from that ledger: the next sequential dispatch saw the budget as unspent
+# and could take an allocation the first one had already used. These tests read the ledger the tick
+# wrote, and the budget decision the following dispatch makes against it.
+
+
+def test_a_known_settlement_appends_one_ledger_row(harness: _Harness) -> None:
+    """A dispatch whose provider reported usage records exactly one priced ledger row."""
+    first = _start_job(harness)
+    second = _start_job(harness, source_id=OTHER_JOB_SOURCE_ID, key=SECOND_JOB_KEY)
+    worker = _worker(
+        harness,
+        holder="worker:one",
+        budget=_budget(harness, _aggregate_port(harness, cap_micro_usd=10_000), 900),
+    )
+
+    # Token counts without a cost: the row is an estimate at the published rates, rounded up.
+    harness.gateway.reported_usage = Usage(input_tokens=1_000, output_tokens=200, unknown=True)
+    assert worker.run_once(now=harness.clock.now).state is WorkItemState.COMPLETE
+    # A reported cost: the row states that amount instead of pricing the counts.
+    harness.gateway.reported_usage = Usage(
+        input_tokens=1_000, output_tokens=200, cost=Decimal("0.000123"), unknown=False
+    )
+    assert worker.run_once(now=harness.clock.now).state is WorkItemState.COMPLETE
+
+    rows = _ledger_rows(harness)
+    # One settlement, one row: the second dispatch records its own charge and no row is duplicated.
+    assert len(rows) == 2
+    estimated, reported = rows
+    assert estimated["basis"] == SpendBasis.ESTIMATED.value
+    assert estimated["run_id"] == first.run_id
+    assert (estimated["input_tokens"], estimated["output_tokens"]) == (1_000, 200)
+    assert estimated["cached_input_tokens"] is None
+    # 1 000 prompt tokens at 0.05/M plus 200 completion tokens at 0.17/M, rounded up per component.
+    assert estimated["cost_micro_usd"] == price_micro_usd(input_tokens=1_000, output_tokens=200)
+    assert estimated["model"] == _stored_run(harness, first.run_id).model
+    assert reported["basis"] == SpendBasis.REPORTED.value
+    assert reported["run_id"] == second.run_id
+    # $0.000123 is 123 whole micro-USD, recorded exactly rather than repriced from the counts.
+    assert reported["cost_micro_usd"] == 123
+    assert reported["recorded_at"] == START.isoformat()
+
+
+def test_an_unknown_settlement_appends_an_unknown_row_and_is_never_zero(
+    harness: _Harness,
+) -> None:
+    """A dispatch that reported nothing records an `unknown` row, and is still charged."""
+    admitted = _start_job(harness)
+    refused = _start_job(harness, source_id=OTHER_JOB_SOURCE_ID, key=SECOND_JOB_KEY)
+    port = _aggregate_port(harness, cap_micro_usd=1_000, per_call_ceiling=600)
+
+    tick = _worker(harness, holder="worker:one", budget=_budget(harness, port, 600)).run_once(
+        now=harness.clock.now
+    )
+
+    assert tick.state is WorkItemState.COMPLETE
+    rows = _ledger_rows(harness)
+    assert len(rows) == 1
+    (row,) = rows
+    assert row["basis"] == SpendBasis.UNKNOWN.value
+    assert row["run_id"] == admitted.run_id
+    assert row["cost_micro_usd"] is None
+    assert (row["input_tokens"], row["output_tokens"]) == (None, None)
+    assert _ledger_totals(harness) == (1, 0, 1)
+    # Absent figures are not a zero charge: the port charges the unreported call at its per-call
+    # ceiling, so a 600 micro-USD call no longer fits beside it and is refused instead of admitted.
+    second = port.reserve(
+        _dispatch_request(harness, _work_item(harness, refused.run_id), 600),
+        now=harness.clock.now,
+    )
+    assert second.admitted is False
+    assert second.reason == "insufficient_budget"
+
+
+def test_a_repeated_settlement_does_not_append_a_second_row(harness: _Harness) -> None:
+    """A closed hold records once: settling it again writes no second ledger row."""
+    admitted = _start_job(harness)
+    reservations = _RecordingReservations(_aggregate_port(harness, cap_micro_usd=10_000))
+    worker = _worker(harness, holder="worker:one", budget=_budget(harness, reservations, 900))
+    assert worker.run_once(now=harness.clock.now).state is WorkItemState.COMPLETE
+
+    hold = reservations.holds[0]
+    recorded = _ledger_rows(harness)
+    assert len(recorded) == 1
+    later = harness.clock.plus(60)
+    # The identifier no longer names an open hold, which is exactly the fact the recording rule
+    # keys on: a repeated settlement of a closed hold answered `unknown`, so it writes nothing.
+    repeated = reservations.settle(hold, usage_known=False, spent_micros=None, now=later.now)
+    assert repeated.admitted is False
+    assert repeated.reason == "unknown"
+    # A later tick of a fresh worker claims nothing and appends nothing either.
+    idle = _worker(
+        harness, holder="worker:two", clock=later, budget=_budget(harness, reservations, 900)
+    ).run_once(now=later.now)
+
+    assert idle == WorkerTick(claimed=None, state=None, called_provider=False)
+    assert _ledger_rows(harness) == recorded
+    assert _ledger_totals(harness) == (1, 0, 1)
+    settled = _work_item(harness, admitted.run_id)
+    assert settled.reservation_id is None
+    assert settled.reserved_cost_micros == 900
+
+
+def test_the_next_dispatch_sees_the_recorded_spend_and_refuses_when_the_cap_is_reached(
+    harness: _Harness,
+) -> None:
+    """The charge one settlement recorded is spend the next admission counts."""
+    first = _start_job(harness)
+    second = _start_job(harness, source_id=OTHER_JOB_SOURCE_ID, key=SECOND_JOB_KEY)
+    # A 300 micro-USD charge leaves 300 of this 600 micro-USD cap, so a second 400 micro-USD hold
+    # no longer fits even though the port has held nothing since: the first hold was settled.
+    port = _aggregate_port(harness, cap_micro_usd=600, per_call_ceiling=400)
+    worker = _worker(harness, holder="worker:one", budget=_budget(harness, port, 400))
+    harness.gateway.reported_usage = Usage(
+        input_tokens=1_000, output_tokens=200, cost=Decimal("0.0003"), unknown=False
+    )
+
+    assert worker.run_once(now=harness.clock.now).state is WorkItemState.COMPLETE
+    assert _ledger_totals(harness) == (1, 300, 0)
+
+    refused = worker.run_once(now=harness.clock.now)
+
+    assert refused.claimed == second.work_item_id
+    assert refused.state is WorkItemState.FAILED
+    assert refused.called_provider is False
+    # Exactly one provider call was made: the refused dispatch wrote no marker and took no hold.
+    assert len(harness.gateway.calls) == 1
+    blocked = _work_item(harness, second.run_id)
+    assert blocked.error_code is ErrorCode.BUDGET_EXCEEDED
+    assert blocked.dispatch_started_at is None
+    assert blocked.reservation_id is None
+    assert blocked.reserved_cost_micros is None
+    assert _ledger_totals(harness) == (1, 300, 0)
+    assert _work_item(harness, first.run_id).state is WorkItemState.COMPLETE
+
+
+def test_two_sequential_dispatches_cannot_both_spend_the_final_allocation(
+    harness: _Harness,
+) -> None:
+    """Two sequential dispatches cannot both spend the last allocation of the cap."""
+    first = _start_job(harness)
+    second = _start_job(harness, source_id=OTHER_JOB_SOURCE_ID, key=SECOND_JOB_KEY)
+    # Two unreported calls at 600 micro-USD do not fit 1 000, so only the first may be dispatched.
+    # Without the row the first settlement wrote, the second admission would have read the budget as
+    # unspent and spent the same allocation again, which is the A05/A05R gap this card repairs.
+    port = _aggregate_port(harness, cap_micro_usd=1_000, per_call_ceiling=600)
+    worker = _worker(harness, holder="worker:one", budget=_budget(harness, port, 600))
+
+    allowed = worker.run_once(now=harness.clock.now)
+    assert allowed.claimed == first.work_item_id
+    assert allowed.state is WorkItemState.COMPLETE
+    assert _ledger_totals(harness) == (1, 0, 1)
+
+    blocked = worker.run_once(now=harness.clock.now)
+
+    assert blocked.claimed == second.work_item_id
+    assert blocked.state is WorkItemState.FAILED
+    assert blocked.called_provider is False
+    assert len(harness.gateway.calls) == 1
+    assert _work_item(harness, second.run_id).error_code is ErrorCode.BUDGET_EXCEEDED
+    assert _work_item(harness, second.run_id).state in RETRYABLE_WORK_STATES
+    # One row, one call: the refused dispatch added neither.
+    assert _ledger_totals(harness) == (1, 0, 1)
+    assert [row["run_id"] for row in _ledger_rows(harness)] == [first.run_id]
+
+
+def test_a_failed_after_dispatch_attempt_settles_and_records_conservatively(
+    harness: _Harness,
+) -> None:
+    """A provider failure after the dispatch settles at the ceiling and records `unknown`."""
+    admitted = _start_job(harness)
+    harness.gateway.failure = ProviderFailure(
+        ErrorCode.PROVIDER_UNAVAILABLE, "synthetic provider refusal", retryable=False
+    )
+    reservations = _RecordingReservations(
+        _aggregate_port(harness, cap_micro_usd=10_000, per_call_ceiling=900)
+    )
+
+    tick = _worker(
+        harness, holder="worker:one", budget=_budget(harness, reservations, 900)
+    ).run_once(now=harness.clock.now)
+
+    assert tick.state is WorkItemState.FAILED
+    assert tick.called_provider is True
+    # The call crossed the request boundary, so the hold settles at its own ceiling, never at zero.
+    item = _work_item(harness, admitted.run_id)
+    assert item.state is WorkItemState.FAILED
+    assert item.reservation_id is None
+    assert item.reserved_cost_micros == 900
+    rows = _ledger_rows(harness)
+    assert len(rows) == 1
+    (row,) = rows
+    assert row["basis"] == SpendBasis.UNKNOWN.value
+    assert row["run_id"] == admitted.run_id
+    assert row["cost_micro_usd"] is None
+    assert (row["input_tokens"], row["output_tokens"]) == (None, None)
+    # A failed attempt named no model, which the row states instead of inventing one.
+    assert row["model"] == UNREPORTED_MODEL
+    assert _ledger_totals(harness) == (1, 0, 1)
 
 
 def test_a_retried_operation_is_executable_by_the_worker(harness: _Harness) -> None:
@@ -1753,6 +2058,9 @@ def test_an_enabled_application_composes_the_worker_with_the_reservation_port(
         # The worker holds exactly that port and a ceiling covering the run's whole call budget.
         assert budget.reservations is port
         assert budget.max_cost_micros == _expected_dispatch_ceiling()
+        # Its charges are recorded in the same application's spend ledger, which is the spend the
+        # next admission reads: a port without one would settle a hold and record nothing.
+        assert isinstance(budget.ledger, SqliteSpendLedger)
 
 
 def test_a_disabled_application_constructs_no_worker_and_no_reservation_port(
