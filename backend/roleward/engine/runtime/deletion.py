@@ -21,9 +21,15 @@ and every derived row built from it:
 * `idempotency_keys` — the replay guards of the removed runs;
 * `plan_documents`, `notebooks` and `lessons` — the derived documents and projections of the plan;
 * `passages` and their `passage_fts` rows — the lexical index cannot outlive its sources;
-* `projections` — every derived view, including the export cache;
+* `projections` — every derived view, including the export cache and the goal layer's `skill_path`,
+  `path_progress` and `goal_gap` rows;
+* `goals` — every version of the journey's own goal, which is journey data;
 * `spend_ledger` — the accounting rows of the removed runs;
 * the `journeys` row itself.
+
+The owner-scoped skill profile is deliberately **not** on that list. ADR-014 §3 makes the profile
+the learner's one durable onboarding record, so it outlives a journey: a journey deletion leaves it
+and only an account deletion removes it.
 
 The shared catalog (`canonical_entries`, `canonical_aliases`) and public or owner-scoped sources
 are not journey-owned, so they stay byte for byte. A row whose `journey_id` is `NULL` is outside
@@ -76,9 +82,16 @@ from roleward.engine.runtime.errors import ValidationFailure
 
 #: One count per store family a journey deletion touches, in the order a receipt records them.
 #:
-#: The names are the stored table names, not record types: `records` covers every version of every
-#: record type, so recording one count per record type would count the same table family twice.
-#: `journeys` is last because it is the row removed after every row that references it.
+#: The order is the one the data inventory states: journey-scoped families first, with the row each
+#: one references ahead of the row that references it, and the `goals` family beside the other
+#: journey-owned documents it belongs with. The names are the stored table names, not record types:
+#: `records` covers every version of every record type, so recording one count per record type would
+#: count the same table family twice. `journeys` is last because it is the row removed after every
+#: row that references it.
+#:
+#: `skill_profiles` is absent on purpose and must stay absent: a profile is owner-scoped (ADR-014
+#: §3), so it is not journey data, is never counted by a journey receipt and never removed with a
+#: journey. An account receipt states it instead.
 JOURNEY_DELETION_TABLES: Final[tuple[str, ...]] = (
     "records",
     "events",
@@ -88,6 +101,7 @@ JOURNEY_DELETION_TABLES: Final[tuple[str, ...]] = (
     "plan_documents",
     "notebooks",
     "lessons",
+    "goals",
     "passages",
     "passage_fts",
     "projections",
@@ -98,14 +112,17 @@ JOURNEY_DELETION_TABLES: Final[tuple[str, ...]] = (
 #: One count per store family an account deletion removes, in the order a receipt records them.
 #:
 #: It is the journey inventory followed by the account-owned families: the credential row, every
-#: session row and the receipts written before this deletion. `owners` is deliberately absent: the
-#: principal anchor stays so the account receipt written in the same transaction remains readable
-#: and scoped to the owner it describes (see `delete_account`).
+#: session row, the receipts written before this deletion and finally the owner-scoped skill
+#: profile, the one family only an account deletion reaches. Owner-scoped families come last because
+#: they are not journey data and a journey receipt never states them. `owners` is deliberately
+#: absent: the principal anchor stays so the account receipt written in the same transaction remains
+#: readable and scoped to the owner it describes (see `delete_account`).
 ACCOUNT_DELETION_TABLES: Final[tuple[str, ...]] = (
     *JOURNEY_DELETION_TABLES,
     "accounts",
     "sessions",
     "deletion_receipts",
+    "skill_profiles",
 )
 
 #: Safe text a receipt returned by an adapter that does not verify its own contents carries.

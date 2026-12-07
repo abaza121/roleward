@@ -57,6 +57,7 @@ from roleward.adapters.persistence.sqlite.metadata import (
     CANONICAL_ENTRIES,
     DELETION_RECEIPTS,
     EVENTS,
+    GOALS,
     IDEMPOTENCY_KEYS,
     JOURNEYS,
     LESSONS,
@@ -69,6 +70,7 @@ from roleward.adapters.persistence.sqlite.metadata import (
     PROJECTIONS,
     RECORDS,
     SESSIONS,
+    SKILL_PROFILES,
     SPEND_LEDGER,
 )
 from roleward.adapters.persistence.sqlite.store import (
@@ -1260,7 +1262,9 @@ def _account_inventory(engine: Engine, owner_id: str) -> dict[str, int]:
 
     Returns:
         Rows per `ACCOUNT_DELETION_TABLES` name, including the FTS rows of the owner's journey
-        passages, the replay guards linked through the owner's journey runs and the account rows.
+        passages, the replay guards linked through the owner's journey runs, the account rows and
+        the owner-scoped skill profile. The goal family is counted across every journey of the
+        owner, because an account deletion removes all of them.
     """
     with read_transaction(engine) as connection:
         run_ids = tuple(
@@ -1305,6 +1309,7 @@ def _account_inventory(engine: Engine, owner_id: str) -> dict[str, int]:
             "plan_documents": _count_owned_journey(connection, PLAN_DOCUMENTS, owner_id),
             "notebooks": _count_owned_journey(connection, NOTEBOOKS, owner_id),
             "lessons": _count_owned_journey(connection, LESSONS, owner_id),
+            "goals": _count_owned_journey(connection, GOALS, owner_id),
             "passages": _count_owned_journey(connection, PASSAGES, owner_id),
             "passage_fts": fts,
             "projections": _count_owned_journey(connection, PROJECTIONS, owner_id),
@@ -1313,6 +1318,9 @@ def _account_inventory(engine: Engine, owner_id: str) -> dict[str, int]:
             "accounts": _count_owner(connection, ACCOUNTS, owner_id),
             "sessions": _count_owner(connection, SESSIONS, owner_id),
             "deletion_receipts": _count_owner(connection, DELETION_RECEIPTS, owner_id),
+            # The profile is owner-scoped and has no journey column, so it is counted for the owner
+            # alone and never joined to a journey.
+            "skill_profiles": _count_owner(connection, SKILL_PROFILES, owner_id),
         }
 
 
