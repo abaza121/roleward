@@ -19,7 +19,7 @@
  */
 import { useState } from "react";
 import type { JSX } from "react";
-import { stepRows } from "./analysisProgress";
+import { STEP_STAGES, stepRows } from "./analysisProgress";
 import type {
   AnalysisKind,
   AnalysisOperationSummary,
@@ -53,6 +53,14 @@ const PHASE_TEXTS: Readonly<Record<StepPhase, string>> = {
   ready: "finished",
 };
 
+/** The predicate a stage the server has not published reads with; it is never completion. */
+const UNKNOWN_STEP = "is unknown: the server has not reported this stage";
+
+/** The in-progress hint a caller gets when it passes none of its own. */
+const DEFAULT_RUNNING_HINT =
+  "This analysis keeps running on the server if you close the page; reopening the goal reads " +
+  "the same operation rather than starting another one.";
+
 /** Props of the shared progress view. */
 export type AnalysisProgressProps = {
   /** The operation summary the status route published, unchanged. */
@@ -66,14 +74,30 @@ export type AnalysisProgressProps = {
   readonly onRetry?: () => void;
   /** Whether that explicit retry is in flight, which disables its control until it answers. */
   readonly retrying?: boolean;
+  /**
+   * Stages the caller expects this operation to publish, in addition to those it did.
+   *
+   * A caller that knows which stages its operation must report — a review always reports the advert,
+   * the experience and the gap stage — passes them so a stage the server has not published yet reads
+   * as an explicit unknown instead of disappearing from the list. The list is bounded to the three
+   * published stages and keeps their fixed order; a stage the summary does publish is rendered from
+   * the step exactly as it is without this prop.
+   */
+  readonly stages?: readonly StepStage[];
+  /**
+   * What reopening the surface reads, shown while the operation is in progress.
+   *
+   * Omitted by a caller whose surface is the goal page; a review passes its own sentence so the hint
+   * never sends the reader to another page.
+   */
+  readonly runningHint?: string;
 };
 
 /**
  * Reports whether one published state ends the operation without a presentable result.
  * @param state State a summary or a step published.
  * @returns True for the four non-success outcomes.
- */
-function isTerminalState(state: OperationState | string): boolean {
+ */function isTerminalState(state: OperationState | string): boolean {
   return (
     state === "partial" ||
     state === "needs_input" ||
@@ -114,6 +138,38 @@ function predicateOfStep(step: AnalysisStep): string {
     case "skipped":
       return "was skipped";
   }
+}
+
+/** One rendered row: a step the server published, or a stage the caller expects and it did not. */
+type ListedStep = {
+  /** Which stage this row is. */
+  readonly stage: StepStage;
+  /** The published step, or null when the server has not reported this stage. */
+  readonly step: AnalysisStep | null;
+};
+
+/**
+ * Lists the rows this render shows, in the fixed stage order.
+ *
+ * Without `stages` the list is exactly what the summary published, because an absent stage then means
+ * the operation has no such stage. With `stages` the caller's list is bounded to the three published
+ * stages and every listed stage appears: a stage the summary does not publish is carried with a null
+ * step, so the caller's own stages read as an unknown stage rather than as one that finished.
+ * @param summary The operation summary to read.
+ * @param stages Stages the caller expects, or undefined to list only what was published.
+ * @returns One entry per rendered row.
+ */
+function listedSteps(
+  summary: AnalysisOperationSummary,
+  stages: readonly StepStage[] | undefined,
+): readonly ListedStep[] {
+  if (stages === undefined) {
+    return stepRows(summary).map((row) => ({ stage: row.stage, step: row.step }));
+  }
+  return STEP_STAGES.filter((stage) => stages.includes(stage)).map((stage) => ({
+    stage,
+    step: summary.steps[stage] ?? null,
+  }));
 }
 
 /**
@@ -168,7 +224,6 @@ function currentStageOf(summary: AnalysisOperationSummary): StepStage | null {
 
 /**
  * Writes the one sentence the live region announces for the current milestone.
- *
  * The sentence names the current stage and its recorded phase, or the operation as a whole when no
  * published step occupies a stage. Every state and phase is decoded into words here, so the live
  * region never reads out an enum and never states a proportion of the work.
@@ -191,16 +246,21 @@ function sentenceFor(summary: AnalysisOperationSummary): string {
  *
  * The region is a labelled `section`, so it is reachable by name without adding a heading level the
  * surrounding page would have to accommodate. `aria-busy` is set exactly while the server's state is
- * still in progress; a decided operation reports that it is no longer busy.
- * @param props The summary, the optional explicit retry and whether that retry is in flight.
+ * still in progress; a decided operation reports that it is no longer busy. Every stage either reads
+ * from the step the server published for it or, when the caller names the stages it expects, as an
+ * explicit unknown — never as completion.
+ * @param props The summary, the optional explicit retry, its in-flight flag, the stages the caller
+ * expects and the sentence a reopening hint uses.
  * @returns The labelled progress region.
  */
 export function AnalysisProgress({
   summary,
   onRetry,
   retrying,
+  stages,
+  runningHint,
 }: AnalysisProgressProps): JSX.Element {
-  const rows = stepRows(summary);
+  const listed = listedSteps(summary, stages);
   const current = currentStageOf(summary);
   const sentence = sentenceFor(summary);
   const [announced, setAnnounced] = useState(sentence);
@@ -219,20 +279,22 @@ export function AnalysisProgress({
       <p className={styles.status} role="status">
         {announced}
       </p>
-      {rows.length === 0 ? (
+      {listed.length === 0 ? (
         <p className={styles.hint}>
           The server has published no stage for this operation yet, so this page names no stage.
         </p>
       ) : (
         <ol className={styles.steps}>
-          {rows.map((row) => (
+          {listed.map((row) => (
             <li
               aria-current={row.stage === current ? "step" : undefined}
               className={styles.step}
               key={row.stage}
             >
               <span className={styles.stepLabel}>{STAGE_LABELS[row.stage]}</span>{" "}
-              <span className={styles.stepState}>{predicateOfStep(row.step)}</span>
+              <span className={styles.stepState}>
+                {row.step === null ? UNKNOWN_STEP : predicateOfStep(row.step)}
+              </span>
               {row.stage === current && busy ? (
                 <span className={styles.badge}>In progress</span>
               ) : null}
@@ -252,12 +314,7 @@ export function AnalysisProgress({
           </button>
         </div>
       ) : null}
-      {inProgress ? (
-        <p className={styles.hint}>
-          This analysis keeps running on the server if you close the page; reopening the goal reads
-          the same operation rather than starting another one.
-        </p>
-      ) : null}
+      {inProgress ? <p className={styles.hint}>{runningHint ?? DEFAULT_RUNNING_HINT}</p> : null}
     </section>
   );
 }
