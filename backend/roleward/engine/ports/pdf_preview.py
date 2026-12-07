@@ -8,6 +8,17 @@ text, 10,000,000 PDF bytes, 20 pages and five seconds of parsing. This module is
 local fixture adapter is `roleward.adapters.pdf_preview`; operational scanning stays with
 S2-02/S6-04.
 
+Scanning vocabulary and the adapters behind it
+----------------------------------------------
+`PdfScanner` is the one scanner protocol and `ScanVerdict` the one verdict vocabulary: there is no
+second "document scanner" contract, and `DocumentScanner` is an alias for the same protocol for
+callers that spell it the other way. Two adapters implement it today, both in
+`roleward.adapters.pdf_preview`: `FixturePdfScanner`, which approves only registered synthetic
+content digests, and `UnconfiguredDocumentScanner`, which answers `UNAVAILABLE` for every payload
+because no operational scanner is configured in this milestone. An operational scanner is a new
+class behind this same protocol and is CP15/S2-02 work, not this milestone's; until one exists an
+unconfigured deployment refuses every document rather than previewing it unscanned.
+
 The gate order is the contract
 ------------------------------
 One function per gate lives here, so the order is stated once and an adapter cannot quietly reorder
@@ -453,12 +464,12 @@ class PreviewedDocument:
 class PdfScanner(Protocol):
     """What the engine requires from any upload scanner backend.
 
-    Implementations live behind this protocol so the I1 synthetic fixture scanner and the
-    operational scanner of S2-02/S6-04 stay interchangeable. A scanner answers about content, never
-    about a path: it receives the bytes the caller already bounded, so it cannot be talked into
-    reading another file, and it returns one closed verdict rather than free-form text. An
-    implementation that cannot answer returns `UNKNOWN` or `UNAVAILABLE`; returning something that
-    is not a `ScanVerdict` fails closed at the gate.
+    Implementations live behind this protocol so the I1 synthetic fixture scanner, this milestone's
+    unconfigured scanner and the operational scanner of S2-02/S6-04 stay interchangeable. A
+    scanner answers about content, never about a path: it receives the bytes the caller already
+    bounded, so it cannot be talked into reading another file, and it returns one closed verdict
+    rather than free-form text. An implementation that cannot answer returns `UNKNOWN` or
+    `UNAVAILABLE`; returning something that is not a `ScanVerdict` fails closed at the gate.
     """
 
     def scan(self, content: bytes) -> ScanVerdict:
@@ -471,6 +482,13 @@ class PdfScanner(Protocol):
             The verdict for exactly these bytes; only `ScanVerdict.CLEAN` permits parsing.
         """
         ...
+
+
+#: Alias for `PdfScanner`, so a caller that calls the seam a document scanner names the same thing.
+#:
+#: It is a type alias rather than a second protocol on purpose: one scanner contract means one
+#: place to add an operational adapter and one place where a fail-closed mistake could be made.
+DocumentScanner = PdfScanner
 
 
 @runtime_checkable
