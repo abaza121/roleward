@@ -44,15 +44,37 @@ and D15 adds `RequireSession` to LR-05 so an expired session does not drop the i
 
 ### LR-03 — Capture the regression baseline
 
-- [ ] **E · 1–1.5 h · S · No dependencies.** Record the agreed starting commit, existing browser checks, reference captures and any existing failures. Cross-check the privacy page’s claims about stored data, live mode and retention against current repository evidence. Give D the discrepancies with references.
-- [ ] **Accept** when each planned route has a baseline reference or an explicit evidence gap and each disputed data claim has a verification path.
-- [ ] **Verify** `npm run test:e2e -- tests/e2e/i5-journey.spec.ts tests/e2e/i5-mobile.spec.ts`. Cross-check the current Data and privacy code, the data inventory and CP14/CP15 records. Keep fixture vs mounted-route claims distinct.
+- [x] **E · 1–1.5 h · S · No dependencies.** Record the agreed starting commit, existing browser checks, reference captures and any existing failures. Cross-check the privacy page’s claims about stored data, live mode and retention against current repository evidence. Give D the discrepancies with references.
+- [x] **Accept** when each planned route has a baseline reference or an explicit evidence gap and each disputed data claim has a verification path.
+- [x] **Verify** `npm run test:e2e -- tests/e2e/i5-journey.spec.ts tests/e2e/i5-mobile.spec.ts`. Cross-check the current Data and privacy code, the data inventory and CP14/CP15 records. Keep fixture vs mounted-route claims distinct.
 
 Likely evidence — `docs/evidence/learning-revamp/baseline.md`.
 
+**Evidence.** Lane E `9c19022`, merged `6c23e98`. `docs/evidence/learning-revamp/baseline.md`
+records the base `fbe7e09`, the 16-route coverage table (five routes have no CP14 capture,
+thirteen lack a 375 reference), and 25 audited privacy claims: 15 supported, 10 stale across nine
+defects (no live transport, no route writes, no CV/source/assessment records, telemetry field list,
+retention/purge, backup sentence, inventory/CP15 rows). Acceptance re-run in the integration tree at
+`6c23e98`: `npm run test:e2e -- tests/e2e/i5-journey.spec.ts tests/e2e/i5-mobile.spec.ts` →
+17 passed (13.5s); `npm run test -- --run src/features/settings/SettingsDataPage.test.tsx` → 17
+passed. Lane run also recorded 734 unit tests, typecheck and lint clean. The foreign Vite listener on
+`[::1]:5173` (PID 40236, integration checkout, started 2026-12-05) was reported and left running; it
+does not bind IPv4, so the suite started its own `127.0.0.1` server. Mounted-route persistence and
+live provider remain unproved.
+
 ### R1 — Design and feasibility checkpoint
 
-- [ ] Review the narrow and desktop concepts, approve the visual direction for implementation and record the launch boundary and limitations. A, B and E publish their decisions so all five lanes can proceed from the same baseline.
+- [x] Review the narrow and desktop concepts, approve the visual direction for implementation and record the launch boundary and limitations. A, B and E publish their decisions so all five lanes can proceed from the same baseline.
+
+**R1 record (internal, owner offline).** Visual direction accepted for implementation as
+provisional: tokens, type scale, surface rules and the five concept boards are settled in
+`docs/evidence/learning-revamp/visual-direction.md`; the exact-launch boundary is settled in
+`docs/evidence/learning-revamp/activity-launch.md`; the regression baseline and route coverage are in
+`docs/evidence/learning-revamp/baseline.md`. Limitations carried forward: ADR-016's visual/content
+reference is absent (LR-18's landing slice parks if it truly needs it); ten stale privacy claims are
+assigned to LR-17; five routes have no CP14 capture and thirteen lack a 375 reference; no
+mounted-route persistence or live-provider evidence; owner approval and CP14/CP15 signoff are not
+claimed.
 
 ## First parallel implementation
 
