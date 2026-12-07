@@ -9,7 +9,7 @@
   default response or nearby version. A key that is not registered raises the adapter's explicit
   `MissingFixtureError`; nothing falls back to another entry.
 * **Version binding.** The manifest metadata states the binding the entries carry: prompt version
-  `v1`, the output schema identity, the analysis policy the analyst task pins, and the frozen
+  `v3`, the output schema identity, the analysis policy the analyst task pins, and the frozen
   `backend-01` fixture scenario. The shared entry shape is unchanged, so an entry carries only
   identifiers, a version, a relative response path and optional recorded usage.
 * **Recoverable limitation.** An unsupported input — a job advert or CV that is not `backend-01` —
@@ -71,9 +71,9 @@ JOB_SCHEMA: Final[str] = job_analysis.JobAnalystProposal.__name__
 CANDIDATE_TASK: Final[str] = candidate_analysis.CANDIDATE_TASK
 CANDIDATE_SCHEMA: Final[str] = candidate_analysis.CandidateAnalystProposal.__name__
 
-#: Prompt version the manifest binds to both analyst entries: `v2` is the current binding, and the
-#: `v1` entries stay registered and readable beside it.
-PROMPT_VERSION: Final[str] = "v2"
+#: Prompt version the manifest binds to both analyst entries: `v3` is the current binding, and the
+#: `v1` and `v2` entries stay registered and readable beside it.
+PROMPT_VERSION: Final[str] = "v3"
 
 #: Reviewed catalog version the committed seed document and the stored catalog both carry. The
 #: analyst attempts here prove manifest registration and resolution, so they pin the version without
@@ -428,7 +428,7 @@ def test_the_manifest_metadata_binds_the_prompt_schema_policy_and_scenario() -> 
     description = load_prompt_manifest().description
 
     for required in (
-        "Prompt version v2 is the current binding",
+        "Prompt version v3 is the current binding",
         "stay registered and readable",
         "backend-01",
         JOB_SCHEMA,
@@ -562,8 +562,8 @@ def test_the_registered_candidate_response_commits_a_reviewable_analysis() -> No
         ("analyse-cover-letter", job_analysis.JobAnalystProposal, PROMPT_VERSION),
         (JOB_TASK, candidate_analysis.CandidateAnalystProposal, PROMPT_VERSION),
         (CANDIDATE_TASK, job_analysis.JobAnalystProposal, PROMPT_VERSION),
-        (JOB_TASK, job_analysis.JobAnalystProposal, "v3"),
-        (CANDIDATE_TASK, candidate_analysis.CandidateAnalystProposal, "v3"),
+        (JOB_TASK, job_analysis.JobAnalystProposal, "v4"),
+        (CANDIDATE_TASK, candidate_analysis.CandidateAnalystProposal, "v4"),
     ],
 )
 def test_an_unregistered_key_raises_the_explicit_missing_fixture_error(
