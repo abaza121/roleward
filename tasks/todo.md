@@ -234,19 +234,25 @@ Likely files — `src/features/assessment/AssessmentPage.tsx`, `AssessmentPage.m
 
 ### LR-16 — Put the export action first
 
-- [ ] **C · 1–1.5 h · M · LR-04.** Lead with **Download for Obsidian**, the applicable plan version and important warnings. Put the preview, section inventory and technical metadata in readable secondary views.
-- [ ] **Accept** when a learner can download the committed file directly, see material omissions before downloading and navigate the preview by keyboard. The export artefact remains byte-identical for a fixed committed version.
-- [ ] **Verify** `npm run test -- --run src/features/export` and the export download fixture in `i5-journey.spec.ts`. Compare the response fixture or intercepted bytes as appropriate.
+- [x] **C · 1–1.5 h · M · LR-04.** Lead with **Download for Obsidian**, the applicable plan version and important warnings. Put the preview, section inventory and technical metadata in readable secondary views.
+- [x] **Accept** when a learner can download the committed file directly, see material omissions before downloading and navigate the preview by keyboard. The export artefact remains byte-identical for a fixed committed version.
+- [x] **Verify** `npm run test -- --run src/features/export` and the export download fixture in `i5-journey.spec.ts`. Compare the response fixture or intercepted bytes as appropriate.
 
 Likely files — `src/features/export/ExportPage.tsx`, `ExportPage.module.css`, `ExportDownload.tsx`, `ExportPage.test.tsx`.
 
+**Evidence.** Lane G `747ceb1`, merged `3439388`. The ready page now leads with **Download the note** (plan version and served filename as labelled facts), then **Warnings this render raised**, **What this export leaves out**, **The artefact this render filed**, the preview, the eight sections and the metadata-only sources. Empty, failed, stale, oversized and refused states are untouched, and the download still uses the same hook and `saveDownload` with the server-declared `journey-export-plan-v<version>.md`. Integration `npm run test -- --run src/features/export` → 32 passed.
+
+
 ### LR-17 — Reconcile the privacy surface
 
-- [ ] **D · 1.5–2 h · M · LR-03, LR-04.** Verify the claims flagged in the baseline and replace stale build descriptions with supported statements. Show the data restrictions and direct links to relevant controls. Keep typed confirmations, scoped consequences, receipts and actual retention limitations accessible.
-- [ ] **Accept** when each revised material claim can be traced to the current implementation or approved privacy position, and keyboard users can reach the account, journey and source controls. Unresolved retention decisions remain explicit.
-- [ ] **Verify** `npm run test -- --run src/features/settings`, review CP15 and the inventory, and exercise the fixture deletion/receipt browser cases. Record mounted-route evidence separately if used.
+- [x] **D · 1.5–2 h · M · LR-03, LR-04.** Verify the claims flagged in the baseline and replace stale build descriptions with supported statements. Show the data restrictions and direct links to relevant controls. Keep typed confirmations, scoped consequences, receipts and actual retention limitations accessible.
+- [x] **Accept** when each revised material claim can be traced to the current implementation or approved privacy position, and keyboard users can reach the account, journey and source controls. Unresolved retention decisions remain explicit.
+- [x] **Verify** `npm run test -- --run src/features/settings`, review CP15 and the inventory, and exercise the fixture deletion/receipt browser cases. Record mounted-route evidence separately if used.
 
 Likely files — `src/features/settings/SettingsDataPage.tsx`, `SettingsDataPage.module.css`, `SettingsDataPage.test.tsx` and the data inventory if a verified factual correction affects it.
+
+**Evidence.** Lane D `a60ca05`, merged `c0f2919`. Claims 1–7 and the inventory staleness are corrected from the tree: the operator-mode live transport, the five committed content families with evidence minted only by an accepted evaluation, the per-event telemetry allowlist, the operator-run `purge-retention` command with its three unscheduled windows, and the backup route scoped to copies inside 14 days. The page leads with a labelled four-fact summary and direct links to the account, journey, source-selection and export controls; every mounted confirmation, refusal and receipt is unchanged. `docs/privacy/data-inventory.md` is reconciled with its own correct rows and cites the tree. The **retention label is deliberately unchanged** (owner-gated; `.orca/owner-questions.md` Q-LR-007) and is the one remaining stale claim. Integration `npm run test -- --run src/features/settings` → 37 passed.
+
 
 ### LR-18 — Give the public landing a visual hierarchy
 
@@ -300,7 +306,9 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | INF-D03 | A `oystercatcher` | `1e78464` | `1089774` | merged; 58 focused tests; digest over pins, closed eligibility reasons, idempotency key excluded |
 | INF-E01 | C `skate` | `98498ab` | `3729899` | merged; 57 focused tests, fixtures clean; five scripted stage cases |
 | INF-E02 | A `oystercatcher` | `13984db` | `857e987` | merged; 105 focused tests; 11 closed scope samples over the lesson case and its two pinned passages |
-| INF-C03 | E `sandworm` | — | — | dispatched: streaming TTFT diagnostic transport (fixture SSE, no default) |
+| INF-C03 | E `sandworm` | `c2cf26a` | `50df146` | merged; 53 adapter+telemetry tests; stream observation with TTFT None when no content delta, usage None when unreported, assembled text through the same strict validation |
+| INF-C04 | E `sandworm` | — | — | dispatched: scripted benchmark CLI |
+| INF-B03 | G `prawn` | — | — | dispatched: goal advert progress from the durable contract, with the synchronous fallback |
 
 ### Repair cards
 
@@ -309,7 +317,8 @@ not a new feature and it never weakens a check.
 
 | Card | Lane | Worker commit | Merge commit | Status |
 | --- | --- | --- | --- | --- |
-| LR-09R | B `terrapin` | — | — | dispatched: stub the documented `404` on `**/api/v1/journeys/*/progress` in `shell.spec.ts`; rerun shell, i2–i4 and i5 |
+| LR-09R | B `terrapin` | `37f675a` | `9c64d24` | merged; shell 17/17, i2-i4-journey 10/10, i5-journey+i5-golden 14/14. One narrow named gate predicate (`isPlanlessProgressResourceLog`) for the documented absence; one `STUB_NOT_FOUND` constant |
+| LR-09S | B `terrapin` | — | — | dispatched: answer `GET …/progress` with the documented `404` in the i1 fixture server and name it in `EXPECTED_RESOURCE_FAILURES`; the last failing browser test in the serial gate |
 | LR-10R | B `terrapin` | `35dfa49` | `2ab75df` | merged; `notebook-layout` 10/10, `i2-i4-journey` 10/10 |
 | LR-BR-01 | B `terrapin` | `c7c8725` | `18a6a95` | merged; integration `i5-journey` 9/9 and `i5-golden` 5/5 (14 passed) |
 
