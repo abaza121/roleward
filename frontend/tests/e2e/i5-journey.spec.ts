@@ -3,6 +3,7 @@ import { expect, test as base } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import { readTextFile } from "./fixtures/api-server";
 import {
+  ACTIVITY,
   EMAIL,
   EVALUATION,
   ATTEMPT_RESPONSE,
@@ -207,6 +208,26 @@ async function signInAt(page: Page, target: string): Promise<void> {
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL((url) => url.pathname === target);
+}
+
+/**
+ * Reports whether one locator's element comes before another in the document.
+ *
+ * The ready notebook's rubric sits above the lesson body rather than inside it, and document order is
+ * the structural fact the new hierarchy promises.
+ * @param page Page the two elements belong to.
+ * @param first Element expected earlier in document order.
+ * @param second Element expected later in document order.
+ * @returns True when the browser reports `first` preceding `second`.
+ */
+async function precedes(page: Page, first: Locator, second: Locator): Promise<boolean> {
+  return page.evaluate(
+    ([earlier, later]) =>
+      earlier !== null &&
+      later !== null &&
+      (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+    [await first.elementHandle(), await second.elementHandle()] as const,
+  );
 }
 
 /**
@@ -789,13 +810,26 @@ test("test_one_assessment_runs_and_its_progress_reads_back_separately_from_the_s
   // Arrange: the notebook is opened from the journey, which is where the lesson's frozen target
   // lives. The step fold records a `done` learn step while the skill it teaches is only practising.
   await signInAt(page, "/app/journey/notebook");
-  await expect(page.getByRole("heading", { level: 1, name: "Notebook and tutor" })).toBeVisible();
+  // The ready page's one top-level heading names the activity the session started on.
+  await expect(page.getByRole("heading", { level: 1, name: ACTIVITY.title })).toBeVisible();
   const lesson = page.getByRole("region", { name: "Lesson" });
   await expect(lesson).toBeVisible();
-  await expect(lesson.getByRole("heading", { name: RUBRIC.criteria[0]?.statement ?? "" })).toBeVisible();
+  // The rubric is the page header's since LR-10: it is listed above the lesson body, not inside the
+  // card, and it carries the criterion the assessment step judges the response against.
+  const notebookRubric = page.getByRole("region", {
+    name: "The rubric your answer is judged against",
+  });
+  await expect(notebookRubric).toBeVisible();
+  await expect(
+    notebookRubric.getByRole("heading", { name: RUBRIC.criteria[0]?.statement ?? "" }),
+  ).toBeVisible();
+  await expect(
+    lesson.getByRole("region", { name: "The rubric your answer is judged against" }),
+  ).toHaveCount(0);
+  expect(await precedes(page, notebookRubric, lesson)).toBe(true);
 
-  // Act: the lesson's one action opens the assessment step with its frozen target.
-  await lesson.getByRole("link", { name: "Write an answer for this lesson" }).click();
+  // Act: the page's one action opens the assessment step with its frozen target.
+  await page.getByRole("link", { name: "Write an answer for this lesson" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Assess your work" })).toBeVisible();
 
   // Assert: the whole rubric is readable before the learner types, and the target is frozen.
@@ -1127,9 +1161,9 @@ test("test_the_whole_journey_holds_at_375_px_with_reduced_motion", async ({ page
   await expectFits("the progress page", "Progress");
 
   await page.goto("/app/journey/notebook");
-  await expect(page.getByRole("heading", { level: 1, name: "Notebook and tutor" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: ACTIVITY.title })).toBeVisible();
   await expect(page.getByRole("region", { name: "Lesson" })).toBeVisible();
-  await expectFits("the notebook page", "Notebook and tutor");
+  await expectFits("the notebook page", ACTIVITY.title);
 
   await page.goto("/app/journey/export");
   await expect(page.getByRole("heading", { level: 1, name: "Export" })).toBeVisible();

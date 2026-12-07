@@ -4,7 +4,7 @@ import type { ConsoleMessage, Locator, Page } from "@playwright/test";
 
 /**
  * Browser proof of the notebook's chat-first layout: three named landmarks at a desktop width, the
- * lesson card open with its rubric before submission, a drawer operated by keyboard alone, the
+ * rubric above the open lesson card before submission, a drawer operated by keyboard alone, the
  * docked composer, and the same page at 375 px.
  *
  * **Why the API is stubbed.** The layout and accessibility contract this file proves does not depend
@@ -232,6 +232,14 @@ const LESSON = {
   version: LESSON_VERSION,
 };
 
+/**
+ * Accessible name of the page header's rubric region.
+ *
+ * LR-10 moved the rubric out of the lesson card and above the reading, so the region is the page's
+ * and its heading is the only thing that names it.
+ */
+const RUBRIC_REGION = "The rubric your answer is judged against";
+
 /** The rubric the session started on, with the flag and the evidence a criterion carries. */
 const RUBRIC = {
   schema_version: 1,
@@ -250,11 +258,19 @@ const RUBRIC = {
   ],
 };
 
+/**
+ * Title of the activity the session start publishes.
+ *
+ * The ready page's one top-level heading names this activity rather than the page, so every heading
+ * assertion here reads the title the fixture itself publishes instead of a second copy of it.
+ */
+const ACTIVITY_TITLE = "Synthetic recording activity";
+
 /** The activity the session start publishes. */
 const ACTIVITY = {
   schema_version: 1,
   id: ACTIVITY_ID,
-  title: "Synthetic recording activity",
+  title: ACTIVITY_TITLE,
   activity_type: "exercise",
   deliverable: "One paragraph.",
   depends_on: [],
@@ -617,18 +633,38 @@ test.afterEach(() => {
 });
 
 /**
- * Opens the notebook and waits for the lesson card, so a measurement never runs mid-bootstrap.
+ * Opens the notebook and waits for the ready state, so a measurement never runs mid-bootstrap.
  * @param page The browser page under test.
- * @returns The notebook's one top-level heading.
+ * @returns The notebook's one top-level heading, which names the activity once it is ready.
  */
 async function openNotebook(page: Page): Promise<Locator> {
   await page.goto("/app/journey/notebook");
-  const heading = page.getByRole("heading", { level: 1, name: "Notebook and tutor" });
-  await expect(heading).toBeVisible();
+  const heading = page.getByRole("heading", { level: 1, name: ACTIVITY_TITLE });
+  await expect(heading).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("region", { name: "Lesson", exact: true })).toBeVisible({
     timeout: 30_000,
   });
   return heading;
+}
+
+/**
+ * Reports whether one locator's element comes before another in the document.
+ *
+ * The ready notebook's rubric sits above the lesson body rather than inside it, and this is the
+ * contract a bounding box cannot prove: both regions are in one column, and the order is structural.
+ * @param page Page the two elements belong to.
+ * @param first Element expected earlier in document order.
+ * @param second Element expected later in document order.
+ * @returns True when the browser reports `first` preceding `second`.
+ */
+async function precedes(page: Page, first: Locator, second: Locator): Promise<boolean> {
+  return page.evaluate(
+    ([earlier, later]) =>
+      earlier !== null &&
+      later !== null &&
+      (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+    [await first.elementHandle(), await second.elementHandle()] as const,
+  );
 }
 
 test.describe("the notebook at a desktop width", () => {
@@ -666,40 +702,60 @@ test.describe("the notebook at a desktop width", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
   });
 
-  test("shows the lesson card open with its whole rubric before anything is submitted", async ({
+  test("shows the whole rubric above the open lesson before anything is submitted", async ({
     page,
   }) => {
     // Arrange and act
     await openNotebook(page);
     const lesson = page.getByRole("region", { name: "Lesson", exact: true });
+    const rubric = page.getByRole("region", { name: RUBRIC_REGION });
 
-    // Assert: the card is expanded by default, and the rubric is visible with nothing submitted.
+    // Assert: the card is expanded by default, and the rubric is on the page with nothing submitted:
+    // its heading, every criterion, the observable evidence and the criterion's flag.
     const toggle = lesson.getByRole("button", { name: "Collapse the lesson" });
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await expect(lesson.getByRole("region", { name: "How the work will be judged" })).toBeVisible();
-    await expect(lesson.getByRole("heading", { name: /Criterion 1:/ })).toBeVisible();
-    await expect(lesson.getByText("required", { exact: true })).toBeVisible();
+    await expect(rubric).toBeVisible();
+    await expect(rubric.getByRole("heading", { name: RUBRIC_REGION })).toBeVisible();
+    await expect(rubric.getByRole("heading", { name: /Criterion 1:/ })).toBeVisible();
+    await expect(
+      rubric.getByText("The paragraph names the outcome and the passage that supports it."),
+    ).toBeVisible();
+    await expect(rubric.getByText("required", { exact: true })).toBeVisible();
     await expect(lesson.getByRole("region", { name: "Reading" })).toBeVisible();
     await expect(lesson.getByRole("region", { name: "Exercise" })).toBeVisible();
 
-    // Assert: the assessment action is inside the card, not beside it.
-    await expect(lesson.getByRole("link", { name: "Write an answer for this lesson" })).toBeVisible();
+    // Assert: the rubric is the page header's, and it comes before the lesson body in document order.
+    expect(await precedes(page, rubric, lesson)).toBe(true);
+
+    // Assert: the assessment action is above the rubric, and the card carries no second copy of it.
+    const action = page.getByRole("link", { name: "Write an answer for this lesson" });
+    await expect(action).toBeVisible();
+    await expect(lesson.getByRole("link", { name: "Write an answer for this lesson" })).toHaveCount(
+      0,
+    );
+    expect(await precedes(page, action, rubric)).toBe(true);
 
     // Assert: the lesson prints no inline citation marker; the rail keeps it one click away.
     await expect(lesson.getByRole("button", { name: /Source [0-9]+:/ })).toHaveCount(0);
     const railCitation = page.getByRole("region", { name: "Citations in this activity" });
     await expect(railCitation.getByRole("button", { name: /Source 1:/ })).toBeVisible();
 
-    // Act and assert: the learner collapses it from the keyboard, and expands it again.
+    // Act and assert: the learner collapses the card from the keyboard. The reading and its exercise
+    // leave the document, while the rubric, which is the page's and not the card's, stays visible.
     await page.getByRole("button", { name: "Collapse the lesson" }).focus();
     await page.keyboard.press("Enter");
     await expect(lesson.getByRole("button", { name: "Expand the lesson" })).toHaveAttribute(
       "aria-expanded",
       "false",
     );
-    await expect(lesson.getByRole("region", { name: "How the work will be judged" })).toHaveCount(0);
+    await expect(lesson.getByRole("region", { name: "Reading" })).toHaveCount(0);
+    await expect(lesson.getByRole("region", { name: "Exercise" })).toHaveCount(0);
+    await expect(rubric).toBeVisible();
+    await expect(rubric.getByRole("heading", { name: /Criterion 1:/ })).toBeVisible();
     await page.keyboard.press("Enter");
-    await expect(lesson.getByRole("region", { name: "How the work will be judged" })).toBeVisible();
+    await expect(lesson.getByRole("region", { name: "Reading" })).toBeVisible();
+    await expect(lesson.getByRole("region", { name: "Exercise" })).toBeVisible();
+    await expect(rubric).toBeVisible();
   });
 
   test("opens a drawer from the keyboard, moves focus in and closes on Escape to the opener", async ({
