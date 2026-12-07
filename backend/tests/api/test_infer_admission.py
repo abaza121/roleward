@@ -31,7 +31,7 @@ import threading
 from collections.abc import Generator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
 import pytest
 import sqlalchemy as sa
@@ -456,10 +456,11 @@ def _tamper_pins(engine: Engine, run_id: str) -> None:
     document: dict[str, object] = json.loads(json.dumps(rows[0].input_versions))
     group = document[ADMISSION_GROUP]
     assert isinstance(group, dict)
-    pins = group["inputs"]
-    assert isinstance(pins, list) and pins
+    # The document is untrusted JSON; the cast names the shape the assertion above proved, so the
+    # element type is concrete rather than an unknown list element.
+    pins = cast("list[dict[str, object]]", group["inputs"])
+    assert pins
     first = pins[0]
-    assert isinstance(first, dict)
     first["content_hash"] = "0" * 64
     with write_transaction(engine) as connection:
         connection.execute(
@@ -870,11 +871,13 @@ def test_the_queue_row_carries_no_source_text_or_provider_payload(engine: Engine
     stored = json.dumps(
         {
             "work_items": [
-                {str(column): str(value) for column, value in row._mapping.items()}
+                # `Row._mapping` is SQLAlchemy's documented accessor for a row as a mapping.
+                {str(column): str(value) for column, value in row._mapping.items()}  # pyright: ignore[reportPrivateUsage]
                 for row in _work_item_rows(engine)
             ],
             "runs": [
-                {str(column): str(value) for column, value in row._mapping.items()}
+                # `Row._mapping` is SQLAlchemy's documented accessor for a row as a mapping.
+                {str(column): str(value) for column, value in row._mapping.items()}  # pyright: ignore[reportPrivateUsage]
                 for row in _run_rows(engine)
             ],
             "keys": [list(entry) for entry in _key_rows(engine)],
