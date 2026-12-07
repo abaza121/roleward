@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NextAction, NextActionReport } from "../../api/progress";
+import type { PathProgress, ProgressReport } from "../../api/pathProgress";
 import type { ReadinessItem, ReadinessReport } from "../../api/readiness";
 import {
   failureBody,
@@ -16,15 +18,16 @@ import { ProgressPage } from "./ProgressPage";
  * Page tests for the progress dashboard.
  *
  * Every value is synthetic: identifiers are invented, the requirement rows describe an invented
- * practice project, and no evidence identifier names a real record. The progress and readiness stubs
- * answer in the envelopes the contract publishes, so each assertion is about the page's behaviour
- * rather than about a hand-built document.
+ * practice project, and no evidence identifier names a real record. The progress, readiness and
+ * path-progress stubs answer in the envelopes the contract publishes, so each assertion is about the
+ * page's behaviour rather than about a hand-built document.
  *
  * The tests are the page's acceptance: the runtime's recommendation rendered verbatim and pinned,
- * the honest wording of an absent recommendation, coverage counts that stay in their own
+ * the honest wording of an absent recommendation, the recorded work and stored skill evidence shown
+ * above the pinned provenance with their own states, coverage counts that stay in their own
  * preparation-evidence region with the review flag intact and the demonstrated evidence linked to a
- * same-page register, the announced states of both reads, the limitation panel's claims, and the
- * absence of any completion count, attempt count, score or prediction.
+ * same-page register, the announced states of all three reads, the limitation panel's remaining
+ * claims, and the absence of any percentage, score or readiness figure.
  */
 
 /** Path the page reads for the next-action report, built the way the API module builds it. */
@@ -32,6 +35,9 @@ const PROGRESS_PATH = `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}/progre
 
 /** Path the page reads for the readiness report that supplies the coverage counts. */
 const READINESS_PATH = `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}/readiness`;
+
+/** Path the page reads for the recorded work and stored skill evidence of the journey's path. */
+const PATH_PROGRESS_PATH = `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}/path/progress`;
 
 /** Approved plan both synthetic documents belong to. */
 const PLAN_ID = "plan:0190f410-0000-7000-8000-abcdefabcdef";
@@ -187,12 +193,71 @@ const COVERAGE_REPORT: ReadinessReport = {
 /**
  * Builds the two request paths for one plan version pin.
  * @param planVersion Pin to append, or null for the active version.
- * @returns The paths the page's two reads address.
+ * @returns The paths the page's two plan-pinned reads address.
  */
 function pathsFor(planVersion: number | null): { readonly progress: string; readonly readiness: string } {
   const query = planVersion === null ? "" : `?plan_version=${String(planVersion)}`;
   return { progress: `${PROGRESS_PATH}${query}`, readiness: `${READINESS_PATH}${query}` };
 }
+
+/**
+ * Watermark the path-progress read was folded at, deliberately different from the recommendation's.
+ */
+const PATH_WATERMARK = 63;
+
+/** Path version the synthetic path-progress document belongs to. */
+const PATH_VERSION = 2;
+
+/** Goal version the synthetic step fold was derived under. */
+const GOAL_VERSION = 1;
+
+/** Stored skill identifier the recorded-progress region reports, invented for this file. */
+const SKILL_DEMONSTRATED = "skill:0190f410-c000-7000-8000-abcdefabcdef";
+
+/** Evidence record the stored skill row names, distinct from the recommendation's evidence. */
+const SKILL_EVIDENCE = "evidence:0190f410-d000-7000-8000-abcdefabcdef";
+
+/** The path-progress report the default stub answers with, as the route publishes it. */
+const PATH_REPORT: ProgressReport = {
+  watermark: PATH_WATERMARK,
+  plan_version: PLAN_VERSION,
+  path_version: PATH_VERSION,
+  counts: {
+    planned_activities: 8,
+    completed_activities: 3,
+    attempts: 2,
+    accepted_evaluations: 1,
+  },
+  learned_minutes: 90,
+  planned_minutes: 480,
+  skills: [
+    {
+      skill_id: SKILL_DEMONSTRATED,
+      state: "demonstrated",
+      evidence_ids: [SKILL_EVIDENCE],
+      objective_ids: [OBJECTIVE_A],
+      watermark: PATH_WATERMARK,
+    },
+  ],
+  demonstrated: 1,
+  needs_review: 0,
+  not_assessed: 0,
+};
+
+/** The whole path-progress document the default stub answers with. */
+const PATH_PROGRESS: PathProgress = {
+  schema_version: 1,
+  progress_check: {
+    schema_version: 1,
+    path_version: PATH_VERSION,
+    goal_version: GOAL_VERSION,
+    watermark: PATH_WATERMARK,
+    steps: [],
+    next_step: null,
+    reason: null,
+  },
+  progress_report: PATH_REPORT,
+};
 
 /** Props of one mounted page instance. */
 type RenderOptions = {
@@ -200,10 +265,14 @@ type RenderOptions = {
   readonly progressStubs?: readonly ApiStub[];
   /** Stubs answering the readiness route; the default answers with the coverage report. */
   readonly coverageStubs?: readonly ApiStub[];
+  /** Stubs answering the path-progress route; the default answers with the recorded progress. */
+  readonly pathStubs?: readonly ApiStub[];
   /** Report the default progress stub answers with. */
   readonly report?: NextActionReport;
   /** Report the default coverage stub answers with. */
   readonly coverage?: ReadinessReport;
+  /** Document the default path-progress stub answers with. */
+  readonly pathProgress?: PathProgress;
   /** Plan version pin passed to the page, or null for the active version. */
   readonly planVersion?: number | null;
 };
@@ -212,7 +281,8 @@ type RenderOptions = {
  * Mounts the page with one stubbed fetch table.
  *
  * The page takes the journey identifier and the pin as props and reads no router state, so a test
- * renders it directly instead of editing the application's route table.
+ * renders it directly instead of editing the application's route table. It is mounted in a
+ * `MemoryRouter` because the recorded-progress summary's one control is a router link.
  * @param options Stubs to answer with, the payloads the default stubs carry and the pin.
  * @returns Nothing; the page is rendered into the testing document.
  */
@@ -234,9 +304,20 @@ function renderPage(options: RenderOptions = {}): void {
           jsonResponse(200, successBody(options.coverage ?? COVERAGE_REPORT)),
       },
     ]),
+    ...(options.pathStubs ?? [
+      {
+        path: PATH_PROGRESS_PATH,
+        respond: () =>
+          jsonResponse(200, successBody(options.pathProgress ?? PATH_PROGRESS)),
+      },
+    ]),
   ];
   vi.stubGlobal("fetch", stubFetch(stubs));
-  render(<ProgressPage journeyId={JOURNEY_ID} planVersion={planVersion} />);
+  render(
+    <MemoryRouter>
+      <ProgressPage journeyId={JOURNEY_ID} planVersion={planVersion} />
+    </MemoryRouter>,
+  );
 }
 
 /**
@@ -253,6 +334,29 @@ async function recommendation(): Promise<HTMLElement> {
  */
 async function preparation(): Promise<HTMLElement> {
   return await screen.findByRole("region", { name: "Preparation evidence for requirements" });
+}
+
+/**
+ * Waits for the settled recorded-progress summary and returns its "What you did" section.
+ * @returns The labelled recorded-work section.
+ */
+async function recordedWork(): Promise<HTMLElement> {
+  return await screen.findByRole("region", { name: "What you did" });
+}
+
+/**
+ * Reads one fact's value from a region's definition list.
+ * @param region Region that carries the fact.
+ * @param term Exact label the fact was rendered with.
+ * @returns The value text beside the label.
+ * @throws Error If the region carries no such term or the term has no value.
+ */
+function factValue(region: HTMLElement, term: string): string {
+  const value = within(region).getByText(term).nextElementSibling;
+  if (value === null) {
+    throw new Error(`no value for ${term}`);
+  }
+  return value.textContent ?? "";
 }
 
 /**
@@ -454,6 +558,7 @@ describe("ProgressPage", () => {
     renderPage();
 
     // Act
+    const panel = await recommendation();
     const groups = await coverageGroups();
     const row = rowOf(groups.adequate, REQUIREMENT_DEMONSTRATED);
     const link = within(row).getByRole("link", { name: EVIDENCE_SHARED });
@@ -468,10 +573,20 @@ describe("ProgressPage", () => {
     expect(within(entry).getByText(REQUIREMENT_PARTIAL)).toBeDefined();
     expect(within(entry).getByText("The next action")).toBeDefined();
     expect(within(register).getByText(EVIDENCE_DEMONSTRATED)).toBeDefined();
-    for (const anchor of screen.getAllByRole("link")) {
+    // Every evidence link stays inside this page; the one owning-view link opens the path instead.
+    for (const anchor of [
+      ...within(panel).getAllByRole("link"),
+      ...within(groups.adequate).getAllByRole("link"),
+      ...within(groups.partial).getAllByRole("link"),
+    ]) {
       expect(anchor.getAttribute("href") ?? "").toMatch(/^#/);
       expect(anchor.getAttribute("href") ?? "").not.toMatch(/rubric/i);
     }
+    expect(
+      within(await screen.findByRole("region", { name: "What your evidence supports" }))
+        .getByRole("link", { name: "Open the path" })
+        .getAttribute("href"),
+    ).toBe("/app/journey/path");
     expect(
       within(groups.adequate).getByText("No evidence identifier is recorded for this requirement."),
     ).toBeDefined();
@@ -493,21 +608,25 @@ describe("ProgressPage", () => {
     expect(screen.queryByText(/rubric:/i)).toBeNull();
   });
 
-  it("adds no percentage, score, completion count or attempt count", async () => {
+  it("renders no percentage, score or readiness figure", async () => {
     // Arrange
     renderPage();
 
     // Act
     const panel = await recommendation();
     const evidence = await preparation();
+    const did = await recordedWork();
     const page = screen.getByRole("region", { name: "Progress" });
 
-    // Assert neither region carries a derived figure or a progress element.
-    for (const region of [panel, evidence]) {
-      expect(region.textContent ?? "").not.toMatch(/\d+%/);
-      expect(region.textContent ?? "").not.toMatch(/\bscore\b/i);
-      expect(region.textContent ?? "").not.toMatch(/\bcompleted\b/i);
-      expect(region.textContent ?? "").not.toMatch(/\d+\s+of\s+\d+/);
+    // Assert the recorded counts come from the path report as separate facts, and no region turns
+    // a read into a percentage, a score or a readiness figure.
+    expect(factValue(did, "Activities completed")).toBe("3");
+    expect(factValue(did, "Activities planned")).toBe("8");
+    expect(factValue(did, "Attempts recorded")).toBe("2");
+    for (const region of [panel, evidence, did]) {
+      expect(region.textContent ?? "").not.toMatch(/\d+%/u);
+      expect(region.textContent ?? "").not.toMatch(/\bscore\b/iu);
+      expect(region.textContent ?? "").not.toMatch(/\d+\s+of\s+\d+/u);
     }
     expect(page.querySelector("progress")).toBeNull();
     expect(screen.queryByRole("progressbar")).toBeNull();
@@ -839,10 +958,12 @@ describe("ProgressPage", () => {
     });
     const text = limits.textContent ?? "";
 
-    // Assert each missing expectation is named and the readiness claim stays qualified.
-    for (const label of ["Activity completion.", "Attempt history.", "Study time.", "Skill state."]) {
+    // Assert the remaining absences are named and no read is denied the facts it publishes.
+    for (const label of ["Rubric identifier.", "Hiring probability.", "Readiness score.", "Mastery claim."]) {
       expect(within(limits).getByText(label)).toBeDefined();
     }
+    expect(text).toContain("path-progress read publishes");
+    expect(text).not.toMatch(/completed-activity count|no attempt count|no study-time total|no skill level/u);
     expect(text).toContain("preparation evidence derived from stored records");
     expect(text).toContain("not a hiring prediction");
     expect(text).toContain("not a claim that you have mastered anything");
@@ -940,6 +1061,7 @@ describe("ProgressPage", () => {
     renderPage();
 
     // Act
+    await recordedWork();
     await coverageGroups();
 
     // Assert the page's structure is one heading over named regions, at numbered levels.
@@ -947,8 +1069,11 @@ describe("ProgressPage", () => {
     for (const name of [
       "Progress",
       "Next action",
-      "What this recommendation is pinned to",
+      "Recorded progress and evidence",
+      "What you did",
+      "What your evidence supports",
       "Preparation evidence for requirements",
+      "What this recommendation is pinned to",
       "Evidence identifiers cited on this page",
       "What this dashboard cannot show",
     ]) {
@@ -961,6 +1086,7 @@ describe("ProgressPage", () => {
     renderPage();
 
     // Act
+    await recordedWork();
     await coverageGroups();
 
     // Assert links and buttons are the only controls, each named and without a positive tab index.
@@ -973,5 +1099,169 @@ describe("ProgressPage", () => {
       expect(tabIndex).toBeLessThan(1);
     }
     expect(screen.getAllByRole("link").length).toBeGreaterThan(0);
+  });
+
+  it("puts the recommendation and recorded progress above the pinned provenance", async () => {
+    // Arrange
+    renderPage();
+
+    // Act
+    const panel = await recommendation();
+    const recorded = await screen.findByRole("region", { name: "Recorded progress and evidence" });
+    const evidence = await preparation();
+    const pinned = await screen.findByRole("region", {
+      name: "What this recommendation is pinned to",
+    });
+
+    // Assert the learner meets the facts about their work before the recommendation's provenance.
+    const follows = (first: HTMLElement, second: HTMLElement): boolean =>
+      (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    expect(follows(panel, recorded)).toBe(true);
+    expect(follows(recorded, evidence)).toBe(true);
+    expect(follows(evidence, pinned)).toBe(true);
+  });
+
+  it("announces a failed path-progress read beside the recommendation without hiding it and retries", async () => {
+    // Arrange
+    let pathCalls = 0;
+    renderPage({
+      pathStubs: [
+        {
+          path: PATH_PROGRESS_PATH,
+          respond: () => {
+            pathCalls += 1;
+            return pathCalls === 1
+              ? jsonResponse(
+                  503,
+                  failureBody("INTERNAL", "The path progress could not be read.", {
+                    retryable: true,
+                  }),
+                )
+              : jsonResponse(200, successBody(PATH_PROGRESS));
+          },
+        },
+      ],
+    });
+
+    // Act
+    const panel = await recommendation();
+    const alert = await screen.findByRole("alert");
+
+    // Assert the recommendation stays readable while the whole region states the failure.
+    expect(within(panel).getByRole("heading", { level: 3, name: ACTIVITY_TITLE })).toBeDefined();
+    expect(
+      within(alert).getByRole("heading", {
+        level: 3,
+        name: "Your recorded progress could not be read",
+      }),
+    ).toBeDefined();
+    expect(within(alert).getByText("INTERNAL")).toBeDefined();
+    expect(screen.queryByRole("region", { name: "What you did" })).toBeNull();
+
+    fireEvent.click(
+      within(alert).getByRole("button", { name: "Read your recorded progress again" }),
+    );
+
+    // Assert the retried read replaces the failure with the recorded facts.
+    expect(within(await recordedWork()).getByText("Activities completed")).toBeDefined();
+    expect(pathCalls).toBe(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("reads no path progress for a journey without an approved plan", async () => {
+    // Arrange
+    let pathCalls = 0;
+    renderPage({
+      progressStubs: [
+        {
+          path: PROGRESS_PATH,
+          respond: () =>
+            jsonResponse(
+              404,
+              failureBody("NOT_FOUND", "The requested record is not available."),
+            ),
+        },
+      ],
+      pathStubs: [
+        {
+          path: PATH_PROGRESS_PATH,
+          respond: () => {
+            pathCalls += 1;
+            return jsonResponse(200, successBody(PATH_PROGRESS));
+          },
+        },
+      ],
+    });
+
+    // Act
+    await screen.findByRole("heading", {
+      level: 2,
+      name: "No approved plan to read progress from",
+    });
+
+    // Assert a planless journey never spends a request on the same absent path progress.
+    expect(pathCalls).toBe(0);
+    expect(screen.queryByRole("region", { name: "Recorded progress and evidence" })).toBeNull();
+  });
+
+  it("renders the path read's documented absence as an absence, not a failure", async () => {
+    // Arrange
+    renderPage({
+      pathStubs: [
+        {
+          path: PATH_PROGRESS_PATH,
+          respond: () =>
+            jsonResponse(
+              404,
+              failureBody("NOT_FOUND", "The requested record is not available."),
+            ),
+        },
+      ],
+    });
+
+    // Act
+    const recorded = await screen.findByRole("region", {
+      name: "Recorded progress and evidence",
+    });
+
+    // Assert the documented absence is a stated sentence with a read offered, never a zero.
+    expect(
+      await within(recorded).findByText(/no stored path progress this session can read/u),
+    ).toBeDefined();
+    expect(within(recorded).getByRole("status").textContent).toContain(
+      "An absent read is not a recorded zero",
+    );
+    expect(within(recorded).queryByRole("alert")).toBeNull();
+    expect(within(recorded).queryByRole("region", { name: "What you did" })).toBeNull();
+    expect(
+      within(recorded).getByRole("button", { name: "Read your recorded progress again" }),
+    ).toBeDefined();
+    expect(screen.queryByText("0 minutes")).toBeNull();
+  });
+
+  it("keeps one top-level heading and a labelled landmark for every region after the reorder", async () => {
+    // Arrange
+    renderPage();
+
+    // Act
+    await recordedWork();
+    await coverageGroups();
+
+    // Assert one page heading and every region named, in the order the page settles them.
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    const orderedNames = screen
+      .getAllByRole("heading", { level: 2 })
+      .map((heading) => (heading.textContent ?? "").trim());
+    expect(orderedNames).toEqual([
+      "Next action",
+      "Recorded progress and evidence",
+      "Preparation evidence for requirements",
+      "What this recommendation is pinned to",
+      "Evidence identifiers cited on this page",
+      "What this dashboard cannot show",
+    ]);
+    for (const name of [...orderedNames, "What you did", "What your evidence supports"]) {
+      expect(screen.getByRole("region", { name })).toBeDefined();
+    }
   });
 });
