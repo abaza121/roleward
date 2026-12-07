@@ -215,8 +215,10 @@ class AnalysisWorkItem:
         lease_token: Opaque token of the claim currently holding the row, or `None` when unclaimed.
         lease_expires_at: Instant that claim lapses, or `None` while there is no claim.
         dispatch_started_at: Instant a provider call was durably marked, or `None`.
-        reservation_id: Identifier of the open spend hold, or `None` when nothing is held.
-        reserved_cost_micros: The held cost in integer micro-USD, or `None` for no hold.
+        reservation_id: Identifier of the open spend hold, or `None` when no hold is open. A hold
+            that has settled or released keeps its amount and clears this identifier.
+        reserved_cost_micros: The ceiling of the open hold in integer micro-USD, and once the hold
+            settles the amount it settled at, or `None` while no hold has been recorded.
         compatibility_digest: Content-free digest of the pins this work applies, or `None`.
         error_code: Closed failure code, or `None` while the work has not failed.
         created_at: Instant the row was appended, or `None` to default it from the caller's `now`.
