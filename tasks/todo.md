@@ -743,6 +743,15 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Role, project and new-stack goals through the mounted routes; restart; identical results; journey
   deletion removes the goal/path; account deletion removes the profile; the shared catalogue is
   unchanged. Include `gameplay-01` if L5.05 landed.
+  <sub>**F-PATH-FILE-01 closed as `411a765`** (lane `4a0566f`): the unpinned `GET .../path` now files
+  the version it derives, so a fresh journey holds a stored path and can preview, approve and
+  read progress; a pinned read and a refusal file nothing, a repeat at the same pins returns the
+  stored row byte-identically, and a derivation at new pins is filed at `current.version + 1`.
+  `SkillPathStore`/`StoredSkillPath` moved to `engine/ports/paths.py` to break the import cycle,
+  one adapter serves both path services, and previews still write nothing (the I5.06 clock and
+  write-nothing tests stay green). The handler wiring lives in `api/app.py`, not
+  `api/composition.py` as the card said — the allowlist deviation is recorded. Gate: 3779
+  backend, 1 skipped, 4 deselected; ruff 375, mypy 182, pyright 0; four drift gates clean.</sub>
   Acceptance: `uv run pytest tests/invariants/test_i5_golden.py -q && uv run python -m roleward.dev
   check-fixtures`.
   Allowlist: `backend/tests/invariants/test_i5_golden.py`, `docs/evidence/i5/cp14/**`.
