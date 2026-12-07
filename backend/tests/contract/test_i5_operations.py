@@ -30,6 +30,7 @@ from pydantic import ValidationError
 
 from roleward.engine.contracts.base import CONTRACT_SCHEMA_VERSION, StrictModel
 from roleward.engine.contracts.catalog import GoalTemplateCatalog, SkillCatalog
+from roleward.engine.contracts.deletion import DeleteSourceResult
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.goal import GOAL_TITLE_MAX_LENGTH, Goal
 from roleward.engine.contracts.goal_gap import GoalGap
@@ -47,6 +48,7 @@ from roleward.engine.contracts.path import (
 from roleward.engine.contracts.skill_profile import SkillProfileVersion
 from roleward.engine.runtime.operation_registry import (
     APPLY_PATH_CHANGE,
+    DELETE_SOURCE,
     DERIVE_GOAL_GAP,
     DERIVE_LEARNING_PATH,
     EDIT_GOAL_TARGETS,
@@ -218,6 +220,23 @@ def _apply_payload(**overrides: object) -> dict[str, object]:
     return payload
 
 
+def _delete_source_payload(**overrides: object) -> dict[str, object]:
+    """Return one valid `delete_source` payload over the fixture source snapshot.
+
+    Args:
+        **overrides: Field values a test replaces on the one-source example.
+
+    Returns:
+        A mutable mapping the payload model accepts.
+    """
+    payload: dict[str, object] = {
+        "source_id": JOB_SNAPSHOT,
+        "expected_version": 1,
+    }
+    payload.update(overrides)
+    return payload
+
+
 def _passing_payload(name: str) -> dict[str, object]:
     """Return the one valid payload this catalogue's example uses for one operation.
 
@@ -243,6 +262,7 @@ def _passing_payload(name: str) -> dict[str, object]:
         GET_PROGRESS: _empty_payload,
         PREVIEW_PATH_CHANGE: _path_change_request,
         APPLY_PATH_CHANGE: _apply_payload,
+        DELETE_SOURCE: _delete_source_payload,
         LIST_SKILL_CATALOG: _empty_payload,
         LIST_GOAL_TEMPLATES: _empty_payload,
     }
@@ -286,8 +306,8 @@ def _path_change_request(**overrides: object) -> dict[str, object]:
 # --- The catalogue -----------------------------------------------------------------------------
 
 
-def test_the_catalogue_is_exactly_the_twelve_goal_layer_operations_in_order() -> None:
-    """The closed surface is the twelve goal-layer operations plan §7.3 froze, in order."""
+def test_the_catalogue_is_exactly_the_thirteen_goal_layer_operations_in_order() -> None:
+    """The closed surface is the twelve goal-layer operations plus `delete_source`, in order."""
     assert I5_OPERATIONS == (
         "save_skill_profile",
         "get_skill_profile",
@@ -299,6 +319,7 @@ def test_the_catalogue_is_exactly_the_twelve_goal_layer_operations_in_order() ->
         "get_progress",
         "preview_path_change",
         "apply_path_change",
+        "delete_source",
         "list_skill_catalog",
         "list_goal_templates",
     )
@@ -397,6 +418,7 @@ def test_every_read_result_is_the_frozen_v4_document_it_claims() -> None:
         GET_PROGRESS: ProgressCheck,
         PREVIEW_PATH_CHANGE: PathChangePreview,
         APPLY_PATH_CHANGE: SkillPathVersion,
+        DELETE_SOURCE: DeleteSourceResult,
         LIST_SKILL_CATALOG: SkillCatalog,
         LIST_GOAL_TEMPLATES: GoalTemplateCatalog,
     }
@@ -487,6 +509,7 @@ def _is_a_canonical_reference(field_name: str) -> bool:
         "add_skill_ids",
         "remove_skill_ids",
         "job_snapshot_ref",
+        "source_id",
     }
 
 

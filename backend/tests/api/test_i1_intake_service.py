@@ -71,6 +71,7 @@ from roleward.adapters.source_fixtures import (
 )
 from roleward.api.intake import (
     ACQUIRE_SOURCE_URL,
+    DELETE_SOURCE,
     PREVIEW_SOURCE_PDF,
     IntakeService,
     PasteFallback,
@@ -869,7 +870,11 @@ NOT_FOUND_SHAPE: Final[tuple[str, str, dict[str, ErrorDetailValue], bool]] = (
 
 
 def test_the_registry_extends_the_internal_catalogue_and_keeps_the_probe(engine: Engine) -> None:
-    """The instance registry adds the three intake operations without replacing the I0 probe."""
+    """The instance registry adds the four intake operations without replacing the I0 probe.
+
+    `delete_source` is one of them because it removes the same stored source the intake routes
+    create, so it reaches the same transactional deletion seam rather than a second one (B5.04).
+    """
     harness = _harness(engine)
 
     assert harness.service.operation_names() == (
@@ -877,6 +882,7 @@ def test_the_registry_extends_the_internal_catalogue_and_keeps_the_probe(engine:
         INGEST_SOURCE_OPERATION,
         ACQUIRE_SOURCE_URL,
         PREVIEW_SOURCE_PDF,
+        DELETE_SOURCE,
     )
     assert INTERNAL_OPERATIONS.names() == (DESCRIBE_CONTRACTS,)
 

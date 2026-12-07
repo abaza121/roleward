@@ -1568,8 +1568,12 @@ def test_every_model_in_the_i2_i4_modules_is_registered_exactly_once() -> None:
         for target in schema_set.exports
     }
     registered = {target.__name__ for target in schema_manifest.SCHEMA_I2_I4_SET.exports}
+    # B5.04 publishes the source-deletion result from this deletion module, but in the v4 set: the
+    # catalogue requires every I5 result to be a published document. It is registered exactly once,
+    # just not here, so it is outside the I2–I4 comparison instead of inside it.
+    later_published = {target.__name__ for target in schema_manifest.SCHEMA_I5_SET.exports}
 
-    assert discovered - already_published == registered
+    assert discovered - already_published - later_published == registered
     assert registered & already_published == set()
     assert len(registered) == len(schema_manifest.SCHEMA_I2_I4_SET.exports)
 

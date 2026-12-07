@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The content-free receipt one source deletion returns (plan §7.3; B5.04).\n\nA source deletion removes retrieval material, not what the learner proved. It deletes the\nstored source payload, its passages and their lexical index rows, and it leaves every evidence,\nattempt and evaluation row untouched. The passages a historical citation quoted are then gone,\nso the citation can no longer be resolved — this document states that honestly in\n`citations_available` instead of letting a reader discover it from a broken reference.\n\nIt is a receipt and not a payload: it echoes the identifier the caller asked to remove and\nreports two row counts. It has no field for a title, a locator, an excerpt, a passage or a\nclaim, and `extra=\"forbid\"` refuses one added by mistake, so it can be kept and rendered after\nthe source it describes is gone. It carries the instant the transaction committed so a reader\ncan place the deletion in time without reading a log.\n\nAttributes:\n    source_id: `source:<uuid7>` identifier the deletion removed, echoed so a caller confirms\n        the target it asked for rather than trusting the request it just sent.\n    removed_passages: Passage rows the transaction removed. The `passages_fts_*` trigger removes\n        their index rows in the same transaction, so this count is also the retrieval material\n        that is no longer reachable.\n    removed_records: `records` row versions the transaction removed. A captured source has\n        exactly one immutable version (D-04), so a stored source states `1`; the field is\n        counted rather than assumed, so a row that was already gone states `0`.\n    citations_available: Always `False`. A citation that quoted a removed passage cannot be\n        resolved afterwards, and a receipt claiming otherwise would promise text this deletion\n        made unreachable.\n    deleted_at: Instant the deletion committed, supplied by the caller's clock.",
+  "properties": {
+    "citations_available": {
+      "const": false,
+      "default": false,
+      "title": "Citations Available",
+      "type": "boolean"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "title": "Deleted At",
+      "type": "string"
+    },
+    "removed_passages": {
+      "minimum": 0,
+      "title": "Removed Passages",
+      "type": "integer"
+    },
+    "removed_records": {
+      "minimum": 0,
+      "title": "Removed Records",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "source_id": {
+      "pattern": "^source:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "title": "Source Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "source_id",
+    "removed_passages",
+    "removed_records",
+    "deleted_at"
+  ],
+  "title": "DeleteSourceResult",
+  "type": "object"
+}

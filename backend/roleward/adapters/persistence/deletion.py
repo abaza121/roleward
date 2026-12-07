@@ -138,11 +138,15 @@ from roleward.adapters.persistence.sqlite.store import (
     _timestamp_text,  # pyright: ignore[reportPrivateUsage]
     write_transaction,
 )
-from roleward.engine.contracts.deletion import DeletionReceipt, DeletionTarget
+from roleward.engine.contracts.deletion import (
+    DeleteSourceResult,
+    DeletionReceipt,
+    DeletionTarget,
+)
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import RecordVersion
 from roleward.engine.contracts.scope import Scope
-from roleward.engine.ports.store import ConflictFailure, NotFoundFailure
+from roleward.engine.ports.store import ConflictFailure, NotFoundFailure, RecordType
 from roleward.engine.runtime.deletion import account_receipt_counts, receipt_counts
 from roleward.engine.runtime.errors import ValidationFailure
 
@@ -437,6 +441,126 @@ class SqliteJourneyDeletionStore:
             raise AccountDeletionFailure() from error
         return receipt
 
+    def delete_source(
+        self, scope: Scope, source_id: str, expected_version: RecordVersion, *, deleted_at: datetime
+    ) -> DeleteSourceResult:
+        """Remove one source's payload, passages and index rows in one transaction.
+
+        This is the retrieval half of a journey deletion, at one source's granularity. It removes
+        the exact `records` row of the source version, every `passages` row cut from it and those
+        rows' `passage_fts` entries, and it leaves every other family alone: an attempt, an
+        evaluation, an observation and a projection are what the learner proved or derived, and a
+        source deletion removes retrieval material rather than evidence (D-13).
+
+        The version is checked under the same write lock the count and the deletes run in, so a
+        source that changed after the learner decided is refused and nothing is written. A captured
+        source has exactly one immutable version (D-04), so a row of another version is not a
+        separate case: an expected version that is not the stored one is `STALE_VERSION`.
+
+        No journey receipt is written and no `deletion_receipts` row is updated. A journey receipt
+        describes the deletion of the journey it names; a source deletion is a narrower act whose
+        own content-free result is the evidence, and writing a second receipt would state counts a
+        journey receipt never measured.
+
+        Args:
+            scope: Owner and journey authorisation. `scope.journey_id` is required and every
+                statement filters on both columns, so a source of another journey or owner is
+                invisible.
+            source_id: `source:<uuid7>` identifier of the captured source to remove.
+            expected_version: Version the learner last read; compared with the stored
+                `records.version` under the write lock.
+            deleted_at: Commit instant from the caller's clock; it must carry a timezone.
+
+        Returns:
+            The content-free receipt: the echoed identifier, the passage and record counts this
+            transaction removed, `citations_available=False` and the commit instant.
+
+        Raises:
+            ValueError: If the scope names no journey, the version is not positive or the instant
+                is naive. All three are programmer errors, not domain outcomes.
+            NotFoundFailure: If the source is not visible in this owner and journey. A foreign
+                source, a source of another journey and an unknown identifier raise the identical
+                argument-less failure.
+            ConflictFailure: `STALE_VERSION` if the stored version is not `expected_version`;
+                nothing is written.
+            JourneyDeletionFailure: If storage refuses a row and rolls back. The source, its
+                passages and its index rows all remain.
+        """
+        journey_id = scope.journey_id
+        if journey_id is None:
+            raise ValueError(
+                "a source deletion needs a journey-scoped authorisation; a source is journey data "
+                "and the scope supplies the journey it belongs to."
+            )
+        if expected_version < 1:
+            raise ValueError("a source version is positive; expected_version must be at least 1")
+        if deleted_at.utcoffset() is None:
+            raise ValueError(
+                "deleted_at must carry a timezone; a naive instant would be stored as local time "
+                "on one machine and UTC on another"
+            )
+        stored_at = deleted_at.astimezone(UTC)
+        try:
+            with write_transaction(self._engine) as connection:
+                # The one row this deletion is about, proved under the write lock. The composite
+                # predicate keeps a source of another journey or owner invisible, and a NULL
+                # journey_id row (a public or owner-scoped source) is outside it by construction.
+                stored_version = _source_version(connection, scope, source_id)
+                if stored_version != expected_version:
+                    raise ConflictFailure(
+                        expected_version=expected_version, actual_version=stored_version
+                    )
+                # The passage and index rows of exactly this source version. Counting them before
+                # the deletes is what lets the receipt state what the transaction removed rather
+                # than what a driver's rowcount happened to report.
+                passage_ids = select(PASSAGES.c.passage_id).where(
+                    *_journey_predicates(PASSAGES, scope),
+                    PASSAGES.c.source_id == source_id,
+                    PASSAGES.c.source_version == expected_version,
+                )
+                removed_passages = _count(
+                    connection,
+                    PASSAGES,
+                    *_journey_predicates(PASSAGES, scope),
+                    PASSAGES.c.source_id == source_id,
+                    PASSAGES.c.source_version == expected_version,
+                )
+                # The derived index goes first and explicitly, the same order `delete_journey`
+                # uses: the explicit delete gives the receipt a counted family, and the passage
+                # delete's trigger then finds nothing to remove.
+                _remove_fts(connection, passage_ids)
+                connection.execute(
+                    delete(PASSAGES).where(
+                        *_journey_predicates(PASSAGES, scope),
+                        PASSAGES.c.source_id == source_id,
+                        PASSAGES.c.source_version == expected_version,
+                    )
+                )
+                # The payload row last, so a refused passage delete leaves the source readable and
+                # the whole block rolls back rather than orphaning an index without its source.
+                removed_records = _count(
+                    connection,
+                    RECORDS,
+                    *_journey_predicates(RECORDS, scope),
+                    RECORDS.c.record_id == source_id,
+                    RECORDS.c.version == expected_version,
+                )
+                connection.execute(
+                    delete(RECORDS).where(
+                        *_journey_predicates(RECORDS, scope),
+                        RECORDS.c.record_id == source_id,
+                        RECORDS.c.version == expected_version,
+                    )
+                )
+        except DBAPIError as error:
+            raise JourneyDeletionFailure() from error
+        return DeleteSourceResult(
+            source_id=source_id,
+            removed_passages=removed_passages,
+            removed_records=removed_records,
+            deleted_at=stored_at,
+        )
+
 
 class SqliteAccountDeletionStore(SqliteJourneyDeletionStore):
     """`AccountDeletionStore` over the same tables, under the account operation's own name.
@@ -456,6 +580,37 @@ class SqliteAccountDeletionStore(SqliteJourneyDeletionStore):
             engine: Engine returned by ``create_sqlite_engine``.
         """
         super().__init__(engine)
+
+
+def _source_version(connection: Connection, scope: Scope, source_id: str) -> int:
+    """Read the version of one source of the scope, inside the open write transaction.
+
+    Only a current `source` record of this owner and journey is visible, which is the same
+    predicate the passage index reads with: a row of another record type, another owner or another
+    journey is not a source this deletion may remove.
+
+    Args:
+        connection: Connection inside `BEGIN IMMEDIATE`.
+        scope: Owner and journey authorisation; both columns filter the statement.
+        source_id: `source:<uuid7>` identifier to read.
+
+    Returns:
+        The stored version of that source record.
+
+    Raises:
+        NotFoundFailure: If no such source is visible in the scope. A foreign source, a source of
+            another journey and an unknown identifier are the same argument-less failure.
+    """
+    row = connection.execute(
+        select(RECORDS.c.version).where(
+            *_journey_predicates(RECORDS, scope),
+            RECORDS.c.record_id == source_id,
+            RECORDS.c.record_type == RecordType.SOURCE.value,
+        )
+    ).one_or_none()
+    if row is None:
+        raise NotFoundFailure()
+    return int(row[0])
 
 
 def _require_account(connection: Connection, scope: Scope) -> None:

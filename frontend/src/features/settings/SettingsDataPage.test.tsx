@@ -36,7 +36,7 @@ const STORED_DISCLOSURE =
   "later. This build stores its title, its mode, its start date with either a duration in weeks or a " +
   "target date, the weekly hours declared and the weekly capacity derived from them, and its " +
   "status. A journey’s approved plan version can be exported as a Markdown note; deleting one " +
-  "journey from the interface is not available." +
+  "journey, and deleting one source of it, are both available from the controls below." +
   "Request log lines on the server: a request identifier, the method, the path, the response status " +
   "and how long it took. Request bodies, headers, query strings and tokens are not logged." +
   "Telemetry is off by default, and with it off no event file is created. When an operator turns " +
@@ -121,6 +121,9 @@ const ACCOUNT_LINK_LABEL = "Go to the account deletion control";
 
 /** Accessible name of the region the mounted account control renders on the page. */
 const ACCOUNT_REGION_NAME = "Delete your account";
+
+/** Accessible name of the region the mounted journey control renders on the page. */
+const JOURNEY_REGION_NAME = "Delete a journey or a source";
 
 /** Label of the one control that opens the deletion confirmation step. */
 const OPEN_LABEL = "Open the deletion confirmation";
@@ -398,27 +401,33 @@ describe("SettingsDataPage", () => {
     expect(text).not.toContain("purge runs automatically");
   });
 
-  it("states the export and account deletion controls that exist and corrects the missing-control claims", () => {
+  it("states the export and deletion controls that exist and corrects the missing-control claims", () => {
     // Arrange
     const page = renderPage();
 
     // Act
     const text = page.textContent ?? "";
     const access = within(page).getByRole("link", { name: "Go to the account deletion control" });
+    const journeyAccess = within(page).getByRole("link", {
+      name: "Go to the journey deletion control",
+    });
 
-    // Assert: both controls are named, the journey deletion is still reported as absent, and the
-    // page's own link points at the account deletion section rather than offering the control here.
+    // Assert: every control is named, and each availability link points at the region that holds
+    // the control rather than offering it on the static page.
     expect(text).toContain("Export exists for a journey");
     expect(text).toContain("Deletion exists for the account");
-    expect(text).toContain("Deleting one journey from the interface is not available");
+    expect(text).toContain("Deleting one journey is available");
+    expect(text).toContain("Deleting one source of a journey is also available");
     expect(access.getAttribute("href")).toBe("#account-deletion");
+    expect(journeyAccess.getAttribute("href")).toBe("#journey-deletion");
     expect(text).toContain("No real personal data yet");
     expect(text).toContain("Do not enter a real CV");
     // The corrected claims: no sentence still says the controls do not exist.
     expect(text).not.toContain("Export is not available");
     expect(text).not.toContain("Deletion is not available");
     expect(text).not.toContain("Export and deletion are not available yet");
-    // This page still holds no form control of its own: the deletion form is a separate section.
+    expect(text).not.toContain("Deleting one journey from the interface is not available");
+    // This page still holds no form control of its own: both deletion forms are separate regions.
     expect(within(page).queryByRole("button")).toBeNull();
     expect(page.querySelector("button, form, input, textarea")).toBeNull();
   });
@@ -450,12 +459,17 @@ describe("SettingsDataPage", () => {
     expect(disclosureText("How long data is kept")).toBe(RETENTION_DISCLOSURE);
   });
 
-  it("renders without asking the API for anything", () => {
-    // Act
+  it("leaves every API read to the mounted regions rather than to the disclosure copy", () => {
+    // Act: the page's own five disclosures are static, so the only reads come from the mounted
+    // control regions, each of which performs its own session and journey reads.
     renderPage();
 
-    // Assert
-    expect(fetchMock).not.toHaveBeenCalled();
+    // Assert: every call the render made is a journey read a mounted region owns, and none of them
+    // is anything the static copy would need.
+    expect(fetchMock).toHaveBeenCalled();
+    for (const call of fetchMock.mock.calls) {
+      expect(String(call[0])).toContain("/api/v1/journeys");
+    }
   });
 
   it("renders the disclosures and the account region with no network answer", () => {
@@ -472,7 +486,13 @@ describe("SettingsDataPage", () => {
     expect(headings).toEqual([...DISCLOSURE_HEADINGS]);
     expect(disclosureText("What this build stores")).toBe(STORED_DISCLOSURE);
     expect(accountRegion()).toBeDefined();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("region", { name: JOURNEY_REGION_NAME })).toBeDefined();
+    // Every disclosure renders from the static copy: not one API call is needed for the copy, and
+    // the reads the render did make are the mounted regions' own journey reads.
+    expect(fetchMock).toHaveBeenCalled();
+    for (const call of fetchMock.mock.calls) {
+      expect(String(call[0])).toContain("/api/v1/journeys");
+    }
   });
 
   it("opens without focusing or offering the destructive account action", () => {
@@ -490,7 +510,11 @@ describe("SettingsDataPage", () => {
     expect(within(region).queryByLabelText(CONFIRM_LABEL)).toBeNull();
     expect(focused).not.toBe(opener);
     expect(focused instanceof HTMLButtonElement).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+    // The account section itself sent no deletion request, which is the claim under test: the read
+    // the journey danger zone performs on mount is a different region's own read.
+    expect(fetchMock.mock.calls.every((call) => !String(call[0]).includes("/api/v1/account"))).toBe(
+      true,
+    );
   });
 
   it("never claims a legal status, certification or a level of protection this build lacks", () => {

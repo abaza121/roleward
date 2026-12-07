@@ -80,7 +80,7 @@ from roleward.engine.contracts.assessment import (
 )
 from roleward.engine.contracts.base import CONTRACT_SCHEMA_VERSION, PlainProse, StrictModel
 from roleward.engine.contracts.catalog import GoalTemplateCatalog, SkillCatalog
-from roleward.engine.contracts.deletion import DeletionReceipt
+from roleward.engine.contracts.deletion import DeleteSourceResult, DeletionReceipt
 from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import RecordVersion
 from roleward.engine.contracts.evidence import AssistanceLevel, Evidence, RubricVersion
@@ -1077,6 +1077,14 @@ PREVIEW_PATH_CHANGE: Final[str] = "preview_path_change"
 #: Registered name of the approved path-change application operation.
 APPLY_PATH_CHANGE: Final[str] = "apply_path_change"
 
+#: Registered name of the source deletion operation (plan §7.3; B5.04).
+#:
+#: It is one of the I5 catalogue names rather than a fourth catalogue, because plan §7.3 lists it in
+#: the same goal-layer table: the journey's goal and path are what make a source reachable, so
+#: removing one source is a goal-layer data control. It takes no model call and writes no journey
+#: receipt.
+DELETE_SOURCE: Final[str] = "delete_source"
+
 #: Registered name of the reviewed skill-and-concept catalogue read operation.
 LIST_SKILL_CATALOG: Final[str] = "list_skill_catalog"
 
@@ -1095,6 +1103,7 @@ I5_OPERATIONS: Final[tuple[str, ...]] = (
     GET_PROGRESS,
     PREVIEW_PATH_CHANGE,
     APPLY_PATH_CHANGE,
+    DELETE_SOURCE,
     LIST_SKILL_CATALOG,
     LIST_GOAL_TEMPLATES,
 )
@@ -1424,6 +1433,28 @@ class ApplyPathChangePayload(StrictModel):
         return self
 
 
+class DeleteSourcePayload(StrictModel):
+    """Input of `delete_source`: which source to remove, at the version the learner saw.
+
+    The journey is never a field: it arrives as the facade's `Scope`, so this payload cannot be
+    asked to delete a source of one journey while acting under another. The source identifier is a
+    path-bound value the route validated, and the expected version is the one the learner last read,
+    so a source that changed after the decision is refused rather than removed.
+
+    There is no raw locator and no `confirmed` flag here. A captured source's locator is private
+    provenance the store already holds, and the confirmation is a transport concern the route
+    enforces before this model is reached, exactly as the journey-deletion route does.
+
+    Attributes:
+        source_id: `source:<uuid7>` identifier of the captured source to remove.
+        expected_version: Source record version the learner last read. A different stored version is
+            `STALE_VERSION` with both versions and nothing is removed.
+    """
+
+    source_id: SourceId
+    expected_version: RecordVersion
+
+
 class ListSkillCatalogPayload(StrictModel):
     """Input of `list_skill_catalog`: no fields, because the catalogue is shared knowledge.
 
@@ -1484,6 +1515,7 @@ I5_OPERATION_SPECS: Final[tuple[OperationSpec, ...]] = _checked_i5_specs(
         OperationSpec(GET_PROGRESS, GetProgressPayload, ProgressCheck),
         OperationSpec(PREVIEW_PATH_CHANGE, PathChangeRequest, PathChangePreview),
         OperationSpec(APPLY_PATH_CHANGE, ApplyPathChangePayload, SkillPathVersion),
+        OperationSpec(DELETE_SOURCE, DeleteSourcePayload, DeleteSourceResult),
         OperationSpec(LIST_SKILL_CATALOG, ListSkillCatalogPayload, SkillCatalog),
         OperationSpec(LIST_GOAL_TEMPLATES, ListGoalTemplatesPayload, GoalTemplateCatalog),
     )

@@ -51,6 +51,7 @@ from roleward.engine.contracts.catalog import (
     SkillCatalog,
     SkillCatalogEntry,
 )
+from roleward.engine.contracts.deletion import DeleteSourceResult
 from roleward.engine.contracts.goal import Goal, GoalTarget, GoalType, TargetBasis
 from roleward.engine.contracts.goal_gap import GoalGap, GoalGapItem, GoalGapState
 from roleward.engine.contracts.knowledge import KnowledgeStatus
@@ -77,6 +78,7 @@ from roleward.engine.contracts.skill_profile import (
 SKILL_ID: Final[str] = "skill:api-idempotency"
 PREREQUISITE_SKILL_ID: Final[str] = "skill:http-semantics"
 OTHER_SKILL_ID: Final[str] = "skill:request-retry"
+SOURCE_ID: Final[str] = "source:0190f3a0-2000-7000-8000-000000000005"
 CONCEPT_ID: Final[str] = "concept:captive-dependency"
 REQUIREMENT_ID: Final[str] = "requirement:0190f3a0-2000-7000-8000-000000000001"
 EVIDENCE_ID: Final[str] = "evidence:0190f3a0-2000-7000-8000-000000000002"
@@ -92,7 +94,7 @@ TEMPLATE_TITLE: Final[str] = "Backend service project"
 #: Fixed instant the synthetic profile version was saved at, so no test reads the clock.
 UPDATED_AT: Final[datetime] = datetime(2026, 12, 6, 9, 0, tzinfo=UTC)
 
-#: The five contract modules this card adds, which the boundary scan and the manifest test read.
+#: The contract modules the I5 boundary scan and manifest tests read.
 I5_MODULES: Final[tuple[object, ...]] = (
     skill_profile,
     goal,
@@ -100,6 +102,15 @@ I5_MODULES: Final[tuple[object, ...]] = (
     goal_gap,
     catalog,
 )
+
+#: I5 models published from a module that predates the goal layer, registered by name.
+#:
+#: B5.04 publishes its source-deletion result in `contracts/deletion.py` beside the I2–I4 deletion
+#: records rather than in a module of its own, because the record it reports on is that module's
+#: contract. The model is still a v4 document — the catalogue test requires every I5 result to be in
+#: `SCHEMA_I5_EXPORTS` — so the manifest test names it explicitly and proves it is neither
+#: discoverable through an I5 module nor an earlier publication.
+I5_MODELS_FROM_OLDER_MODULES: Final[tuple[str, ...]] = ("DeleteSourceResult",)
 
 #: Backend root, resolved from this file so no working directory is assumed.
 BACKEND_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
@@ -318,9 +329,12 @@ def test_every_i5_model_is_registered_in_the_manifest_exactly_once() -> None:
         if isinstance(target, type) and issubclass(target, StrictModel)
     }
 
-    assert discovered - earlier == registered, (
+    assert (discovered - earlier) | set(I5_MODELS_FROM_OLDER_MODULES) == registered, (
         "every I5 model must be listed in SCHEMA_I5_EXPORTS, and nothing else may be"
     )
+    for shared in I5_MODELS_FROM_OLDER_MODULES:
+        assert shared not in discovered, f"{shared} is named, not discovered through an I5 module"
+        assert shared not in earlier, f"{shared} republics a v1, v2 or v3 contract"
     assert registered & earlier == set(), "the v4 set publishes no v1, v2 or v3 contract"
     assert len(registered) == sum(
         1
@@ -1054,6 +1068,12 @@ def test_every_i5_model_rejects_an_unknown_field_and_is_frozen() -> None:
             "document_version": 1,
         },
         GoalTemplateCatalog: {"document_version": 1},
+        DeleteSourceResult: {
+            "source_id": SOURCE_ID,
+            "removed_passages": 3,
+            "removed_records": 1,
+            "deleted_at": UPDATED_AT,
+        },
     }
     published = {
         target

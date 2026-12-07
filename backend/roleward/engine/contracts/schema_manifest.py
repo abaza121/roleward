@@ -72,7 +72,7 @@ from .catalog import (
     SkillCatalogEntry,
 )
 from .claim import CLAIM_SCHEMA_VERSION, CompetencyClaim
-from .deletion import DeletionCount, DeletionReceipt, DeletionRequest
+from .deletion import DeleteSourceResult, DeletionCount, DeletionReceipt, DeletionRequest
 from .enums import (
     V1_ERROR_CODES,
     CoverageState,
@@ -467,6 +467,8 @@ SCHEMA_I5_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     GoalTemplateTarget,
     GoalTemplate,
     GoalTemplateCatalog,
+    # Source deletion: the content-free receipt of one removed source (B5.04).
+    DeleteSourceResult,
 )
 
 
