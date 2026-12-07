@@ -1,9 +1,11 @@
-"""An unverified write to the I5 profile and goal routes is refused before anything else happens.
+"""An unverified write to the I5 profile, goal and note routes is refused before any work happens.
 
-The two feature routers the goal layer added are unmounted today, so the H1 CSRF guard — checked
-once in `require_session`, per ADR-004 D-05 — has never been exercised through them. This module
-states the security property their membership implies, once for every unsafe route they declare
-rather than duplicating the two-actor invariant suite:
+The feature routers the goal layer added are unmounted today, so the H1 CSRF guard — checked once in
+`require_session`, per ADR-004 D-05 — has never been exercised through them. This module states the
+security property their membership implies, once for every unsafe route they declare rather than
+duplicating the two-actor invariant suite. The three note paths on the mounted notebook router are
+included beside them: the router is mounted, but the guard is one dependency and an unverified write
+to a mounted path is the case a hostile origin actually reaches.
 
 * **The verification gate is first.** A request with a live session but no `X-CSRF-Token`, or with a
   token that is not the session's, is `403` with `ACCESS_DENIED` and the fixed verification message.
@@ -13,10 +15,13 @@ rather than duplicating the two-actor invariant suite:
 * **The gate precedes the journey and the body.** A CSRF-less write aimed at another owner's journey
   is `403`, not `404`, so the verification gate cannot be used to learn whether a journey exists. A
   CSRF-less write whose body is past the route's byte cap is `403`, not `413`, so the gate is not
-  bypassed by submitting something the body gate would refuse.
-* **Nothing is written.** Every table the two routers could write is counted before and after, and
-  the session remains valid afterwards, so a refusal leaves no row, no run, no projection and no
-  replay key behind.
+  bypassed by submitting something the body gate would refuse. Every note path is probed both ways:
+  a create and an update against another owner's journey, and an update against a note identifier
+  that owner does not hold.
+* **Nothing is written.** Every table the routers could write is counted before and after, and the
+  session remains valid afterwards, so a refusal leaves no row, no run, no projection and no replay
+  key behind. The note paths are covered by the same count, which is what proves an unverified
+  create or update stored no note version and no notebook reference.
 
 The application is the same minimal authenticated one the API tests build: the routers, the
 application's own middleware, error handlers and throttle, and a migrated database copy. Everything
@@ -46,6 +51,7 @@ from roleward.adapters.persistence.sqlite.metadata import (
     GOALS,
     IDEMPOTENCY_KEYS,
     JOURNEYS,
+    NOTEBOOKS,
     OPERATION_RUNS,
     OWNERS,
     PROJECTIONS,
@@ -63,9 +69,11 @@ from roleward.api.auth import (
 from roleward.api.errors import register_error_handlers
 from roleward.api.goal import GOAL_SURFACE_ATTRIBUTE
 from roleward.api.middleware import REQUEST_ID_HEADER, add_http_middleware
+from roleward.api.notebook import MAX_NOTE_BODY_BYTES, NOTEBOOK_SURFACE_ATTRIBUTE
 from roleward.api.profile import PROFILE_SURFACE_ATTRIBUTE
 from roleward.api.routes.goal import MAX_GOAL_BODY_BYTES
 from roleward.api.routes.goal import router as goal_router
+from roleward.api.routes.notebook import router as notebook_router
 from roleward.api.routes.profile import MAX_PROFILE_BODY_BYTES
 from roleward.api.routes.profile import router as profile_router
 from roleward.api.settings import LlmMode, Settings, TelemetryMode
@@ -104,6 +112,11 @@ PLANTED_CSRF: Final[str] = "synthetic-i5-write-verification-planted-csrf"
 #: The profile address, which carries no journey segment.
 PROFILE_ADDRESS: Final[str] = "/api/v1/skill-profile"
 
+#: A note identifier this module's fixture writes into a path, so an unverified update names a real
+#: note shape rather than an arbitrary string. No row holds it, which is the point: the gate must
+#: answer before the note is looked up at all.
+NOTE_ID: Final[str] = "note:0190f3a0-e000-7000-8000-000000001021"
+
 #: Status an unverified unsafe request answers with, and the closed code it carries.
 CSRF_REFUSED_STATUS: Final[int] = 403
 ACCESS_DENIED_CODE: Final[str] = ErrorCode.ACCESS_DENIED.value
@@ -116,7 +129,10 @@ UNAUTHENTICATED_CODE: Final[str] = ErrorCode.UNAUTHENTICATED.value
 #: boundary under test caused.
 PROBE_REQUEST_ID: Final[str] = "i5-write-verification-probe"
 
-#: Every table an unverified write could reach, counted before and after each refusal.
+#: Every table an unverified write could reach, counted before and after each refusal. The notebook
+#: family is the one the note routes add: a note save writes the note record and, when the journey's
+#: notebook does not yet reference it, a new notebook version, so a refusal that reached the surface
+#: would move one or both.
 COUNTED_TABLES: Final[tuple[Table, ...]] = (
     OWNERS,
     SESSIONS,
@@ -128,6 +144,7 @@ COUNTED_TABLES: Final[tuple[Table, ...]] = (
     GOALS,
     OPERATION_RUNS,
     IDEMPOTENCY_KEYS,
+    NOTEBOOKS,
 )
 
 
@@ -196,17 +213,20 @@ def _settings(database_path: Path) -> Settings:
 def _build_app(engine: Engine, settings: Settings, surface: object) -> FastAPI:
     """Build the minimal authenticated application these probes drive.
 
-    Both routers are included here and nowhere else: `create_app` mounts neither, and the two cards
-    that own them state that. The middleware, the error handlers and the throttle are the
-    application's own, so a refusal is rendered by the one mapper rather than by FastAPI's default.
+    The goal and profile routers are included here and nowhere else: `create_app` mounts neither.
+    The notebook router is included because it is mounted in a deployment, which is what makes an
+    unverified note write a case a hostile origin really reaches. The middleware, the error
+    handlers and the throttle are the application's own, so a refusal is rendered by the one mapper
+    rather than by FastAPI's default.
 
     Args:
         engine: Engine over this test's migrated database, so session lookup works.
         settings: Validated settings the throttle and telemetry sink are derived from.
-        surface: Surface to bind on `app.state` under both attribute names.
+        surface: Surface to bind on `app.state` under every attribute name; it is a stand-in that
+            fails if any of them is reached, so one object serves all three.
 
     Returns:
-        The configured application with both routers included.
+        The configured application with every router included.
     """
     application = FastAPI(docs_url=None, redoc_url=None, debug=False)
     application.state.engine = engine
@@ -214,10 +234,12 @@ def _build_app(engine: Engine, settings: Settings, surface: object) -> FastAPI:
     application.state.telemetry_sink = build_sink(settings.telemetry_mode, settings.storage_path)
     setattr(application.state, GOAL_SURFACE_ATTRIBUTE, surface)
     setattr(application.state, PROFILE_SURFACE_ATTRIBUTE, surface)
+    setattr(application.state, NOTEBOOK_SURFACE_ATTRIBUTE, surface)
     add_http_middleware(application)
     register_error_handlers(application)
     application.include_router(goal_router)
     application.include_router(profile_router)
+    application.include_router(notebook_router)
     return application
 
 
@@ -335,12 +357,40 @@ def _headers(*, csrf: str | None) -> dict[str, str]:
     return headers
 
 
+def _notes_address(journey: str) -> str:
+    """Build the note collection address of one journey.
+
+    Args:
+        journey: Journey the create write names.
+
+    Returns:
+        The request path of the listing read and the create write.
+    """
+    return _journey_address(journey, "/notes")
+
+
+def _note_address(journey: str, note: str) -> str:
+    """Build the update address of one note of one journey.
+
+    Args:
+        journey: Journey the note belongs to.
+        note: `note:<uuid7>` identifier the path names.
+
+    Returns:
+        The request path of the update write.
+    """
+    return _journey_address(journey, "/notes") + f"/{note}"
+
+
 def _unsafe_routes() -> tuple[tuple[str, str, Mapping[str, object]], ...]:
-    """Return every unsafe route the two routers declare, with a body it would accept.
+    """Return every unsafe route these routers declare, with a body it would accept.
 
     Returns:
         One `(method, address, body)` triple per route. The bodies are well-formed, so a refusal can
-        only be the verification gate rather than a body-contract rejection.
+        only be the verification gate rather than a body-contract rejection. The three note paths
+        are here because they are the newest unsafe additions: a create, an update, and a second
+        update whose identifier names another owner's journey, which is the shape that would
+        otherwise let an unverified caller probe whether a note exists.
     """
     return (
         (
@@ -389,6 +439,21 @@ def _unsafe_routes() -> tuple[tuple[str, str, Mapping[str, object]], ...]:
                 "expected_path_version": 1,
                 "approved": True,
             },
+        ),
+        (
+            "POST",
+            _notes_address(LEARNER_JOURNEY),
+            {"text": "An unverified note that must never be stored."},
+        ),
+        (
+            "PUT",
+            _note_address(LEARNER_JOURNEY, NOTE_ID),
+            {"text": "An unverified rewrite that must never be stored.", "expected_version": 1},
+        ),
+        (
+            "PUT",
+            _note_address(FOREIGN_JOURNEY, NOTE_ID),
+            {"text": "An unverified rewrite of another journey's note.", "expected_version": 1},
         ),
     )
 
@@ -482,6 +547,76 @@ def test_an_unverified_write_to_a_foreign_journey_is_refused_before_the_journey(
     assert _row_counts(harness.engine) == before
 
 
+def test_an_unverified_note_write_is_refused_before_the_note_is_looked_up(
+    harness: Harness,
+) -> None:
+    """A CSRF-less note write cannot tell an existing note from an absent one.
+
+    The three note routes are the newest unsafe surface, and the update path is the one an
+    unverified caller could otherwise use as an existence oracle: it names a note identifier. Every
+    half is refused by the verification gate before the note is read, the body is decoded or the
+    journey guard runs, so the answers are the same response whatever the identifier names. The
+    stored note rows are compared, which is what proves an unverified create or update wrote nothing
+    at all.
+
+    Args:
+        harness: The served application and the recording surfaces.
+    """
+    before = _row_counts(harness.engine)
+    note_rows_before = _stored_note_rows(harness.engine)
+    body = json.dumps({"text": "An unverified rewrite.", "expected_version": 1}).encode("utf-8")
+
+    refusals = [
+        harness.client.put(
+            _note_address(LEARNER_JOURNEY, note_id), content=body, headers=_headers(csrf=None)
+        )
+        for note_id in (NOTE_ID, "note:0190f3a0-e000-7000-8000-0000000010ff")
+    ]
+    refusals.append(
+        harness.client.put(
+            _note_address(FOREIGN_JOURNEY, NOTE_ID), content=body, headers=_headers(csrf=None)
+        )
+    )
+    refusals.append(
+        harness.client.post(
+            _notes_address(FOREIGN_JOURNEY),
+            content=json.dumps({"text": "An unverified note."}).encode("utf-8"),
+            headers=_headers(csrf=None),
+        )
+    )
+
+    # Every half is the same refusal: the gate answers before the journey or the note is resolved.
+    for refused in refusals:
+        assert refused.status_code == CSRF_REFUSED_STATUS, refused.text
+        assert _failure(refused)["code"] == ACCESS_DENIED_CODE
+        assert _failure(refused)["details"] == {}
+        assert "set-cookie" not in refused.headers
+    assert len({refused.content for refused in refusals}) == 1
+    # The operation surface was never reached and no note version was written.
+    assert harness.surface.calls == []
+    assert _stored_note_rows(harness.engine) == note_rows_before
+    assert _row_counts(harness.engine) == before
+
+
+def _stored_note_rows(engine: Engine) -> tuple[str, ...]:
+    """Return every stored note version as `<note id>@<version>`, in a fixed order.
+
+    Args:
+        engine: This test's engine.
+
+    Returns:
+        One entry per stored note row, ordered by identifier and version. A note row only exists if
+        the operation surface was reached, so an unchanged tuple is the write half of the proof.
+    """
+    with read_transaction(engine) as connection:
+        rows = connection.execute(
+            select(RECORDS.c.record_id, RECORDS.c.version)
+            .where(RECORDS.c.record_type == "note")
+            .order_by(RECORDS.c.record_id, RECORDS.c.version)
+        ).all()
+    return tuple(f"{row[0]}@{row[1]}" for row in rows)
+
+
 def test_an_unverified_oversize_write_is_refused_by_the_gate_before_the_body_cap(
     harness: Harness,
 ) -> None:
@@ -493,13 +628,19 @@ def test_an_unverified_oversize_write_is_refused_by_the_gate_before_the_body_cap
     before = _row_counts(harness.engine)
     profile_body = b'{"skills": [' + b"x" * (MAX_PROFILE_BODY_BYTES + 1024) + b"]}"
     goal_body = b'{"note": "' + b"x" * (MAX_GOAL_BODY_BYTES + 1024) + b'"}'
-    for address, content in (
-        (PROFILE_ADDRESS, profile_body),
-        (_journey_address(LEARNER_JOURNEY, "/goal"), goal_body),
-        (_journey_address(LEARNER_JOURNEY, "/path/preview-change"), goal_body),
+    note_body = b'{"text": "' + b"x" * (MAX_NOTE_BODY_BYTES + 1024) + b'"}'
+    for method, address, content in (
+        ("PUT", PROFILE_ADDRESS, profile_body),
+        ("POST", _journey_address(LEARNER_JOURNEY, "/goal"), goal_body),
+        ("POST", _journey_address(LEARNER_JOURNEY, "/path/preview-change"), goal_body),
+        # The note paths carry their own cap, so an oversize note is the body gate a hostile origin
+        # would try to reach first: the verification gate must answer instead of the 413.
+        ("POST", _notes_address(LEARNER_JOURNEY), note_body),
+        ("PUT", _note_address(LEARNER_JOURNEY, NOTE_ID), note_body),
+        ("PUT", _note_address(FOREIGN_JOURNEY, NOTE_ID), note_body),
     ):
         refused = harness.client.request(
-            "PUT" if address == PROFILE_ADDRESS else "POST",
+            method,
             address,
             content=content,
             headers={**_headers(csrf=None), "Content-Length": str(len(content))},
@@ -512,7 +653,7 @@ def test_an_unverified_oversize_write_is_refused_by_the_gate_before_the_body_cap
     assert _row_counts(harness.engine) == before
 
 
-def test_a_session_less_unsafe_request_is_unauthenticated_on_both_routers(
+def test_a_session_less_unsafe_request_is_unauthenticated_on_every_router(
     harness: Harness,
 ) -> None:
     """A request with no session cookie is `401`, so the gate has two independent halves.
