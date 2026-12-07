@@ -382,7 +382,9 @@ test("test_a_learner_sets_up_with_the_rail_keyboard_only_and_keeps_the_draft_acr
   ).toBeVisible();
   const steps = page.getByRole("navigation", { name: "Onboarding steps" });
   await expect(steps.getByRole("listitem").first()).toHaveAttribute("aria-current", "step");
-  await expect(page.getByRole("heading", { level: 2, name: "Account" })).toBeVisible();
+  // The rail above this step groups "Site and account", whose `h2` also contains the word, so the
+  // step heading is named exactly rather than by Playwright's default substring match.
+  await expect(page.getByRole("heading", { level: 2, name: "Account", exact: true })).toBeVisible();
   // A signed-in learner continues without re-authenticating, from the keyboard.
   await tabTo(page, page.getByRole("button", { name: "Continue" }));
   await page.keyboard.press("Enter");
