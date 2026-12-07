@@ -494,6 +494,43 @@ test("test_the_rail_is_usable_by_keyboard_at_375_px_and_survives_a_reload", asyn
   await expect(panel).toBeHidden();
   await expect(opener).toBeFocused();
 
+  // Assert: the compact rail states the count and the current task above the panel's first control,
+  // instead of standing four future steps in front of the form the learner is answering.
+  const stepsNavigation = page.getByRole("navigation", { name: "Onboarding steps" });
+  const stepCount = stepsNavigation.getByText("Step 1 of 5", { exact: false });
+  await expect(stepCount).toBeVisible();
+  const accountContinue = page.getByRole("button", { name: "Continue" }).first();
+  const countBox = await stepCount.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return { top: rect.top, bottom: rect.bottom };
+  });
+  const controlBox = await accountContinue.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return { top: rect.top, bottom: rect.bottom };
+  });
+  expect(countBox.bottom).toBeLessThanOrEqual(controlBox.top);
+
+  // Assert: the four future steps are not visible until the learner asks for them.
+  for (const label of ["2. Goal", "3. Skills and experience", "4. Availability", "5. Review"]) {
+    await expect(stepsNavigation.getByText(label, { exact: true })).toBeHidden();
+  }
+
+  // Act: open the one disclosure, which holds the same five steps the wide rail lists.
+  const stepsSummary = stepsNavigation.locator("summary");
+  await stepsSummary.click();
+
+  // Assert: all five steps are listed, with exactly one marked as the current one.
+  await expect(stepsNavigation.getByRole("listitem")).toHaveCount(5);
+  const currentStep = stepsNavigation.locator("[aria-current='step']");
+  await expect(currentStep).toHaveCount(1);
+  await expect(currentStep).toContainText("1. Account");
+  await expect(currentStep).toContainText("Current step");
+
+  // Act: close it again, so the compact rail stays out of the way of the form below.
+  await stepsSummary.click();
+  await expect(stepsNavigation.getByRole("listitem")).toHaveCount(0);
+  await expect(stepsNavigation.getByText("2. Goal", { exact: true })).toBeHidden();
+
   // Act: reach the rail's own first action and advance with the keyboard alone.
   const continueButton = page.getByRole("button", { name: "Continue" }).first();
   await continueButton.focus();

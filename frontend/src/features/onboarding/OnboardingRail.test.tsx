@@ -117,6 +117,41 @@ const NO_JOURNEY_YET = failureBody("NOT_FOUND", "No journey is visible for this 
  */
 const STEP_WAIT = { timeout: 5000 } as const;
 
+/**
+ * The viewport query the rail treats as narrow.
+ *
+ * Written out here rather than imported, so the test states the contract it checks: it is the
+ * one-column side of the stylesheet's `min-width: 48rem` row rule.
+ */
+const NARROW_QUERY = "(max-width: 47.99rem)";
+
+/**
+ * Installs a `matchMedia` that answers the rail's narrow query with one fixed value.
+ *
+ * Only the members the hook reads are implemented: `matches`, `addEventListener` and
+ * `removeEventListener`. The answer never changes in these tests, so no listener is stored; absent
+ * support is the wide shape, which is what a test that installs nothing gets. `afterEach` removes
+ * the stub, so the rail is wide again for the next case.
+ * @param matches Whether the narrow query matches when the rail first renders.
+ */
+function installMatchMedia(matches: boolean): void {
+  const list = {
+    get matches() {
+      return matches;
+    },
+    media: NARROW_QUERY,
+    /** Records the hook's subscription; this query's answer never changes during a test. */
+    addEventListener: () => undefined,
+    /** Removes the hook's subscription on unmount; nothing was stored to remove. */
+    removeEventListener: () => undefined,
+  } as unknown as MediaQueryList;
+
+  vi.stubGlobal("matchMedia", (query: string) => {
+    expect(query).toBe(NARROW_QUERY);
+    return list;
+  });
+}
+
 /** One answer in the local stub table. */
 type RailStub = {
   /** Path below the API base, for example `/api/v1/skills`. */
@@ -480,6 +515,111 @@ describe("OnboardingRail", () => {
     expect(calls(server, JOURNEYS_PATH, "POST")).toHaveLength(0);
   });
 
+  it("test_the_compact_rail_shows_the_step_count_and_current_task_before_the_form", async () => {
+    // Arrange: the anonymous account step is the one that renders a form, at phone width.
+    installMatchMedia(true);
+    const server = railServer();
+    server.sessionCookie = false;
+    mountRail(server);
+    await waitForAccountStep();
+
+    // Act
+    const nav = screen.getByRole("navigation", { name: "Onboarding steps" });
+    const heading = screen.getByRole("heading", { level: 2, name: "Account" });
+    const firstControl = screen.getByLabelText("Email address");
+
+    // Assert: the count and the current task come before the heading, and the heading before the
+    // form, which is the whole point of the compact shape.
+    expect(nav.textContent).toContain("Step 1 of 5");
+    expect(nav.textContent).toContain("Account");
+    expect(nav.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(heading.compareDocumentPosition(firstControl) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+
+    // Assert: no future step is in the document, and the one disclosure that holds them is closed.
+    for (const label of ["2. Goal", "3. Skills and experience", "4. Availability", "5. Review"]) {
+      expect(within(nav).queryByText(label), label).toBeNull();
+    }
+    const summary = within(nav).getByText("Show all five steps");
+    expect(summary.closest("details")?.open).toBe(false);
+    expect(within(nav).queryByRole("list")).toBeNull();
+  });
+
+  it("test_the_compact_rail_keeps_all_five_steps_reachable_behind_one_disclosure", async () => {
+    // Arrange
+    installMatchMedia(true);
+    mountRail();
+    await waitForAccountStep();
+    const nav = screen.getByRole("navigation", { name: "Onboarding steps" });
+    const summary = within(nav).getByText("Show all five steps");
+
+    // Act: open the one disclosure, which is the same list the wide rail renders.
+    fireEvent.click(summary);
+
+    // Assert: every step and its state is listed, and the current one is still marked in markup.
+    const list = await within(nav).findByRole("list", {}, STEP_WAIT);
+    const items = within(list).getAllByRole("listitem");
+    expect(items.map((item) => item.textContent)).toEqual([
+      "1. AccountCurrent step",
+      "2. GoalNot reached yet",
+      "3. Skills and experienceNot reached yet",
+      "4. AvailabilityNot reached yet",
+      "5. ReviewNot reached yet",
+    ]);
+    expect(items[0]?.getAttribute("aria-current")).toBe("step");
+    expect(items.filter((item) => item.getAttribute("aria-current") === "step")).toHaveLength(1);
+  });
+
+  it("test_the_wide_rail_keeps_the_full_step_list", async () => {
+    // Arrange: no `matchMedia` at all, which is the environment the rail calls wide.
+    mountRail();
+    await waitForAccountStep();
+
+    // Act
+    const nav = screen.getByRole("navigation", { name: "Onboarding steps" });
+    const items = within(nav).getAllByRole("listitem");
+
+    // Assert: all five are visible without opening anything, and no disclosure is rendered.
+    expect(items).toHaveLength(5);
+    expect(within(nav).queryByText("Show all five steps")).toBeNull();
+
+    // Assert: the list and the panel are siblings, which the stylesheet keeps beside each other as
+    // a row above 48rem, so the wide order is unchanged.
+    const heading = screen.getByRole("heading", { level: 2, name: "Account" });
+    expect(nav.parentElement).toBe(heading.parentElement?.parentElement);
+  });
+
+  it("test_the_compact_rail_keeps_focus_on_the_new_step_heading_and_the_invalid_summary", async () => {
+    // Arrange
+    installMatchMedia(true);
+    mountRail();
+    await waitForAccountStep();
+
+    // Act: Continue to the next step.
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const goalHeading = await screen.findByRole("heading", { level: 2, name: "Goal" }, STEP_WAIT);
+
+    // Assert: focus moved to the new step's heading, exactly as the wide rail does, and the status
+    // line names the step that is now current.
+    expect(document.activeElement).toBe(goalHeading);
+    expect(screen.getByRole("navigation", { name: "Onboarding steps" }).textContent).toContain(
+      "Step 2 of 5",
+    );
+
+    // Act: Continue on the unanswered step.
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    // Assert: the step's one summary is focused and announced, and the rail did not advance.
+    expect(document.activeElement).toBe(screen.getByRole("alert"));
+    expect(screen.getByRole("heading", { level: 2, name: "Goal" })).toBeDefined();
+    expect(screen.getByRole("navigation", { name: "Onboarding steps" }).textContent).toContain(
+      "Step 2 of 5",
+    );
+  });
+
   it("test_continue_advances_only_after_the_step_validates", async () => {
     // Arrange
     mountRail();
@@ -611,6 +751,12 @@ describe("OnboardingRail", () => {
       const server = railServer();
       const view = mountRail(server);
 
+      // Assert: at the mount that restores it, the entry reads as nothing at all — no member of it
+      // was adopted. It is read here, before the session read resolves, because the rail then
+      // writes its own empty draft over the entry; the step assertions below prove the rail started
+      // from the account step rather than half-restoring what it found.
+      expect(readOnboardingDraft()).toBeNull();
+
       // Act
       await waitForAccountStep();
 
@@ -621,8 +767,6 @@ describe("OnboardingRail", () => {
           .getByRole("navigation", { name: "Onboarding steps" })
           .querySelector("[aria-current='step']")?.textContent,
       ).toContain("Account");
-      // The entry is readable as nothing at all: no member of it was adopted.
-      expect(readOnboardingDraft()).toBeNull();
       view.unmount();
       vi.unstubAllGlobals();
       window.localStorage.clear();
