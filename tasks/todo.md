@@ -169,11 +169,13 @@ Likely files — `src/features/journey/JourneyPage.tsx`, `JourneyPage.module.css
 
 ### LR-10 — Put the learning task at the top of Notebook
 
-- [ ] **B · 1.5–2 h · M · LR-04, LR-05.** Lead with the activity title, objective and existing answer action. Place lesson metadata and the full rubric in appropriate disclosure/detail views with the rubric visible before submission. Refine the composer and keep Sources and Notes usable across widths.
-- [ ] **Accept** when the initial learning view shows the next action, the focused content remains readable above the docked composer, and a citation opens its exact authorised passage with focus restored on close. Loading, limited coverage and failed-stream recovery remain discoverable.
-- [ ] **Verify** `npm run test -- --run src/features/notebook` and `npm run test:e2e -- tests/e2e/notebook-layout.spec.ts`, plus a mobile keyboard and citation walkthrough with reduced motion enabled.
+- [x] **B · 1.5–2 h · M · LR-04, LR-05.** Lead with the activity title, objective and existing answer action. Place lesson metadata and the full rubric in appropriate disclosure/detail views with the rubric visible before submission. Refine the composer and keep Sources and Notes usable across widths.
+- [x] **Accept** when the initial learning view shows the next action, the focused content remains readable above the docked composer, and a citation opens its exact authorised passage with focus restored on close. Loading, limited coverage and failed-stream recovery remain discoverable.
+- [x] **Verify** `npm run test -- --run src/features/notebook` and `npm run test:e2e -- tests/e2e/notebook-layout.spec.ts`, plus a mobile keyboard and citation walkthrough with reduced motion enabled.
 
 Likely files — `src/features/notebook/NotebookPage.tsx`, `NotebookPage.module.css`, `NotebookRail.tsx`, `NotebookPage.test.tsx`.
+
+**Evidence.** Lane B `5d35945`, merged `a0ca866`. The ready Notebook leads with the activity title as its `h1`, the objective and the answer action; metadata sits in a **Lesson details** disclosure and the rubric is its own region before the lesson body, so collapsing the lesson leaves the rubric visible. Browser repair **LR-10R** (`35dfa49`, merged `2ab75df`) aligned the four specs' ready-state assertions: `notebook-layout` 10/10 and `i2-i4-journey` 10/10 pass in the integration tree. The `i5-journey` (6/9) and `i5-golden` (3/5) suites still fail on three pre-existing drifts repaired by **LR-BR-01** (Path's list rows, the `Edit study time` and intake disclosures, and the width helper's treatment of a folded control), all reproduced on the base specs.
 
 ### LR-11 — Summarise work and skill evidence on Progress
 
@@ -279,14 +281,26 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | Card | Lane | Worker commit | Merge commit | Status |
 | --- | --- | --- | --- | --- |
 | INF-A01 | F `blobfish` | `076e99f` | `6e975dd` | merged; 54 focused tests, migrations/ruff/mypy clean |
-| INF-A02 | F `blobfish` | — | — | dispatched |
+| INF-A02 | F `blobfish` | — | — | dispatched 2026-12-07 (run handover) |
 | INF-B01 | G `prawn` | `3033a08` | `45bc07b` | merged; 11 tests, full suite 760 |
-| INF-B02 | G `prawn` | — | — | dispatched |
+| INF-B02 | G `prawn` | `fbbec36` | `89e474b` | merged; 22 analysis tests; start/latest/retry/poll with injected wait, stale-run rejection and one result read |
 | INF-C01 | D `comber` | `d4b8c20` | `6ee0986` | merged; 8 invariant tests, fixtures clean |
-| INF-C02 | D `comber` | — | — | dispatched |
+| INF-C02 | D `comber` | `6bf38c3` | `f821a77` | merged; 22 report+telemetry tests; closed 14-key row, injected ns clock, p95 withheld below 20 samples |
 | INF-D01 | E `sandworm` | `19e4cdc` | `3432bbc` | merged; 111 focused tests, ruff/mypy clean |
-| INF-D02 | E `sandworm` | — | — | dispatched |
-| INF-D03 | A `oystercatcher` | — | — | dispatched |
+| INF-D02 | E `sandworm` | `0a21af7` | `7a1e697` | merged; 169 focused tests, whole backend 3806 passed; scope enforced at finding composition |
+| INF-D03 | A `oystercatcher` | `1e78464` | `1089774` | merged; 58 focused tests; digest over pins, closed eligibility reasons, idempotency key excluded |
+| INF-E01 | C `skate` | `98498ab` | `3729899` | merged; 57 focused tests, fixtures clean; five scripted stage cases |
+
+### Repair cards
+
+A repair card fixes the direct assertions or test helpers an intentional change left stale. It is
+not a new feature and it never weakens a check.
+
+| Card | Lane | Worker commit | Merge commit | Status |
+| --- | --- | --- | --- | --- |
+| LR-09R | A `oystercatcher` (after LR-BR-01) | — | — | queued: stub the documented `404` on `**/api/v1/journeys/*/progress` in `shell.spec.ts`; rerun shell and i2–i4 |
+| LR-10R | B `terrapin` | `35dfa49` | `2ab75df` | merged; `notebook-layout` 10/10, `i2-i4-journey` 10/10 |
+| LR-BR-01 | B `terrapin` | — | — | dispatched: Path list rows (LR-06), disclosure-first walk (LR-09), closed-disclosure width helper (LR-07) in `i5-journey`/`i5-golden` |
 
 Checkpoints `CP-INFER-0`…`CP-INFER-3` are internal verifiable gates, not owner signoffs. The
 `CP-INFER-3` live disposition may be `unmeasured`; no live provider call is authorised by default.
