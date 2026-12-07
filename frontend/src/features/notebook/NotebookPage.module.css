@@ -134,11 +134,76 @@
   font-size: 1.5rem;
 }
 
+/*
+ * The eyebrow above the activity's title: what this page is, the plan's own minutes and the stored
+ * activity type. It is small caps and muted, so the title it introduces carries the weight.
+ */
+.eyebrow {
+  margin-block: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--roleward-text-muted);
+}
+
+/* The one line stating the published deliverable: the task the learner is asked for. */
+.taskLine {
+  margin-block: 0;
+  max-width: 42rem;
+  line-height: 1.55;
+}
+
+.taskTerm {
+  font-weight: 600;
+}
+
 .lede {
   margin-block: 0;
   max-width: 42rem;
   line-height: 1.6;
   color: var(--roleward-text-muted);
+}
+
+/*
+ * The rubric region in the page header, open by default and placed above the reading.
+ *
+ * It is a muted band rather than a second card: the one card in this view is the current activity's
+ * lesson, and the rubric is part of the header that states what the work is judged against. The
+ * criteria inside it use the same blocks the lesson card used before the move.
+ */
+.rubricRegion {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface-muted);
+}
+
+/*
+ * The one disclosure holding the lesson's pins and identifiers.
+ *
+ * It is a native `details` element, so it needs no script and announces its own state; the summary
+ * keeps the 44 px target every other control on the page has, and the pins stay out of the reading
+ * order until the learner asks for them.
+ */
+.details {
+  padding-block-start: 0.25rem;
+}
+
+.summary {
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
+  padding-block: 0.35rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.summary:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+  border-radius: var(--roleward-radius);
 }
 
 .region {
@@ -305,11 +370,15 @@
   list-style: none;
 }
 
+/*
+ * One criterion row on the rubric band. The row takes the raised surface so a criterion stands out
+ * from the muted band it sits on without a second palette or a heavier border.
+ */
 .criterion {
   padding: 0.75rem 1rem;
   border: 1px solid var(--roleward-border);
   border-radius: var(--roleward-radius);
-  background-color: var(--roleward-surface-muted);
+  background-color: var(--roleward-surface);
   list-style: none;
 }
 
@@ -472,6 +541,12 @@
 .textarea {
   width: 100%;
   padding: 0.5rem;
+  /*
+   * The composer is docked, so a focused box must clear it when a phone keyboard shortens the
+   * viewport; the margin keeps the control from opening behind the docked panel. Nothing scrolls
+   * the document on the page's own initiative, and no stream is followed by a forced scroll.
+   */
+  scroll-margin-block: 6rem;
   border: 1px solid var(--roleward-border);
   border-radius: var(--roleward-radius);
   background-color: var(--roleward-surface);

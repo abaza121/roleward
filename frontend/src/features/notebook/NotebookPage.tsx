@@ -5,9 +5,11 @@ import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { useSession } from "../auth/sessionContext";
 import { privateQueryKey } from "../../api/queryKeys";
 import { readNotebook } from "../../api/notebook";
+import type { SessionStart } from "../../api/sessions";
 import { LoadingState } from "../../components/LoadingState";
 import { EmptyState } from "../../components/EmptyState";
 import { useMediaQuery } from "../../components/useMediaQuery";
+import { AssessmentLink } from "./AssessmentLink";
 import { Drawer } from "./Drawer";
 import { LessonCard } from "./LessonCard";
 import { NotebookRail } from "./NotebookRail";
@@ -18,7 +20,7 @@ import { SourceUpload } from "./SourceUpload";
 import { SourcesPanel } from "./SourcesPanel";
 import { TutorChat } from "./TutorChat";
 import { citedSourceLookup } from "./citationSource";
-import { minutesLabel } from "./notebookActivities";
+import { activityTypeLabel, minutesLabel } from "./notebookActivities";
 import { notebookLaunchPath, parseNotebookLaunch } from "./notebookLaunch";
 import type { LaunchParse } from "./notebookLaunch";
 import type { BootstrapState, BootstrapStep, LimitedReport } from "./useNotebookBootstrap";
@@ -124,8 +126,9 @@ function useDrawerState(): DrawerState {
 }
 
 /**
- * The notebook and tutor page: the tutor conversation as the main column with the lesson as a card
- * in it, and one rail holding the sources and the private notes panel.
+ * The notebook and tutor page: the activity's title, task, answer action and rubric in the page
+ * header, the tutor conversation as the main column with the lesson as a card in it, and one rail
+ * holding the sources and the private notes panel.
  *
  * The page owns no lesson, rubric, turn, citation or pack status of its own. It reads the progress
  * report, the plan's scheduled activities, then the pack, lesson and session for an activity the
@@ -134,18 +137,27 @@ function useDrawerState(): DrawerState {
  * calls, and the server's own reuse and replay are what restore the lesson, the last turn and the
  * retained draft.
  *
+ * **The ready view leads with the activity, not the page name.** The eyebrow states the planned
+ * minutes and the stored activity type, the `h1` is the activity title, one line carries the
+ * published deliverable, and the assessment action and the whole rubric follow immediately, so the
+ * criteria are readable before anything is submitted. The lesson version, objective, pack and
+ * rubric identifiers sit together in one `Lesson details` disclosure, which is also where every
+ * criterion identifier is named; the lesson card holds only the reading and its exercise. Every
+ * other state keeps the page's own heading and copy.
+ *
  * **The activity is chosen from the plan's read, not from its type.** The runtime's recommendation
  * may be a reading activity, which the lesson route refuses because the plan froze no rubric for
- * it. The activity list opens as a drawer from the lesson's context line: it lists every scheduled
- * activity with its stored type and marks the one this page teaches, and an assessable activity
- * that is not already being taught can be opened, which re-runs the pack, lesson and session chain
- * for that activity and its own objective.
+ * it. The activity list opens as a drawer from the lesson card's own control: it lists every
+ * scheduled activity with its stored type and marks the one this page teaches, and an assessable
+ * activity that is not already being taught can be opened, which re-runs the pack, lesson and
+ * session chain for that activity and its own objective.
  *
  * **Three columns, one navigation system.** The shell's own navigation stays the only navigation,
  * so no destination is duplicated here and the rail is a region rather than a second menu. The
- * chat column is a `main`-side region holding the lesson card and the conversation, and the rail is
- * the `complementary` landmark holding `Sources` and `Your notes`. Below the breakpoint the rail
- * becomes a drawer, so the conversation keeps the whole width.
+ * page's header carries the activity and its rubric, the chat column is a `main`-side region
+ * holding the lesson card and the conversation, and the rail is the `complementary` landmark
+ * holding `Sources` and `Your notes`. Below the breakpoint the rail becomes a drawer, so the
+ * conversation keeps the whole width.
  *
  * **Four drawers, not four more columns.** Source upload, the research and selection panel, the
  * plan's activity list and the source inspector each open in a labelled dialog over the page. A
@@ -190,7 +202,8 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
   // on the screen.
   const refusalShowing = bootstrap.state.kind === "launch_unavailable";
   // The bootstrap reaches a ready state only for an activity the plan read proved assessable, so
-  // the card's rubric is what the learner's work is judged against and it opens by default.
+  // the card's reading and exercise are the material the learner works from and the card opens by
+  // default.
   const assessable = bootstrap.plan !== null && bootstrap.plan.chosen !== null;
 
   // The page, the sources panel and the upload flow read one notebook: the same key means one
@@ -290,18 +303,25 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
       aria-labelledby={titleId}
       className={styles.page}
     >
-      <header className={styles.header}>
-        <h1 className={styles.title} id={titleId}>
-          Notebook and tutor
-        </h1>
-        <p className={styles.lede}>
-          This page shows the lesson the runtime materialised for an activity the plan scheduled and
-          that carries a frozen rubric, the rubric it is judged against, and the persistent
-          conversation with the tutor. Answers are provisional until the server commits them, and
-          every cited passage is read from the stored index rather than from a fresh copy of the
-          source.
-        </p>
-      </header>
+      {/* The ready state leads with the activity itself: its title, the task it asks for, the
+          answer action and the rubric, in that order and above the reading. Every other state
+          keeps the page's own heading and copy. */}
+      {outcome === null || session === null ? (
+        <header className={styles.header}>
+          <h1 className={styles.title} id={titleId}>
+            Notebook and tutor
+          </h1>
+          <p className={styles.lede}>
+            This page shows the lesson the runtime materialised for an activity the plan scheduled
+            and that carries a frozen rubric, the rubric it is judged against, and the persistent
+            conversation with the tutor. Answers are provisional until the server commits them, and
+            every cited passage is read from the stored index rather than from a fresh copy of the
+            source.
+          </p>
+        </header>
+      ) : (
+        <ActivityHeader journeyId={journeyId} start={outcome.start} titleId={titleId} />
+      )}
 
       {/* Without a session no request is issued, so the page says why it is empty. */}
       {session === null ? (
@@ -494,7 +514,8 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
         <div className={styles.workspace}>
           <section aria-label="Tutor chat" className={styles.chatColumn}>
             <LimitedBanner report={limitedReport(outcome)} />
-            {/* The lesson, as a card in the conversation, and the control that changes activity. */}
+            {/* The lesson's reading and exercise, as a card in the conversation below the rubric,
+                and the control that changes activity. */}
             <LessonCard
               activityControl={
                 <button
@@ -506,10 +527,7 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
                 </button>
               }
               assessable={assessable}
-              journeyId={journeyId}
               lesson={outcome.start.lesson}
-              rubric={outcome.start.rubric}
-              start={outcome.start}
             />
             {/* The rail is a drawer below the breakpoint, so its opener is offered there only. */}
             {narrow ? (
@@ -628,6 +646,143 @@ export function NotebookPage({ journeyId }: NotebookPageProps): JSX.Element {
         </>
       )}
     </section>
+  );
+}
+
+/** Props of the ready state's header: the activity, its task, its rubric and the server's pins. */
+type ActivityHeaderProps = {
+  /** Journey the notebook was opened for, which the assessment action passes on. */
+  readonly journeyId: string;
+  /** The session start the page settled on: the activity, the pinned lesson and the rubric. */
+  readonly start: SessionStart;
+  /** Identifier the page's section is labelled by, carried by the one top-level heading. */
+  readonly titleId: string;
+};
+
+/**
+ * Renders the ready state's header: the activity, its task, the answer action, the rubric and one
+ * disclosure holding the pinned identifiers.
+ *
+ * **The order is the learner's order.** The eyebrow states the planned minutes and the stored
+ * activity type, the `h1` names the activity rather than the page, one line carries the published
+ * deliverable, and the assessment action follows before the reading. The rubric region then lists
+ * every criterion the server published, open by default, so the criteria are readable before the
+ * learner writes; nothing here judges the work and no objective title is invented, because the
+ * reads publish an objective identifier rather than a name.
+ *
+ * **Identifiers recede.** The lesson version, the objective, the pack and the rubric are the
+ * server's own pins, and every one of them, including each criterion identifier, lives in the one
+ * `Lesson details` disclosure rather than in front of the task. The disclosure is a native
+ * `details` element, so it is keyboard-operable and announces its own state without a second
+ * widget.
+ * @param props The journey, the session start and the heading identifier.
+ * @returns The labelled header with its rubric region and its one disclosure.
+ */
+function ActivityHeader({ journeyId, start, titleId }: ActivityHeaderProps): JSX.Element {
+  const rubricTitleId = useId();
+  const { activity, lesson, rubric } = start;
+
+  return (
+    <header className={styles.header}>
+      <p className={styles.eyebrow}>
+        {`Notebook · ${String(activity.minutes)} min planned · ${activityTypeLabel(
+          activity.activity_type,
+        )}`}
+      </p>
+      <h1 className={styles.title} id={titleId}>
+        {activity.title}
+      </h1>
+      <p className={styles.taskLine}>
+        <span className={styles.taskTerm}>Your task: </span>
+        {activity.deliverable}
+      </p>
+
+      {/* The one action into the assessment, before the reading it answers. */}
+      <AssessmentLink journeyId={journeyId} start={start} />
+
+      {/* The rubric, open by default: the criteria belong in front of the learner before the
+          answer, not behind a control or below the lesson body. */}
+      <section aria-labelledby={rubricTitleId} className={styles.rubricRegion}>
+        <h2 className={styles.regionTitle} id={rubricTitleId}>
+          The rubric your answer is judged against
+        </h2>
+        {/* An empty rubric is a published state, not a missing region. */}
+        {rubric.criteria.length === 0 ? (
+          <p className={styles.notice}>
+            The rubric published no criterion, so there is nothing to show before you answer.
+          </p>
+        ) : (
+          <ul className={styles.criteria}>
+            {rubric.criteria.map((criterion, index) => (
+              <li className={styles.criterion} key={criterion.id}>
+                <h3 className={styles.criterionTitle}>
+                  Criterion {index + 1}: {criterion.statement}
+                </h3>
+                <p className={styles.criterionFlags}>
+                  <span className={styles.badge}>
+                    {criterion.required ? "required" : "optional"}
+                  </span>{" "}
+                  <span className={styles.badge}>
+                    {criterion.critical ? "critical" : "not critical"}
+                  </span>
+                </p>
+                <p className={styles.statusLine}>
+                  <span className={styles.factTerm}>Observable evidence: </span>
+                  {criterion.observable_evidence}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className={styles.notice}>
+          Nothing on this page judges your work. The flags above and the server&rsquo;s later
+          assessment are the only judgement, and finishing an activity is not an outcome by itself.
+        </p>
+      </section>
+
+      {/* The server's pins and every identifier, in the one place that asks for them. */}
+      <details className={styles.details}>
+        <summary className={styles.summary}>Lesson details</summary>
+        <dl className={styles.facts}>
+          <div className={styles.fact}>
+            <dt className={styles.factTerm}>Lesson version</dt>
+            <dd className={styles.factValue}>{String(lesson.version)}</dd>
+          </div>
+          <div className={styles.fact}>
+            <dt className={styles.factTerm}>Objective</dt>
+            <dd className={styles.factValue}>
+              <span className={styles.mono}>{lesson.objective_id}</span> at version{" "}
+              {String(lesson.objective_version)}
+            </dd>
+          </div>
+          <div className={styles.fact}>
+            <dt className={styles.factTerm}>Pack</dt>
+            <dd className={styles.factValue}>
+              <span className={styles.mono}>{lesson.pack.pack_id}</span> at version{" "}
+              {String(lesson.pack.version)}
+            </dd>
+          </div>
+          <div className={styles.fact}>
+            <dt className={styles.factTerm}>Rubric</dt>
+            <dd className={styles.factValue}>
+              <span className={styles.mono}>{rubric.id}</span> at version {rubric.version}
+            </dd>
+          </div>
+          <div className={styles.fact}>
+            <dt className={styles.factTerm}>Criterion identifiers</dt>
+            <dd className={styles.factValue}>
+              {rubric.criteria.length === 0 ? (
+                "the rubric published none"
+              ) : (
+                <span className={styles.mono}>
+                  {rubric.criteria.map((criterion) => criterion.id).join(", ")}
+                </span>
+              )}
+            </dd>
+          </div>
+        </dl>
+      </details>
+    </header>
   );
 }
 
