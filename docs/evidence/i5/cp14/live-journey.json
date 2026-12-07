@@ -1,0 +1,61 @@
+{
+  "balance": {
+    "cap_micro_usd": 30000000,
+    "floor_micro_usd": 141890,
+    "records": 66,
+    "remaining_micro_usd": 29752704,
+    "spent_micro_usd": 247296,
+    "unknown_calls": 14
+  },
+  "generated_at": "2026-12-07T00:06:26.360551+00:00",
+  "model": "zai-org/glm-5.3-flash",
+  "priced_micro_usd": 7914,
+  "schema": "live-journey-receipt/v1",
+  "steps": [
+    {
+      "charge_source": "none",
+      "charged_micro_usd": 0,
+      "error_code": null,
+      "finish_reason": null,
+      "input_tokens": null,
+      "limitation": null,
+      "outcome": "committed",
+      "output_tokens": null,
+      "step": "create_journey"
+    },
+    {
+      "charge_source": "none",
+      "charged_micro_usd": 0,
+      "error_code": null,
+      "finish_reason": null,
+      "input_tokens": null,
+      "limitation": null,
+      "outcome": "committed",
+      "output_tokens": null,
+      "step": "capture_inputs"
+    },
+    {
+      "charge_source": "priced",
+      "charged_micro_usd": 7914,
+      "error_code": null,
+      "finish_reason": null,
+      "input_tokens": 9696,
+      "limitation": null,
+      "outcome": "committed",
+      "output_tokens": 43695,
+      "step": "analyse_job"
+    },
+    {
+      "charge_source": "none",
+      "charged_micro_usd": 0,
+      "error_code": "INVALID_MODEL_OUTPUT",
+      "finish_reason": null,
+      "input_tokens": null,
+      "limitation": null,
+      "outcome": "refused",
+      "output_tokens": null,
+      "step": "analyse_candidate"
+    }
+  ],
+  "stopped_at": "analyse_candidate"
+}

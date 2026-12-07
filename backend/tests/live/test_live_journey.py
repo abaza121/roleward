@@ -339,6 +339,7 @@ class Limitation:
         STREAM_INTERRUPTED: The tutor stream ended before a validated result, so no turn committed.
         NO_REVIEWABLE_FINDING: No finding carried a self-reported claim a correction can cite.
         NO_ASSESSABLE_ACTIVITY: The approved plan scheduled no activity with a frozen rubric.
+        PROVIDER_UNAVAILABLE: The route answered a retryable provider code, so the step is limited.
     """
 
     PACK_LIMITED: Final[str] = "pack_limited"
@@ -349,6 +350,17 @@ class Limitation:
     STREAM_INTERRUPTED: Final[str] = "stream_interrupted"
     NO_REVIEWABLE_FINDING: Final[str] = "no_reviewable_finding"
     NO_ASSESSABLE_ACTIVITY: Final[str] = "no_assessable_activity"
+    PROVIDER_UNAVAILABLE: Final[str] = "provider_unavailable"
+
+
+#: Closed codes that describe a provider or budget limitation rather than a refused document.
+#:
+#: A timeout, a 429 or an exhausted ledger is not the learner's document being invalid, so the
+#: receipt says `limited` and carries the code the envelope stated. A run that stops here is the
+#: honest partial outcome this harness exists to produce, never a paid retry.
+LIMITATION_CODES: Final[frozenset[ErrorCode]] = frozenset(
+    {ErrorCode.PROVIDER_UNAVAILABLE, ErrorCode.BUDGET_EXCEEDED}
+)
 
 
 class LedgerUnreadable(RuntimeError):
@@ -1032,6 +1044,27 @@ def _refused_step(step: str, code: ErrorCode) -> StepReceipt:
     return StepReceipt(step=step, outcome=StepOutcome.REFUSED, error_code=code)
 
 
+def _limited_step(step: str, code: ErrorCode) -> StepReceipt:
+    """Build the receipt of one step a provider or budget limitation stopped.
+
+    Args:
+        step: Stable step name.
+        code: Closed code the envelope stated, for example `PROVIDER_UNAVAILABLE` after a timeout.
+
+    Returns:
+        The receipt marked `limited`, never `refused`: the document was not invalid, the provider
+        did not answer. The charge source stays `UNKNOWN` because a timed-out call may already have
+        been billed and no route reports its usage.
+    """
+    return StepReceipt(
+        step=step,
+        outcome=StepOutcome.LIMITED,
+        error_code=code,
+        charge_source=ChargeSource.UNKNOWN,
+        limitation=Limitation.PROVIDER_UNAVAILABLE,
+    )
+
+
 def _create_journey(client: httpx.Client, session: Session, state: JourneyState) -> bool:
     """Create the journey through its mounted route and record the step.
 
@@ -1127,9 +1160,15 @@ def _analyse(
     ):
         if not _refuse_below_floor(step, state, monitor):
             return False
-        run_id = _start_run(client, session, state.journey_id, kind, sources[_kind_of(kind)], key)
+        run_id, refusal = _start_run(
+            client, session, state.journey_id, kind, sources[_kind_of(kind)], key
+        )
         if run_id is None:
-            return state.record(_refused_step(step, ErrorCode.INVALID_DOCUMENT))
+            # A provider timeout, a 429 or an exhausted ledger is a limitation, not an invalid
+            # document; the receipt names the code the envelope actually stated.
+            if refusal is not None and refusal in LIMITATION_CODES:
+                return state.record(_limited_step(step, refusal))
+            return state.record(_refused_step(step, refusal or ErrorCode.INTERNAL))
         status = _await_status(client, session, state.journey_id, run_id)
         if not state.record(_analysis_receipt(step, status)):
             return False
@@ -1588,7 +1627,7 @@ def _start_run(
     kind: str,
     source_id: str,
     key: str,
-) -> str | None:
+) -> tuple[str | None, ErrorCode | None]:
     """Start one extraction run through its mounted start route.
 
     Args:
@@ -1600,7 +1639,9 @@ def _start_run(
         key: `Idempotency-Key` value for the start.
 
     Returns:
-        The durable run identifier, or `None` when the start itself was refused.
+        The durable run identifier and `None`, or `None` and the closed code the refusal carried.
+        The receipt names what actually happened, so a provider code is never replaced with a fixed
+        `INVALID_DOCUMENT`.
     """
     response = client.post(
         analyses_path(journey_id),
@@ -1608,8 +1649,8 @@ def _start_run(
         headers=_write_headers(session, key),
     )
     if response.status_code != 201:
-        return None
-    return as_text(as_object(response.json())["run_id"])
+        return None, _refused_code(response)
+    return as_text(as_object(response.json())["run_id"]), None
 
 
 def _await_status(
