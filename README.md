@@ -107,6 +107,10 @@ It is a local production shape, not a deployment: no TLS, domain, cloud provider
 [`deploy/README.md`](deploy/README.md) documents the ports, the volume, the migration step, the health
 check, the limitations and exactly what was verified on this machine.
 
+Before any tester is invited, read the [beta operations pack](docs/evidence/i5/cp15/README.md): the
+runbook, rollback and incident steps, the retention schedule, the backup drill, the analytics position
+and every open limitation.
+
 ## Read in order
 
 1. [MVP PRD](docs/job-readiness-platform-mvp-prd.md) — product scope and acceptance criteria.
