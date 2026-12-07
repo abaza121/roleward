@@ -24,6 +24,16 @@ The goal's closed type decides the provenance, and this module never mixes the t
   an empty or guessed goal. A requirement that mapped no canonical skill contributes no target: it
   is not a skill, so it is not promoted into one.
 
+A revision changes the target set and nothing else (I5.03; ADR-014 §4)
+---------------------------------------------------------------------
+`edit_targets` appends one goal version whose target set differs by the skills the learner added and
+removed. It keeps the statement, the provenance and the pinned versions of the version it replaces,
+and it touches nothing else: removing an employer target leaves the requirement record, its evidence
+and the reviewer's decision exactly as they were, and the gap (I5.04) is what then reports that
+requirement as uncovered by the learner's choice. The learner may add only a canonical skill the
+reviewed catalogue already holds (ADR-014 §9), whether or not the goal's own type would have derived
+it, and removing a target the goal does not carry is a refusal rather than a silent no-op.
+
 Absence is a state, not a gap to fill (I5.02 decision; PRD US-24 AC5, US-26)
 --------------------------------------------------------------------------
 A role goal whose snapshot exists but whose Job Analyst run has not produced requirements yet is
@@ -75,8 +85,10 @@ from roleward.engine.runtime.errors import ValidationFailure
 from roleward.engine.runtime.goal_catalog import GoalCatalog
 from roleward.engine.runtime.goal_templates import GoalTemplate, GoalTemplateType
 from roleward.engine.runtime.operation_registry import (
+    EDIT_GOAL_TARGETS,
     GET_GOAL,
     SET_GOAL,
+    EditGoalTargetsPayload,
     GetGoalPayload,
     OperationHandler,
     OperationRequest,
@@ -93,6 +105,28 @@ from roleward.engine.runtime.operation_registry import (
 #: `api.analysis.UNSTATED_ASSERTED_LEVEL`: one fixed sentence, claiming nothing the record does not.
 UNSTATED_TARGET_DEPTH: Final[str] = (
     "the saved requirement states no expected depth, so the goal asks for it at an open depth"
+)
+
+#: Priority a learner-added target records, and the reason it is the uncertain one.
+#:
+#: A revision answers *which skills the goal wants*, not how strongly one of them bears on
+#: readiness: `EditGoalTargetsPayload` carries no priority field, so the learner stated none.
+#: Recording such a target as `essential` would inflate the readiness denominator and present a
+#: learner's own interest as an employer requirement, while `desirable` would state a priority
+#: nobody stated either. PRD US-02's `uncertain` is the label for exactly that case, so it is the
+#: only honest value.
+LEARNER_ADDED_PRIORITY: Final[RequirementPriority] = RequirementPriority.UNCERTAIN
+
+#: Depth a learner-added target records when the revision states none.
+#:
+#: `GoalTarget.depth` is required and `EditGoalTargetsPayload` carries no depth field, so a target
+#: added from the catalogue would otherwise have to invent one. `apply` is the depth a path step
+#: ends at, not a statement the learner made, so this second fixed sentence is used instead of
+#: `UNSTATED_TARGET_DEPTH`: that one speaks about a saved requirement, and a learner-added target
+#: has no requirement behind it. It mirrors `UNSTATED_ASSERTED_LEVEL` in `api.analysis`: one
+#: sentence, identical on every such target, claiming nothing the revision does not.
+LEARNER_UNSTATED_TARGET_DEPTH: Final[str] = (
+    "the learner stated no expected depth for this skill, so the goal asks for it at an open depth"
 )
 
 #: Basis a template-derived goal's targets carry, by goal type (ADR-014 §2).
@@ -246,6 +280,70 @@ class GoalService:
             ),
         )
 
+    def edit_targets(self, scope: Scope, payload: EditGoalTargetsPayload) -> Goal:
+        """Append one immutable goal version with the learner's target revision applied.
+
+        The order of work is the contract: the scope is proven to be journey-scoped, the stored
+        current version is read (a journey with no goal is `NOT_FOUND`, identical to a foreign one,
+        because a revision needs a target set to revise), the caller's expectation is compared
+        with it, the revised target set is built — which is where an uncatalogued added skill or a
+        removed target the goal does not carry is refused — and only then is the commit instant
+        read and the version appended.
+
+        Args:
+            scope: Journey-scoped authorisation the row is written under.
+            payload: The facade-validated `EditGoalTargetsPayload`. Its own validator already proved
+                the identifier grammar, the disjointness of the two lists and that the revision
+                changes something; this method proves catalogue membership and that the removal
+                addresses a target this goal actually carries.
+
+        Returns:
+            The stored goal version: the previous statement and provenance with the revised target
+            set, at the next version number.
+
+        Raises:
+            ValueError: If the scope names no journey, or the injected clock returns a naive
+                instant. Both are caller/composition defects rather than learner outcomes (D-06).
+            ConflictFailure: `STALE_VERSION` when the asserted version is not the stored one, with
+                both versions in the allowlisted details. Nothing is written and no instant is read.
+            ValidationFailure: `UNKNOWN_REFERENCE` when an added skill is not in the reviewed
+                catalogue, and when a removal names a skill this goal does not carry;
+                `INVALID_DOCUMENT` when an added skill is already a target of this goal. Nothing is
+                written either way.
+            NotFoundFailure: If the journey holds no goal, and if it is not this owner's, with the
+                identical argument-less failure in both cases (D-06/T22).
+        """
+        _require_journey(scope)
+        # A revision is read-then-append, so absence is `NOT_FOUND` rather than the first save's
+        # `STALE_VERSION`: there is no target set to revise, and the store refuses a foreign journey
+        # with the identical failure, so neither case can be told from the other.
+        current = self.goals.current(scope)
+        if payload.expected_version != current.version:
+            raise ConflictFailure(
+                expected_version=payload.expected_version,
+                actual_version=current.version,
+            )
+        targets = self._revised_targets(current, payload)
+        instant = self.clock()
+        if instant.utcoffset() is None:
+            raise ValueError("the goal clock must return a timezone-aware instant")
+        # Every field but the target set and the version is carried over unchanged, so a revision
+        # cannot silently re-state the goal's title, outcome, template pin or graph pin.
+        return self.goals.append(
+            scope,
+            Goal(
+                type=current.type,
+                title=current.title,
+                outcome=current.outcome,
+                job_snapshot_ref=current.job_snapshot_ref,
+                template_slug=current.template_slug,
+                template_version=current.template_version,
+                graph_version=current.graph_version,
+                version=current.version + 1,
+                targets=targets,
+            ),
+        )
+
     def read(self, scope: Scope) -> Goal:
         """Read the journey's current goal version.
 
@@ -285,15 +383,17 @@ class GoalService:
     def handlers(self) -> Mapping[str, OperationHandler]:
         """Return one handler per goal operation, keyed by registered name.
 
-        The mapping is closed and holds exactly `set_goal` and `get_goal`, so a composition cannot
-        bind a third name to this service; `edit_goal_targets` (I5.03) and the derivations are other
-        cards' operations.
+        The mapping is closed and holds exactly `set_goal`, `edit_goal_targets` and `get_goal`, so a
+        composition cannot bind a fourth name to this service; the gap, path and progress
+        derivations are other cards' operations.
 
         Returns:
-            A read-only mapping of `set_goal` and `get_goal` to the bound methods that implement
-            them.
+            A read-only mapping of `set_goal`, `edit_goal_targets` and `get_goal` to the bound
+            methods that implement them.
         """
-        return MappingProxyType({SET_GOAL: self._set, GET_GOAL: self._read})
+        return MappingProxyType(
+            {SET_GOAL: self._set, EDIT_GOAL_TARGETS: self._edit_targets, GET_GOAL: self._read}
+        )
 
     def _set(self, request: OperationRequest) -> Goal:
         """Run `set_goal` for one validated invocation.
@@ -313,6 +413,25 @@ class GoalService:
         if not isinstance(payload, SetGoalPayload):
             raise ValueError("set_goal needs one SetGoalPayload")
         return self.set(request.scope, payload)
+
+    def _edit_targets(self, request: OperationRequest) -> Goal:
+        """Run `edit_goal_targets` for one validated invocation.
+
+        Args:
+            request: The facade invocation, whose payload is an `EditGoalTargetsPayload`.
+
+        Returns:
+            The committed goal version with the revised target set.
+
+        Raises:
+            ValueError: If the payload is another model. The facade validated it with this
+                operation's own payload model, so a mismatch is an engine defect.
+            RolewardError: Whatever `edit_targets` raises, unchanged.
+        """
+        payload = request.payload
+        if not isinstance(payload, EditGoalTargetsPayload):
+            raise ValueError("edit_goal_targets needs one EditGoalTargetsPayload")
+        return self.edit_targets(request.scope, payload)
 
     def _read(self, request: OperationRequest) -> Goal:
         """Run `get_goal` for one validated invocation.
@@ -482,6 +601,62 @@ class GoalService:
             self.records.list(scope, RecordType.REQUIREMENT), snapshot_ref=snapshot_ref
         )
 
+    def _revised_targets(
+        self, current: Goal, payload: EditGoalTargetsPayload
+    ) -> tuple[GoalTarget, ...]:
+        """Build the target set one revision produces from the version it revises.
+
+        Args:
+            current: The stored goal version the revision was asserted against.
+            payload: Facade-validated revision, already proven to be one non-empty, disjoint change.
+
+        Returns:
+            The carried targets with the removed ones dropped and the added ones appended as
+            `learner_added`, sorted by `skill_id` as `Goal` and the derived target sets are.
+
+        Raises:
+            ValidationFailure: `UNKNOWN_REFERENCE` when a removal names a skill this goal does not
+                carry or an addition is not in the reviewed catalogue; `INVALID_DOCUMENT` when an
+                addition is already a target of this goal. None of the three is a silent drop: the
+                revision either applies to the goal the learner read or it writes nothing.
+        """
+        carried = {target.skill_id: target for target in current.targets}
+        for skill_id in payload.remove_skill_ids:
+            if skill_id not in carried:
+                raise ValidationFailure(
+                    ErrorCode.UNKNOWN_REFERENCE,
+                    f"goal version {current.version} carries no target for {skill_id}, so there is "
+                    "nothing to remove; silently ignoring the name would report a revision that "
+                    "never happened (ADR-014 §4).",
+                    details={"field": "remove_skill_ids"},
+                )
+        for skill_id in payload.add_skill_ids:
+            _require_catalogued_skill(self.catalog, skill_id)
+            if skill_id in carried:
+                raise ValidationFailure(
+                    ErrorCode.INVALID_DOCUMENT,
+                    f"goal version {current.version} already targets {skill_id}; a goal targets "
+                    "each skill once (D-27), so a revision adds only a skill the goal does not "
+                    "carry.",
+                    details={"field": "add_skill_ids"},
+                )
+        removed = frozenset(payload.remove_skill_ids)
+        kept = tuple(target for target in current.targets if target.skill_id not in removed)
+        # A learner-added target names the catalogue entry and the learner's own action only: it has
+        # no requirement behind it, so it carries neither `source_ref` nor `source_version`, and its
+        # priority and depth are the fixed honest defaults documented beside the two constants.
+        added = tuple(
+            GoalTarget(
+                skill_id=skill_id,
+                basis=TargetBasis.LEARNER_ADDED,
+                priority=LEARNER_ADDED_PRIORITY,
+                depth=LEARNER_UNSTATED_TARGET_DEPTH,
+                learner_action=payload.learner_action,
+            )
+            for skill_id in payload.add_skill_ids
+        )
+        return tuple(sorted((*kept, *added), key=lambda target: target.skill_id))
+
     def _require_saved_source(self, scope: Scope, snapshot_ref: str) -> None:
         """Prove one named snapshot is a captured source this journey already saved.
 
@@ -508,6 +683,33 @@ class GoalService:
                 "(ADR-014 §1).",
                 details={"field": "job_snapshot_ref", "record_id": snapshot_ref},
             )
+
+
+def _require_catalogued_skill(catalog: GoalCatalog, skill_id: str) -> None:
+    """Refuse an added skill the reviewed catalogue this service reads does not hold.
+
+    The payload's own validator resolves the identifier against the committed seed already, so this
+    is the service's independent proof rather than a second copy of one rule: a handler reached with
+    a payload built by other means still cannot write a target nothing can teach or evidence
+    (ADR-014 §9). The catalogue the service was composed with decides, exactly as it decides the
+    graph version a goal pins.
+
+    Args:
+        catalog: The composed reviewed catalogue of this service instance.
+        skill_id: Canonical `skill:` identifier the revision adds.
+
+    Raises:
+        ValidationFailure: `UNKNOWN_REFERENCE` when no reviewed entry carries the identifier. The
+            detail names the payload field and never the stored content, and nothing is written.
+    """
+    if skill_id not in catalog.seed.by_id:
+        raise ValidationFailure(
+            ErrorCode.UNKNOWN_REFERENCE,
+            f"{skill_id} is not in the reviewed catalogue this build serves, so it cannot become a "
+            "goal target; ADR-014 §9 allows a learner to add only canonical skills the reviewed "
+            "catalogue already holds.",
+            details={"field": "add_skill_ids"},
+        )
 
 
 def _template_targets(template: GoalTemplate, *, basis: TargetBasis) -> tuple[GoalTarget, ...]:
