@@ -1,0 +1,21 @@
+# Build-context exclusions for `deploy/Dockerfile`, whose context is `backend/`.
+#
+# BuildKit looks for `<Dockerfile name>.dockerignore` beside the Dockerfile, so this file applies only
+# to the API image and never to the web build. The Dockerfile copies named paths and never `COPY . .`,
+# so these patterns are not what keeps a secret out of a layer; they keep the *context* small and
+# reproducible, so a developer's local environment, caches and test output cannot influence a build.
+.venv/
+__pycache__/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+tests/
+openapi.json
+data/
+*.sqlite3
+*.sqlite3-*
+*.log
+.env
+.env.*

@@ -1,0 +1,26 @@
+# Build-context exclusions for `deploy/web.Dockerfile`, whose context is the repository root.
+#
+# BuildKit looks for `<Dockerfile name>.dockerignore` beside the Dockerfile, so this file applies only
+# to the web image. The Dockerfile copies `frontend/package.json`, `frontend/package-lock.json`, then
+# `frontend/`, so the exclusion that matters is the local `node_modules` (a host install must never
+# overwrite the one `npm ci` produces) and the checked-in `dist` (the image builds its own).
+**/node_modules/
+frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
+.venv/
+**/__pycache__/
+**/.pytest_cache/
+**/.ruff_cache/
+backend/data/
+*.sqlite3
+*.sqlite3-*
+*.log
+.env
+.env.*
+.git/
+.gitignore
+.orca/
+reference/
+tasks/
+docs/
