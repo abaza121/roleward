@@ -32,12 +32,13 @@ import { ExportPage } from "./ExportPage";
  * stubs answer the session and export routes in the envelopes the contract publishes, so an
  * assertion is about the page's behaviour rather than about a hand-built document.
  *
- * The tests are the page's acceptance: the committed Markdown previewed through the sanitised
- * pipeline inside a bounded, focusable region, the eight named sections marked present or absent,
- * every warning listed with its own code and message, the metadata-only sources, the omissions the
- * export makes for privacy, the download of the filed note as UTF-8 under the server's filename that
- * the copy promises, the one replay key a retried render reuses, and a separate announced state for
- * each refusal.
+ * The tests are the page's acceptance: the ready state led by the download and its plan version, with
+ * the render's warnings and omissions readable before the note is previewed; the committed Markdown
+ * then previewed through the sanitised pipeline inside a bounded, focusable region; the eight named
+ * sections marked present or absent; every warning listed with its own code and message; the
+ * metadata-only sources; the omissions the export makes for privacy; the download of the filed note
+ * as UTF-8 under the unchanged server filename that the copy promises; the one replay key a retried
+ * render reuses; and a separate announced state for each refusal.
  */
 
 /** Session route the shell reads before the page may render anything. */
@@ -427,6 +428,57 @@ function region(name: string): HTMLElement {
   return screen.getByRole("region", { name });
 }
 
+/**
+ * Reads the artefact's labelled regions in the order the document places them.
+ *
+ * The order is read from the rendered document rather than from a list the test wrote, so an
+ * assertion about it is about the page: every `section` whose label is one of the requested names is
+ * collected in document order. A name the page does not render is left out instead of failing here,
+ * so the caller's equality assertion says which region is missing.
+ * @param page The page region that holds the artefact.
+ * @param names Accessible names of the regions the assertion is about.
+ * @returns The requested names, in the order the page renders them.
+ */
+function regionOrder(page: HTMLElement, names: readonly string[]): string[] {
+  const wanted = new Set(names);
+  const order: string[] = [];
+  for (const section of Array.from(page.querySelectorAll("section"))) {
+    const labelId = section.getAttribute("aria-labelledby") ?? "";
+    const label = document.getElementById(labelId)?.textContent?.trim() ?? "";
+    if (wanted.has(label)) {
+      order.push(label);
+    }
+  }
+  return order;
+}
+
+/**
+ * Lists the elements the Tab key meets inside one page, in the order it meets them.
+ *
+ * jsdom answers no sequential focus navigation, so the order is derived the way a browser builds it:
+ * native links, enabled buttons and non-negative `tabindex` values, in document order. Nothing here
+ * stands in for the page's behaviour — the elements and their order are the page's own — only for the
+ * browser's decision about what is focusable.
+ * @param page The page region to read.
+ * @returns Every focusable element inside the page, in document order.
+ */
+function tabStops(page: HTMLElement): HTMLElement[] {
+  return Array.from(
+    page.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), [tabindex]"),
+  ).filter((element) => element.getAttribute("tabindex") !== "-1");
+}
+
+/** Every labelled region the ready state renders, in the settled reading order. */
+const ARTEFACT_REGIONS = [
+  "Download the note",
+  "Warnings this render raised",
+  "What this export leaves out",
+  "The artefact this render filed",
+  "Preview of the committed note",
+  "The eight sections of the note",
+  "Sources behind this note, by metadata only",
+] as const;
+
 /** Registers a fresh request log and browser recorder for every test. */
 beforeEach(() => {
   requests = [];
@@ -673,6 +725,115 @@ describe("ExportPage", () => {
     // Assert the replay is stated, and it replaces the "rendered and filed" sentence.
     expect(within(panel).getByText(/This request replayed the artefact its key already committed/)).toBeDefined();
     expect(within(panel).queryByText(/This request rendered and filed the note/)).toBeNull();
+  });
+
+  it("puts the download and its plan version before the preview", async () => {
+    // Arrange
+    renderPage({ planVersion: PLAN_VERSION });
+
+    // Act
+    const page = await readyPage();
+    const download = region("Download the note");
+
+    // Assert the action leads the artefact in the settled reading order, and its version and served
+    // name sit beside the control.
+    const order = regionOrder(page, ARTEFACT_REGIONS);
+    expect(order).toEqual([...ARTEFACT_REGIONS]);
+    expect(order[0]).toBe("Download the note");
+    expect(order.indexOf("Download the note")).toBeLessThan(
+      order.indexOf("Preview of the committed note"),
+    );
+    const labels = Array.from(download.querySelectorAll("dt"), (term) => term.textContent);
+    expect(labels).toEqual(["Plan version", "Served filename"]);
+    const values = Array.from(download.querySelectorAll("dd"), (value) => value.textContent);
+    expect(values[0]).toBe(String(PLAN_VERSION));
+    expect(values[1]).toContain(DOWNLOAD_FILENAME);
+    // The action is the first focusable element of the artefact, before the preview's tab stop.
+    expect(tabStops(page)[0]).toBe(
+      screen.getByRole("button", { name: DOWNLOAD_BUTTON_NAME }),
+    );
+  });
+
+  it("shows the render's warnings and omissions before the preview", async () => {
+    // Arrange
+    renderPage();
+
+    // Act
+    const page = await readyPage();
+    const order = regionOrder(page, ARTEFACT_REGIONS);
+
+    // Assert the material warnings and the omissions are readable before the note is previewed,
+    // and neither is behind a control the reader has to open.
+    expect(order.indexOf("Warnings this render raised")).toBeLessThan(
+      order.indexOf("Preview of the committed note"),
+    );
+    expect(order.indexOf("What this export leaves out")).toBeLessThan(
+      order.indexOf("Preview of the committed note"),
+    );
+    const warnings = region("Warnings this render raised");
+    expect(within(warnings).queryByRole("button")).toBeNull();
+    for (const warning of WARNINGS) {
+      expect(within(warnings).getByText(warning.message)).toBeDefined();
+    }
+    expect(region("What this export leaves out").textContent).toContain(
+      "The source manifest is metadata only",
+    );
+  });
+
+  it("keeps the committed filename and byte path unchanged", async () => {
+    // Arrange
+    renderPage({
+      planVersion: PLAN_VERSION,
+      stubs: [
+        { path: EXPORT_PATH, method: "POST", respond: () => renderResponse() },
+        { path: DOWNLOAD_PATH, method: "GET", respond: () => noteResponse() },
+      ],
+    });
+    await readyPage();
+    const download = region("Download the note");
+
+    // Act
+    fireEvent.click(screen.getByRole("button", { name: DOWNLOAD_BUTTON_NAME }));
+    await screen.findByText(/The download started with the filename/);
+
+    // Assert the promised name is the served name and the browser still got the server's bytes.
+    // The panel names the served file twice once the download lands: in the copy and in the outcome.
+    expect(within(download).getAllByText(DOWNLOAD_FILENAME)).toHaveLength(2);
+    const servedIndex = Array.from(download.querySelectorAll("dt")).findIndex(
+      (term) => term.textContent === "Served filename",
+    );
+    expect(servedIndex).toBe(1);
+    expect(download.querySelectorAll("dd")[servedIndex]?.textContent).toContain(DOWNLOAD_FILENAME);
+    expect(exportRequests("POST")).toHaveLength(1);
+    expect(exportRequests("GET")).toHaveLength(1);
+    expect(requestOf("GET")?.url).toBe(DOWNLOAD_PATH);
+    expect(handedToBrowser.anchors[0]?.download).toBe(DOWNLOAD_FILENAME);
+    expect(await handedToBrowser.blobs[0]?.text()).toBe(DOWNLOADED_NOTE);
+  });
+
+  it("keeps every control keyboard reachable in the new order", async () => {
+    // Arrange
+    renderPage();
+
+    // Act
+    const page = await readyPage();
+    const stops = tabStops(page);
+    const downloadButton = screen.getByRole("button", { name: DOWNLOAD_BUTTON_NAME });
+    const preview = region("Preview of the committed note");
+
+    // Assert the download is the first stop on the page and comes before the preview's own stop.
+    expect(stops[0]).toBe(downloadButton);
+    expect(stops).toContain(preview);
+    expect(stops.indexOf(downloadButton)).toBeLessThan(stops.indexOf(preview));
+    // Assert every stop accepts focus and the control is a native, enabled button, so the order a
+    // keyboard walks is the order the page renders and nothing in it is inert.
+    for (const stop of stops) {
+      stop.focus();
+      expect(document.activeElement).toBe(stop);
+    }
+    expect(downloadButton.tagName).toBe("BUTTON");
+    expect(downloadButton.hasAttribute("disabled")).toBe(false);
+    expect(within(page).getAllByRole("button")).toEqual([downloadButton]);
   });
 
   it("downloads the filed note as UTF-8 Markdown under the server's filename", async () => {
@@ -1112,7 +1273,7 @@ describe("ExportPage", () => {
     expect(screen.queryByRole("region", { name: "Preview of the committed note" })).toBeNull();
   });
 
-  it("labels every region and control and keeps the page's own top-level heading", async () => {
+  it("keeps one top-level heading and a labelled landmark for every region", async () => {
     // Arrange
     renderPage();
     await readyPage();
@@ -1120,12 +1281,12 @@ describe("ExportPage", () => {
     // Act
     const page = screen.getByRole("region", { name: "Export" });
     const preview = region("Preview of the committed note");
-    const headingsOutsidePreview = within(screen.getByRole("region", { name: "Export" }))
+    const headingsOutsidePreview = within(page)
       .getAllByRole("heading", { level: 1 })
       .filter((heading) => !preview.contains(heading));
 
     // Assert one page-level heading, the artefact's own title stays inside the preview, and
-    // every region and control is labelled.
+    // every region of the settled order is a landmark under its own name exactly once.
     expect(headingsOutsidePreview).toHaveLength(1);
     expect(headingsOutsidePreview[0]).toBe(
       screen.getByRole("heading", { level: 1, name: "Export" }),
@@ -1133,15 +1294,8 @@ describe("ExportPage", () => {
     expect(
       within(preview).getByRole("heading", { level: 1, name: "Journey export" }),
     ).toBeDefined();
-    for (const name of [
-      "The artefact this render filed",
-      "Download the note",
-      "The eight sections of the note",
-      "Warnings this render raised",
-      "Sources behind this note, by metadata only",
-      "What this export leaves out",
-    ]) {
-      expect(region(name)).toBeDefined();
+    for (const name of ARTEFACT_REGIONS) {
+      expect(screen.getAllByRole("region", { name })).toHaveLength(1);
     }
     expect(screen.getByRole("button", { name: DOWNLOAD_BUTTON_NAME }).tagName).toBe("BUTTON");
     // The preview is the page's own tab stop; the only other ones are blocks the Markdown renderer
@@ -1149,9 +1303,9 @@ describe("ExportPage", () => {
     // a published table, which scrolls sideways instead of widening the document. The gutter is
     // identified by the table it wraps rather than by a class name, because a CSS-module class is
     // hashed in the test build and a control that merely happened to be a `DIV` cannot satisfy this.
-    const tabStops = Array.from(page.querySelectorAll('[tabindex="0"]'));
-    expect(tabStops).toContain(preview);
-    for (const stop of tabStops) {
+    const stops = Array.from(page.querySelectorAll('[tabindex="0"]'));
+    expect(stops).toContain(preview);
+    for (const stop of stops) {
       const isTableGutter = stop.tagName === "DIV" && stop.querySelector("table") !== null;
       expect(stop === preview || stop.tagName === "PRE" || isTableGutter).toBe(true);
     }

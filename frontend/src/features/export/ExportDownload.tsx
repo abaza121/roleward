@@ -7,14 +7,17 @@
  * `plan_version`, not the page's optional pin: when the page rendered the journey's active version
  * it never knew the number, and the download must address the version that was actually filed.
  *
- * The copy names the file the way the server names it — `journey-export-plan-v<version>.md`, built
- * from that same plan version — because a reader who is told the artefact is `obsidian.md` expects a
- * file the response never declares. `obsidian.md` is the destination name a reader may choose in
- * their vault, so the panel states that distinction rather than claiming the artefact is called
- * that, and the control's accessible name repeats the version the file is served under.
+ * The panel leads the page, so the plan version and the served filename are shown beside the control
+ * as a labelled pair rather than only inside a sentence: a reader who came to export reads what the
+ * file is and what it will be called before activating anything. The copy names the file the way the
+ * server names it — `journey-export-plan-v<version>.md`, built from that same plan version — because
+ * a reader who is told the artefact is `obsidian.md` expects a file the response never declares.
+ * `obsidian.md` is the destination name a reader may choose in their vault, so the panel states that
+ * distinction rather than claiming the artefact is called that, and the control's accessible name
+ * repeats the version the file is served under.
  *
- * A failed download is announced beside the preview and replaces nothing: the reader keeps the note
- * they were reading, and the page states that no file was handed to the browser. Re-activating the
+ * A failed download is announced in this region and replaces nothing: the reader keeps the note
+ * rendered below it, and the page states that no file was handed to the browser. Re-activating the
  * control is the only way a second attempt starts.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -109,7 +112,7 @@ export function ExportDownload({ journeyId, planVersion }: ExportDownloadProps):
   }, [journeyId, planVersion]);
 
   return (
-    <section className={styles.panel} aria-labelledby={titleId}>
+    <section className={`${styles.panel} ${styles.lead}`} aria-labelledby={titleId}>
       <h2 className={styles.panelTitle} id={titleId}>
         Download the note
       </h2>
@@ -119,8 +122,23 @@ export function ExportDownload({ journeyId, planVersion }: ExportDownloadProps):
         carries the eight curriculum sections, appendices A, B and C, the metadata-only source
         manifest and the anonymised master prompt. <code>obsidian.md</code> is the name you may save
         it as in a vault, not the name it is served with, so the browser saves the file under the
-        served name and the preview above stays as it is.
+        served name and the note below stays as it is.
       </p>
+      {/* The version and the served name are labelled values beside the control. The served name is
+          prose here rather than a second code span: the panel already sets it in code in the copy
+          and again in the announced outcome, which is the shape the browser suite asserts. */}
+      <dl className={styles.facts}>
+        <div className={styles.fact}>
+          <dt className={styles.factTerm}>Plan version</dt>
+          <dd className={styles.factValue}>{planVersion}</dd>
+        </div>
+        <div className={styles.fact}>
+          <dt className={styles.factTerm}>Served filename</dt>
+          <dd className={styles.factValue}>
+            {filename}, the name the server&rsquo;s attachment header carries
+          </dd>
+        </div>
+      </dl>
       <button
         className={styles.action}
         onClick={download}
@@ -139,14 +157,14 @@ export function ExportDownload({ journeyId, planVersion }: ExportDownloadProps):
           server&rsquo;s attachment header carries, decoded as UTF-8.
         </p>
       ) : null}
-      {/* A failure is announced beside the preview, which the page keeps rendering above. */}
+      {/* A failure is announced here; the note the page renders below is unchanged. */}
       {state.kind === "failed" ? (
         <div className={styles.alert} role="alert">
           <h3 className={styles.alertTitle}>The note could not be downloaded</h3>
           <p className={styles.body}>
             The server did not return a note this page can read, so no file was handed to your
-            browser. The preview above is unchanged, and the export itself was not re-rendered or
-            rewritten.
+            browser. The note rendered below is unchanged, and the export itself was not re-rendered
+            or rewritten.
           </p>
           {state.code === null ? null : (
             <p className={styles.body}>

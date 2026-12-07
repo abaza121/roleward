@@ -1,12 +1,14 @@
 /**
- * Export page: preview one committed export note, name what it carries, download it.
+ * Export page: download one committed export note, then read what it carries and what it warns.
  *
  * The page renders the one note a render filed for an approved plan version and nothing it computed
- * itself. The preview is the artefact's own Markdown through the sanitised pipeline; the eight
- * sections are marked present or absent from the render's own list; the warnings are listed with
- * the codes and messages the renderer published; the sources are shown by metadata only; and the
- * download is the file the render committed. Every value is the artefact's, so a note that dropped a
- * section, raised a warning or carried no source is shown as it is rather than repaired.
+ * itself. The download is the file the render committed and it leads the page, with the plan version
+ * and served filename beside the control; the render's warnings and omissions follow the action and
+ * sit above the note, so a material warning is read in the same view as the action rather than below
+ * the artefact; the preview is the artefact's own Markdown through the sanitised pipeline; the eight
+ * sections are marked present or absent from the render's own list; the sources are shown by
+ * metadata only. Every value is the artefact's, so a note that dropped a section, raised a warning or
+ * carried no source is shown as it is rather than repaired.
  *
  * Seven states are possible and each renders a region of its own: a render that is waiting for the
  * session's request token, one in flight, one that filed an artefact, an absent journey or plan
@@ -260,11 +262,14 @@ function FailedNotice({
 }
 
 /**
- * Renders the whole artefact: the committed note, its identity, the download and its parts.
+ * Renders the whole artefact: the download first, then what it warns, then the note and its parts.
  *
- * The order follows what a reader needs: the note itself, what it is and how to take it away, and
- * then the sections, warnings and sources it carries. The download addresses the artefact's own
- * plan version, so a page that rendered the journey's active version still downloads what was filed.
+ * A reader who came to export reaches the action before the artefact, so the download leads and the
+ * warnings and omissions the render published follow the action and sit above the preview rather than
+ * below it: a material warning is readable in the same view as the control that takes the file, and
+ * without opening anything. The preview, the section inventory and the metadata-only sources follow
+ * as the secondary detail of the same artefact. The download addresses the artefact's own plan
+ * version, so a page that rendered the journey's active version still downloads what was filed.
  * @param props The render result and the journey it belongs to.
  * @returns The rendered artefact regions.
  */
@@ -279,13 +284,14 @@ function ReadyExport({
 
   return (
     <>
-      <ExportPreview markdown={artefact.markdown} />
-      <ExportFacts result={result} />
+      {/* The action and what it warns come first; the artefact itself follows as the detail. */}
       <ExportDownload journeyId={journeyId} planVersion={artefact.plan_version} />
-      <ExportSectionsPanel sections={artefact.sections} />
       <ExportWarningsPanel warnings={artefact.warnings} />
-      <ExportManifestPanel entries={artefact.source_manifest} />
       <ExportOmissionPanel />
+      <ExportFacts result={result} />
+      <ExportPreview markdown={artefact.markdown} />
+      <ExportSectionsPanel sections={artefact.sections} />
+      <ExportManifestPanel entries={artefact.source_manifest} />
     </>
   );
 }
@@ -344,13 +350,14 @@ function pageBody({
  * Export page: one committed portable note, shown and taken away without a second rendering.
  *
  * The page reads the session for the render's CSRF token and asks the export hook for the one
- * render of the journey and plan version it was given. It previews the committed Markdown, names
- * the eight sections and what the render carried of each, lists the warnings verbatim, shows the
- * metadata-only sources, states what the export leaves out for privacy, and downloads the filed
- * file under the server's own filename — `journey-export-plan-v<version>.md`, never the
- * `obsidian.md` destination name a vault may choose for it — so the copy promises the name the
- * response declares. It computes no progress, score, total or estimate, and it
- * does not decide whether the export is complete.
+ * render of the journey and plan version it was given. It downloads the filed file under the
+ * server's own filename — `journey-export-plan-v<version>.md`, never the `obsidian.md` destination
+ * name a vault may choose for it — so the copy promises the name the response declares, and it
+ * states the plan version and that filename beside the control. The render's warnings and its
+ * privacy omissions follow the action and precede the note, the artefact's identity comes next, and
+ * the committed Markdown, the eight sections and the metadata-only sources are the readable detail
+ * below. It computes no progress, score, total or estimate, and it does not decide whether the
+ * export is complete.
  * @param props Journey identifier and the optional plan version pin.
  * @returns The export page, or the state its render is in.
  */
@@ -379,9 +386,12 @@ export function ExportPage({ journeyId, planVersion = null }: ExportPageProps): 
         The server renders one approved plan version as a single Obsidian-importable Markdown note —
         the eight curriculum sections, appendices A, B and C, the metadata-only source manifest and
         the anonymised master prompt — and files it under that version as{" "}
-        <code>journey-export-plan-v&lt;version&gt;.md</code>. This page previews the note the render
-        committed — not a second rendering — names its eight sections, lists the warnings it raised
-        and shows the metadata-only sources behind it; the download is that same file, and{" "}
+        <code>journey-export-plan-v&lt;version&gt;.md</code>. The download is that filed file, with
+        the plan version and the served filename named beside the control, and the warnings and
+        omissions this render published are stated above the note and without opening anything, so a
+        material warning is read in the same view as the action. Below them this page previews the
+        note the render committed — not a second rendering — names its eight sections and shows the
+        metadata-only sources behind it;{" "}
         <code>obsidian.md</code> is only the name a reader may save it as in a vault. Every value
         here is the artefact&rsquo;s own, and the page adds no number or judgement to it.
       </p>
