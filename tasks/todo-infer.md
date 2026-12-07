@@ -270,5 +270,18 @@ Use the [implementation plan](plan-infer.md) for requirements, frozen interface 
   comparison exists; CP-INFER-3 records it as `unmeasured`.
   Run backend and frontend gates, schema regeneration with no diff and the E2E browser check. Exercise the actual Review route over the proxy. Verify scoped state, source deletion, replay, bounded concurrency and gap stop conditions. Compare before/after legacy API contract and validate exact spans, skill scope and pinned references. Record scripted benchmark gains as synthetic checks.
 
-- [ ] **CP-INFER-3 · Close the offline scope and document rollout** · After INF-C07, INF-E06 and CP-INFER-2
+- [x] **CP-INFER-3 · Close the offline scope and document rollout** · After INF-C07, INF-E06 and CP-INFER-2
+  Run both scripted benchmark commands on the integration head. Reconcile receipts to exact test outcomes and live disposition. Document settings, compatibility, recovery and rollback, scoped skill/citation behavior, known limits, and defer or promote each experimental variant with evidence. Update the pertinent ADR/backlog status without rewriting old milestones. Rerun impacted gates after any integration correction. Complete the offline implementation with a verified default configuration even when the live comparison is unmeasured.
+
+  **Recorded 2026-12-07 (internal gate, not an owner signoff), integration head `86996d0`.**
+  `docs/evidence/inference/offline-scope.md` records the delivered scope, compatibility and recovery,
+  the settings and defaults (worker off, two-way off, v3 analyst pin), the variant dispositions
+  (keep buffered default; defer streaming, low reasoning, two-way and compact; ship v3 prompts and
+  the worker code behind its off switch), rollout/rollback, and the known limits (no live analysis
+  comparison, fixture-backed browser, `scope_is_serial`/cached-token accounting, the agent Deploy
+  401, deferred live-repair steps 4–5). `docs/backlog-status.md` gained one change-log row; no
+  earlier milestone was rewritten. Both scripted commands run on the head: analysis 6 rows,
+  learning 5 rows, exit 0; the live prompt experiment (`33,889` micro-USD of the owner's
+  `2,000,000`) is adjacent evidence, explicitly not a promotion. The offline default configuration
+  is verified by CP-INFER-2's gates; the live comparison stays `unmeasured`.
   Run both scripted benchmark commands on the integration head. Reconcile receipts to exact test outcomes and live disposition. Document settings, compatibility, recovery and rollback, scoped skill/citation behavior, known limits, and defer or promote each experimental variant with evidence. Update the pertinent ADR/backlog status without rewriting old milestones. Rerun impacted gates after any integration correction. Complete the offline implementation with a verified default configuration even when the live comparison is unmeasured.
