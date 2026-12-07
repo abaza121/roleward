@@ -16,11 +16,14 @@ the card against a real migrated SQLite file, the committed synthetic fixtures a
   phases published are the boundaries the attempt really crossed;
 * a failed run publishes its closed error code and stores no result;
 * a dispatch marker without a committed receipt reports `interrupted` and calls nothing;
-* a review parent stays `queued`, because only `job` has an executor in this card;
+* a review parent is claimed and executed: one tick appends its three stage children, calls the
+  scripted model once per stage and leaves the parent in its terminal state;
 * the worker is off by default and, when enabled, stops inside the lifespan's join bound;
 * an enabled application composes that worker with the aggregate reservation port over its own
   engine, a disabled one builds neither the worker nor the port, and one tick of the composed worker
   holds spend before its scripted call and settles the hold once after it;
+* the composition hands the worker the review strategy the published two-way flag selects, and a
+  default deployment composes the serial chain;
 * the typed service's pinned entry point accepts the operation name the admission recorded and
   refuses pins that are not the run's own;
 * a queued job the worker completes is readable through the requirements route with the same
@@ -33,6 +36,11 @@ expired dispatch with no receipt is recovered as `interrupted` with the unknown 
 the hold's ceiling; a status poll after that recovery calls nothing; a budget refusal publishes a
 closed failure with no call and no marker; and a second settlement of one hold answers `unknown` and
 never recharges.
+
+INF-A06R leaves the review coverage with the executor that now runs it: the worker claims a review
+parent, appends its stages and calls the scripted model, so nothing an admission queues is left
+unclaimed. The same repair composes `ReviewOptions` from the published two-way setting, which is why
+the last two tests read the strategy the application actually built.
 
 Every fixture is synthetic: the database is a copy of the migrated template from
 `tests/conftest.py`, the advert and CV text is the frozen `backend-01` scenario, the gateway is the
@@ -71,8 +79,8 @@ from roleward.adapters.persistence.sqlite.analysis_work_items import (
     RETRYABLE_WORK_STATES,
     AnalysisWorkItem,
     AnalysisWorkItemStore,
-    WorkItemKind,
     WorkItemPhase,
+    WorkItemStage,
     WorkItemState,
 )
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
@@ -105,6 +113,7 @@ from roleward.api.analysis_operations import (
 from roleward.api.analysis_worker import (
     AnalysisWorker,
     DispatchBudget,
+    ReviewOptions,
     WorkerLimits,
     WorkerTick,
 )
@@ -438,12 +447,16 @@ def harness(engine: Engine) -> _Harness:
     )
 
 
-def _settings(database_path: Path, *, worker_enabled: bool) -> Settings:
+def _settings(
+    database_path: Path, *, worker_enabled: bool, two_way_enabled: bool = False
+) -> Settings:
     """Build fixture-mode settings pointing at one migrated database.
 
     Args:
         database_path: SQLite file the application should use.
         worker_enabled: Whether this configuration starts the queued-analysis executor.
+        two_way_enabled: Whether this configuration opts a claimed review into the two-extraction
+            overlap, off by default exactly as the published setting is.
 
     Returns:
         Validated settings with telemetry off, so a test leaves no telemetry file behind.
@@ -457,6 +470,7 @@ def _settings(database_path: Path, *, worker_enabled: bool) -> Settings:
         storage_path=database_path.parent / "private",
         telemetry_mode=TelemetryMode.OFF,
         analysis_worker_enabled=worker_enabled,
+        analysis_review_two_way_enabled=two_way_enabled,
     )
 
 
@@ -1125,30 +1139,36 @@ def test_a_failed_run_publishes_its_closed_error_code_and_no_result(harness: _Ha
     assert summary.error_code is ErrorCode.PROVIDER_UNAVAILABLE
 
 
-def test_a_review_item_stays_queued_until_its_executor_lands(harness: _Harness) -> None:
-    """Only `job` rows are claimed; a review parent waits for the card that runs it."""
+def test_a_review_item_is_claimed_and_executed(harness: _Harness) -> None:
+    """A claimed review parent runs its three stages and reaches a terminal state."""
+    # The parent is started through the same admission the additive operation route calls, so the
+    # row this tick claims is the one an owner's `202` really queued.
     admitted = _start_review(harness)
 
     tick = _worker(harness, holder="worker:one").run_once(now=harness.clock.now)
 
-    assert tick == WorkerTick(claimed=None, state=None, called_provider=False)
-    assert harness.gateway.calls == []
-    item = _work_item(harness, admitted.run_id)
-    assert item.kind is WorkItemKind.REVIEW
-    assert item.state is WorkItemState.QUEUED
-    assert item.phase is WorkItemPhase.QUEUED
-    assert item.attempt_generation == 0
-    assert item.lease_token is None
-    assert _stored_run(harness, admitted.run_id).checkpoints == ()
-    # Nothing is broken about the row: the executor that will own it can claim it.
-    claimed = harness.work_items.claim_next(
-        holder="review:future",
-        now=harness.clock.now,
-        lease_seconds=LEASE_SECONDS,
-        kinds=(WorkItemKind.REVIEW,),
-    )
-    assert claimed is not None
-    assert claimed.work_item_id == admitted.work_item_id
+    assert tick.claimed == admitted.work_item_id
+    assert tick.state is WorkItemState.COMPLETE
+    assert tick.called_provider is True
+    # Every stage the parent owes is a durable child row: nothing the admission queued is left
+    # unclaimed, and each row was claimed, dispatched and settled by this one tick.
+    stages = harness.work_items.children(SCOPE, admitted.work_item_id)
+    assert [child.stage for child in stages] == [
+        WorkItemStage.JOB,
+        WorkItemStage.CANDIDATE,
+        WorkItemStage.GAPS,
+    ]
+    assert all(child.parent_work_item_id == admitted.work_item_id for child in stages)
+    assert all(child.state is WorkItemState.COMPLETE for child in stages)
+    assert all(child.run_id is not None for child in stages)
+    assert all(child.lease_token is None for child in stages)
+    # The default composition is serial, so one scripted call per stage follows in stage order.
+    assert len(harness.gateway.calls) == 3
+    parent = _work_item(harness, admitted.run_id)
+    assert parent.state is WorkItemState.COMPLETE
+    assert parent.phase is WorkItemPhase.READY
+    assert parent.lease_token is None
+    assert parent.lease_expires_at is None
 
 
 def test_the_worker_is_off_by_default_and_stops_within_the_lifespan_timeout(
@@ -1822,3 +1842,42 @@ def test_the_lifespan_worker_settles_after_one_tick(
         _stored_run(harness, admitted.run_id).checkpoint_at(AnalysisRunStage.RESULT_READY)
         is not None
     )
+
+
+# --- INF-A06R: the lifespan composes the review strategy ---------------------------------------
+#
+# A06 built the worker's optional `ReviewOptions` seam but left the composition at the constructor's
+# serial default, so an operator who set `ROLEWARD_ANALYSIS_REVIEW_TWO_WAY_ENABLED` still got the
+# serial chain. These tests read the strategy the application actually built: the default deployment
+# composes serial, and the published flag reaches the worker when it is on. Nothing is queued, so no
+# tick claims work and no provider call or clock wait is needed to state either fact.
+
+
+def test_the_default_composition_is_serial(migrated_db_path: Path) -> None:
+    """The shipped setting composes the serial chain, so a default deployment is unchanged."""
+    settings = _settings(migrated_db_path, worker_enabled=True)
+    # The flag is off unless an operator sets it: the composed strategy is what ships.
+    assert settings.analysis_review_two_way_enabled is False
+    application = create_app(settings)
+
+    with TestClient(application, base_url=BASE_URL):
+        worker = cast("AnalysisWorker", application.state.analysis_worker)
+        review = worker._review  # pyright: ignore[reportPrivateUsage]
+        assert review == ReviewOptions()
+        assert review.two_way_enabled is False
+        assert review.strategy().value == "serial"
+    assert _worker_threads() == []
+
+
+def test_an_enabled_two_way_setting_is_composed_into_the_worker(migrated_db_path: Path) -> None:
+    """A set two-way flag reaches the worker, which then asks the split for the overlap."""
+    settings = _settings(migrated_db_path, worker_enabled=True, two_way_enabled=True)
+    application = create_app(settings)
+
+    with TestClient(application, base_url=BASE_URL):
+        worker = cast("AnalysisWorker", application.state.analysis_worker)
+        review = worker._review  # pyright: ignore[reportPrivateUsage]
+        assert review == ReviewOptions(two_way_enabled=True)
+        assert review.two_way_enabled is True
+        assert review.strategy().value == "two_way"
+    assert _worker_threads() == []

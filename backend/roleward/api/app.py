@@ -79,6 +79,12 @@ setting exists. With the setting false nothing is constructed: the start returns
 or its port is built, so a default deployment keeps the synchronous analysis path and opens no
 connection for either.
 
+The review strategy is composed at the same seam, from the published flag: the worker is handed
+`ReviewOptions(two_way_enabled=settings.analysis_review_two_way_enabled)`, so an operator who sets
+`ROLEWARD_ANALYSIS_REVIEW_TWO_WAY_ENABLED` gets the overlap the setting documents, and a default
+deployment composes the serial chain (`False`) it ships. Nothing else about the worker changes, and
+the overlap still needs the aggregate admission above, which this factory supplies.
+
 Mounting is additive: the routes mounted before this surface keep their paths, status codes and
 payloads, and each new router is included exactly once after the deeper journey-bound patterns so
 no shallow pattern shadows it. `backend/openapi.json` and `frontend/src/api/generated.d.ts` are
@@ -153,6 +159,7 @@ from roleward.api.analysis_worker import (
     ANALYSIS_WORKER_LOGGER_NAME,
     AnalysisWorker,
     DispatchBudget,
+    ReviewOptions,
     WorkerLimits,
 )
 from roleward.api.assessment import (
@@ -903,16 +910,17 @@ def _build_analysis_worker(
         engine: The application's engine. The registry, the run store, the analysis service and the
             spend reservation port are all built over it, so the worker reads and holds the same
             rows the routes wrote.
-        settings: Validated settings; the worker's lease and the budget its dispatches are held
-            against come from here.
+        settings: Validated settings; the worker's lease, the budget its dispatches are held
+            against and the review strategy it asks the split for come from here.
         gateway: The composed live gateway, or `None` in fixture mode so the service resolves the
             committed scripted adapters over this engine's reviewed catalog.
 
     Returns:
         One worker bound to one holder identity, which embeds a process-local random value so two
-        processes never claim under the same name, and to one dispatch budget whose port reserves
-        before the marker and settles after the call. Building it opens no connection and calls no
-        model: the first claim is the first statement.
+        processes never claim under the same name, to one dispatch budget whose port reserves
+        before the marker and settles after the call, and to the review strategy the published
+        two-way flag selects — serial unless an operator opted in. Building it opens no connection
+        and calls no model: the first claim is the first statement.
     """
     runs = SqliteAnalysisRuns(engine)
     return AnalysisWorker(
@@ -931,6 +939,7 @@ def _build_analysis_worker(
         holder=f"analysis-worker:{uuid.uuid4().hex}",
         limits=WorkerLimits(lease_seconds=settings.analysis_worker_lease_seconds),
         budget=_dispatch_budget(engine, settings),
+        review=ReviewOptions(two_way_enabled=settings.analysis_review_two_way_enabled),
     )
 
 
