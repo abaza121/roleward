@@ -130,6 +130,7 @@ from roleward.engine.runtime.path_progress import (
     StepEvent,
     StepEventKind,
 )
+from roleward.engine.runtime.progress import SkillStateListing
 from roleward.engine.runtime.readiness import (
     NEXT_ACTION_PROJECTION_KIND,
     READINESS_PROJECTION_KIND,
@@ -264,6 +265,49 @@ class SqliteProjectionStore:
             watermark=watermark,
             evidence=tuple(sorted(accepted, key=_evidence_id)),
             observations=tuple(sorted(observations, key=lambda item: item.id)),
+        )
+
+    def journey_skill_states(self, scope: Scope) -> SkillStateListing:
+        """Read every stored skill-state projection of one journey at one watermark (I5.08).
+
+        US-14's progress read reports skill evidence row by row, so it needs the journey's whole
+        `skill_state` family rather than one skill at one scope. The head is read first, so the
+        transaction's snapshot is fixed by it and every row returned was committed at or below the
+        watermark the report names; the rows themselves are decoded through the same codec the
+        single-row read uses, so a payload changed outside the projection port is still refused.
+
+        Args:
+            scope: Journey-scoped authorisation; its owner and journey filter both statements.
+
+        Returns:
+            The journal head and every stored projection of the journey, ordered by skill
+            identifier, then by the row's own watermark and scope so two reads of one state agree.
+
+        Raises:
+            ValueError: If the scope names no journey; a projection belongs to one journey.
+            InvalidDocumentFailure: If a stored row no longer decodes as a skill projection, or
+                disagrees with its key, content hash or watermark column, or if the journal head is
+                not a non-negative integer.
+        """
+        _require_journey_scope(scope)
+        with read_transaction(self._engine) as connection:
+            # The head is read first so the transaction's snapshot is fixed by it: every row read
+            # below was committed at or below the watermark the report will claim.
+            head = connection.execute(_watermark_statement(scope)).one()
+            rows = connection.execute(_skill_projection_statement(scope)).mappings().all()
+        watermark = _require_watermark(head[0])
+        return SkillStateListing(
+            watermark=watermark,
+            projections=tuple(
+                sorted(
+                    (_readiness_skill_projection(row) for row in rows),
+                    key=lambda projection: (
+                        projection.skill_id,
+                        projection.watermark,
+                        projection.scope,
+                    ),
+                )
+            ),
         )
 
     def stored_projection(
