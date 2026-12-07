@@ -449,7 +449,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Acceptance: `npm run test -- --run src/features/onboarding/SkillProfileStep.test.tsx`.
   Allowlist: `frontend/src/features/onboarding/**`.
 
-- [ ] **W5.05 · Build the goal and gap page** · lane E · est 1.2 · deps: W5.03, I5.10
+- [x] **W5.05 · Build the goal and gap page** · lane E · est 1.2 · deps: W5.03, I5.10
+  <sub>Done at `a702d2d` (lane `ce37c07`): goal type/title/outcome, role-goal advert and CV through the existing intake routes with the analysis's requirement targets, template targets for project and new-stack goals, the unanalysed-advert state naming the requirement basis absent, `not_covered` as its own answer, and the gap grouped by basis and state. 11 tests including an axe pass at zero violations; new typed seam `src/api/goalGap.ts` (Q-I5-020). 671 Vitest, 76 Playwright, typecheck/lint/build/gen:api clean.</sub>
   Goal type/title/outcome, then the optional job advert/CV for a role goal through the existing
   journey-scoped intake routes, the job analysis and the resulting requirement targets; template
   targets for a project or new-stack goal; and the gap grouped by basis and state. If the advert
