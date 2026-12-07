@@ -52,6 +52,15 @@ No clock, no provider
 `start` takes `now` and derives every stored instant from it; the adapter reads no wall clock and
 holds no clock, gateway, search or acquisition collaborator at all. Everything it touches is one
 SQLite file through the existing scope-filtered store, commit path and work registry.
+
+Two reads, and nothing else
+---------------------------
+The doors this boundary opens after the start are `read` and `latest`: one admitted operation by its
+reserved run identifier, and the newest admitted operation of one kind for a journey. Both answer
+from the queue row and the pins its run recorded, so a client can reattach after a reload without
+holding a handle from an earlier page. Neither publishes a transport document: the summary, the
+steps and the result link of the HTTP response are INF-A03's, and these reads hand it the closed
+internal values it renders. Neither read starts, claims, renews or executes anything.
 """
 
 from __future__ import annotations
@@ -175,6 +184,9 @@ class AnalysisOperationSummary(StrictModel):
         inputs: Exact saved inputs the run pinned, as identifier-and-version pairs.
         compatibility_digest: Minimal digest of the pins this work applies, or `None` when the row
             records none.
+        error_code: Closed failure code the queue row records, or `None` while it records none. It
+            is the registry's own vocabulary, so a read can publish the reason for a failure
+            without a message, a provider detail or a prompt.
         created_at: Admitted instant, derived from the caller's `now`.
         updated_at: Last-change instant of the queue row, derived from the caller's `now`.
     """
@@ -187,6 +199,7 @@ class AnalysisOperationSummary(StrictModel):
     phase: WorkItemPhase | None = None
     inputs: tuple[InputVersionDocument, ...] = ()
     compatibility_digest: Annotated[str, StringConstraints(min_length=1)] | None = None
+    error_code: ErrorCode | None = None
     created_at: AwareDatetime
     updated_at: AwareDatetime
 
@@ -209,6 +222,23 @@ class AdmittedOperation:
     work_item_id: str
     summary: AnalysisOperationSummary
     replayed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class StoredOperation:
+    """One admitted operation read back from the registry, with the stages it published.
+
+    Attributes:
+        summary: Closed identifier-only view of the operation, rebuilt from its queue row and the
+            pins its run recorded. It therefore always reports the row's current state, revision,
+            phase and closed error code rather than what the start answered with.
+        stages: Child stage rows the operation published, in stage order and only for the stages
+            that exist. A job operation has none until a worker publishes the child that runs it,
+            and a review names `job`, `candidate` and `gaps` as each child is created.
+    """
+
+    summary: AnalysisOperationSummary
+    stages: tuple[AnalysisWorkItem, ...]
 
 
 class AnalysisOperationAdmission:
@@ -312,6 +342,69 @@ class AnalysisOperationAdmission:
             digest=digest,
             now=now,
         )
+
+    def read(self, scope: Scope, run_id: str) -> StoredOperation:
+        """Read one admitted operation back by the run identifier a start answered with.
+
+        Args:
+            scope: Authenticated owner and journey. The reads filter on it, so a foreign or unknown
+                identifier is the identical not-found (D-06).
+            run_id: Reserved `run:<uuid7>` identifier of the operation.
+
+        Returns:
+            The current summary of the operation and the stage rows it has published.
+
+        Raises:
+            NotFoundFailure: If no queue row of this scope names that run. An attempt that only
+                ever ran synchronously has no queue row, so it is not addressable here.
+            InvalidDocumentFailure: If the queue row or the pins its run recorded cannot be decoded.
+        """
+        item = self._work_items.for_run(scope, run_id)
+        return self._stored(scope, item)
+
+    def latest(self, scope: Scope, kind: str) -> StoredOperation | None:
+        """Read the newest admitted operation of one kind, which is how a reload reattaches.
+
+        Args:
+            scope: Authenticated owner and journey; the queue read filters on both.
+            kind: Operation family to narrow to, `job` or `review`.
+
+        Returns:
+            The newest operation of that family in this scope, or `None` when the journey holds
+            none. The caller decides what an absent operation means to its client.
+
+        Raises:
+            ValidationFailure: `INVALID_DOCUMENT` with `field="kind"` when the family is outside
+                the registry's closed pair, because a guessed family would answer with the wrong
+                operation.
+            InvalidDocumentFailure: If the queue row, its run identifier or the pins its run
+                recorded cannot be decoded.
+        """
+        item = self._work_items.latest(scope, kind)
+        if item is None:
+            return None
+        return self._stored(scope, item)
+
+    def _stored(self, scope: Scope, item: AnalysisWorkItem) -> StoredOperation:
+        """Render one stored queue row and its run's pins as the closed value a route publishes.
+
+        Args:
+            scope: Authenticated owner and journey; the pin and stage reads filter on it.
+            item: Queue row that carries the work.
+
+        Returns:
+            The current summary paired with the child stage rows this operation published.
+
+        Raises:
+            NotFoundFailure: If the row names a run whose pins are not visible in this scope.
+            InvalidDocumentFailure: If the row records no run, or its run's pins cannot be decoded.
+        """
+        run_id = item.run_id
+        if run_id is None:
+            raise InvalidDocumentFailure(MISSING_QUEUE_MESSAGE, field="run_id")
+        pins = self._committer.admission_of_run(scope, run_id).inputs
+        stages = self._work_items.children(scope, item.work_item_id)
+        return StoredOperation(summary=_summary(item, pins), stages=stages)
 
     def _replayed(
         self,
@@ -699,21 +792,43 @@ def _admitted(
     return AdmittedOperation(
         run_id=item.run_id,
         work_item_id=item.work_item_id,
-        summary=AnalysisOperationSummary(
-            run_id=item.run_id,
-            work_item_id=item.work_item_id,
-            kind=_summary_kind(item.kind),
-            state=item.state,
-            revision=item.revision,
-            phase=item.phase,
-            inputs=tuple(
-                InputVersionDocument(source_id=pin.source_id, version=pin.version) for pin in pins
-            ),
-            compatibility_digest=item.compatibility_digest,
-            created_at=_instant(item.created_at, field="created_at"),
-            updated_at=_instant(item.updated_at, field="updated_at"),
-        ),
+        summary=_summary(item, pins),
         replayed=replayed,
+    )
+
+
+def _summary(
+    item: AnalysisWorkItem, pins: tuple[AnalysisInputPin, ...]
+) -> AnalysisOperationSummary:
+    """Render one stored queue row and its run's pins as the closed internal summary.
+
+    Args:
+        item: Stored queue row that carries the work.
+        pins: Pins the reserved run recorded, in the request's order.
+
+    Returns:
+        The summary a start answers with and a read rebuilds, so both describe the same row.
+
+    Raises:
+        InvalidDocumentFailure: If the row names no run, records no instant, or states a family an
+            admission cannot have reserved. The admission path writes all three with the row.
+    """
+    if item.run_id is None:
+        raise InvalidDocumentFailure(MISSING_QUEUE_MESSAGE, field="run_id")
+    return AnalysisOperationSummary(
+        run_id=item.run_id,
+        work_item_id=item.work_item_id,
+        kind=_summary_kind(item.kind),
+        state=item.state,
+        revision=item.revision,
+        phase=item.phase,
+        inputs=tuple(
+            InputVersionDocument(source_id=pin.source_id, version=pin.version) for pin in pins
+        ),
+        compatibility_digest=item.compatibility_digest,
+        error_code=item.error_code,
+        created_at=_instant(item.created_at, field="created_at"),
+        updated_at=_instant(item.updated_at, field="updated_at"),
     )
 
 
