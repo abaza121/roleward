@@ -718,8 +718,13 @@ function SourceNotice({ state }: { readonly state: SourceDeletionState }): JSX.E
 
 /**
  * Renders one receipt exactly as the server returned it.
+ *
+ * The table carries the counts and the definition list carries the three values the receipt states
+ * about itself — its target, its instant and its own hash — because the prose above the panel
+ * promises all three. The hash is what lets a later reader check that the numbers were not edited,
+ * so dropping it would leave the receipt looking like a number this page computed.
  * @param props The receipt and the table caption.
- * @returns The evidence table, with zero counts kept visible.
+ * @returns The evidence table and list, with zero counts kept visible.
  */
 function ReceiptTable({
   receipt,
@@ -729,7 +734,8 @@ function ReceiptTable({
   readonly caption: string;
 }): JSX.Element {
   return (
-    <table className={styles.counts}>
+    <>
+      <table className={styles.counts}>
       <caption className={styles.countsCaption}>{caption}</caption>
       <thead>
         <tr>
@@ -754,5 +760,26 @@ function ReceiptTable({
         ))}
       </tbody>
     </table>
+      <dl className={styles.evidence}>
+        <div className={styles.evidenceRow}>
+          <dt className={styles.evidenceTerm}>Target (as the server recorded it)</dt>
+          <dd className={styles.evidenceValue}>
+            <code>{receipt.target}</code>
+          </dd>
+        </div>
+        <div className={styles.evidenceRow}>
+          <dt className={styles.evidenceTerm}>Deletion time (as the server recorded it)</dt>
+          <dd className={styles.evidenceValue}>
+            <code>{receipt.deleted_at}</code>
+          </dd>
+        </div>
+        <div className={styles.evidenceRow}>
+          <dt className={styles.evidenceTerm}>Receipt hash</dt>
+          <dd className={styles.evidenceValue}>
+            <code>{receipt.receipt_hash}</code>
+          </dd>
+        </div>
+      </dl>
+    </>
   );
 }

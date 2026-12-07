@@ -454,9 +454,7 @@ def _source_path(journey: str, source: str) -> str:
     Returns:
         The request path.
     """
-    relative = SOURCE_DELETION_PATH.replace("{journey_id}", journey).replace(
-        "{source_id}", source
-    )
+    relative = SOURCE_DELETION_PATH.replace("{journey_id}", journey).replace("{source_id}", source)
     return f"/api/v1/journeys{relative}"
 
 

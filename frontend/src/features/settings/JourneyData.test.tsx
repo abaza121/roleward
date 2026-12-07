@@ -33,18 +33,27 @@ import { JourneyData } from "./JourneyData";
 /** The journey list the region reads first, to learn which journey it is about. */
 const JOURNEYS_PATH = "/api/v1/journeys";
 
+/**
+ * The journey identifier as it appears in a request URL.
+ *
+ * Every client module substitutes a path parameter with `encodeURIComponent`, so a stubbed route
+ * has to carry the encoded form; the raw `journey:<uuid7>` would only match a request the client
+ * never sends.
+ */
+const ENCODED_JOURNEY = encodeURIComponent(JOURNEY_ID);
+
 /** The one journey's own detail read. */
-const JOURNEY_PATH = `${JOURNEYS_PATH}/${JOURNEY_ID}`;
+const JOURNEY_PATH = `${JOURNEYS_PATH}/${ENCODED_JOURNEY}`;
 
 /** The journey's metadata-only source list. */
-const SOURCES_PATH = `${JOURNEYS_PATH}/${JOURNEY_ID}/inputs`;
+const SOURCES_PATH = `${JOURNEYS_PATH}/${ENCODED_JOURNEY}/inputs`;
 
 /** The journey deletion route. */
 const DELETE_JOURNEY_PATH = JOURNEY_PATH;
 
 /** The provisional source deletion path, mirroring the client constant. */
 const SOURCE_ID = "source:01a24276-7600-71e9-a083-f932b7e2d630";
-const DELETE_SOURCE_PATH = `${JOURNEYS_PATH}/${JOURNEY_ID}/sources/${SOURCE_ID}`;
+const DELETE_SOURCE_PATH = `${JOURNEYS_PATH}/${ENCODED_JOURNEY}/sources/${encodeURIComponent(SOURCE_ID)}`;
 
 /** Label of the control that opens the journey confirmation step. */
 const OPEN_JOURNEY_LABEL = "Open the journey deletion confirmation";
