@@ -330,7 +330,7 @@ type JobOperationScript = {
   /** Whether the server allows an explicit retry of the outcome. */
   readonly retryable?: boolean;
   /** Closed code a failed outcome published. */
-  readonly errorCode?: string | null;
+  readonly errorCode?: AnalysisOperationSummary["error_code"];
   /** Committed result run the existing requirements route addresses. */
   readonly resultRunId?: string | null;
 };
@@ -349,9 +349,10 @@ function jobOperation(script: JobOperationScript = {}): AnalysisOperationSummary
     state,
     revision: script.revision ?? 1,
     updated_at: "2026-12-07T10:00:00.000Z",
-    inputs: [{ source_id: script.sourceId ?? SNAPSHOT_REF, version: 1 }],
+    inputs: [{ schema_version: 1, source_id: script.sourceId ?? SNAPSHOT_REF, version: 1 }],
     steps: {
       job: {
+        schema_version: 1,
         state: script.step ?? state,
         phase: script.phase ?? (state === "running" ? "requesting_model" : null),
         run_id: RESULT_RUN_ID,
@@ -512,8 +513,8 @@ function pageStubs(answers: PageAnswers & Recorder): readonly ApiStub[] {
       path: LATEST_OPERATION_PATH,
       respond: (request) => {
         answers.requests.push(request);
-        // The documented empty answer for a journey that holds no operation of this kind.
-        return jsonResponse(200, successBody(null));
+        // The published answer for a journey that holds no operation of this kind: a scoped 404.
+        return absentOperationRoute();
       },
     },
     {
@@ -1701,6 +1702,32 @@ describe("the goal and gap page", () => {
     expect(reloaded.requests.some((request) => request.url === ANALYSES_PATH)).toBe(false);
   });
 
+  it("test_latest_404_is_absent_and_starts_nothing", async () => {
+    // Arrange: the page opens on a saved advert whose journey holds no job operation, which the
+    // contract answers with the scoped 404 rather than an empty success document.
+    const page = mount({ goal: noGoal });
+    await pageHeading();
+    await roleEditor();
+    await saveAdvert(page);
+    await waitForRequest(page, LATEST_OPERATION_PATH);
+    await flush();
+
+    // Assert: the absence is one collection read and no error of the page.
+    expect(
+      page.requests.filter((request) => request.url === LATEST_OPERATION_PATH),
+    ).toHaveLength(1);
+    expect(page.requests.filter((request) => request.method === "POST")).toHaveLength(1);
+    expect(page.requests.some((request) => request.url === OPERATIONS_PATH)).toBe(false);
+
+    // Assert: nothing was reattached, followed or started from that answer.
+    expect(
+      page.requests.filter((request) => request.url === OPERATION_STATUS_PATH),
+    ).toHaveLength(0);
+    expect(page.requests.some((request) => request.url === ANALYSES_PATH)).toBe(false);
+    expect(screen.queryByRole("region", { name: "Analysis progress" })).toBeNull();
+    expect(screen.getByText(/The advert is saved/)).toBeDefined();
+  });
+
   it("test_falls_back_to_the_existing_analysis_path_when_the_durable_route_is_absent", async () => {
     // Arrange: a build that answers 404 on every additive operation route, as the build before the
     // route existed does, together with the existing analysis path's three answers.
@@ -1797,12 +1824,12 @@ describe("the goal and gap page", () => {
     expect(screen.getByText(COMMITTED_REQUIREMENT_TEXT)).toBeDefined();
     expect(screen.queryByRole("region", { name: "Analysis progress" })).toBeNull();
 
-    // Assert: today's requests are what the page sent — one input save and one start on the existing
-    // analysis collection, followed by its status and requirements reads. The durable start and
-    // retry were never sent, and the additive route was probed exactly once.
+    // Assert: today's requests are what the page sent — one input save, one probe of the durable
+    // start route that answered 404, and then the existing analysis collection. The absence the
+    // mount's latest read reported started nothing, and the refused probe queued nothing.
     expect(
       page.requests.filter((request) => request.method === "POST").map((request) => request.url),
-    ).toEqual([INPUTS_PATH, ANALYSES_PATH]);
+    ).toEqual([INPUTS_PATH, OPERATIONS_PATH, ANALYSES_PATH]);
     expect(
       page.requests.filter((request) => request.url === OPERATION_STATUS_PATH),
     ).toHaveLength(0);

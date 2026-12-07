@@ -6,10 +6,12 @@
  * React, sends no request and reads no clock: every value that varies in time is an argument, so the
  * same module drives a scripted fixture and a live poll.
  *
- * **Temporary contract types.** The types below are the operation summary the plan freezes for the
- * additive status route. They are hand-written only until INF-B05 runs `npm run gen:api` and binds
- * this model to `frontend/src/api/generated.d.ts`; nothing here may drift from the frozen shape, and
- * B05 replaces these declarations rather than extending them.
+ * **Types bound to the generated contract.** The declarations below are extractions of
+ * `frontend/src/api/generated.d.ts`, which `npm run gen:api` produces from `backend/openapi.json`,
+ * so a state, a phase, a step or a summary member is the server's own type rather than a paraphrase
+ * of it. Only two narrowings are stated here, and each is a fact the client proves before a summary
+ * reaches a view: a summary may not report the two child-only step states, and `steps` is keyed by
+ * the three stages this application publishes instead of the generated document's open string map.
  *
  * **Six states, one discriminant.** `local_pending` is the immediate feedback a screen gives after
  * activation, before any server summary exists; `durable` is the server's own `queued`/`running`
@@ -32,62 +34,63 @@
  *    coarse wall-clock time since a start, a phase is announced only when the server recorded it,
  *    and a skipped or pending phase is never announced as finished.
  */
+import type { components } from "../../api/generated";
 
 /** Which analysis an operation runs: a saved advert, or a job-and-candidate review. */
-export type AnalysisKind = "job" | "review";
+export type AnalysisKind = components["schemas"]["AnalysisOperationKind"];
 
-/** The closed set of operation states the status route publishes. */
-export type OperationState =
-  | "queued"
-  | "running"
-  | "complete"
-  | "partial"
-  | "needs_input"
-  | "failed"
-  | "interrupted";
+/**
+ * The closed set of operation states a summary may publish.
+ *
+ * The generated `WorkItemState` also carries the two child-only states `pending` and `skipped`,
+ * because a step shares the operation vocabulary; a summary may not report either, so they are
+ * excluded here and the client's narrowing refuses a summary that names one.
+ */
+export type OperationState = Exclude<
+  components["schemas"]["WorkItemState"],
+  "pending" | "skipped"
+>;
 
 /** The three stages a review publishes; a job operation publishes the first alone. */
 export type StepStage = "job" | "candidate" | "gaps";
 
 /** One step's state: an operation state, or the two states only a step can be in. */
-export type StepState = OperationState | "pending" | "skipped";
+export type StepState = components["schemas"]["WorkItemState"];
 
 /** The execution phase a step reports while it runs; null before execution and when not recorded. */
-export type StepPhase =
-  | "queued"
-  | "loading_inputs"
-  | "requesting_model"
-  | "validating"
-  | "committing"
-  | "ready";
+export type StepPhase = components["schemas"]["WorkItemPhase"];
 
-/** One published step: its state, the phase the server recorded, and any child run it carries. */
-export type AnalysisStep = {
-  state: StepState;
-  phase: StepPhase | null;
-  run_id: string | null;
-};
+/**
+ * One published step: its state, the phase the server recorded, and any child run it carries.
+ *
+ * Every member the generated step document carries is required here, because that is what the
+ * client's narrowing proves before a step reaches a view: the step is schema-versioned and names
+ * both the phase it recorded (null when none) and the child run it belongs to (null when it has
+ * none). A step that omits one is refused rather than rendered with a member missing.
+ */
+export type AnalysisStep = Required<components["schemas"]["AnalysisOperationStep"]>;
 
 /**
  * One analysis operation summary, exactly as the additive status route publishes it.
  *
+ * Every member but `state` and `steps` is the generated operation document's own member, including
+ * the schema-versioned `inputs` pairs that a reattach compares with the visible selection. `state`
+ * is narrowed to the seven states a summary may publish, because the document shares its state
+ * vocabulary with a step and a summary may not report `pending` or `skipped`. `steps` is narrowed
+ * from the document's open string map to the stages this application publishes, so a stage outside
+ * them is a compile-time fact rather than a runtime guess; an absent key still means the stage does
+ * not apply rather than that it has not started.
+ *
  * `revision` is monotonic per run and is the only ordering authority; `updated_at` is display text
- * and is never compared. `steps` carries an entry only for an applicable stage, so an absent key
- * means the stage does not apply rather than that it has not started. `result_run_id` is opaque
- * metadata naming a result the existing detail route can read; this contract carries no payload.
+ * and is never compared. `result_run_id` is opaque metadata naming a result the existing detail
+ * route can read; this contract carries no payload.
  */
-export type AnalysisOperationSummary = {
-  schema_version: 1;
-  run_id: string;
-  kind: AnalysisKind;
+export type AnalysisOperationSummary = Omit<
+  components["schemas"]["AnalysisOperationDocument"],
+  "state" | "steps"
+> & {
   state: OperationState;
-  revision: number;
-  updated_at: string;
-  inputs: { source_id: string; version: number }[];
   steps: Partial<Record<StepStage, AnalysisStep>>;
-  retryable: boolean;
-  error_code: string | null;
-  result_run_id: string | null;
 };
 
 /** One failed status read, reduced to the two facts a view renders. */

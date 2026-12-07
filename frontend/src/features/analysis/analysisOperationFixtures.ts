@@ -13,9 +13,10 @@
  * than object identity.
  *
  * `assertFixturesAreSummaries` is the type-level check: every builder's result is assignable to
- * `AnalysisOperationSummary`, so a member the frozen contract renames fails `npm run typecheck`
- * here. INF-B05 replaces both the type and these builders with the generated contract.
+ * `AnalysisOperationSummary` and, through it, to the generated `AnalysisOperationDocument`, so a
+ * member the published contract renames fails `npm run typecheck` here.
  */
+import type { components } from "../../api/generated";
 import type {
   AnalysisOperationSummary,
   AnalysisStep,
@@ -71,7 +72,7 @@ export type FixtureOptions = {
  * @returns One input pair, synthetic and independent of any other fixture.
  */
 function jobInputs(): AnalysisOperationSummary["inputs"] {
-  return [{ source_id: JOB_SOURCE, version: 2 }];
+  return [{ schema_version: 1, source_id: JOB_SOURCE, version: 2 }];
 }
 
 /**
@@ -80,8 +81,8 @@ function jobInputs(): AnalysisOperationSummary["inputs"] {
  */
 function reviewInputs(): AnalysisOperationSummary["inputs"] {
   return [
-    { source_id: JOB_SOURCE, version: 2 },
-    { source_id: CANDIDATE_SOURCE, version: 1 },
+    { schema_version: 1, source_id: JOB_SOURCE, version: 2 },
+    { schema_version: 1, source_id: CANDIDATE_SOURCE, version: 1 },
   ];
 }
 
@@ -93,11 +94,11 @@ function reviewInputs(): AnalysisOperationSummary["inputs"] {
  * @returns The step, exactly as a summary publishes it.
  */
 function step(state: StepState, phase: StepPhase | null, runId: string | null): AnalysisStep {
-  return { state, phase, run_id: runId };
+  return { schema_version: 1, state, phase, run_id: runId };
 }
 
 /**
- * Assembles one summary from its varying members, with the frozen defaults filled in.
+ * Assembles one summary from its varying members, with the contract's defaults filled in.
  * @param members The run, kind, state and steps this fixture states.
  * @param options Revision and timestamp for the fixture.
  * @returns The summary value.
@@ -110,7 +111,7 @@ function summary(
     readonly inputs: AnalysisOperationSummary["inputs"];
     readonly steps: Partial<Record<StepStage, AnalysisStep>>;
     readonly retryable?: boolean;
-    readonly errorCode?: string | null;
+    readonly errorCode?: components["schemas"]["ErrorCode"] | null;
     readonly resultRunId?: string | null;
   },
   options: FixtureOptions = {},
@@ -196,7 +197,7 @@ export function jobComplete(options: FixtureOptions = {}): AnalysisOperationSumm
  * @returns The failed job summary, retryable as the server states.
  */
 export function jobFailed(
-  code: string,
+  code: components["schemas"]["ErrorCode"],
   options: FixtureOptions = {},
 ): AnalysisOperationSummary {
   return summary(
@@ -299,7 +300,7 @@ export type ReviewRunningOptions = FixtureOptions & {
   /** Whether the parent allows an explicit retry; false by default. */
   readonly retryable?: boolean;
   /** Closed error code the parent published, when it published one. */
-  readonly errorCode?: string | null;
+  readonly errorCode?: components["schemas"]["ErrorCode"] | null;
 };
 
 /**
@@ -391,7 +392,7 @@ export function reviewComplete(options: FixtureOptions = {}): AnalysisOperationS
  * @returns The failed review summary, with the gap stage published as skipped.
  */
 export function reviewFailed(
-  code: string,
+  code: components["schemas"]["ErrorCode"],
   options: FixtureOptions = {},
 ): AnalysisOperationSummary {
   return summary(
@@ -478,12 +479,12 @@ export function withRepeatedPoll(): RepeatedPoll {
 }
 
 /**
- * Proves, at type level, that one fixture is the frozen operation summary.
+ * Proves, at type level, that one fixture is the published operation summary.
  *
  * The identity return means a test can also call this to make the intent explicit without changing
  * the value it asserts on. Nothing is validated at run time: the contract is a type, the fixtures are
  * built from it, and `npm run typecheck` is what fails when they stop agreeing.
- * @param fixture A fixture, which must be assignable to the frozen summary.
+ * @param fixture A fixture, which must be assignable to the published summary.
  * @returns The same fixture.
  */
 export function assertsSummary(fixture: AnalysisOperationSummary): AnalysisOperationSummary {

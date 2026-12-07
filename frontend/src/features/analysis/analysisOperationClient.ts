@@ -7,11 +7,16 @@
  * result once before it reports completion. It holds no React, renders nothing and stores nothing:
  * every credential, journey and signal is an argument, and the wait between reads is injected.
  *
- * **Temporary contract until INF-B05.** The four routes below are the frozen paths and shapes the
- * plan publishes; the generated client does not contain them until INF-A07 exports the schema, so
- * this module states them once, here, and narrows each response member before use. B05 replaces the
- * constants and the validator with generated types rather than extending them. Nothing else in the
- * repository may repeat these paths.
+ * **Bound to the generated contract.** The four route templates below are the published paths, and
+ * every key, state, phase and step this module accepts is a member of the generated
+ * `AnalysisOperationKind`, `WorkItemState`, `WorkItemPhase` and `AnalysisOperationStep` unions. The
+ * membership tables are written as records, so a code the contract adds or drops stops compiling
+ * here rather than becoming an unknown at run time. Each response is still narrowed once from
+ * `unknown`, because a generated type states what the server should send rather than what it did:
+ * a missing member, or a code outside its table, is an explicit unreadable answer and never a
+ * completion. `latest` follows the same rule in the other direction — the route's scoped `404` is
+ * the contract's own "nothing to reattach to" and resolves an absence, while a `200` that carried
+ * no document is refused. Nothing else in the repository may repeat these paths.
  *
  * Five rules this module exists to keep.
  *
@@ -37,12 +42,12 @@
  * **Two failures are surfaced rather than retried.** A `401` means the session is gone and the
  * caller must re-establish it, and a non-retryable failure is the server saying the same read cannot
  * succeed later, so both are thrown from `poll`; every other failure is a reconnection. A response
- * that is not the documented envelope, or a summary that does not narrow to the frozen shape, is
+ * that is not the documented envelope, or a summary that does not narrow to the published shape,
  * `ApiError.unreadable` — the same `INTERNAL` failure with the same fixed message the shell client
  * reports — so no partially read summary is ever handed to a view.
  */
 import { ApiError } from "../../api/client";
-import type { components } from "../../api/generated";
+import type { components, paths } from "../../api/generated";
 import { STEP_STAGES } from "./analysisProgress";
 import type {
   AnalysisKind,
@@ -56,7 +61,7 @@ import type {
   TerminalOutcome,
 } from "./analysisProgress";
 
-/** Path template of one journey's analysis-operation collection; `{journey_id}` until B05. */
+/** Path template of one journey's analysis-operation collection. */
 const OPERATIONS_TEMPLATE = "/api/v1/journeys/{journey_id}/analysis-operations";
 
 /** Path template of one operation's status summary. */
@@ -77,32 +82,52 @@ const DEFAULT_BACKOFF_MS: readonly number[] = [250, 500, 1000, 2000, 4000];
 /** Ceiling of any single wait, including one a caller's longer schedule asks for. */
 const MAX_DELAY_MS = 5000;
 
-/** The two analyses an operation can run. */
-const ANALYSIS_KINDS: readonly AnalysisKind[] = ["job", "review"];
+/**
+ * The two analyses an operation can run, keyed by their own name.
+ *
+ * A table rather than a bare list: `satisfies` requires every member of the generated kind union and
+ * refuses one the contract does not publish, so a third kind cannot be accepted by a stale list.
+ */
+const ANALYSIS_KINDS = {
+  job: "job",
+  review: "review",
+} as const satisfies Readonly<Record<AnalysisKind, AnalysisKind>>;
 
-/** The seven states the status route publishes for an operation. */
-const OPERATION_STATES: readonly OperationState[] = [
-  "queued",
-  "running",
-  "complete",
-  "partial",
-  "needs_input",
-  "failed",
-  "interrupted",
+/** The seven states a summary may publish, keyed by their own name, for the same reason. */
+const OPERATION_STATES = {
+  queued: "queued",
+  running: "running",
+  complete: "complete",
+  partial: "partial",
+  needs_input: "needs_input",
+  failed: "failed",
+  interrupted: "interrupted",
+} as const satisfies Readonly<Record<OperationState, OperationState>>;
+
+/** A state only a published step can report, because a summary never reports it. */
+type StepOnlyState = Exclude<StepState, OperationState>;
+
+/** The two states only a published step can be in, keyed by their own name. */
+const STEP_ONLY_STATES = {
+  pending: "pending",
+  skipped: "skipped",
+} as const satisfies Readonly<Record<StepOnlyState, StepOnlyState>>;
+
+/** Every state a published step may report: the operation states and the two child-only ones. */
+const STEP_STATES: readonly StepState[] = [
+  ...Object.values(OPERATION_STATES),
+  ...Object.values(STEP_ONLY_STATES),
 ];
 
-/** The two states only a published step can be in, beyond the operation states. */
-const STEP_ONLY_STATES: readonly StepState[] = ["pending", "skipped"];
-
-/** The six execution phases a step reports, or null before execution. */
-const STEP_PHASES: readonly StepPhase[] = [
-  "queued",
-  "loading_inputs",
-  "requesting_model",
-  "validating",
-  "committing",
-  "ready",
-];
+/** The six execution phases a step reports, keyed by their own name; null means none recorded. */
+const STEP_PHASES = {
+  queued: "queued",
+  loading_inputs: "loading_inputs",
+  requesting_model: "requesting_model",
+  validating: "validating",
+  committing: "committing",
+  ready: "ready",
+} as const satisfies Readonly<Record<StepPhase, StepPhase>>;
 
 /**
  * Options one client is built with.
@@ -164,7 +189,7 @@ export type StartIntent =
 export type PollHandlers = {
   /**
    * Receives a summary that is this run's and newer than the last one delivered.
-   * @param summary The status document, already narrowed to the frozen shape.
+   * @param summary The status document, already narrowed to the published shape.
    */
   onSummary(summary: AnalysisOperationSummary): void;
   /**
@@ -276,19 +301,36 @@ function isOneOf<T extends string>(value: unknown, allowed: readonly T[]): value
 }
 
 /**
+ * A parsed success envelope, proved as far as its discriminant and an unchecked result.
+ *
+ * The result stays `unknown` here, and the summary's own narrowing is a separate step, so an
+ * envelope that carries an unexpected document is caught by the guard that reads it rather than
+ * trusted because the envelope around it decoded.
+ */
+type SuccessDocument = {
+  /** Envelope version the generated contract publishes. */
+  readonly schema_version: 1;
+  /** The discriminant: a start or a read completed, whatever the operation's own state is. */
+  readonly status: "complete";
+  /** The operation document, still unchecked. */
+  readonly result: unknown;
+};
+
+/**
  * Reports whether a parsed response is the shared failure envelope.
  *
- * The check proves the members this client reads — the discriminant and the error document's code,
- * message, details and retryable flag — rather than restating the server's schema, whose error
- * document `ApiError` already takes as its own type.
+ * The check proves the members this client reads — the discriminant, the envelope version and the
+ * error document's code, message, details and retryable flag — rather than restating the server's
+ * schema, whose error document `ApiError` already takes as its own type.
  * @param document Parsed response body, still untrusted.
  * @returns True when the document is a failure envelope with a readable error document.
  */
 function isFailureDocument(document: unknown): document is {
+  schema_version: 1;
   status: "failed";
   result: components["schemas"]["OperationFailure"];
 } {
-  if (!isRecord(document) || document.status !== "failed") {
+  if (!isRecord(document) || document.schema_version !== 1 || document.status !== "failed") {
     return false;
   }
   const result = document.result;
@@ -305,22 +347,45 @@ function isFailureDocument(document: unknown): document is {
 /**
  * Reports whether a parsed response is a success envelope carrying a result.
  * @param document Parsed response body, still untrusted.
- * @returns True when `status` is `complete` and a `result` member is present.
+ * @returns True when the envelope is versioned, `status` is `complete` and a `result` is present.
  */
-function isSuccessDocument(document: unknown): document is { status: "complete"; result: unknown } {
-  return isRecord(document) && document.status === "complete" && Object.hasOwn(document, "result");
+function isSuccessDocument(document: unknown): document is SuccessDocument {
+  return (
+    isRecord(document) &&
+    document.schema_version === 1 &&
+    document.status === "complete" &&
+    Object.hasOwn(document, "result")
+  );
+}
+
+/**
+ * Reports whether one untrusted member is a nullable identifier that may also be absent.
+ *
+ * The generated document marks `error_code` and `result_run_id` optional and nullable, so both a
+ * missing member and a null one mean "nothing recorded"; an empty string names nothing and is
+ * refused.
+ * @param value Member of an untrusted summary, still unknown.
+ * @returns True for null, absent, or a non-empty string.
+ */
+function isOptionalIdentifier(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || isNonEmptyString(value);
 }
 
 /**
  * Reports whether one untrusted step is a published step.
+ *
+ * The generated step document is the authority on every code accepted here: a state outside the
+ * operation and child-only tables, a phase outside the phase table, an unknown schema version or a
+ * missing member is refused, so an unrecognised code can never be handed on as a completion.
  * @param value Member of an untrusted summary, still unknown.
- * @returns True when the step states a known state, phase and nullable child run.
+ * @returns True when the step is schema-versioned and states a known state, phase and child run.
  */
 function isStep(value: unknown): value is AnalysisStep {
   return (
     isRecord(value) &&
-    isOneOf(value.state, [...OPERATION_STATES, ...STEP_ONLY_STATES]) &&
-    (value.phase === null || isOneOf(value.phase, STEP_PHASES)) &&
+    value.schema_version === 1 &&
+    isOneOf(value.state, STEP_STATES) &&
+    (value.phase === null || isOneOf(value.phase, Object.values(STEP_PHASES))) &&
     (value.run_id === null || isNonEmptyString(value.run_id))
   );
 }
@@ -345,14 +410,16 @@ function areSteps(value: unknown): value is Partial<Record<StepStage, AnalysisSt
 /**
  * Reports whether one untrusted member is the pinned-input list.
  * @param value Member of an untrusted summary, still unknown.
- * @returns True when every pair names a non-empty identifier and a non-negative version.
+ * @returns True when every pair is schema-versioned and names an identifier and a non-negative
+ * version.
  */
-function areInputs(value: unknown): value is { source_id: string; version: number }[] {
+function areInputs(value: unknown): value is components["schemas"]["InputVersionDocument"][] {
   return (
     Array.isArray(value) &&
     value.every(
       (input: unknown) =>
         isRecord(input) &&
+        input.schema_version === 1 &&
         isNonEmptyString(input.source_id) &&
         isVersionNumber(input.version),
     )
@@ -360,12 +427,13 @@ function areInputs(value: unknown): value is { source_id: string; version: numbe
 }
 
 /**
- * Reports whether one untrusted document narrows to the frozen operation summary.
+ * Reports whether one untrusted document narrows to the operation summary a view may render.
  *
  * Every member this client reads is proved here, which is what keeps a truncated or foreign document
- * from being handed to a view as a summary with `undefined` members. The check states the frozen
- * contract, not the server's validation rules: it proves presence and type, and INF-B05 replaces it
- * with the generated schema.
+ * from being handed to a view as a summary with `undefined` members. The check states the published
+ * contract, not the server's validation rules: it proves presence and type, and every code it
+ * accepts is a member of the generated vocabulary, so a payload this build does not recognise is an
+ * explicit unknown rather than a state a screen could mistake for progress or completion.
  * @param value Parsed payload of a success envelope, still unknown.
  * @returns True when the value may be used as an operation summary.
  */
@@ -374,15 +442,15 @@ function isSummary(value: unknown): value is AnalysisOperationSummary {
     isRecord(value) &&
     value.schema_version === 1 &&
     isNonEmptyString(value.run_id) &&
-    isOneOf(value.kind, ANALYSIS_KINDS) &&
-    isOneOf(value.state, OPERATION_STATES) &&
+    isOneOf(value.kind, Object.values(ANALYSIS_KINDS)) &&
+    isOneOf(value.state, Object.values(OPERATION_STATES)) &&
     isVersionNumber(value.revision) &&
     isNonEmptyString(value.updated_at) &&
     areInputs(value.inputs) &&
     areSteps(value.steps) &&
     typeof value.retryable === "boolean" &&
-    (value.error_code === null || isNonEmptyString(value.error_code)) &&
-    (value.result_run_id === null || isNonEmptyString(value.result_run_id))
+    isOptionalIdentifier(value.error_code) &&
+    isOptionalIdentifier(value.result_run_id)
   );
 }
 
@@ -392,7 +460,7 @@ function isSummary(value: unknown): value is AnalysisOperationSummary {
  * A failure envelope becomes `ApiError` before the status is inspected, because the envelope is the
  * server's own authority on what went wrong; an unenveloped non-ok response, an HTML error page and
  * a truncated body all become `ApiError.unreadable`. This is the shell client's envelope behaviour,
- * repeated here because the operation routes are not in the generated client yet.
+ * repeated here because the generated client publishes shapes rather than a transport.
  * @param fetchImpl Transport to send the request through.
  * @param path Versioned path, including the `/api/v1` prefix the templates already carry.
  * @param init Method, headers, body and abort signal of the request.
@@ -441,7 +509,7 @@ function resultOf(response: ParsedResponse): unknown {
  * Reads an operation summary from a success envelope.
  * @param response Parsed response whose body is still unknown.
  * @returns The summary, member by member proved.
- * @throws ApiError With `INTERNAL` when the body is not an envelope or not the frozen summary.
+ * @throws ApiError With `INTERNAL` when the body is not an envelope or not the published summary.
  */
 function summaryOf(response: ParsedResponse): AnalysisOperationSummary {
   const result = resultOf(response);
@@ -527,11 +595,20 @@ function retryPath(journeyId: string, runId: string): string {
 }
 
 /**
+ * Body of one operation start, exactly as the generated start operation documents it.
+ *
+ * The generated request body is the authority: a member this client would have to invent is a
+ * compile error here rather than a payload the server has to reject.
+ */
+type StartRequestBody =
+  paths["/api/v1/journeys/{journey_id}/analysis-operations"]["post"]["requestBody"]["content"]["application/json"];
+
+/**
  * Builds the body of one start, member by member from the caller's own intent.
  * @param intent The analysis asked for and the saved sources it reads.
  * @returns The body the start route documents, member for member.
  */
-function startBody(intent: StartIntent): unknown {
+function startBody(intent: StartIntent): StartRequestBody {
   if (intent.kind === "job") {
     return { schema_version: 1, kind: intent.kind, source_id: intent.sourceId };
   }
@@ -557,7 +634,7 @@ type StatusRead =
   | {
       /** The read returned this run's status summary. */
       readonly kind: "summary";
-      /** The document as the route published it, already narrowed to the frozen shape. */
+      /** The document as the route published it, already narrowed to the published shape. */
       readonly summary: AnalysisOperationSummary;
     }
   | {
@@ -693,30 +770,36 @@ export class AnalysisOperationClient {
    * Reads the latest operation of one kind, which is how a reload reattaches.
    *
    * The route is the only way back to an operation whose handle the browser did not keep, so nothing
-   * is stored for that purpose. A caller compares the summary's pinned inputs with the selection on
-   * screen — `intentKeyOf` states that comparison — before treating it as its own.
+   * is stored for that purpose. The contract answers a scoped `404` — the same failure envelope an
+   * unknown or foreign journey gets — when the journey holds no operation of that kind, and that
+   * answer means "reattach to nothing": it resolves null rather than throwing, because a journey
+   * with no operation is an idle page and not a failure. A `200` that carried no document is not
+   * that answer and is refused as unreadable, so an empty payload can never pass for an absence. A
+   * caller compares the summary's pinned inputs with the selection on screen — `intentKeyOf` states
+   * that comparison — before treating it as its own.
    * @param kind Which analysis to look for.
    * @param signal Aborts the read.
-   * @returns The latest summary, or null when the journey has no operation of that kind.
+   * @returns The latest summary, or null when the route answered that the journey has none.
    * @throws ApiError With `UNAUTHENTICATED` when the session has expired, `INVALID_DOCUMENT` when
    * the kind is not one the route accepts, and `INTERNAL` when the response is unreadable.
    */
   async latest(kind: AnalysisKind, signal: AbortSignal): Promise<AnalysisOperationSummary | null> {
     const query = `?kind=${encodeURIComponent(kind)}`;
-    const response = await requestJson(
-      this.#fetch,
-      `${operationsPath(this.#journeyId)}${query}`,
-      { method: "GET", headers: { Accept: "application/json" }, signal },
-    );
-    const result = resultOf(response);
-    // A typed empty result is the documented answer for a journey with no operation of that kind.
-    if (result === null) {
-      return null;
+    try {
+      const response = await requestJson(
+        this.#fetch,
+        `${operationsPath(this.#journeyId)}${query}`,
+        { method: "GET", headers: { Accept: "application/json" }, signal },
+      );
+      return summaryOf(response);
+    } catch (error: unknown) {
+      // The scoped 404 is the contract's own absence, and a build without the route answers the
+      // same status; either way there is nothing to reattach to and the page stays idle.
+      if (error instanceof ApiError && error.status === 404) {
+        return null;
+      }
+      throw error;
     }
-    if (!isSummary(result)) {
-      throw ApiError.unreadable(response.status);
-    }
-    return result;
   }
 
   /**
