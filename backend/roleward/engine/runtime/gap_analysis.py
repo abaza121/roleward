@@ -56,6 +56,19 @@ requirement's own `mapped_skill_ids`; the requirement, claim and source referenc
 record and the version this attempt pinned; the spans are the stored records' own verified passages.
 Both endpoints of a mapping edge are the records' identifiers, never a value from the response.
 
+The run's scope bounds the proposal, when one is supplied
+---------------------------------------------------------
+`GapAttempt.scope` optionally carries the deterministic allowlist
+(`inference_scope.InferenceScope`) a caller published from the same reviewed records. `None` — the
+default, and every caller that predates the value — leaves the composition exactly as it was. A
+supplied scope admits a composed finding only when its requirement is pinned at a version the scope
+names, its analysed skill is a reviewed mapping of that requirement, a transfer starts from a
+permitted prerequisite, and every passage the finding retains matches a `CitationScope` exactly:
+source, snapshot, version, offsets and facet, with an excluded source refused even at a matching
+version. The scope is an allowlist over the pinned inputs and never a second source of content,
+so it cannot rewrite a finding, and a refused finding is neither returned in the result nor written
+anywhere (plan §3 "Skill and citation stability").
+
 Catalog membership is pinned, not assumed
 -----------------------------------------
 The reviewed catalog version is read once for the attempt, recorded in the run's pinned request, and
@@ -135,6 +148,7 @@ from roleward.engine.runtime.gap_proposal import (
     GapAnalystProposal,
     ProposedGapFinding,
 )
+from roleward.engine.runtime.inference_scope import CitationScope, InferenceScope
 from roleward.engine.runtime.input_text import VerifiedSpan
 from roleward.engine.runtime.knowledge_seed import SeedCatalog, load_committed_seed
 from roleward.engine.runtime.operation_registry import ANALYSE_GAPS
@@ -625,6 +639,10 @@ class GapAttempt:
             they must be members of this set; an empty sequence therefore permits no transfer.
         accepted_evidence: Evidence records the caller has already accepted, in the caller's order.
             A documented finding may cite one as further documentation; nothing else may.
+        scope: Deterministic allowlist the run published from these same reviewed records, or
+            `None` when the caller supplies none. A supplied scope admits a composed finding only
+            for a requirement version, skill, transfer endpoint and passage it permits; it adds
+            refusals and never content, so `None` keeps the composition every existing caller had.
     """
 
     findings: tuple[RequirementFinding, ...]
@@ -632,6 +650,7 @@ class GapAttempt:
     catalog_version: int
     reviewed_skills: tuple[str, ...] = ()
     accepted_evidence: tuple[Evidence, ...] = ()
+    scope: InferenceScope | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -653,6 +672,8 @@ class _AttemptTables:
         resolutions: Normalised surface key to the supplied reviewed decision.
         catalog_version: Reviewed catalog version the attempt pinned.
         reviewed_skills: Canonical identifiers that version reviewed.
+        scope: Allowlist the attempt carries, or `None` when the caller supplied none. It is copied
+            unchanged, because the scope is built from the pinned records and never from a proposal.
     """
 
     requirements: tuple[tuple[str, RequirementFinding], ...]
@@ -663,6 +684,7 @@ class _AttemptTables:
     resolutions: Mapping[str, EntityResolution]
     catalog_version: int
     reviewed_skills: frozenset[str]
+    scope: InferenceScope | None = None
 
 
 def _invalid(message: str) -> ContractValidationError:
@@ -1846,6 +1868,7 @@ def _tables(attempt: GapAttempt) -> _AttemptTables:
         resolutions=resolutions,
         catalog_version=attempt.catalog_version,
         reviewed_skills=frozenset(attempt.reviewed_skills),
+        scope=attempt.scope,
     )
 
 
@@ -1891,6 +1914,207 @@ def _require_coverage(
             "establishes is returned with the unknown basis rather than omitted."
         )
     return proposed
+
+
+def _require_scope_admits(tables: _AttemptTables, gap: GapFinding) -> None:
+    """Refuse a composed finding the run's inference scope does not permit, when one is supplied.
+
+    The scope is an allowlist over the records the attempt already pinned, never a second source of
+    content: it decides which requirement, skill, transfer endpoint and passage a finding may name,
+    and it rewrites none of them. `None` is the documented default and admits every finding the
+    pinned records support, so a caller that supplies no scope keeps the composition it had.
+
+    Args:
+        tables: The attempt's proven, numbered records, carrying the optional scope.
+        gap: The finding just composed from those records and the proposal.
+
+    Raises:
+        ContractValidationError: With `INVALID_DOCUMENT` when the scope pins another requirement
+            version, does not map the analysed skill, does not permit the ability a transfer starts
+            from, or holds no exact citation candidate for a retained passage — including when the
+            passage's source was excluded. Each message names an identifier or a call-local
+            reference and never model text.
+    """
+    scope = tables.scope
+    if scope is None:
+        return
+    _require_scoped_requirement(scope, gap)
+    _require_scoped_transfer(scope, gap)
+    _require_scoped_passages(tables, scope, gap)
+
+
+def _require_scoped_requirement(scope: InferenceScope, gap: GapFinding) -> None:
+    """Require the finding's requirement version and analysed skill to be in the scope.
+
+    Args:
+        scope: Allowlist the run published from the same reviewed records.
+        gap: Composed finding whose requirement and analysed skill are checked.
+
+    Raises:
+        ContractValidationError: With `INVALID_DOCUMENT` when the requirement is not pinned at that
+            exact version, or when the analysed skill is not one of its reviewed mappings. A
+            substituted, invented or borrowed skill is refused rather than composed (plan §3).
+    """
+    requirement_id = gap.requirement.id
+    version = gap.requirement.version
+    if not scope.permits_requirement(requirement_id, version):
+        raise _invalid(
+            f"requirement {requirement_id} is not in the inference scope at version {version}; a "
+            "finding is composed only for a requirement the run's scope pins, so an extra "
+            "requirement is refused rather than analysed (plan §3)."
+        )
+    if scope.permits_skill(requirement_id, version, gap.skill_id):
+        return
+    raise _invalid(
+        f"{gap.skill_id} is not a reviewed mapping of requirement {requirement_id} in the "
+        "inference scope; a substituted, invented or borrowed skill is refused rather than "
+        "composed (plan §3)."
+    )
+
+
+def _require_scoped_transfer(scope: InferenceScope, gap: GapFinding) -> None:
+    """Require a transfer edge to start from an ability the scope permits.
+
+    A `MAPS_TO_SKILL` edge's endpoints are the requirement — already pinned by the scope — and the
+    analysed skill, already checked. The other endpoint of a `TRANSFERABLE_TO` edge is the related
+    ability the hypothesis starts from, and the scope permits only the prerequisites its reviewed
+    graph states, so an unreviewed starting ability is refused.
+
+    Args:
+        scope: Allowlist the run published from the same reviewed records.
+        gap: Composed finding whose mapping edge is checked.
+
+    Raises:
+        ContractValidationError: With `INVALID_DOCUMENT` when a transfer starts from an ability the
+            scope does not hold as a reviewed prerequisite.
+    """
+    if gap.mapping.relation_type is not RelationType.TRANSFERABLE_TO:
+        return
+    related = gap.mapping.from_id
+    if scope.permits_prerequisite(related):
+        return
+    raise _invalid(
+        f"{related} is not a reviewed prerequisite in the inference scope, so no transfer edge may "
+        f"start from it in requirement {gap.requirement.id}; a transfer rests on an ability the "
+        "pinned graph already reviewed (plan §3; IDD §3.3)."
+    )
+
+
+def _require_scoped_passages(
+    tables: _AttemptTables, scope: InferenceScope, gap: GapFinding
+) -> None:
+    """Require every passage the finding retains to be an exact citation candidate of the scope.
+
+    Args:
+        tables: The attempt's proven records, holding the pinned snapshots and claims.
+        scope: Allowlist the run published, with its authorised citation candidates.
+        gap: Composed finding whose retained passages are checked.
+
+    Raises:
+        ContractValidationError: With `INVALID_DOCUMENT` when a passage's source was excluded from
+            the scope, or when no candidate matches its source, snapshot, version, offsets and
+            facet exactly. Nothing is returned and nothing is written.
+    """
+    claims = {pinned.claim.id: pinned for _, pinned in tables.claims}
+    for span in gap.spans:
+        _require_scoped_passage(tables, scope, gap, span, claims)
+
+
+def _require_scoped_passage(
+    tables: _AttemptTables,
+    scope: InferenceScope,
+    gap: GapFinding,
+    span: VerifiedSpan,
+    claims: Mapping[str, PinnedClaim],
+) -> None:
+    """Refuse one retained passage that is not an exact citation key the scope authorised.
+
+    Args:
+        tables: The attempt's proven records, holding every pinned snapshot.
+        scope: Allowlist the run published.
+        gap: Composed finding the passage belongs to, whose claim references are read.
+        span: Passage whose snapshot, version, offsets and source are matched.
+        claims: The attempt's pinned claims, indexed by identifier.
+
+    Raises:
+        ContractValidationError: With `INVALID_DOCUMENT` when the passage's source is an excluded
+            source, or when no exact candidate matches. A re-spanned, re-versioned or re-faceted
+            passage is another key, never a near match, so the whole finding is refused.
+    """
+    version = tables.sources[span.snapshot_id].version
+    keys = tuple(
+        _citation_key(span, source_id=source_id, version=version)
+        for source_id in _passage_sources(span, gap, claims)
+    )
+    excluded = sorted(key.source_id for key in keys if key.source_id in scope.excluded_source_ids)
+    if excluded:
+        raise _invalid(
+            f"source {excluded[0]} is excluded from the inference scope, so the passage at "
+            f"snapshot {span.snapshot_id} offsets {span.start}-{span.end} is refused even when its "
+            "version matches; LKRES §6 keeps a deselected source out of new inference."
+        )
+    if any(scope.permits_citation(key) for key in keys):
+        return
+    raise _invalid(
+        f"the passage at snapshot {span.snapshot_id} offsets {span.start}-{span.end} is not an "
+        "authorised citation candidate of the inference scope; a passage is composed only at an "
+        "exact source, snapshot, version, span and facet the run authorised (plan §3; LKRES §3)."
+    )
+
+
+def _passage_sources(
+    span: VerifiedSpan, gap: GapFinding, claims: Mapping[str, PinnedClaim]
+) -> tuple[str, ...]:
+    """Return the source records one retained passage may belong to, in a stable order.
+
+    A claim records the sources it rests on, while the passage it quotes names the snapshot those
+    sources were read as. Pairing the two is how this module derives the source half of a citation
+    key without inventing one: a claim that quotes this passage contributes its own source
+    identifiers, and the passage's snapshot identifier is always admitted because the store keys a
+    snapshot by it. A transfer hypothesis quotes its passage directly, so it contributes no claim
+    source and is matched at the snapshot alone.
+
+    Args:
+        span: Passage the composed finding retains.
+        gap: Composed finding whose claim references are read.
+        claims: The attempt's pinned claims, indexed by identifier.
+
+    Returns:
+        The distinct source identifiers to try, in ascending order, so neither the match nor the
+        refusal depends on the order any caller supplied anything in.
+    """
+    sources = {span.snapshot_id}
+    for ref in gap.claim_refs:
+        pinned = claims.get(ref.id)
+        if pinned is not None and pinned.finding.span == span:
+            sources.update(pinned.claim.source_ids)
+    return tuple(sorted(sources))
+
+
+def _citation_key(span: VerifiedSpan, *, source_id: str, version: int) -> CitationScope:
+    """Build the exact citation key one retained passage stands for.
+
+    A finding retains a passage, not a retrieved candidate, so the key names no facet: a gap span
+    supports a claim the caller already verified, while a candidate selected for a retrieval facet
+    describes a lesson passage. Matching therefore compares all six fields with the facet absent,
+    which is why a faceted key is another key rather than a near match.
+
+    Args:
+        span: Passage the finding retains, with the snapshot it addresses and its offsets.
+        source_id: Source record the passage's claim rests on, or the snapshot's own identifier.
+        version: Version of the pinned snapshot the offsets address, never a "latest" lookup.
+
+    Returns:
+        The key `InferenceScope.permits_citation` compares exactly.
+    """
+    return CitationScope(
+        source_id=source_id,
+        snapshot_id=span.snapshot_id,
+        version=version,
+        span_start=span.start,
+        span_end=span.end,
+        facet=None,
+    )
 
 
 def _evidence_order(record: Evidence) -> str:
@@ -2111,8 +2335,8 @@ def analyse_gaps(attempt: GapAttempt, proposal: GapAnalystProposal) -> GapAnalys
 
     Args:
         attempt: Everything the attempt pinned: reviewed requirement mappings, candidate claims and
-            hypotheses, the reviewed catalog version, the identifiers it reviewed and the accepted
-            evidence the caller holds.
+            hypotheses, the reviewed catalog version, the identifiers it reviewed, the accepted
+            evidence the caller holds and, optionally, the scope the run published from them.
         proposal: The analyst's proposal, one finding per pinned requirement.
 
     Returns:
@@ -2124,16 +2348,21 @@ def analyse_gaps(attempt: GapAttempt, proposal: GapAnalystProposal) -> GapAnalys
             analysis, when the proposal misses or repeats a pinned requirement or names one
             outside the pin, when a cited reference is not pinned, when a claim's own basis or
             skill cannot support the stated basis, when the cited accepted evidence documents
-            nothing, when a transfer states no scope or has no pinned hypothesis, or when the basis
-            and classification pair, or the mapping edge, is one the contract forbids. Nothing is
-            returned and nothing is written.
+            nothing, when a transfer states no scope or has no pinned hypothesis, when the basis
+            and classification pair, or the mapping edge, is one the contract forbids, or when a
+            supplied inference scope does not permit the composed requirement, skill, transfer
+            endpoint or citation key. Nothing is returned and nothing is written.
     """
     tables = _tables(attempt)
     proposed = _require_coverage(tables, proposal)
     gaps: list[GapFinding] = []
     for reference, finding in tables.requirements:
         try:
-            gaps.append(_composed_gap(tables, finding, proposed[reference]))
+            gap = _composed_gap(tables, finding, proposed[reference])
+            # The run's scope admits the composed finding or refuses the whole attempt. It is
+            # checked here so every finding reaches it once, whatever basis produced it, and
+            # before it can be appended to a result a caller might store.
+            _require_scope_admits(tables, gap)
         except ContractValidationError:
             # The composer's own refusal already names its rule and its references; re-wrapping it
             # would only hide which check refused the proposal.
@@ -2143,6 +2372,7 @@ def analyse_gaps(attempt: GapAttempt, proposal: GapAnalystProposal) -> GapAnalys
             # mapping relation. Their messages name closed vocabulary and identifiers only, so the
             # refusal stays safe to show and becomes the same typed failure as the rest.
             raise _invalid(str(error)) from error
+        gaps.append(gap)
     return GapAnalysisResult(
         policy_version=POLICY_VERSION, gaps=tuple(sorted(gaps, key=_gap_order))
     )
