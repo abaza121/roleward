@@ -28,8 +28,9 @@ const CLOSE_LABEL = "Close the main menu";
 /** Props of the shell's navigation. */
 export type PrimaryNavigationProps = {
   /**
-   * The destination entries in the order the rail lists them: links, and on a signed-in session the
-   * sign-out control as the last item.
+   * The labelled destination groups in the order the rail lists them. Each group is a heading and a
+   * list of entries, and the last group also holds the account control, so the sign-out button stays
+   * the final control of the landmark.
    */
   readonly children: ReactNode;
 };
@@ -39,9 +40,9 @@ export type PrimaryNavigationProps = {
  *
  * **One landmark, two shapes.** The `nav` element named "Main" is always in the document, so a
  * screen-reader landmark jump and every existing browser assertion find the same navigation at every
- * width. Above the breakpoint it renders exactly the stacked list of destinations it always has.
- * Below it, the list is not a long column of every destination: one control opens a panel holding
- * the same list, and the panel leaves the document while it is closed, so its links are neither
+ * width. Above the breakpoint it renders exactly the stacked groups of destinations it is handed.
+ * Below it, the groups are not a long column of every destination: one control opens a panel holding
+ * the same groups, and the panel leaves the document while it is closed, so its links are neither
  * focusable nor announced before the reader asks for them.
  *
  * **Focus moves in, and comes back.** Opening moves focus to the panel's close control, so the
@@ -59,7 +60,7 @@ export type PrimaryNavigationProps = {
  * **Reduced motion is the default.** The panel is shown and hidden with the `hidden` attribute, so
  * no animation is needed to make the change understandable and none is added that a reduced-motion
  * preference would have to remove. Nothing here blocks input while it settles.
- * @param props The destination entries the shell renders inside the navigation.
+ * @param props The labelled destination groups the shell renders inside the navigation.
  * @returns The navigation landmark in its wide or narrow shape.
  */
 export function PrimaryNavigation({ children }: PrimaryNavigationProps): JSX.Element {
@@ -183,7 +184,7 @@ export function PrimaryNavigation({ children }: PrimaryNavigationProps): JSX.Ele
   if (!narrow) {
     return (
       <nav className={styles.nav} aria-label={NAV_LABEL} ref={navRef} tabIndex={-1}>
-        <ul className={styles.list}>{children}</ul>
+        <div className={styles.groups}>{children}</div>
       </nav>
     );
   }
@@ -230,7 +231,7 @@ export function PrimaryNavigation({ children }: PrimaryNavigationProps): JSX.Ele
         >
           {CLOSE_LABEL}
         </button>
-        <ul className={styles.list}>{children}</ul>
+        <div className={styles.groups}>{children}</div>
       </div>
     </nav>
   );

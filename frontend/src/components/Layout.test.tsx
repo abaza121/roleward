@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { NARROW_VIEWPORT_QUERY, PrimaryNavigation } from "./PrimaryNavigation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -84,6 +84,18 @@ const LANDMARK_PAGES: readonly { readonly path: string; readonly title: string }
   JOURNEY_PAGES.filter((page) => page.path !== "/app/journey");
 
 /**
+ * The destinations the shell offers every session, signed in or not, with their addresses.
+ *
+ * They belong to the site rather than to one journey, so they are the one group an anonymous session
+ * keeps; the account control that closes the group is what a session changes.
+ */
+const SITE_PAGES: readonly { readonly path: string; readonly title: string }[] = [
+  { path: "/", title: "Start" },
+  { path: "/app/contracts", title: "Contracts preview" },
+  { path: "/app/settings/data", title: "Data and privacy" },
+];
+
+/**
  * The routes this change adds, each of which states the same heading while it waits and after it
  * settles: three resolve their journey first and one, the assessment page, states its heading at
  * once because a direct visit carries no frozen target.
@@ -101,6 +113,19 @@ const NEW_ROUTES: readonly { readonly path: string; readonly title: string }[] =
  */
 function serve(stubs: readonly ApiStub[] = DEFAULT_STUBS): void {
   vi.stubGlobal("fetch", stubFetch(stubs));
+}
+
+/**
+ * Reads the controls one navigation group lists, in document order.
+ *
+ * The sign-out entry is a button and the destinations are links, so both are read in one pass: a
+ * group's order is what a reader and a keyboard walk meet, and it does not depend on the element
+ * type an entry happens to use.
+ * @param group One labelled group inside the shell's navigation.
+ * @returns The label of every link and button the group holds.
+ */
+function entryLabels(group: HTMLElement): string[] {
+  return [...group.querySelectorAll("a, button")].map((entry) => (entry.textContent ?? "").trim());
 }
 
 afterEach(() => {
@@ -127,8 +152,9 @@ describe("Layout", () => {
     // Arrange
     serve();
 
-    // Act
+    // Act: the shell renders the disclosure closed, so the test opens it as a reader would.
     renderRoute("/app/contracts");
+    fireEvent.click(await screen.findByText("Build metadata"));
     const mode = await screen.findByText("fixture");
     await screen.findByRole("link", { name: "Sign in" });
 
@@ -214,6 +240,7 @@ describe("Layout", () => {
 
     // Act
     renderRoute("/app/contracts");
+    fireEvent.click(await screen.findByText("Build metadata"));
     const unknown = await screen.findAllByText("unknown");
 
     // Assert
@@ -282,6 +309,170 @@ describe("Layout", () => {
     for (const { title } of JOURNEY_PAGES) {
       expect(screen.queryByRole("link", { name: title })).toBeNull();
     }
+  });
+
+  it("groups the learning destinations apart from planning, records and account actions", async () => {
+    // Arrange
+    serve(SIGNED_IN_STUBS);
+
+    // Act
+    renderRoute("/app/contracts");
+    await screen.findByRole("link", { name: "Export" });
+
+    // Assert: each group names itself and lists only its own entries, in the order they are met.
+    expect(entryLabels(screen.getByRole("group", { name: "Learn" }))).toEqual([
+      "Journey",
+      "Your path and progress",
+      "Notebook and tutor",
+      "Progress",
+    ]);
+    expect(entryLabels(screen.getByRole("group", { name: "Plan and records" }))).toEqual([
+      "Goal and gap",
+      "Plan",
+      "Assess your work",
+      "Readiness",
+      "Export",
+    ]);
+    expect(entryLabels(screen.getByRole("group", { name: "Site and account" }))).toEqual([
+      "Start",
+      "Contracts preview",
+      "Data and privacy",
+      "Sign out",
+    ]);
+  });
+
+  it("keeps one navigation landmark and every destination reachable in each group", async () => {
+    // Arrange
+    serve(SIGNED_IN_STUBS);
+
+    // Act
+    renderRoute("/app/contracts");
+    const navigation = await screen.findByRole("navigation", { name: "Main" });
+    await screen.findByRole("link", { name: "Export" });
+
+    // Assert: one landmark holds the three labelled groups and no second navigation mirrors them.
+    expect(screen.getAllByRole("navigation")).toHaveLength(1);
+    const groups = within(navigation).getAllByRole("group");
+    expect(groups).toHaveLength(3);
+    for (const group of groups) {
+      expect(navigation.contains(group)).toBe(true);
+    }
+
+    // Assert: every destination is a link inside one of those groups, at the address it names.
+    for (const { path, title } of [...JOURNEY_PAGES, ...SITE_PAGES]) {
+      const entry = within(navigation).getByRole("link", { name: title });
+      expect(entry.getAttribute("href")).toBe(path);
+      expect(groups.some((group) => group.contains(entry))).toBe(true);
+    }
+  });
+
+  it("hides the journey groups from an anonymous session and offers sign in", async () => {
+    // Arrange
+    serve();
+
+    // Act
+    renderRoute("/app/contracts");
+    await screen.findByRole("link", { name: "Sign in" });
+    const navigation = screen.getByRole("navigation", { name: "Main" });
+
+    // Assert: the two journey groups are not rendered at all, and neither is a journey destination.
+    expect(within(navigation).queryByRole("group", { name: "Learn" })).toBeNull();
+    expect(within(navigation).queryByRole("group", { name: "Plan and records" })).toBeNull();
+    expect(within(navigation).queryByRole("heading", { name: "Learn" })).toBeNull();
+    for (const { title } of JOURNEY_PAGES) {
+      expect(within(navigation).queryByRole("link", { name: title })).toBeNull();
+    }
+
+    // Assert: the site group is the one group a session keeps, and its account entry is sign in.
+    expect(
+      entryLabels(within(navigation).getByRole("group", { name: "Site and account" })),
+    ).toEqual(["Start", "Contracts preview", "Data and privacy", "Sign in"]);
+  });
+
+  it("keeps sign out the last control of the landmark", async () => {
+    // Arrange
+    serve(SIGNED_IN_STUBS);
+
+    // Act
+    renderRoute("/app/contracts");
+    const navigation = await screen.findByRole("navigation", { name: "Main" });
+    const signOut = await screen.findByRole("button", { name: "Sign out" });
+
+    // Assert: sign out is the landmark's only button and nothing follows it in document order.
+    expect(within(navigation).getAllByRole("button")).toEqual([signOut]);
+    const controls = [...navigation.querySelectorAll("a, button")];
+    expect(controls[controls.length - 1]).toBe(signOut);
+  });
+
+  it("puts the build metadata behind one labelled disclosure", async () => {
+    // Arrange
+    serve();
+
+    // Act
+    renderRoute("/app/contracts");
+    await screen.findByRole("link", { name: "Sign in" });
+
+    // Assert: the shell renders exactly one disclosure, named by its summary and closed on arrival.
+    const disclosures = [...document.querySelectorAll("details")];
+    expect(disclosures).toHaveLength(1);
+    const disclosure = disclosures[0];
+    if (disclosure === undefined) {
+      throw new Error("the shell rendered no disclosure");
+    }
+    expect(disclosure.hasAttribute("open")).toBe(false);
+    const summary = screen.getByText("Build metadata");
+    expect(summary.tagName).toBe("SUMMARY");
+    expect(disclosure.contains(summary)).toBe(true);
+
+    // Assert: the three terms and their values are inside it, and nowhere else in the shell.
+    expect([...document.querySelectorAll("dl")]).toHaveLength(1);
+    expect([...disclosure.querySelectorAll("dt")].map((term) => term.textContent)).toEqual([
+      "Mode",
+      "Environment",
+      "Build",
+    ]);
+    expect([...disclosure.querySelectorAll("dd")].map((value) => value.textContent)).toEqual([
+      "fixture",
+      "test",
+      "roleward/test",
+    ]);
+
+    // Act: activating the summary, which is what a keyboard or a pointer does to open it.
+    fireEvent.click(summary);
+
+    // Assert: the disclosure is open, so the metadata is read from a control that reports its state.
+    expect(disclosure.hasAttribute("open")).toBe(true);
+  });
+
+  it("keeps the wordmark, the identity line and the skip link ahead of the navigation", async () => {
+    // Arrange
+    serve(SIGNED_IN_STUBS);
+
+    // Act
+    renderRoute("/app/contracts");
+    const navigation = await screen.findByRole("navigation", { name: "Main" });
+    await screen.findByRole("link", { name: "Export" });
+    const banner = screen.getByRole("banner");
+    const skipLink = screen.getByRole("link", { name: "Skip to main content" });
+    const wordmark = within(banner).getByText("Roleward");
+    const identity = within(banner).getByText(/signed in as learner@example\.test/i);
+    const following = Node.DOCUMENT_POSITION_FOLLOWING;
+
+    // Assert: the skip link is first, the banner's identity text follows it, then the navigation.
+    expect(skipLink.compareDocumentPosition(banner) & following).toBe(following);
+    expect(wordmark.compareDocumentPosition(identity) & following).toBe(following);
+    expect(identity.compareDocumentPosition(navigation) & following).toBe(following);
+
+    // Assert: the build metadata stays in the banner, behind the identity line it must not compete
+    // with, and still ahead of the navigation it is not part of.
+    const disclosure = document.querySelector("details");
+    expect(disclosure).not.toBeNull();
+    if (disclosure === null) {
+      throw new Error("the shell rendered no disclosure");
+    }
+    expect(banner.contains(disclosure)).toBe(true);
+    expect(identity.compareDocumentPosition(disclosure) & following).toBe(following);
+    expect(disclosure.compareDocumentPosition(navigation) & following).toBe(following);
   });
 
   it.each(LANDMARK_PAGES)(
@@ -454,26 +645,31 @@ function installMatchMedia(initial: boolean): { readonly query: InstalledQuery }
 }
 
 /**
- * Renders the navigation with the entries a signed-in session offers it.
+ * Renders the navigation with one labelled group of entries, the shape the shell hands it.
  *
- * The children are the same anchors the shell builds, so the drawer is exercised against the shape
- * it is actually handed rather than a synthetic list of text.
+ * The children are the same group, heading and anchors the shell builds, so the drawer is exercised
+ * against the shape it is actually handed rather than a synthetic list of text.
  * @returns Nothing; the tree is in the document for the test to query.
  */
 function renderNavigation(): void {
   render(
     <PrimaryNavigation>
-      <li>
-        <a href="/" aria-current="page">
-          Start
-        </a>
-      </li>
-      <li>
-        <a href="/app/journey/plan">Plan</a>
-      </li>
-      <li>
-        <button type="button">Sign out</button>
-      </li>
+      <div role="group" aria-labelledby="test-group-title">
+        <h2 id="test-group-title">Learn</h2>
+        <ul>
+          <li>
+            <a href="/" aria-current="page">
+              Start
+            </a>
+          </li>
+          <li>
+            <a href="/app/journey/plan">Plan</a>
+          </li>
+          <li>
+            <button type="button">Sign out</button>
+          </li>
+        </ul>
+      </div>
     </PrimaryNavigation>,
   );
 }
