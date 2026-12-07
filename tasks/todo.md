@@ -286,11 +286,13 @@ Likely files — `src/features/landing/LandingPage.tsx`, `LandingPage.module.css
 
 ### LR-19 — Record the redesigned browser journey
 
-- [ ] **E · 1.5–2 h · M · LR-06, LR-08–LR-11, LR-14, LR-15.** Exercise the synthetic story from returning to Journey through the named lesson, existing answer/feedback flow and progress. Cover missing/stale recommendation and reopen recovery. Reuse the I5 fixture and the existing browser runner.
-- [ ] **Accept** when repeatable checks cover exact activity selection, recorded session restore, approval preservation, citation focus return and the narrow path. The evidence lists scenario, viewport, commit, test totals and unverified cases.
-- [ ] **Verify** the focused I5/mobile/Notebook specs, axe, keyboard and reduced motion. Capture before/after comparisons at 1280×800 and 375×812 and review 390/1440 px. Note the layer behind each assertion.
+- [x] **E · 1.5–2 h · M · LR-06, LR-08–LR-11, LR-14, LR-15.** Exercise the synthetic story from returning to Journey through the named lesson, existing answer/feedback flow and progress. Cover missing/stale recommendation and reopen recovery. Reuse the I5 fixture and the existing browser runner.
+- [x] **Accept** when repeatable checks cover exact activity selection, recorded session restore, approval preservation, citation focus return and the narrow path. The evidence lists scenario, viewport, commit, test totals and unverified cases.
+- [x] **Verify** the focused I5/mobile/Notebook specs, axe, keyboard and reduced motion. Capture before/after comparisons at 1280×800 and 375×812 and review 390/1440 px. Note the layer behind each assertion.
 
 Likely files — `tests/e2e/i5-journey.spec.ts`, `tests/e2e/i5-mobile.spec.ts` or a dedicated revamp spec, `docs/evidence/learning-revamp/browser.md` and linked captures.
+
+**Evidence.** Lane D `64a3e03`, merged `3a80ce6`. `frontend/tests/e2e/learning-revamp.spec.ts` adds the seven journey behaviours (recommended activity and planned time before scrolling, keyboard launch, approval preservation with a write log, exact citation passage and focus return, narrow Journey→Notebook→Progress with zero axe violations, missing recommendation, changed recommendation) plus one capture leg over the shared I5 fixture at 375×812 and 1280×800; six captures and `manifest.json` are committed under `docs/evidence/learning-revamp/screens/`, and `browser.md` maps each layer (browser UI, stub server, one GET) and lists the unverified cases. Integration `npm run test:e2e -- tests/e2e/learning-revamp.spec.ts` → 8 passed; regression control `i5-journey` + `i5-mobile` → 20 passed; `npm run test -- --run` → 862 passed; typecheck, lint, build and `gen:api` (no diff) clean. 390/1440 px widths were measured by the spec, not captured; no CP14/CP15 signoff is claimed.
 
 ### LR-20 — Verify the integrated milestone
 
@@ -312,7 +314,7 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | Card | Lane | Worker commit | Merge commit | Status |
 | --- | --- | --- | --- | --- |
 | INF-A01 | F `blobfish` | `076e99f` | `6e975dd` | merged; 54 focused tests, migrations/ruff/mypy clean |
-| INF-A02 | F `blobfish` | — | — | dispatched 2026-12-07 (run handover) |
+| INF-A02 | F `blobfish` | `b81a6c7` | `ccfd59d` | merged; 64 focused + 10 admission tests; one BEGIN IMMEDIATE commits key, reserved run and queued work item; intent digest excludes key/clock/provider, and the alias join deliberately ignores catalog/prompt/model/policy so A06 must narrow it |
 | INF-B01 | G `prawn` | `3033a08` | `45bc07b` | merged; 11 tests, full suite 760 |
 | INF-B02 | G `prawn` | `fbbec36` | `89e474b` | merged; 22 analysis tests; start/latest/retry/poll with injected wait, stale-run rejection and one result read |
 | INF-C01 | D `comber` | `d4b8c20` | `6ee0986` | merged; 8 invariant tests, fixtures clean |
@@ -324,9 +326,11 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | INF-E02 | A `oystercatcher` | `13984db` | `857e987` | merged; 105 focused tests; 11 closed scope samples over the lesson case and its two pinned passages |
 | INF-C03 | E `sandworm` | `c2cf26a` | `50df146` | merged; 53 adapter+telemetry tests; stream observation with TTFT None when no content delta, usage None when unreported, assembled text through the same strict validation |
 | INF-C04 | E `sandworm` | `58ddd05` | `8bdd57e` | merged; 20 benchmark+report tests; `analysis` 6/6 and `learning` 5/5 scripted rows, live refused with zero calls |
-| INF-E04 | A `oystercatcher` | — | — | dispatched: pack-to-lesson arrangement benchmark |
-| INF-D05 | B `terrapin` | — | — | dispatched: resume from committed child work |
-| INF-C05 | C `skate` | — | — | dispatched: opt-in low reasoning profile |
+| INF-E04 | A `oystercatcher` | `a6c8b83` | `46a427f` | merged; 55 lesson/pack tests; both arrangements identical outcome signatures, peak 1 vs 2, a blocked pack records only `pack_decision` |
+| INF-D05 | B `terrapin` | `ff1ae6c` | `24dc8f8` | merged; 140 split/reuse/gap tests, 49 scope/journey/budget tests, ruff/format clean, mypy 192 files, pyright 0; recovery selects a compatible committed child, reuses its identifier and never runs its executable; gaps join only committed or reused children |
+| INF-A03 | F `blobfish` | — | — | dispatched: queued job over HTTP |
+| INF-A08 | E `sandworm` | — | — | dispatched: spend reservations for overlapping dispatches |
+| INF-C05 | C `skate` | `2f13e91` | `d654631` | merged; 66 focused + 40 telemetry/gateway tests; scripted low command 6 unmeasured rows, live low refused redacted with zero calls; ruff/format/mypy clean, pyright 0. Limitation: `live.py` has no extra request-body seam, so live low stays refused and unmeasured |
 | INF-B03 | G `prawn` | — | — | dispatched: goal advert progress from the durable contract, with the synchronous fallback |
 
 ### Repair cards

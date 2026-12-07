@@ -220,8 +220,21 @@ Use the [implementation plan](plan-infer.md) for requirements, frozen interface 
 
 ## Integration checkpoints
 
-- [ ] **CP-INFER-0 · Confirm the baseline and seams** · After INF-A02, INF-B02, INF-C02, INF-D02 and INF-E02
+- [x] **CP-INFER-0 · Confirm the baseline and seams** · After INF-A02, INF-B02, INF-C02, INF-D02 and INF-E02
   Verify the plan is approved before implementation dispatch. Record revision, local runtime/build commands, migration head and pre-existing failures. Confirm fixture request/response shapes, learner status semantics and timing/report examples agree. Run each lane's focused tests. Publish any contract correction in both documents and shared fixtures before final wiring.
+
+  **Recorded 2026-12-07 (internal gate, not an owner signoff).** All five prerequisites are merged:
+  INF-A02 `b81a6c7`, INF-B02 `fbbec36`, INF-C02 `6bf38c3`, INF-D02 `0a21af7`, INF-E02 `13984db`.
+  Migration head `0007`; `check-migrations`, `export-openapi --check` and `export-schemas --check`
+  clean at `ccfd59d`; pyright **0 errors** after `80f01c1`, mypy 191 files, ruff and format clean;
+  `check-fixtures` clean with three scenarios. Focused receipts: admission 64 + 10, client 22, report
+  22, scope/gap 169, scope parity 105, learning cases 57, research 86, lesson 55, split 123. The seams
+  agree: the admission's summary carries `schema_version`, `run_id`, `kind`, `state`, `revision`,
+  `updated_at`, `inputs`, `steps`, `retryable` and nullable `error_code`; the client's narrowing matches
+  it; the report's phase names match the diagnostic observation, with `request_to_first_delta` `None`
+  for a buffered call, never zero. One correction is published rather than deferred: A02's alias join is
+  deliberately narrower than `analysis_reuse.compatibility_digest`, so **INF-A06 must reconcile the two
+  digests** instead of adding a third.
 
 - [ ] **CP-INFER-1 · Demonstrate offline learner progress** · After INF-A05, INF-B04, INF-C04, INF-D04 and INF-E03
   Exercise the queued job end-to-end and Review through the fixed contract fixture. Observe real server progress during delayed inference, a disconnect followed by reattachment, timeout/unknown usage, retry and invalid output. Record backend focused checks, screen tests and one captured scripted benchmark report. Final production Review wiring is verified at CP-INFER-2.

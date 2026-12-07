@@ -28,6 +28,12 @@ failed or interrupted row is never eligible, no commit flag rescues it, and a re
 touches nothing the work read leaves an unchanged candidate eligible — so the check is an
 intersection, not a blanket refusal.
 
+**The strategy consumes this decision, not a second one.** D05's resumed run asks `assess_reuse` for
+the pins it was handed and adopts the run that decision names, so the digest key a review reuses
+under is the same sixty-four-character signature D03 publishes: another order of the same pins
+changes nothing, and the strategy re-derives no key of its own. That one case is checked here; the
+D03 suite above remains the gate for the vocabulary and the eligibility rules.
+
 Every fixture is built by plain dataclass construction from synthetic identifiers, so no test reads
 a file, a clock, a database, a provider or a network, and the suite's autouse transport guard stays
 in force.
@@ -37,6 +43,7 @@ from __future__ import annotations
 
 import inspect
 import re
+from collections.abc import Sequence
 from dataclasses import fields, replace
 from typing import Final, get_args
 
@@ -51,6 +58,16 @@ from roleward.engine.runtime.analysis_reuse import (
     SourcePin,
     assess_reuse,
     compatibility_digest,
+)
+from roleward.engine.runtime.analysis_split import (
+    ChildCall,
+    ChildOutcome,
+    ChildStatus,
+    RecoveryInputs,
+    SplitLimits,
+    SplitStage,
+    Strategy,
+    run_split,
 )
 
 #: Two principals and two journeys, so a foreign scope is one field away from a matching one.
@@ -453,3 +470,92 @@ def test_the_digest_is_lowercase_sha256_and_carries_no_source_text() -> None:
     }
     assert ADVERT_TEXT not in repr(REQUEST_PINS)
     assert CV_TEXT not in repr(EXISTING_WORK)
+
+
+def test_the_strategy_reuses_a_decision_under_its_exact_digest_key() -> None:
+    """A resumed run adopts exactly the run D03's decision names for the pins it was handed."""
+    reordered = replace(
+        REQUEST_PINS,
+        input_pins=(CV_PIN, ADVERT_PIN),
+        excluded_source_ids=(OTHER_EXCLUDED_SOURCE_ID, WITHDRAWN_SOURCE_ID),
+    )
+    # The two values differ in order and the signature does not, so the key a review reuses under
+    # is D03's own and the strategy adds no second spelling of it.
+    assert reordered != REQUEST_PINS
+    assert compatibility_digest(reordered) == compatibility_digest(REQUEST_PINS)
+
+    def execute(children: Sequence[ChildCall]) -> Sequence[ChildOutcome]:
+        """Run every dispatched callable, as a scripted executor would.
+
+        Args:
+            children: Callables the module dispatched together.
+
+        Returns:
+            One outcome per callable, in the order they were handed over.
+        """
+        return [child() for child in children]
+
+    def reused() -> ChildOutcome:
+        """Fail the test when a child the caller already committed is dispatched.
+
+        Returns:
+            Never returns.
+
+        Raises:
+            AssertionError: Always, because a reused child must never run again.
+        """
+        raise AssertionError("a reused child's callable must never be dispatched")
+
+    def candidate_child() -> ChildOutcome:
+        """Commit the candidate child under a synthetic durable identifier.
+
+        Returns:
+            The candidate child's committed outcome.
+        """
+        return ChildOutcome(SplitStage.CANDIDATE, ChildStatus.COMMITTED, "result:candidate")
+
+    def gap_child(job_id: str, candidate_id: str) -> ChildOutcome:
+        """Commit the gap child over the two identifiers it was joined on.
+
+        Args:
+            job_id: Durable advert identifier the module supplied.
+            candidate_id: Durable candidate identifier the module supplied.
+
+        Returns:
+            The gap child's committed outcome.
+        """
+        assert (job_id, candidate_id) == (RUN_ID, "result:candidate")
+        return ChildOutcome(SplitStage.GAPS, ChildStatus.COMMITTED, "result:gaps")
+
+    def no_admission(stages: tuple[SplitStage, ...]) -> bool:
+        """Fail the test when a serial run asks for an overlap reservation.
+
+        Args:
+            stages: Stages the module asks to overlap.
+
+        Returns:
+            Never returns.
+
+        Raises:
+            AssertionError: Always, because the run is serial.
+        """
+        raise AssertionError(f"asked to admit {stages} in a serial resumed run")
+
+    report = run_split(
+        strategy=Strategy.SERIAL,
+        limits=SplitLimits(max_concurrent=1, single_task_fits=True),
+        pins=reordered,
+        recovery=RecoveryInputs(job=(REQUEST_PINS, EXISTING_WORK)),
+        execute_job=reused,
+        execute_candidate=candidate_child,
+        execute_gaps=gap_child,
+        admit=no_admission,
+        execute=execute,
+    )
+
+    decision = assess_reuse(REQUEST_PINS, EXISTING_WORK)
+    job = report.outcome(SplitStage.JOB)
+
+    assert job == ChildOutcome(SplitStage.JOB, ChildStatus.REUSED, RUN_ID, None, "exact_match")
+    assert (job.result_id, job.reuse_reason) == (decision.run_id, decision.reason)
+    assert report.gap_started is True
