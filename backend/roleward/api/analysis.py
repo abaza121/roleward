@@ -2110,7 +2110,7 @@ class AnalysisService:
             raise ValidationFailure(
                 ErrorCode.INVALID_DOCUMENT, GAP_INPUT_RUN_MESSAGE, details={"field": field}
             )
-        return _stored_result(run, operation, model, replayed=True)
+        return _stored_result(run, frozenset({operation}), model, replayed=True)
 
     def _pinned_snapshot(
         self, scope: Scope, source_id: SourceId, version: int, *, kind: str, field: str
@@ -2185,6 +2185,11 @@ class AnalysisService:
     def job_result(self, scope: Scope, run_id: RunId) -> AnalyseJobResult:
         """Read the stored result document of one completed job analysis.
 
+        The read accepts the synchronous operation name and the queued names admission records for
+        a job analysis, including a review parent because a review's job child is still a job
+        analysis. The typed stored document is what proves the kind: a run of another analysis is
+        refused even when its operation name is accepted.
+
         Args:
             scope: Authenticated owner and journey.
             run_id: Run to read the result of.
@@ -2194,14 +2199,23 @@ class AnalysisService:
 
         Raises:
             NotFoundFailure: If the run is not visible in this scope.
-            ValidationFailure: `INVALID_DOCUMENT` when the run is not a completed job analysis.
+            ValidationFailure: `INVALID_DOCUMENT` when the run is not a completed job analysis or
+                its stored document is not a job analysis document.
         """
         return _stored_result(
-            self._runs.stored_run(scope, run_id), ANALYSE_JOB, AnalyseJobResult, replayed=True
+            self._runs.stored_run(scope, run_id),
+            _accepted_result_operations(ANALYSE_JOB),
+            AnalyseJobResult,
+            replayed=True,
         )
 
     def candidate_result(self, scope: Scope, run_id: RunId) -> AnalyseCandidateResult:
         """Read the stored result document of one completed candidate analysis.
+
+        The read accepts the synchronous operation name and the queued names admission records for
+        a candidate analysis, including a review parent because a review's candidate child is still
+        a candidate analysis. The typed stored document is what proves the kind: a run of another
+        analysis is refused even when its operation name is accepted.
 
         Args:
             scope: Authenticated owner and journey.
@@ -2213,11 +2227,11 @@ class AnalysisService:
         Raises:
             NotFoundFailure: If the run is not visible in this scope.
             ValidationFailure: `INVALID_DOCUMENT` when the run is not a completed candidate
-                analysis.
+                analysis or its stored document is not a candidate analysis document.
         """
         return _stored_result(
             self._runs.stored_run(scope, run_id),
-            ANALYSE_CANDIDATE,
+            _accepted_result_operations(ANALYSE_CANDIDATE),
             AnalyseCandidateResult,
             replayed=True,
         )
@@ -2238,7 +2252,7 @@ class AnalysisService:
         """
         return _stored_result(
             self._runs.stored_run(scope, run_id),
-            RESEARCH_TOPIC,
+            frozenset({RESEARCH_TOPIC}),
             ResearchTopicResult,
             replayed=True,
         )
@@ -2267,7 +2281,7 @@ class AnalysisService:
         """
         return _stored_result(
             self._runs.stored_run(scope, run_id),
-            ANALYSE_GAPS,
+            frozenset({ANALYSE_GAPS}),
             AnalyseGapsResult,
             replayed=True,
         )
@@ -2337,7 +2351,9 @@ class AnalysisService:
             ),
         )
         if opened.phase is AnalysisRunPhase.REPLAY:
-            return _stored_result(opened.run, ANALYSE_JOB, AnalyseJobResult, replayed=True)
+            return _stored_result(
+                opened.run, frozenset({ANALYSE_JOB}), AnalyseJobResult, replayed=True
+            )
         return self._job_attempt(
             request.scope,
             opened.run,
@@ -2535,7 +2551,7 @@ class AnalysisService:
         )
         if opened.phase is AnalysisRunPhase.REPLAY:
             return _stored_result(
-                opened.run, ANALYSE_CANDIDATE, AnalyseCandidateResult, replayed=True
+                opened.run, frozenset({ANALYSE_CANDIDATE}), AnalyseCandidateResult, replayed=True
             )
         committer = AnalysisRecordCommitter(self._runs)
         if opened.phase is AnalysisRunPhase.RENDER:
@@ -2691,7 +2707,9 @@ class AnalysisService:
             ),
         )
         if opened.phase is AnalysisRunPhase.REPLAY:
-            return _stored_result(opened.run, RESEARCH_TOPIC, ResearchTopicResult, replayed=True)
+            return _stored_result(
+                opened.run, frozenset({RESEARCH_TOPIC}), ResearchTopicResult, replayed=True
+            )
         try:
             report = research_topic(topics, catalog=self._catalog, acquisition=self._acquisition)
         except RolewardError as error:
@@ -2734,7 +2752,9 @@ class AnalysisService:
         payload = _payload(request, ExtractKnowledgePayload)
         self._require_journey(request.scope)
         run = self._runs.stored_run(request.scope, payload.research_run_id)
-        stored = _stored_result(run, RESEARCH_TOPIC, ResearchTopicResult, replayed=True)
+        stored = _stored_result(
+            run, frozenset({RESEARCH_TOPIC}), ResearchTopicResult, replayed=True
+        )
         pinned = _pinned_request(run)
         topics = tuple(_requested_topic(item) for item in pinned.topics)
         if pinned.catalog_version is not None:
@@ -2822,7 +2842,9 @@ class AnalysisService:
             ),
         )
         if opened.phase is AnalysisRunPhase.REPLAY:
-            return _stored_result(opened.run, ANALYSE_GAPS, AnalyseGapsResult, replayed=True)
+            return _stored_result(
+                opened.run, frozenset({ANALYSE_GAPS}), AnalyseGapsResult, replayed=True
+            )
         committer = AnalysisRecordCommitter(self._runs)
         # A re-render replays the committed proposal through the same composition, so a restart
         # between the analysis and its result document re-derives it without contacting a model.
@@ -4806,14 +4828,47 @@ def _verified_span(document: SpanDocument) -> VerifiedSpan:
     )
 
 
+#: Prefix every canonical analysis operation name carries, whose suffix names the work kind.
+_ANALYSIS_KIND_PREFIX: Final[str] = "analyse_"
+
+
+def _accepted_result_operations(operation: str) -> frozenset[str]:
+    """Return every operation name a reader of `operation`'s result document accepts.
+
+    A synchronous analysis records the canonical operation name (`analyse_job`,
+    `analyse_candidate`), while admission records the queue's own name: `analysis_operations`
+    composes `analysis_operation:` plus the work kind. A review parent is admitted under its own
+    kind, so its job and candidate children carry `analysis_operation:review`; accepting that name
+    is not a type check, because `_stored_result` still validates the stored document against the
+    caller's result model, so a review summary is never served as a job document.
+
+    Args:
+        operation: Canonical operation name whose result is read, for example `analyse_job`.
+
+    Returns:
+        The canonical name, the admitted name for the same kind and the admitted review-parent
+        name.
+
+    Notes:
+        `analysis_operations` imports this module, so its prefix and helper are imported here rather
+        than at module load. The call happens per result read, never inside a loop over rows.
+    """
+    from roleward.api.analysis_operations import ANALYSIS_OPERATION_PREFIX, operation_name
+
+    kind = operation.removeprefix(_ANALYSIS_KIND_PREFIX)
+    return frozenset({operation, f"{ANALYSIS_OPERATION_PREFIX}{kind}", operation_name("review")})
+
+
 def _stored_result[DocumentT: StrictModel](
-    run: StoredAnalysisRun, operation: str, model: type[DocumentT], *, replayed: bool
+    run: StoredAnalysisRun, operations: frozenset[str], model: type[DocumentT], *, replayed: bool
 ) -> DocumentT:
     """Read one completed run's stored result document into its typed model.
 
     Args:
         run: Stored run to read.
-        operation: Registered operation name the result belongs to.
+        operations: Every operation name whose stored result the caller accepts. Membership is the
+            only operation check: the stored document is still validated against `model`, so a run
+            of another analysis kind is refused even when its operation name is accepted.
         model: Result model the operation registers.
         replayed: Whether the document served is a stored receipt rather than a freshly computed
             result. The stored document itself always records the first attempt, so a replay marks
@@ -4824,9 +4879,9 @@ def _stored_result[DocumentT: StrictModel](
 
     Raises:
         ValidationFailure: `INVALID_DOCUMENT` when the run belongs to another operation or has not
-            committed a result document.
+            committed a result document of the requested type.
     """
-    if run.operation != operation:
+    if run.operation not in operations:
         raise ValidationFailure(ErrorCode.INVALID_DOCUMENT, WRONG_OPERATION_MESSAGE)
     checkpoint = run.checkpoint_at(AnalysisRunStage.RESULT_READY)
     if checkpoint is None:

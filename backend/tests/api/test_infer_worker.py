@@ -19,7 +19,10 @@ the card against a real migrated SQLite file, the committed synthetic fixtures a
 * a review parent stays `queued`, because only `job` has an executor in this card;
 * the worker is off by default and, when enabled, stops inside the lifespan's join bound;
 * the typed service's pinned entry point accepts the operation name the admission recorded and
-  refuses pins that are not the run's own.
+  refuses pins that are not the run's own;
+* a queued job the worker completes is readable through the requirements route with the same
+  document the synchronous path returns, while a review parent stays refused and a run of another
+  account stays invisible.
 
 Every fixture is synthetic: the database is a copy of the migrated template from
 `tests/conftest.py`, the advert and CV text is the frozen `backend-01` scenario, the gateway is the
@@ -36,6 +39,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final, cast
 
+import httpx
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
@@ -69,7 +73,12 @@ from roleward.adapters.persistence.sqlite.store import (
     read_transaction,
     write_transaction,
 )
-from roleward.api.analysis import AnalysisService, build_analysis_service, fixture_gateway
+from roleward.api.analysis import (
+    NO_RESULT_MESSAGE,
+    AnalysisService,
+    build_analysis_service,
+    fixture_gateway,
+)
 from roleward.api.analysis_operations import (
     AdmissionRequest,
     AdmittedOperation,
@@ -81,7 +90,7 @@ from roleward.api.app import (
     ANALYSIS_WORKER_THREAD_NAME,
     create_app,
 )
-from roleward.api.auth import hash_session_token
+from roleward.api.auth import CSRF_HEADER_NAME, SESSION_COOKIE_NAME, hash_session_token
 from roleward.api.settings import Settings, TelemetryMode
 from roleward.dev.fixtures import load_scenario
 from roleward.engine.contracts.base import StrictModel
@@ -134,6 +143,16 @@ CV_SOURCE_ID: Final[str] = "source:0190f3a0-0000-7000-8000-0000000000b2"
 JOB_KEY: Final[str] = "infer-worker-job-0001"
 SECOND_JOB_KEY: Final[str] = "infer-worker-job-0002"
 REVIEW_KEY: Final[str] = "infer-worker-review-0001"
+SYNC_JOB_KEY: Final[str] = "infer-worker-sync-0001"
+FOREIGN_KEY: Final[str] = "infer-worker-foreign-0001"
+
+#: A second owner, and its one active journey, that this module's reads never address.
+FOREIGN_OWNER: Final[str] = "owner:0190f3a0-0000-7000-8000-0000000000b3"
+FOREIGN_JOURNEY: Final[str] = "journey:0190f3a0-0000-7000-8000-0000000000b4"
+FOREIGN_SOURCE_ID: Final[str] = "source:0190f3a0-0000-7000-8000-0000000000b5"
+
+#: That owner's scope: deliberately another account whose run this module's learner never sees.
+FOREIGN_SCOPE: Final[Scope] = Scope(owner_id=FOREIGN_OWNER, journey_id=FOREIGN_JOURNEY)
 
 #: The instant the seeded rows and the injected clock start from.
 START: Final[datetime] = datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
@@ -505,6 +524,33 @@ def _seed(engine: Engine) -> None:
         )
 
 
+def _seed_foreign_journey(engine: Engine) -> None:
+    """Seed another owner and its one active journey, which this module's requests never address.
+
+    Args:
+        engine: This test's engine. The owner row carries no credential or session, because no
+            request signs in as it: the run is admitted directly. `0003` allows one active journey
+            per owner, so the second owner is what lets a second journey exist.
+    """
+    issued_at = SEEDED_AT.isoformat()
+    with write_transaction(engine) as connection:
+        connection.execute(sa.insert(OWNERS).values(owner_id=FOREIGN_OWNER, created_at=issued_at))
+        connection.execute(
+            sa.insert(JOURNEYS).values(
+                journey_id=FOREIGN_JOURNEY,
+                owner_id=FOREIGN_OWNER,
+                mode="interview_sprint",
+                status="active",
+                title="Synthetic foreign sprint",
+                target_date=None,
+                hours_per_week=10,
+                capacity_minutes=[600, 300],
+                updated_at=issued_at,
+                version=1,
+            )
+        )
+
+
 def _scenario_text(kind: str) -> str:
     """Return one frozen synthetic text of the committed scenario.
 
@@ -523,14 +569,18 @@ def _scenario_text(kind: str) -> str:
     return text
 
 
-def _store_source(engine: Engine, *, source_id: str, kind: str, title: str) -> None:
-    """Store one captured synthetic text in the fixture journey.
+def _store_source(
+    engine: Engine, *, source_id: str, kind: str, title: str, scope: Scope = SCOPE
+) -> None:
+    """Store one captured synthetic text in a fixture journey.
 
     Args:
         engine: This test's engine.
         source_id: Snapshot identifier.
         kind: Snapshot kind, `job_text` or `candidate_text`.
         title: Human-readable title.
+        scope: Journey the snapshot belongs to; the module's own journey unless a test stages a
+            foreign one.
     """
     normalised = NormalisedText(_scenario_text(kind))
     record = CapturedSourceRecord(
@@ -550,7 +600,7 @@ def _store_source(engine: Engine, *, source_id: str, kind: str, title: str) -> N
         ),
         text=normalised.text,
     )
-    SqliteRecordStore(engine).put(SCOPE, source_id, record, created_at=START, expected_version=None)
+    SqliteRecordStore(engine).put(scope, source_id, record, created_at=START, expected_version=None)
 
 
 def _start_job(
@@ -1093,3 +1143,114 @@ def test_a_marked_dispatch_without_a_receipt_reports_interrupted(harness: _Harne
     assert item.lease_token is None
     assert item.lease_expires_at is None
     assert _stored_run(harness, admitted.run_id).checkpoints == ()
+
+
+def test_a_committed_queued_job_is_readable_through_the_requirements_route(
+    harness: _Harness, migrated_db_path: Path
+) -> None:
+    """A worker-completed queued job is readable as requirements; review and foreign runs refuse."""
+    application = create_app(_settings(migrated_db_path, worker_enabled=False))
+    cookie = {"Cookie": f"{SESSION_COOKIE_NAME}={SESSION_TOKEN}"}
+    mutation_headers = {**cookie, CSRF_HEADER_NAME: CSRF_TOKEN}
+    operations_path = f"/api/v1/journeys/{JOURNEY}/analysis-operations"
+    analyses_path = f"/api/v1/journeys/{JOURNEY}/analyses"
+
+    with TestClient(application, base_url=BASE_URL) as raw_client:
+        # Starlette types `TestClient` against `httpx2`, which this project does not install: the
+        # client falls back to the pinned `httpx` at runtime, and the cast restores that base.
+        client = cast("httpx.Client", raw_client)
+        queued = client.post(
+            operations_path,
+            json={"schema_version": 1, "kind": "job", "source_id": JOB_SOURCE_ID},
+            headers={**mutation_headers, "Idempotency-Key": JOB_KEY},
+        )
+        assert queued.status_code == 202, queued.text
+        queued_run = str(queued.json()["result"]["run_id"])
+
+        tick = _worker(harness, holder="worker:one").run_once(now=harness.clock.now)
+        assert tick.claimed is not None
+        assert tick.state is WorkItemState.COMPLETE
+        assert tick.called_provider is True
+        assert len(harness.gateway.calls) == 1
+
+        queued_read = client.get(f"{analyses_path}/{queued_run}/requirements", headers=cookie)
+        assert queued_read.status_code == 200, queued_read.text
+        assert queued_read.headers["Cache-Control"] == "no-store"
+        queued_document = cast("dict[str, object]", queued_read.json()["result"])
+        assert queued_document["analysis_run_id"] == queued_run
+        assert queued_document["replayed"] is True
+
+        synchronous = client.post(
+            analyses_path,
+            json={"kind": "job", "source_id": JOB_SOURCE_ID},
+            headers={**mutation_headers, "Idempotency-Key": SYNC_JOB_KEY},
+        )
+        assert synchronous.status_code == 201, synchronous.text
+        sync_run = str(synchronous.json()["run_id"])
+        sync_read = client.get(f"{analyses_path}/{sync_run}/requirements", headers=cookie)
+        assert sync_read.status_code == 200, sync_read.text
+        sync_document = cast("dict[str, object]", sync_read.json()["result"])
+
+        # The published fields are one document; only the run identity and the measured timing
+        # belong to the attempt that produced it.
+        assert set(queued_document) == set(sync_document)
+        compared = (
+            "source_id",
+            "source_version",
+            "content_hash",
+            "policy_version",
+            "prompt_version",
+            "model",
+            "output_schema_name",
+            "output_schema_version",
+            "repairs",
+            "requirements",
+            "unknowns",
+        )
+        assert {field: queued_document[field] for field in compared} == {
+            field: sync_document[field] for field in compared
+        }
+
+        review = client.post(
+            operations_path,
+            json={
+                "schema_version": 1,
+                "kind": "review",
+                "job_source_id": JOB_SOURCE_ID,
+                "candidate_source_id": CV_SOURCE_ID,
+            },
+            headers={**mutation_headers, "Idempotency-Key": REVIEW_KEY},
+        )
+        assert review.status_code == 202, review.text
+        review_run = str(review.json()["result"]["run_id"])
+        review_read = client.get(f"{analyses_path}/{review_run}/requirements", headers=cookie)
+        assert review_read.status_code == 422
+        review_refusal = cast("dict[str, object]", review_read.json()["result"])
+        assert review_refusal["code"] == ErrorCode.INVALID_DOCUMENT.value
+        assert review_refusal["message"] == NO_RESULT_MESSAGE
+
+        # A run admitted in another account is invisible here, exactly like an unknown identifier:
+        # the scope filter answers before the result type is considered.
+        _seed_foreign_journey(harness.engine)
+        _store_source(
+            harness.engine,
+            source_id=FOREIGN_SOURCE_ID,
+            kind=JOB_TEXT_KIND,
+            title="Synthetic foreign advert",
+            scope=FOREIGN_SCOPE,
+        )
+        foreign = harness.admission.start(
+            FOREIGN_SCOPE,
+            AdmissionRequest(
+                kind="job",
+                source_id=FOREIGN_SOURCE_ID,
+                job_source_id=None,
+                candidate_source_id=None,
+            ),
+            FOREIGN_KEY,
+            now=harness.clock.now,
+        )
+        foreign_read = client.get(f"{analyses_path}/{foreign.run_id}/requirements", headers=cookie)
+        assert foreign_read.status_code == 404
+        foreign_refusal = cast("dict[str, object]", foreign_read.json()["result"])
+        assert foreign_refusal["code"] == ErrorCode.NOT_FOUND.value
