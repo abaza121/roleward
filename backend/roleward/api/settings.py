@@ -46,6 +46,12 @@ Card X.05 adds the I2–I4 runtime values. Three groups stay deliberately separa
   ten results per query, five fetched sources per topic, 2 MiB per source, a 30-second fetch and
   one transient retry. Search never needs a key on the free path.
 
+Card B5.07 adds one thing to that search group and no setting name: the deployment environment this
+project is actually configured with exports `BRAVE_API_KEY`, so `search_api_key` accepts that name
+as a validation alias beside `ROLEWARD_SEARCH_API_KEY`. The two names populate one field, so
+`SETTING_NAMES` and `.env.example` are unchanged; an unprefixed alias never becomes a second
+setting, and neither name can be set to a value the other cannot read.
+
 The Deploy endpoint and model are documented constants rather than non-empty defaults: live mode
 still refuses to start without an explicitly configured base URL and model, which is the rule
 `ROLEWARD_LLM_MODE=live` already proved and which keeps a fixture deployment from pointing at a
@@ -74,6 +80,7 @@ from typing import Annotated, Final, Self
 from urllib.parse import urlsplit
 
 from pydantic import (
+    AliasChoices,
     Field,
     SecretStr,
     StringConstraints,
@@ -318,6 +325,15 @@ SETTING_NAMES: Final[tuple[str, ...]] = (
 #: Text setting that is trimmed before use, so a trailing space in a `.env` file is not a value.
 type SettingText = Annotated[str, StringConstraints(strip_whitespace=True)]
 
+#: Environment names that populate `search_api_key`, in precedence order: the prefixed setting the
+#: project documents first, then the unprefixed `BRAVE_API_KEY` the deployment environment already
+#: exports. They are names of one field, not two settings, so `SETTING_NAMES` still lists only
+#: `ROLEWARD_SEARCH_API_KEY` and `.env.example` gains no line.
+SEARCH_API_KEY_NAMES: Final[tuple[str, ...]] = (
+    "ROLEWARD_SEARCH_API_KEY",
+    "BRAVE_API_KEY",
+)
+
 #: Environment name: a lowercase token. `dev` is the only value with behaviour at I0; a typo keeps
 #: the dev routes disabled, which is the safe direction.
 type EnvironmentName = Annotated[
@@ -443,6 +459,9 @@ class Settings(BaseSettings):
         search_provider: Free composite or the optional Brave provider.
         search_api_key: Optional search credential held as `SecretStr`, masked by every rendering.
             A local free-tier search needs no key, so the empty default is a real configuration.
+            `ROLEWARD_SEARCH_API_KEY` wins when both names are set; when it is blank or unset the
+            unprefixed `BRAVE_API_KEY` the deployment environment already exports is read into this
+            same field, so one credential can reach Brave under either name.
         search_timeout_seconds: Per-fetch timeout in whole seconds (D-24).
         search_max_queries_per_run: Queries one research run may issue (D-24).
         search_max_results_per_query: Results requested per query (D-24).
@@ -470,6 +489,14 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="forbid",
         frozen=True,
+        # An empty value names an unset variable rather than a value: `.env.example` ships every
+        # credential slot empty, and an exported `BRAVE_API_KEY=` must not shadow a prefixed key.
+        # Without this, an empty higher-precedence name would win over a configured lower one.
+        env_ignore_empty=True,
+        # `search_api_key` is populated by its alias choices below; this keeps the bare field name
+        # accepted too, so `Settings(search_api_key=...)` still constructs one in a test without a
+        # third environment name being consulted.
+        populate_by_name=True,
     )
 
     env: EnvironmentName = DEFAULT_ENVIRONMENT
@@ -523,7 +550,12 @@ class Settings(BaseSettings):
     )
     search_mode: SearchMode = SearchMode.FIXTURE
     search_provider: SearchProvider = SearchProvider.FREE
-    search_api_key: SecretStr = SecretStr("")
+    search_api_key: SecretStr = Field(
+        default=SecretStr(""),
+        # One field, several names. `ROLEWARD_SEARCH_API_KEY` is first so it wins when both are set;
+        # the unprefixed `BRAVE_API_KEY` is the name the deployment environment already exports.
+        validation_alias=AliasChoices(*SEARCH_API_KEY_NAMES),
+    )
     search_timeout_seconds: int = Field(
         default=DEFAULT_SEARCH_TIMEOUT_SECONDS, ge=1, le=MAX_SEARCH_TIMEOUT_SECONDS
     )
@@ -615,6 +647,28 @@ class Settings(BaseSettings):
                 f"set them or use {ENV_PREFIX}LLM_MODE=fixture"
             )
         return self
+
+    @field_validator("search_api_key")
+    @classmethod
+    def _refuse_an_oversized_search_key(cls, value: SecretStr) -> SecretStr:
+        """Refuse a search credential longer than the documented ceiling.
+
+        Args:
+            value: Credential read from `ROLEWARD_SEARCH_API_KEY` or `BRAVE_API_KEY`.
+
+        Returns:
+            The credential unchanged when it is inside `MAX_SEARCH_API_KEY_LENGTH`.
+
+        Raises:
+            SettingsError: When the credential is longer than the ceiling. The message names the
+                setting and the limit but never the value or its length, because a length is enough
+                to narrow a guess at a credential.
+        """
+        if len(value.get_secret_value()) > MAX_SEARCH_API_KEY_LENGTH:
+            raise SettingsError(
+                f"{ENV_PREFIX}SEARCH_API_KEY must be at most {MAX_SEARCH_API_KEY_LENGTH} characters"
+            )
+        return value
 
     @model_validator(mode="after")
     def _require_a_brave_key_for_a_live_brave_search(self) -> Self:

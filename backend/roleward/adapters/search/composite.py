@@ -25,6 +25,15 @@ The composite does three things to the hits its providers returned and nothing e
 A duplicate whose survivor was itself removed by the cap is not reported, because the outcome
 already says the page is absent: naming a survivor the caller cannot see would be worse than silent.
 
+Rights gate
+-----------
+`roleward.adapters.search.rights` states each provider's reviewed rights position, and this module
+is where that table is read: `require_composable_rights` is the one call that consults it, so a
+provider with no row and a provider whose review refused this use are both stopped here instead of
+being queried and described afterwards. A `pending_review` row passes, because an open review is not
+a refusal; it stays visible on the row a caller can read. Neither the composite nor the builder
+keeps a second copy of that table, so "which providers may be composed" has one answer.
+
 Keyless by construction
 -----------------------
 `free_search_provider` builds the four free adapters over one shared `SearchHttp` and needs no
@@ -37,7 +46,7 @@ credential never becomes module state that a log line or a traceback could rende
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Final
 
 import httpx
@@ -46,6 +55,11 @@ from pydantic import SecretStr
 from roleward.adapters.search.cache import DEFAULT_CACHE_WINDOW_SECONDS
 from roleward.adapters.search.http import DEFAULT_TIMEOUT_SECONDS, SearchHttp
 from roleward.adapters.search.providers import BraveSearchProvider, free_providers
+from roleward.adapters.search.rights import (
+    PROVIDER_RIGHTS,
+    SearchProviderRights,
+    require_composable_rights,
+)
 from roleward.engine.ports.search import (
     FREE_PROVIDER_ORDER,
     PublicSearchQuery,
@@ -74,7 +88,12 @@ class FreeSearchComposite:
     that found it, and its own name only ever appears as the family, never on a hit.
     """
 
-    def __init__(self, providers: Sequence[object]) -> None:
+    def __init__(
+        self,
+        providers: Sequence[object],
+        *,
+        registry: Mapping[SearchProviderName, SearchProviderRights] = PROVIDER_RIGHTS,
+    ) -> None:
         """Bind the free providers, ordered by the composite's documented priority.
 
         Args:
@@ -82,11 +101,18 @@ class FreeSearchComposite:
                 place of one adapter, and a run may narrow the family by leaving one out. The
                 argument is read as arbitrary objects so the constructor proves each one is a
                 `SearchProvider` rather than trusting the caller's annotation.
+            registry: Reviewed rights table to consult; the reviewed constant unless a deployment
+                or a test supplies its own overlay. It is read here and nowhere else in this module,
+                so the composition path has one place that decides whether a provider is usable.
 
         Raises:
             ValueError: If the sequence is empty, holds anything that is not a `SearchProvider`, or
                 holds a provider outside the free family, twice. Each case is a configuration defect
                 rather than a learner outcome.
+            SearchRightsRefusal: With kind `UNKNOWN_PROVIDER` when the registry holds no rights row
+                for a provider, and kind `RIGHTS_REFUSED` when review refused it; the message names
+                the provider and its status only. It is a `ValueError`, so a caller that already
+                refuses an uncomposable family keeps one catch point.
         """
         if not providers:
             raise ValueError("the free composite needs at least one free provider")
@@ -102,6 +128,9 @@ class FreeSearchComposite:
                 )
             if provider.name in seen:
                 raise ValueError(f"{provider.name.value} is configured twice in one composite")
+            # Rights before inclusion: a provider nobody reviewed, or one review refused, never
+            # becomes part of a family merely because it is free to call.
+            require_composable_rights(provider.name, registry=registry)
             seen.add(provider.name)
             ordered.append(provider)
         self._providers = tuple(
