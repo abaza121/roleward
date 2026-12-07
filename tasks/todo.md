@@ -386,7 +386,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   `backend/roleward/api/routes/profile.py`, `backend/roleward/api/routes/goal.py`,
   `backend/tests/api/test_i5_profile_goal.py`, `backend/tests/api/test_i5_path.py`.
 
-- [ ] **I5.11 · Prove isolation at the new boundaries** · lane A · est 0.8 · deps: I5.10
+- [x] **I5.11 · Prove isolation at the new boundaries** · lane A · est 0.8 · deps: I5.10
+  <sub>Done at `98bd8fd` (lane `8a8fb2f`): eight two-actor tests prove the owner-scoped profile and the seven journey-scoped operations refuse a foreign identifier exactly like an unknown one, at both the service and the transport boundary, with every counted table unchanged, no refusal body or log carrying A's material, and the profile outliving a journey deletion; nine security cases prove an unverified write is refused before the body, the cap and the surface. No real leak found. Gate: 3687 backend, pyright 0.</sub>
   Two actors: A's profile, goal, gap, path, progress, preview and apply are byte-identical to the
   unknown-id refusal for B; route and store comparisons; row counts unchanged; logs carry no skill,
   goal or profile content. Include the owner-scoped profile and the journey-scoped goal.
