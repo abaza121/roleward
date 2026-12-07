@@ -98,11 +98,22 @@ table was corrected to match. Palette remains provisional, not owner-approved.
 
 ### LR-05 — Validate a named Notebook launch
 
-- [ ] **B · 1.5–2 h · M · LR-02.** Validate a named launch against authorised approved-plan activity data before preparing the pack or starting the lesson. Handle stale, absent, mismatched and unopenable intent with recovery. Let the ordinary Notebook entry and chooser use their existing selection rules.
-- [ ] **Accept** when an exact eligible activity opens and ineligible or changed intent explains the stop without opening a different lesson. Direct visits, Back and reload follow the recorded LR-02 behavior.
-- [ ] **Verify** `npm run test -- --run src/features/notebook` with matching and mismatched activity cases. Check at the HTTP boundary that a refused launch performs no lesson/session writes.
+- [x] **B · 1.5–2 h · M · LR-02.** Validate a named launch against authorised approved-plan activity data before preparing the pack or starting the lesson. Handle stale, absent, mismatched and unopenable intent with recovery. Let the ordinary Notebook entry and chooser use their existing selection rules.
+- [x] **Accept** when an exact eligible activity opens and ineligible or changed intent explains the stop without opening a different lesson. Direct visits, Back and reload follow the recorded LR-02 behavior.
+- [x] **Verify** `npm run test -- --run src/features/notebook` with matching and mismatched activity cases. Check at the HTTP boundary that a refused launch performs no lesson/session writes.
 
 Likely files — `src/features/notebook/useNotebookBootstrap.ts`, `NotebookPage.tsx`, `NotebookPage.test.tsx` and related selection code.
+
+**Evidence.** Lane B `af87369`, merged `c168149`. Added `notebookLaunch.ts` (four-outcome parser
+and the one path producer), wired the bootstrap order and the `launch_unavailable` state, rendered
+the link/refusal regions, made the chooser write the address, and preserved the full sign-in return
+target. Integration acceptance: `npm run test -- --run src/features/notebook src/features/auth` →
+11 files, 141 tests passed (baseline 126; +10 NotebookPage, +4 parser, +1 session flow);
+`npm run typecheck` and `npm run lint` exit 0. Refused launches assert zero prepare/lesson/session
+POSTs for stale, missing, unassessable, incomplete, failed-activities and withdrawn-limited cases.
+Findings: a pending limited-pack confirmation is now withdrawn when the address names a different
+target; the record's no-stylesheet line was superseded by additive launch classes using existing
+tokens. No e2e: LR-19 owns the launch browser scenario.
 
 ### LR-06 — Make the mobile path actionable
 
