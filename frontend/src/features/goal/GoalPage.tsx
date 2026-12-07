@@ -27,17 +27,23 @@
  * same edits against the version the server now holds. Nothing is replayed or merged behind the
  * learner's back.
  *
+ * **The targets themselves are editable.** `GapEditor` adds a reviewed skill or drops one target as
+ * one versioned revision, and it says per basis what a removal means: an employer target's requirement
+ * stays stored and becomes uncovered, while a template or learner-added target leaves none uncovered.
+ * No target edit adds, changes or deletes evidence, and the revision's own sentence says so.
+ *
  * The page takes the journey identifier as a prop and uses no router hook, so the route table decides
  * where it is mounted (W5.09b).
  */
 import { useEffect, useId, useRef, useState } from "react";
 import type { JSX } from "react";
 import { setGoal } from "../../api/goal";
-import type { Goal, GoalSetOptions, GoalTarget } from "../../api/goal";
+import type { Goal, GoalRead, GoalSetOptions, GoalTarget } from "../../api/goal";
 import type { GoalGap, GoalGapItem } from "../../api/goalGap";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingState } from "../../components/LoadingState";
 import { useSession } from "../auth/sessionContext";
+import { GapEditor } from "./GapEditor";
 import { GoalEditor } from "./GoalEditor";
 import {
   BASIS_LABELS,
@@ -53,6 +59,7 @@ import {
   validateDraft,
 } from "./goalView";
 import type { GoalDraft, GoalField } from "./goalView";
+import type { PendingEdit } from "./gapEdit";
 import { failureFacts, isStale } from "./goalFailure";
 import type { ReadFailure } from "./goalFailure";
 import { RoleIntake } from "./RoleIntake";
@@ -426,6 +433,9 @@ export function GoalPage({ journeyId }: GoalPageProps): JSX.Element {
   // The version a save asserts: the one the page read, unless the learner has explicitly chosen to
   // state the same edits against the version a stale refusal reported.
   const [asserted, setAsserted] = useState<number | null | undefined>(undefined);
+  // Employer targets a revision removed. The goal no longer asks for their skills, so the gap cannot
+  // list them; they are held here so the page can say the requirement survives and stands uncovered.
+  const [removedEmployerTargets, setRemovedEmployerTargets] = useState<readonly GoalTarget[]>([]);
   const expectedVersion = asserted === undefined ? goalVersion : asserted;
   // Answers the learner typed win over the stored document, so a refusal never clears them.
   const draft = edited ?? draftFromGoal(storedGoal);
@@ -824,6 +834,37 @@ export function GoalPage({ journeyId }: GoalPageProps): JSX.Element {
             )}
           </section>
 
+          {/* The gap editor sits beside the target list, so a learner changes the goal's targets
+              without leaving the page that reports what they cost. */}
+          <GapEditor
+            csrfToken={csrfToken}
+            goal={goalRead.state.goal}
+            journeyId={journeyId}
+            onAnnounce={setAnnouncement}
+            onCommitted={(read: GoalRead, edit: PendingEdit) => {
+              // A removal of an employer target is remembered so the page can state, after the
+              // revision, which requirement the goal no longer asks for. Adding a target, or removing
+              // one that carried no employer requirement, leaves the list as it was.
+              if (edit.kind === "remove" && edit.target.basis === "job_requirement") {
+                setRemovedEmployerTargets((previous) =>
+                  previous.some((target) => target.skill_id === edit.target.skill_id)
+                    ? previous
+                    : [...previous, edit.target],
+                );
+              }
+              // The gap is keyed on the goal version, so rendering the committed version re-derives
+              // the report for it; a `not_covered` answer is rendered as its own state by the read.
+              goalRead.accept(read);
+            }}
+            onStale={() => {
+              // The gap is keyed on the goal version, so reading the goal again re-derives it for
+              // whichever version the server now holds; one read covers both documents. It is the
+              // quiet read, because unmounting the editor would discard the change the learner chose.
+              goalRead.reload();
+            }}
+            prefix={`${prefix}-gap-editor`}
+          />
+
           {goalRead.state.goal.type === "role" ? (
             <section aria-labelledby={`${prefix}-advert-title`} className={styles.panel}>
               <h2 className={styles.panelTitle} id={`${prefix}-advert-title`}>
@@ -893,6 +934,42 @@ export function GoalPage({ journeyId }: GoalPageProps): JSX.Element {
               titleId={`${prefix}-gap-title`}
             />
           ) : null}
+
+          {/*
+            A requirement this goal no longer asks for is not in the gap: the gap is derived from the
+            goal's own targets, so it lists only the skills the goal still asks for. Leaving that
+            unsaid would read as the requirement having been deleted with the target, which is the one
+            thing a target revision never does.
+          */}
+          {removedEmployerTargets.length === 0 ? null : (
+            <section aria-labelledby={`${prefix}-uncovered-title`} className={styles.panel}>
+              <h2 className={styles.panelTitle} id={`${prefix}-uncovered-title`}>
+                Requirements this goal no longer asks for
+              </h2>
+              <p className={styles.body}>
+                Removing a target writes a new goal version without it and keeps the requirement the
+                target pointed at. The requirement is still stored, it is still the employer&apos;s ask,
+                and this goal now asks for no skill against it, so it stands uncovered by the goal
+                rather than by any evidence of yours. No evidence was deleted, and every earlier goal
+                version still names the target it carried.
+              </p>
+              <ul className={styles.list}>
+                {removedEmployerTargets.map((target) => (
+                  <li className={styles.row} key={target.skill_id}>
+                    <p className={styles.rowTitle}>{target.skill_id}</p>
+                    <p className={styles.rowFact}>
+                      <span className={styles.badge}>Uncovered by this goal</span>
+                      {target.source_ref === null
+                        ? "The employer requirement behind it is still stored."
+                        : `Requirement ${target.source_ref} at version ${String(
+                            target.source_version ?? "unknown",
+                          )} is still stored.`}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
         </>
       ) : null}
 

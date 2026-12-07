@@ -113,12 +113,30 @@ function goalKey(journeyId: string, attempt: number): string {
   return JSON.stringify(["goal", journeyId, attempt]);
 }
 
-/** What one goal read returns: the state and the explicit way to read again. */
+/** What one goal read returns: the state, the explicit way to read again and a revision's answer. */
 export type GoalReadResult = {
   /** The state to render; exactly one member of the union. */
   readonly state: GoalState;
-  /** Starts a fresh read, used by the page's own retry control. */
+  /** Starts a fresh read, used by the page's own retry control and after a stale refusal. */
   readonly retry: () => void;
+  /**
+   * Records the goal version a write returned, so the page renders that document.
+   *
+   * A goal write and a target revision both answer with the committed version. Recording it here
+   * keeps the page from reading the same document back a second time, and it changes the version the
+   * gap hook keys on, so the gap is derived for the version the server just wrote rather than for the
+   * one on screen before the write.
+   */
+  readonly accept: (read: GoalRead) => void;
+  /**
+   * Reads the goal again without replacing what is on screen while the read is in flight.
+   *
+   * A stale refusal means the page's version is not the server's, and that is worth knowing before
+   * the learner decides what to do. Replacing the rendered goal with a loading state for the length of
+   * the request would unmount the editor and discard the change the learner had chosen, so this read
+   * keeps the current document rendered and swaps in the answer when it arrives.
+   */
+  readonly reload: () => void;
 };
 
 /**
@@ -133,10 +151,16 @@ export type GoalReadResult = {
 export function useGoalRead(journeyId: string): GoalReadResult {
   const [settled, setSettled] = useState<SettledGoal | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // The journey whose last read was quiet, or null after a normal retry. A reload keeps its journey's
+  // rendered answer on screen until the new one arrives, so holding the journey rather than a flag
+  // means a quiet read can never carry one journey's document over another's.
+  const [quietJourney, setQuietJourney] = useState<string | null>(null);
   const key = goalKey(journeyId, attempt);
   // A new journey or attempt has no answer yet, so the state is loading until one settles. This is
   // derived rather than assigned in the effect, so a retry never renders the previous answer.
-  const state: GoalState = settled?.key === key ? settled.state : { kind: "loading" };
+  const answered = settled?.key === key ? settled.state : null;
+  const held = quietJourney === journeyId && settled !== null ? settled.state : null;
+  const state: GoalState = answered ?? held ?? { kind: "loading" };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -167,10 +191,31 @@ export function useGoalRead(journeyId: string): GoalReadResult {
    * @returns Nothing; the attempt counter moves and the effect reads again.
    */
   const retry = useCallback((): void => {
+    setQuietJourney(null);
     setAttempt((previous) => previous + 1);
   }, []);
 
-  return { state, retry };
+  /**
+   * Starts one read that keeps the rendered document until its answer arrives.
+   * @returns Nothing; the attempt counter moves and the effect reads again.
+   */
+  const reload = useCallback((): void => {
+    setQuietJourney(journeyId);
+    setAttempt((previous) => previous + 1);
+  }, [journeyId]);
+
+  // The committed version replaces the answer for the attempt on screen, which is the one the write
+  // answered and the one the gap hook is keyed on. The effect does not run again: the key is unchanged
+  // and the write has already proved the version a read would have fetched.
+  const accept = useCallback(
+    (read: GoalRead): void => {
+      setQuietJourney(null);
+      setSettled({ key, state: goalStateOf(read) });
+    },
+    [key],
+  );
+
+  return { state, retry, accept, reload };
 }
 
 /**
