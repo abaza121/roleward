@@ -469,7 +469,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Acceptance: `npm run test -- --run src/features/goal/GapEditor.test.tsx`.
   Allowlist: `frontend/src/features/goal/**`.
 
-- [ ] **W5.07 · Build the path and progress page** · lane E · est 1.2 · deps: I5.10, X5.06
+- [x] **W5.07 · Build the path and progress page** · lane E · est 1.2 · deps: I5.10, X5.06
+  <sub>Done at `d85be96` (lane `2713a4e`): steps in the derived order with kind, prerequisites and their own state, the next step's reason from the fold, and two never-merged columns (done: minutes, activities, attempts, accepted judgements; shown: stored IDD state per skill with the line that completed work is not evidence), where a `done` step and a `practising` skill read differently and `needs_review` keeps its own row. New typed seam `src/api/pathProgress.ts` (Q-I5-023). 13 tests. Found that **no route records a step skip** — the page posts to a documented provisional path — so `F-PATH-SKIP-01` is in flight. Gate 693 Vitest, 76 Playwright.</sub>
   Ordered steps with kind, prerequisites, state, next step and reason; step state and skill state as
   separate columns; an explicit skip action for a validation step; a `not_covered` state; no false
   completion. Link the P.06 diagnostic entry point for a `validate` step when it exists, otherwise the
