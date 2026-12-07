@@ -680,7 +680,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Allowlist: `backend/roleward/dev/benchmark.py`, `evaluations/benchmark/**`,
   `backend/tests/invariants/test_i5_benchmark.py`.
 
-- [ ] **B5.11 · Run the benchmark and record the report** · lane B · est 1.0 · deps: B5.10
+- [x] **B5.11 · Run the benchmark and record the report** · lane B · est 1.0 · deps: B5.10
+  <sub>Done as `ef4bb6f`: `docs/evidence/i5/cp14/grounding.{json,md}` record the fixture-corpus run with reviewed and pending labels separated, every measured metric with its denominator, `citation.support` honestly unmeasured, and the sample's limits; F-I5-BENCH-01/-02 are carried in the report. Re-run in the final gate by `tests/invariants/test_i5_benchmark.py`.</sub>
   Run the harness over the fixture corpus and write `docs/evidence/i5/cp14/grounding.json` plus a
   readable summary: scope, counts, reviewed vs pending labels, every metric with its denominator,
   failures, cost/latency where measured, and the limits of the sample. If L5.04 is incomplete, run
@@ -690,7 +691,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   and the report exists with no secret or private text.
   Allowlist: `docs/evidence/i5/cp14/**`, `evaluations/benchmark/**`.
 
-- [ ] **B5.12 · Run the bounded live grounding smoke** · lane B · est 0.8 · deps: B5.11 (opt-in)
+- [x] **B5.12 · Run the bounded live grounding smoke** · lane B · est 0.8 · deps: B5.11 (opt-in)
+  <sub>Done as `d24063c` (lane `63b7feb`): one opt-in journey record, `provider_family: free` with `configured_family: brave` beside it because no Brave credential was present; one search answered 10 hits (19 dropped, `mdn:malformed_response`), one extraction gave 16 passages, the answer committed with 3/3 citations resolved, spend 70 + 5,829 = 5,899 µUSD and the ledger left at 29,982,997. The receipt carries no key, prompt or answer text and its own sanitiser scan passes. The root `.env` is absent here, so the run supplied the five documented variables explicitly; **the Brave arm stays unproved** and the default 1,500-token completion ceiling for some tasks is recorded for CP14 (Q-I5-029). Gate: 3761 backend passed, 1 skipped, 4 deselected (the two live tests are opt-in); ruff, mypy, pyright and the drift gates clean.</sub>
   One opt-in live run with the configured family (Brave when the key is present, otherwise the free
   composite): one goal with a missing facet, one search, one extraction and one cited answer, plus a
   model smoke if the ledger permits. Record `provider_family`, queries, source snapshots, rights,
