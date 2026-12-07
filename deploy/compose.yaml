@@ -26,8 +26,11 @@ services:
   # `api` cannot start against an unmigrated database.
   migrate:
     build:
-      context: ../backend
-      dockerfile: ../deploy/Dockerfile
+      # The context is the repository root because fixture mode reads `evaluations/`; the Dockerfile
+      # copies only the backend sources, `alembic.ini` and that reviewed corpus, so nothing else in
+      # the context can enter a layer. `deploy/Dockerfile.dockerignore` bounds the transfer.
+      context: ..
+      dockerfile: deploy/Dockerfile
     image: roleward-api:local
     # No restart policy: this service is meant to run once and exit. `docker compose up` reports the
     # completed container, and `--exit-code-from` is unnecessary because a failure is visible here.
@@ -52,8 +55,8 @@ services:
   # `/healthz` — which reads no database, filesystem or provider.
   api:
     build:
-      context: ../backend
-      dockerfile: ../deploy/Dockerfile
+      context: ..
+      dockerfile: deploy/Dockerfile
     image: roleward-api:local
     restart: unless-stopped
     environment:

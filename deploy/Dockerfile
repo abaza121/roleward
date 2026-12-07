@@ -2,10 +2,13 @@
 # deployment: no cloud provider, TLS terminator, domain, managed database or worker topology is
 # decided here, and nothing in this file may be read as authorising one.
 #
-# The build context is `backend/` rather than the repository root, so no file outside the backend can
-# enter a layer: no `.env`, no key, no `data/` database, no frontend source. `Dockerfile.dockerignore`
-# in this directory keeps the developer's `.venv`, caches and tests out of the context for the same
-# reason. Nothing here takes a build argument, so no credential can be baked into an image by one.
+# The build context is the repository root, because fixture mode needs the reviewed corpus under
+# `evaluations/` and the API derives that root from its own package path (`/app/evaluations`). Every
+# source is still copied by name and never with `COPY . .`, so no other file outside the named paths
+# can enter a layer: no `.env`, no key, no `data/` database, no frontend source.
+# `Dockerfile.dockerignore` in this directory keeps the developer's worktrees, build output, caches
+# and tests out of the context for the same reason. Nothing here takes a build argument, so no
+# credential can be baked into an image by one.
 #
 # Both base images are pinned by tag *and* multi-platform index digest. The tag says what a reader
 # reviewed; the digest says which manifest list is actually pulled, so the same commit builds the same
@@ -34,7 +37,7 @@ WORKDIR /app/backend
 # pytest, ruff and mypy out of a served image. The project itself is not installed at this point
 # because its Hatchling build needs the package sources, so this layer installs the pinned dependency
 # set only and stays cached while application code changes.
-COPY pyproject.toml uv.lock ./
+COPY backend/pyproject.toml backend/uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 # Application sources, copied by name rather than with `COPY . .`: `roleward` is the runtime package
@@ -43,15 +46,23 @@ RUN uv sync --frozen --no-dev --no-install-project
 # exported `openapi.json` — has no place in an image. The second sync installs the project itself
 # into the same environment now that its sources exist; the dependency layer is already cached.
 #
+# `evaluations/` ships because fixture mode is the default and the API composes its fixture research
+# adapter from the reviewed scenario corpus at start-up; it fails closed, so an image without the
+# corpus cannot serve a request at all. The tree is 474 KiB of synthetic reviewed fixtures with no
+# secret in it, and it is read-only at run time. The path is `/app/evaluations` because the loader
+# resolves the repository root from the installed package (`roleward/dev/fixtures.py`), which is
+# `/app` in this image.
+#
 # The project is installed the way `uv sync` installs it by default locally — as an editable link to
 # `/app/backend` — rather than with `--no-editable`. Both stages use the same absolute path, so the
 # link stays valid after `/app` is copied to the runtime stage, and the image then resolves the
 # package, its prompt assets and its contract schemas through exactly the layout `uv sync` produces in
-# a developer checkout. That is a verifiable property; a built wheel inside the image is not, because
-# this machine has no daemon to build and import one.
-COPY roleward ./roleward
-COPY migrations ./migrations
-COPY alembic.ini ./
+# a developer checkout. The built image was started and served `/healthz` (recorded in
+# `deploy/README.md`).
+COPY backend/roleward ./roleward
+COPY backend/migrations ./migrations
+COPY backend/alembic.ini ./
+COPY evaluations /app/evaluations
 RUN uv sync --frozen --no-dev
 
 # Runtime stage: the same base, no compiler toolchain, no `uv`, no lockfile and no test runner.
