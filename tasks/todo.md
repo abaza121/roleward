@@ -736,7 +736,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Acceptance: `uv run pytest tests/invariants/test_i5_isolation.py tests/security -q`.
   Allowlist: `backend/tests/invariants/test_i5_isolation.py`, `backend/tests/security/**`.
 
-- [ ] **G5.03 · Prove the golden backend journey and deletion** · lane A · est 1.0 · deps: I5.12, B5.02
+- [x] **G5.03 · Prove the golden backend journey and deletion** · lane A · est 1.0 · deps: I5.12, B5.02
+  <sub>Done as `7eac15f` (merged after `7c11e94`): seven mounted-route tests drive all three goals, a restart and both deletions through `create_app`'s own routes with the session cookie and CSRF. The role journey states its goal, applies one reviewed availability change and reads gap, path, progress, export and the download; the project and new-stack journeys reach goal, gap and path and are refused progress (F-I5-ASSETS-01); the restart compares bytes for all three; journey deletion removed 1 journey, 2 goals, 2 plan documents, 4 projections, 38 records and 8 replay keys while the profile stayed byte-identical, and account deletion removed the profile plus 2 goals, 1 journey, 4 projections, 1 account and 1 session while the shared catalogue's 45 rows and served bytes stayed unchanged. Receipt `docs/evidence/i5/cp14/golden.md`. Gate: 3773 backend, 1 skipped, 4 deselected; ruff 374, mypy 181, pyright 0; fixtures clean. **F-I5-GOLDEN-01 is worse than the parked note said**: `apply_path_change` also answers `NOT_FOUND` without a stored current path, so a fresh journey cannot apply its first change either; the role journey files it through the bound adapter, and `F-PATH-FILE-01` owns the fix.</sub>
   Role, project and new-stack goals through the mounted routes; restart; identical results; journey
   deletion removes the goal/path; account deletion removes the profile; the shared catalogue is
   unchanged. Include `gameplay-01` if L5.05 landed.
