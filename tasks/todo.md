@@ -523,7 +523,8 @@ after a clean/backup check. `eelgrass` is not an I5 lane; leave it alone.
   Acceptance: `npm run test:e2e -- tests/e2e/i5-journey.spec.ts && npm run build`.
   Allowlist: `frontend/tests/e2e/i5-journey.spec.ts`, `frontend/tests/e2e/fixtures/**`.
 
-- [ ] **W5.11 · Mobile, responsive and reduced-motion polish** · lane C · est 0.8 · deps: W5.02, W5.07 (absorbs P.03)
+- [x] **W5.11 · Mobile, responsive and reduced-motion polish** · lane D · est 0.8 · deps: W5.02, W5.07 (absorbs P.03)
+  <sub>Done as `e0f9e1e` (lane `65b58ed`): eight tests at 375×812 over the landing page, the rail, the goal and gap page, the gap editor and the path page with its change panel, each behind a console gate and ending in axe at zero; no horizontal scroll, 44 px targets, keyboard operation and reduced motion asserted, with the zoom proof stated honestly (Chromium cannot page-zoom, so a 640 px 200 % proxy plus the 320 px WCAG 1.4.10 floor). The 44 px test renders each surface's largest state, not a first paint. One real defect found and fixed inside the allowlist: the rail's radio labels measured 20×20 with a 21 px label; the label now carries the target at 174×44 / 171×44 / 240×44. Gate: 93 Playwright, 732 Vitest, typecheck/lint/build clean.</sub>
   Smaller-screen tabs/drawers, 44 px targets, zoom, focus order and reduced motion on the landing,
   rail, goal, gap and path pages; axe and keyboard checks at 375 px. Start with the landing/rail
   parts and finish the goal/path parts after W5.05/W5.07 so the lane never idles. If P.03 landed,
