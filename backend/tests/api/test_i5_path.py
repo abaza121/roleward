@@ -1310,7 +1310,8 @@ def test_the_path_routes_are_mounted_once_on_create_app(migrated_db_path: Path) 
                 )
                 # The route resolved: an unseeded session is the shared 401 envelope raised by
                 # the session dependency, never the framework's unknown-route answer.
-                assert response.status_code != 404, (suffix, response.text)
+                assert response.status_code == 401, (suffix, response.text)
+                assert _error_code(response) is ErrorCode.UNAUTHENTICATED
         document = application.openapi()
         served = set(cast("dict[str, object]", document["paths"]))
         for path in addresses:

@@ -657,7 +657,8 @@ def test_create_app_serves_both_paths_from_its_own_service(migrated_db_path: Pat
                 # an anonymous request is the shared 401 envelope and never the framework's
                 # unknown-route `404`. A `404` here would mean the mount card published nothing.
                 response = typed.get(path, headers=LEARNER.headers())
-                assert response.status_code != 404, (path, response.text)
+                assert response.status_code == 401, (path, response.text)
+                assert _error_code(response) is ErrorCode.UNAUTHENTICATED
         # The application publishes both catalogue paths, so the client surface moved with it.
         document = application.openapi()
         published = set(cast("Mapping[str, object]", document["paths"]))

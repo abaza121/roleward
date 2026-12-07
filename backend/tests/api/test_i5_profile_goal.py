@@ -1251,11 +1251,15 @@ def test_the_profile_and_goal_routes_are_mounted_once_on_create_app(
     try:
         with TestClient(application, base_url=BASE_URL) as client:
             typed = cast("httpx.Client", client)
-            for path in addresses:
-                response = typed.get(path, headers=LEARNER.headers())
-                # The route resolved: an unseeded principal is the shared 401 envelope raised by
-                # the session dependency, never the framework's unknown-route `404`.
-                assert response.status_code != 404, (path, response.text)
+            for method, suffix in GOAL_ADDRESSES:
+                response = typed.request(
+                    method, _journey_path("{journey_id}", suffix), headers=LEARNER.headers()
+                )
+                # The route resolved for its own method: an unseeded principal is the shared 401
+                # envelope raised by the session dependency, never the framework's unknown-route
+                # `404` or a method mismatch on a path the factory did not mount.
+                assert response.status_code == 401, (method, suffix, response.text)
+                assert _error_code(response) is ErrorCode.UNAUTHENTICATED
         document = application.openapi()
         served = set(cast("dict[str, object]", document["paths"]))
         for path in addresses:
