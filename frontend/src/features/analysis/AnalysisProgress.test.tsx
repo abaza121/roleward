@@ -14,10 +14,13 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { AnalysisProgress } from "./AnalysisProgress.jsx";
+import { STEP_STAGES } from "./analysisProgress";
+import type { AnalysisOperationSummary, AnalysisStep, StepStage } from "./analysisProgress";
 import {
   jobComplete,
   jobFailed,
   jobRunning,
+  reviewFailed,
   reviewRunning,
   withRepeatedPoll,
 } from "./analysisOperationFixtures";
@@ -66,6 +69,20 @@ async function readStylesheet(): Promise<string | null> {
  */
 function region(): HTMLElement {
   return screen.getByRole("region", { name: "Analysis progress" });
+}
+
+/**
+ * Reads one published step of a fixture summary.
+ * @param summary Summary the fixture built.
+ * @param stage Stage to read.
+ * @returns The step entry that stage published.
+ */
+function stepOf(summary: AnalysisOperationSummary, stage: StepStage): AnalysisStep {
+  const step = summary.steps[stage];
+  if (step === undefined) {
+    throw new Error(`the fixture published no ${stage} step`);
+  }
+  return step;
 }
 
 describe("the analysis progress view", () => {
@@ -210,6 +227,66 @@ describe("the analysis progress view", () => {
     // A completed operation offers no retry either, because it has nothing to retry.
     view.rerender(<AnalysisProgress onRetry={onRetry} summary={jobComplete()} />);
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("test_lists_only_the_requested_stages_and_bounds_them_to_the_published_order", () => {
+    // Arrange: a review that publishes all three stages, beside a caller that expects only one.
+    const summary = reviewRunning({ job: "running", candidate: "queued", gaps: "pending" });
+    const view = render(<AnalysisProgress stages={["job"]} summary={summary} />);
+
+    // Assert: the caller's list bounds the rows, so no stage it did not ask for is listed.
+    expect(within(region()).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(region()).getByRole("listitem").textContent).toContain("The advert");
+
+    // Act: the caller asks for two stages, in its own order.
+    view.rerender(<AnalysisProgress stages={["gaps", "job"]} summary={summary} />);
+
+    // Assert: they are listed in the workflow's fixed order, not the caller's order.
+    const steps = within(region()).getAllByRole("listitem");
+    expect(steps).toHaveLength(2);
+    expect(steps[0]?.textContent).toContain("The advert");
+    expect(steps[1]?.textContent).toContain("The gap analysis");
+  });
+
+  it("test_renders_a_stage_the_server_did_not_publish_as_an_explicit_unknown", () => {
+    // Arrange: the server has published the advert and experience stages and nothing for the gap.
+    const running = reviewRunning({ job: "running", candidate: "queued", gaps: "pending" });
+    const summary: AnalysisOperationSummary = {
+      ...running,
+      steps: { job: stepOf(running, "job"), candidate: stepOf(running, "candidate") },
+    };
+
+    // Act: the caller names all three stages it expects.
+    render(<AnalysisProgress stages={STEP_STAGES} summary={summary} />);
+    const steps = within(region()).getAllByRole("listitem");
+
+    // Assert: the unpublished stage is listed as an explicit unknown, never as completion.
+    expect(steps).toHaveLength(3);
+    expect(steps[2]?.textContent).toContain("The gap analysis");
+    expect(steps[2]?.textContent).toContain("is unknown");
+    expect(steps[2]?.textContent).not.toContain("has finished");
+    expect(steps[2]?.getAttribute("aria-current")).toBeNull();
+    // Assert: the announced milestone still names the stage the server did report.
+    expect(within(region()).getByRole("status").textContent).toBe(
+      "The advert is waiting for the model.",
+    );
+  });
+
+  it("test_names_a_failed_child_and_never_reports_its_unstarted_sibling_as_finished", () => {
+    // Arrange: the experience stage failed and the gap stage was published as skipped.
+    const summary = reviewFailed("INVALID_MODEL_OUTPUT");
+
+    // Act
+    render(<AnalysisProgress stages={STEP_STAGES} summary={summary} />);
+    const steps = within(region()).getAllByRole("listitem");
+
+    // Assert: each stage reads from its own published state, and the failure is the current step.
+    expect(steps[0]?.textContent).toContain("has finished");
+    expect(steps[1]?.textContent).toContain("failed");
+    expect(steps[1]?.getAttribute("aria-current")).toBe("step");
+    expect(steps[2]?.textContent).toContain("was skipped");
+    expect(steps[2]?.textContent).not.toContain("has finished");
+    expect(within(region()).getByRole("status").textContent).toBe("Your experience failed.");
   });
 
   it("test_adds_no_motion_and_no_focus_move", async () => {

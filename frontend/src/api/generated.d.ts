@@ -380,6 +380,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/journeys/{journey_id}/analysis-operations/{run_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue one explicit retry of a failed or interrupted operation
+         * @description Continue one failed or interrupted job operation over the exact input versions it pinned. The retry is the only path that creates a second attempt: a status read, a reload and every poll never do. A retry that finds a complete, compatible, still-authorised result over the same pins adopts it instead of paying for another call, so the answer names an existing run and writes nothing. The request must carry an Idempotency-Key; the same key answers the attempt it already admitted, and a second key pressed for the same operation joins the attempt already queued rather than creating a second one. A review operation, an operation that is still in flight or already finished, a deleted pinned input and one that moved or was withdrawn are all refused, and nothing is queued. The answer is uncacheable and carries a Location header addressing the status route of the handle it names.
+         */
+        post: operations["retryJourneyAnalysisOperation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/journeys/{journey_id}/attempts": {
         parameters: {
             query?: never;
@@ -11091,6 +11111,76 @@ export interface operations {
                 };
             };
             /** @description The path or query does not satisfy the identifier grammar or the closed kind vocabulary, or a stored queue row no longer decodes; the URL and query never carry source text. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+        };
+    };
+    retryJourneyAnalysisOperation: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                run_id: string;
+                journey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalysisOperationEnvelope"];
+                };
+            };
+            /** @description No valid session was presented, in the standard failure envelope. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The X-CSRF-Token header did not match the session; the session stays valid and nothing was queued. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description No journey, saved input or analysis operation with that identifier is visible to the caller, or the journey holds no operation of the requested kind. An identifier of another account or journey and an unknown identifier are answered identically. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description A pinned input moved past the version the operation reserved or was withdrawn, so the retry refused to re-pin it, or the idempotency key already reserved another retry; nothing was queued. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureEnvelope"];
+                };
+            };
+            /** @description The operation is not retryable in its current state, a review parent was named before its executor exists, or the identifier does not satisfy its grammar; nothing was queued. */
             422: {
                 headers: {
                     [name: string]: unknown;

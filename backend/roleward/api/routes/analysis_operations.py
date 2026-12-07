@@ -100,6 +100,7 @@ from sqlalchemy import Engine
 from starlette.concurrency import run_in_threadpool
 
 from roleward.adapters.persistence.sqlite.analysis_work_items import (
+    RETRYABLE_WORK_STATES,
     WorkItemPhase,
     WorkItemStage,
     WorkItemState,
@@ -178,10 +179,9 @@ RESULT_READY_STATES: Final[frozenset[WorkItemState]] = frozenset(
     {WorkItemState.COMPLETE, WorkItemState.PARTIAL}
 )
 
-#: States a new attempt may continue. INF-A05 owns the eligibility an explicit retry applies.
-RETRYABLE_STATES: Final[frozenset[WorkItemState]] = frozenset(
-    {WorkItemState.FAILED, WorkItemState.INTERRUPTED}
-)
+#: States a new attempt may continue; the registry's own `RETRYABLE_WORK_STATES` is the rule, so a
+#: status read and the explicit retry route cannot state two different eligibilities.
+RETRYABLE_STATES: Final[frozenset[WorkItemState]] = RETRYABLE_WORK_STATES
 
 #: Safe message the start route carries when the request declared another media type.
 MEDIA_TYPE_MESSAGE: Final[str] = (
@@ -230,6 +230,19 @@ UNSUPPORTED_MEDIA_TYPE_RESPONSE_DESCRIPTION: Final[str] = (
     "The request declared a media type this route does not accept, so its body was not read; the "
     "`UNSUPPORTED_MEDIA_TYPE` code is answered in the shared failure envelope and nothing was "
     "queued."
+)
+
+#: Description of the 409 the retry route documents.
+RETRY_CONFLICT_RESPONSE_DESCRIPTION: Final[str] = (
+    "A pinned input moved past the version the operation reserved or was withdrawn, so the retry "
+    "refused to re-pin it, or the idempotency key already reserved another retry; nothing was "
+    "queued."
+)
+
+#: Description of the 422 the retry route documents.
+RETRY_REJECTED_RESPONSE_DESCRIPTION: Final[str] = (
+    "The operation is not retryable in its current state, a review parent was named before its "
+    "executor exists, or the identifier does not satisfy its grammar; nothing was queued."
 )
 
 #: Description of the 422 the start route documents.
@@ -604,6 +617,111 @@ def read_journey_analysis_operation(
     stored = admission.read(scope, run_id)
     response.headers[CACHE_CONTROL_HEADER] = NO_STORE
     return AnalysisOperationEnvelope(result=_document(stored))
+
+
+@router.post(
+    f"/{{journey_id}}/{OPERATIONS_SEGMENT}/{{run_id}}/retry",
+    response_model=AnalysisOperationEnvelope,
+    status_code=ACCEPTED_STATUS,
+    operation_id="retryJourneyAnalysisOperation",
+    summary="Queue one explicit retry of a failed or interrupted operation",
+    description=(
+        "Continue one failed or interrupted job operation over the exact input versions it pinned. "
+        "The retry is the only path that creates a second attempt: a status read, a reload and "
+        "every poll never do. A retry that finds a complete, compatible, still-authorised result "
+        "over the same pins adopts it instead of paying for another call, so the answer names an "
+        "existing run and writes nothing. The request must carry an Idempotency-Key; the same key "
+        "answers the attempt it already admitted, and a second key pressed for the same operation "
+        "joins the attempt already queued rather than creating a second one. A review operation, "
+        "an operation that is still in flight or already finished, a deleted pinned input and one "
+        "that moved or was withdrawn are all refused, and nothing is queued. The answer is "
+        "uncacheable and carries a Location header addressing the status route of the handle it "
+        "names."
+    ),
+    responses={
+        401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
+        403: {"model": FailureEnvelope, "description": CSRF_RESPONSE_DESCRIPTION},
+        404: {"model": FailureEnvelope, "description": NOT_FOUND_RESPONSE_DESCRIPTION},
+        409: {"model": FailureEnvelope, "description": RETRY_CONFLICT_RESPONSE_DESCRIPTION},
+        422: {"model": FailureEnvelope, "description": RETRY_REJECTED_RESPONSE_DESCRIPTION},
+    },
+)
+async def retry_journey_analysis_operation(
+    run_id: RunId,
+    response: Response,
+    scope: Annotated[Scope, Depends(journey_scope)],
+    idempotency_key: IdempotencyKeyHeader,
+    clock: Annotated[Callable[[], datetime], Depends(analysis_operation_clock)],
+    admission: Annotated[AnalysisOperationAdmission, Depends(analysis_operation_admission)],
+) -> AnalysisOperationEnvelope:
+    """Queue one explicit retry of the operation the path names.
+
+    The retry states nothing in a request body: the prior operation's pinned versions *are* the
+    request, so there is no untrusted document to read and nothing a client could name differently.
+    The admission runs in the threadpool because it re-reads each pinned snapshot and commits three
+    rows inside one write transaction. No provider is reached on this path.
+
+    Args:
+        run_id: Run identifier of the operation to continue, from the path.
+        response: Response the no-store and `Location` headers are attached to.
+        scope: Owner and journey the session and the path prove.
+        idempotency_key: `Idempotency-Key` header value that makes the retry replayable.
+        clock: Source of the retry instant, resolved once per request.
+        admission: The admission boundary bound to the application's engine.
+
+    Returns:
+        The success envelope with the handle this retry answers with, uncacheable, plus the
+        `Location` header that addresses its status route.
+
+    Raises:
+        NotFoundFailure: `NOT_FOUND` (404) if the operation, its journey or a pinned input is not
+            visible in the caller's scope, identical to an unknown identifier.
+        ValidationFailure: `INVALID_DOCUMENT` (422) when the operation is a review parent or is not
+            in a continuable state.
+        ConflictFailure: `STALE_VERSION` (409) when a pinned input moved or was withdrawn, or
+            `IDEMPOTENCY_CONFLICT` (409) when the key already reserved another retry.
+        PermissionFailure: `UNAUTHENTICATED` (401) without a session or `ACCESS_DENIED` (403)
+            without the session's `X-CSRF-Token`; both are raised before this handler runs.
+    """
+    stored = await run_in_threadpool(_retry, admission, scope, run_id, idempotency_key, clock())
+    document = _document(stored)
+    response.headers[LOCATION_HEADER] = _operation_path(scope, document.run_id)
+    response.headers[CACHE_CONTROL_HEADER] = NO_STORE
+    return AnalysisOperationEnvelope(result=document)
+
+
+def _retry(
+    admission: AnalysisOperationAdmission,
+    scope: Scope,
+    run_id: str,
+    idempotency_key: str,
+    now: datetime,
+) -> StoredOperation:
+    """Continue one operation and read back the handle the retry answers with.
+
+    The read is what makes the answer the operation's *current* state: a key the server already
+    holds returns the attempt it reserved, and an adopted committed result returns that run's row
+    as it is now, not a receipt of what the retry did.
+
+    Args:
+        admission: The admission boundary bound to the application's engine.
+        scope: Authenticated owner and journey.
+        run_id: Reserved run identifier of the operation to continue.
+        idempotency_key: Replay key the retry is recorded under.
+        now: Retry instant supplied by the route's clock.
+
+    Returns:
+        The stored operation, with its current summary and published stages.
+
+    Raises:
+        NotFoundFailure: If the operation or a pinned input is not visible in this scope.
+        ValidationFailure: `INVALID_DOCUMENT` when the operation cannot be continued.
+        ConflictFailure: `STALE_VERSION` for a moved or withdrawn pin, or
+            `IDEMPOTENCY_CONFLICT` when the key reserved another retry.
+        InvalidDocumentFailure: If a stored document or reservation cannot be decoded.
+    """
+    admitted = admission.retry(scope, run_id, idempotency_key, now=now)
+    return admission.read(scope, admitted.run_id)
 
 
 def _admit(
