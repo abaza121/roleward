@@ -1,0 +1,1095 @@
+"""INF-A04 acceptance tests: the one bounded executor that runs a queued analysis job.
+
+INF-A03 admits durable work and answers `202`; `roleward.api.analysis_worker` claims exactly one
+such row per tick and executes it through the typed analysis service. Each test proves one clause of
+the card against a real migrated SQLite file, the committed synthetic fixtures and a scripted model:
+
+* two claimants cannot both dispatch: while the first is inside its provider call the second takes
+  nothing, calls nothing and does not block;
+* a live lease is left alone and an expired one is reclaimed with an advanced generation;
+* a restart runs only the work nobody dispatched and keeps the result that was already committed;
+* a run that already holds its `analysis_committed` checkpoint is re-rendered with no model call;
+* a claimant that lost its lease mid-call publishes nothing — not a phase, not an error, not a
+  completed work item;
+* a deletion mid-flight leaves no completed work item, because the cascade removed the row;
+* status reads answer while the scripted provider call is in flight, inside the same thread, and the
+  phases published are the boundaries the attempt really crossed;
+* a failed run publishes its closed error code and stores no result;
+* a durable dispatch marker without a committed receipt reports `interrupted` and calls nothing;
+* a review parent stays `queued`, because only `job` has an executor in this card;
+* the worker is off by default and, when enabled, stops inside the lifespan's join bound;
+* the typed service's pinned entry point accepts the operation name the admission recorded and
+  refuses pins that are not the run's own.
+
+Every fixture is synthetic: the database is a copy of the migrated template from
+`tests/conftest.py`, the advert and CV text is the frozen `backend-01` scenario, the gateway is the
+committed scripted adapter behind a recorder, and no test sleeps, opens a socket or calls a real
+provider. The suite's autouse network guard stays in force.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Final, cast
+
+import pytest
+import sqlalchemy as sa
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine, delete, func, select, update
+
+from roleward.adapters.persistence.sqlite.analysis_runs import (
+    AnalysisRunStage,
+    SqliteAnalysisRuns,
+    StoredAnalysisRun,
+)
+from roleward.adapters.persistence.sqlite.analysis_work_items import (
+    AnalysisWorkItem,
+    AnalysisWorkItemStore,
+    WorkItemKind,
+    WorkItemPhase,
+    WorkItemState,
+)
+from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
+from roleward.adapters.persistence.sqlite.knowledge_catalog import SqliteKnowledgeCatalog
+from roleward.adapters.persistence.sqlite.metadata import (
+    ACCOUNTS,
+    ANALYSIS_WORK_ITEMS,
+    JOURNEYS,
+    OPERATION_RUN_CHECKPOINTS,
+    OPERATION_RUNS,
+    OWNERS,
+    SESSIONS,
+)
+from roleward.adapters.persistence.sqlite.store import (
+    SqliteRecordStore,
+    read_transaction,
+    write_transaction,
+)
+from roleward.api.analysis import AnalysisService, build_analysis_service, fixture_gateway
+from roleward.api.analysis_operations import (
+    AdmissionRequest,
+    AdmittedOperation,
+    AnalysisOperationAdmission,
+)
+from roleward.api.analysis_worker import AnalysisWorker, WorkerLimits, WorkerTick
+from roleward.api.app import (
+    ANALYSIS_WORKER_JOIN_SECONDS,
+    ANALYSIS_WORKER_THREAD_NAME,
+    create_app,
+)
+from roleward.api.auth import hash_session_token
+from roleward.api.settings import Settings, TelemetryMode
+from roleward.dev.fixtures import load_scenario
+from roleward.engine.contracts.base import StrictModel
+from roleward.engine.contracts.enums import ErrorCode, OperationStatus
+from roleward.engine.contracts.scope import Scope
+from roleward.engine.contracts.sources import (
+    SourceAccessState,
+    SourceReusePolicy,
+    SourceSnapshot,
+    SourceVisibility,
+)
+from roleward.engine.ports.model_gateway import (
+    Capabilities,
+    GenerationLimits,
+    ModelGateway,
+    ModelResult,
+    TutorStream,
+)
+from roleward.engine.ports.store import CapturedSourceRecord
+from roleward.engine.runtime.errors import ProviderFailure, ValidationFailure
+from roleward.engine.runtime.ingestion import mint_run_id
+from roleward.engine.runtime.input_text import NormalisedText
+
+#: Environment the fixture application reports. `test` is not `dev`, so no dev route is mounted.
+TEST_ENVIRONMENT: Final[str] = "test"
+
+#: Base URL the served application answers on; `https` keeps the session cookie's `Secure` scope.
+BASE_URL: Final[str] = "https://testserver"
+
+#: The one synthetic principal and the journey everything is scoped to.
+OWNER: Final[str] = "owner:0190f3a0-0000-7000-8000-0000000000a1"
+JOURNEY: Final[str] = "journey:0190f3a0-0000-7000-8000-0000000000a2"
+EMAIL: Final[str] = "synthetic-worker-learner@example.test"
+SESSION_ID: Final[str] = "session:0190f3a0-0000-7000-8000-0000000000a3"
+SESSION_TOKEN: Final[str] = "synthetic-worker-session-token"
+CSRF_TOKEN: Final[str] = "synthetic-worker-csrf-token"
+
+#: The immutable scope every admission, read and worker tick of this module acts under.
+SCOPE: Final[Scope] = Scope(owner_id=OWNER, journey_id=JOURNEY)
+
+#: The frozen scenario and the three saved inputs the tests admit work over.
+SCENARIO: Final[str] = "backend-01"
+JOB_TEXT_KIND: Final[str] = "job_text"
+CANDIDATE_TEXT_KIND: Final[str] = "candidate_text"
+JOB_SOURCE_ID: Final[str] = "source:01a24276-7600-71e9-a083-f934c1b2d4e5"
+OTHER_JOB_SOURCE_ID: Final[str] = "source:0190f3a0-0000-7000-8000-0000000000b1"
+CV_SOURCE_ID: Final[str] = "source:0190f3a0-0000-7000-8000-0000000000b2"
+
+#: Replay keys, each inside the documented 8..128 character URL-safe set.
+JOB_KEY: Final[str] = "infer-worker-job-0001"
+SECOND_JOB_KEY: Final[str] = "infer-worker-job-0002"
+REVIEW_KEY: Final[str] = "infer-worker-review-0001"
+
+#: The instant the seeded rows and the injected clock start from.
+START: Final[datetime] = datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
+
+#: Session timestamps; the fixture session never expires inside these tests.
+SEEDED_AT: Final[datetime] = START - timedelta(hours=1)
+SEEDED_EXPIRY: Final[datetime] = datetime(9999, 12, 31, tzinfo=UTC)
+
+#: Lease every worker of this module claims under, in whole seconds.
+LEASE_SECONDS: Final[int] = 30
+
+#: Bound on every intra-test wait: a wrong turn fails the test instead of hanging the suite.
+WAIT_SECONDS: Final[float] = 10.0
+
+
+@dataclass(frozen=True, slots=True)
+class _Clock:
+    """Injected clock the worker, the store and the service read their instants from.
+
+    Attributes:
+        now: The instant every read returns; tests move it by hand so no test sleeps.
+    """
+
+    now: datetime = START
+
+    def __call__(self) -> datetime:
+        """Return the current instant of this test.
+
+        Returns:
+            The instant the clock was last set to.
+        """
+        return self.now
+
+    def plus(self, seconds: int) -> _Clock:
+        """Return a sibling clock moved forward, leaving this one untouched.
+
+        Args:
+            seconds: How far ahead the sibling starts.
+
+        Returns:
+            A new clock at `now + seconds`.
+        """
+        return _Clock(now=self.now + timedelta(seconds=seconds))
+
+
+class _RecordingGateway:
+    """Model gateway double that records every call and can run a hook inside one.
+
+    The hook runs while the model call is in flight — after the call is recorded and before the
+    scripted response is resolved — which is what lets a test observe the queue from inside the one
+    place a provider call occupies.
+
+    Attributes:
+        calls: Task slug of every generation, in call order.
+        on_generate: Hook run at the start of each generation, or `None`.
+        failure: Typed failure to raise instead of answering, or `None` to answer normally.
+    """
+
+    def __init__(self, inner: ModelGateway) -> None:
+        """Bind the double to the scripted gateway that performs the real fixture work.
+
+        Args:
+            inner: Gateway answering the committed fixture responses.
+        """
+        self._inner = inner
+        self.calls: list[str] = []
+        self.on_generate: Callable[[], None] | None = None
+        self.failure: ProviderFailure | None = None
+
+    def capabilities(self) -> Capabilities:
+        """Return the capability record the scripted gateway reports.
+
+        Returns:
+            The static fixture capability record.
+        """
+        return self._inner.capabilities()
+
+    def generate[ProposalT: StrictModel](
+        self,
+        task: str,
+        context: str,
+        output_schema: type[ProposalT],
+        limits: GenerationLimits,
+    ) -> ModelResult[ProposalT]:
+        """Record the call, run the hook, then answer or raise as configured.
+
+        Args:
+            task: Task slug selecting the prompt and the scripted response.
+            context: Prompt-ready engine context.
+            output_schema: Strict model the response must satisfy.
+            limits: Generation budget.
+
+        Returns:
+            The scripted gateway's validated result.
+
+        Raises:
+            ProviderFailure: The configured failure, when one was set.
+        """
+        self.calls.append(task)
+        if self.on_generate is not None:
+            self.on_generate()
+        if self.failure is not None:
+            raise self.failure
+        return self._inner.generate(task, context, output_schema, limits)
+
+    def stream(self, task: str, context: str, limits: GenerationLimits) -> TutorStream:
+        """Refuse to stream, because no fixture analysis streams.
+
+        Args:
+            task: Task slug; unused.
+            context: Prompt-ready context; unused.
+            limits: Generation budget; unused.
+
+        Raises:
+            NotImplementedError: Always.
+        """
+        del task, context, limits
+        raise NotImplementedError("the fixture analysis service does not stream")
+
+
+class _RecordingWorkItems(AnalysisWorkItemStore):
+    """Registry double that records the phase every published write left behind.
+
+    The worker publishes phases through this one accessor, so recording its results is the cheapest
+    way to prove the boundaries a tick crossed without adding an observation seam to the worker.
+
+    Attributes:
+        phases: Execution marker of each stored write, in publish order.
+        states: State of each stored write, in publish order.
+    """
+
+    def __init__(self, engine: Engine) -> None:
+        """Bind the recorder to the engine the worker claims over.
+
+        Args:
+            engine: Engine over this test's migrated database.
+        """
+        super().__init__(engine)
+        self.phases: list[WorkItemPhase | None] = []
+        self.states: list[WorkItemState] = []
+
+    def publish(
+        self,
+        item: AnalysisWorkItem,
+        *,
+        holder: str,
+        generation: int,
+        now: datetime,
+        state: WorkItemState | None = None,
+        phase: WorkItemPhase | None = None,
+        error_code: ErrorCode | None = None,
+    ) -> AnalysisWorkItem:
+        """Publish one write and record what it left on the row.
+
+        Args:
+            item: The claimed row this write is fenced by.
+            holder: Claimant identity the row's token must name.
+            generation: Attempt generation the caller believes it holds.
+            now: Publication instant supplied by the caller's clock.
+            state: State to publish, or `None` to leave the stored one.
+            phase: Execution marker to publish, or `None` to leave the stored one.
+            error_code: Closed failure code to record, or `None` to leave the stored one.
+
+        Returns:
+            The stored row, decoded.
+        """
+        written = super().publish(
+            item,
+            holder=holder,
+            generation=generation,
+            now=now,
+            state=state,
+            phase=phase,
+            error_code=error_code,
+        )
+        self.phases.append(written.phase)
+        self.states.append(written.state)
+        return written
+
+
+@dataclass(frozen=True, slots=True)
+class _Harness:
+    """One migrated database with its stores, admission boundary, gateway and clock.
+
+    Attributes:
+        engine: This test's migrated SQLite engine.
+        store: Scope-filtered record store over it.
+        catalog: Reviewed catalog, already seeded by the fixture.
+        runs: Durable analysis-run store.
+        work_items: Work-item registry (the plain one, for staging and reading rows).
+        admission: Admission boundary the tests start operations through.
+        gateway: Recording gateway every worker of this test resolves.
+        clock: Injected clock all three components read.
+        scope: The immutable owner-and-journey scope.
+    """
+
+    engine: Engine
+    store: SqliteRecordStore
+    catalog: SqliteKnowledgeCatalog
+    runs: SqliteAnalysisRuns
+    work_items: AnalysisWorkItemStore
+    admission: AnalysisOperationAdmission
+    gateway: _RecordingGateway
+    clock: _Clock
+    scope: Scope
+
+
+@pytest.fixture()
+def engine(migrated_db_path: Path) -> Iterator[Engine]:
+    """Open one engine on this test's private migrated database.
+
+    Args:
+        migrated_db_path: Copy of the session's upgraded template, built by `tests/conftest.py`.
+
+    Yields:
+        The engine; it is disposed afterwards so the file and its WAL sidecar are released.
+    """
+    created = create_sqlite_engine(migrated_db_path)
+    try:
+        yield created
+    finally:
+        created.dispose()
+
+
+@pytest.fixture()
+def harness(engine: Engine) -> _Harness:
+    """Seed one principal, its saved inputs and the reviewed catalog.
+
+    Args:
+        engine: This test's migrated engine.
+
+    Returns:
+        The composed harness, whose gateway records every generation and calls nothing outside the
+        committed fixtures.
+    """
+    _seed(engine)
+    _store_source(engine, source_id=JOB_SOURCE_ID, kind=JOB_TEXT_KIND, title="Synthetic advert")
+    _store_source(
+        engine, source_id=OTHER_JOB_SOURCE_ID, kind=JOB_TEXT_KIND, title="Synthetic second advert"
+    )
+    _store_source(engine, source_id=CV_SOURCE_ID, kind=CANDIDATE_TEXT_KIND, title="Synthetic CV")
+    catalog = SqliteKnowledgeCatalog(engine, clock=lambda: START)
+    catalog.seed_committed_catalog()
+    gateway = _RecordingGateway(fixture_gateway(catalog))
+    return _Harness(
+        engine=engine,
+        store=SqliteRecordStore(engine),
+        catalog=catalog,
+        runs=SqliteAnalysisRuns(engine),
+        work_items=AnalysisWorkItemStore(engine),
+        admission=AnalysisOperationAdmission(engine),
+        gateway=gateway,
+        clock=_Clock(),
+        scope=SCOPE,
+    )
+
+
+def _settings(database_path: Path, *, worker_enabled: bool) -> Settings:
+    """Build fixture-mode settings pointing at one migrated database.
+
+    Args:
+        database_path: SQLite file the application should use.
+        worker_enabled: Whether this configuration starts the queued-analysis executor.
+
+    Returns:
+        Validated settings with telemetry off, so a test leaves no telemetry file behind.
+    """
+    # pydantic-settings accepts `_env_file` at runtime, but its 2.16 stub does not declare it.
+    return Settings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        env=TEST_ENVIRONMENT,
+        llm_mode="fixture",
+        db_path=database_path,
+        storage_path=database_path.parent / "private",
+        telemetry_mode=TelemetryMode.OFF,
+        analysis_worker_enabled=worker_enabled,
+    )
+
+
+def _service(harness: _Harness) -> AnalysisService:
+    """Compose one analysis service over this harness, as a request or a worker would.
+
+    Args:
+        harness: Engine, stores, catalog and gateway of this test.
+
+    Returns:
+        A service whose facade never mints a run identifier on the pinned path, because the run
+        identifier is the one the admission reserved.
+    """
+    return build_analysis_service(
+        store=harness.store,
+        runs=SqliteAnalysisRuns(harness.engine),
+        catalog=harness.catalog,
+        new_run_id=mint_run_id,
+        clock=harness.clock,
+        gateway=harness.gateway,
+    )
+
+
+def _worker(
+    harness: _Harness,
+    *,
+    holder: str,
+    clock: _Clock | None = None,
+    work_items: AnalysisWorkItemStore | None = None,
+) -> AnalysisWorker:
+    """Build one worker with fresh stores, which is what a restarted process has.
+
+    Args:
+        harness: Engine, gateway and clock of this test.
+        holder: Claimant identity the worker claims under.
+        clock: Clock the worker and its service read, or this harness's clock.
+        work_items: Registry to claim through, or a fresh one over the harness engine.
+
+    Returns:
+        The composed worker. Nothing is running until `run_once` or `run` is called.
+    """
+    return AnalysisWorker(
+        work_items=AnalysisWorkItemStore(harness.engine) if work_items is None else work_items,
+        runs=SqliteAnalysisRuns(harness.engine),
+        service=_service(harness),
+        clock=harness.clock if clock is None else clock,
+        holder=holder,
+        limits=WorkerLimits(lease_seconds=LEASE_SECONDS),
+    )
+
+
+def _seed(engine: Engine) -> None:
+    """Seed one owner, its credential, its live session and its journey.
+
+    Args:
+        engine: This test's engine.
+    """
+    issued_at = SEEDED_AT.isoformat()
+    with write_transaction(engine) as connection:
+        connection.execute(sa.insert(OWNERS).values(owner_id=OWNER, created_at=issued_at))
+        connection.execute(
+            sa.insert(ACCOUNTS).values(
+                owner_id=OWNER,
+                email=EMAIL,
+                # No test signs in, so no password hash is needed and no Argon2 work is paid.
+                password_hash="synthetic-not-a-password-hash",
+                created_at=issued_at,
+            )
+        )
+        connection.execute(
+            sa.insert(SESSIONS).values(
+                session_id=SESSION_ID,
+                owner_id=OWNER,
+                token_hash=hash_session_token(SESSION_TOKEN),
+                csrf_token=CSRF_TOKEN,
+                issued_at=issued_at,
+                expires_at=SEEDED_EXPIRY.isoformat(),
+            )
+        )
+        connection.execute(
+            sa.insert(JOURNEYS).values(
+                journey_id=JOURNEY,
+                owner_id=OWNER,
+                mode="interview_sprint",
+                status="active",
+                title="Synthetic worker sprint",
+                target_date=None,
+                hours_per_week=10,
+                capacity_minutes=[600, 300],
+                updated_at=issued_at,
+                version=1,
+            )
+        )
+
+
+def _scenario_text(kind: str) -> str:
+    """Return one frozen synthetic text of the committed scenario.
+
+    Args:
+        kind: `job_text` or `candidate_text`.
+
+    Returns:
+        The scenario text at its frozen version.
+
+    Raises:
+        AssertionError: If the scenario does not carry that text.
+    """
+    scenario = load_scenario(SCENARIO)
+    text = scenario.job_text if kind == JOB_TEXT_KIND else scenario.candidate_text
+    assert text is not None, f"{SCENARIO} must carry a {kind} fixture"
+    return text
+
+
+def _store_source(engine: Engine, *, source_id: str, kind: str, title: str) -> None:
+    """Store one captured synthetic text in the fixture journey.
+
+    Args:
+        engine: This test's engine.
+        source_id: Snapshot identifier.
+        kind: Snapshot kind, `job_text` or `candidate_text`.
+        title: Human-readable title.
+    """
+    normalised = NormalisedText(_scenario_text(kind))
+    record = CapturedSourceRecord(
+        snapshot=SourceSnapshot(
+            id=source_id,
+            version=1,
+            kind=kind,
+            title=title,
+            locator="private://synthetic-worker-fixture",
+            access_state=SourceAccessState.AVAILABLE,
+            reuse_policy=SourceReusePolicy.PERMITTED,
+            extraction_status="indexed",
+            content_hash=normalised.content_hash,
+            fetched_at=START,
+            applicability="synthetic worker fixture",
+            visibility=SourceVisibility.JOURNEY_PRIVATE,
+        ),
+        text=normalised.text,
+    )
+    SqliteRecordStore(engine).put(SCOPE, source_id, record, created_at=START, expected_version=None)
+
+
+def _start_job(
+    harness: _Harness, *, source_id: str = JOB_SOURCE_ID, key: str = JOB_KEY
+) -> AdmittedOperation:
+    """Admit one queued job operation over a saved advert.
+
+    Args:
+        harness: Harness whose admission boundary and clock the start uses.
+        source_id: Saved advert the work analyses.
+        key: Replay key the admission is recorded under.
+
+    Returns:
+        The reserved run and its queue membership.
+    """
+    return harness.admission.start(
+        harness.scope,
+        AdmissionRequest(
+            kind="job",
+            source_id=source_id,
+            job_source_id=None,
+            candidate_source_id=None,
+        ),
+        key,
+        now=harness.clock.now,
+    )
+
+
+def _start_review(harness: _Harness, *, key: str = REVIEW_KEY) -> AdmittedOperation:
+    """Admit one queued review operation over a saved advert and candidate.
+
+    Args:
+        harness: Harness whose admission boundary and clock the start uses.
+        key: Replay key the admission is recorded under.
+
+    Returns:
+        The reserved review parent and its queue membership.
+    """
+    return harness.admission.start(
+        harness.scope,
+        AdmissionRequest(
+            kind="review",
+            source_id=None,
+            job_source_id=JOB_SOURCE_ID,
+            candidate_source_id=CV_SOURCE_ID,
+        ),
+        key,
+        now=harness.clock.now,
+    )
+
+
+def _work_item(harness: _Harness, run_id: str) -> AnalysisWorkItem:
+    """Read the queue row one reserved run was admitted for.
+
+    Args:
+        harness: Harness whose registry is read.
+        run_id: Reserved run identifier.
+
+    Returns:
+        The stored queue row.
+    """
+    return harness.work_items.for_run(harness.scope, run_id)
+
+
+def _stored_run(harness: _Harness, run_id: str) -> StoredAnalysisRun:
+    """Read one run and its checkpoints through a fresh run store.
+
+    Args:
+        harness: Harness whose engine the read borrows.
+        run_id: Run identifier to read.
+
+    Returns:
+        The stored run with its checkpoints, oldest first.
+    """
+    return SqliteAnalysisRuns(harness.engine).stored_run(harness.scope, run_id)
+
+
+def _result_document(harness: _Harness, run_id: str) -> dict[str, object]:
+    """Return the rendered result document one run stored at `result_ready`.
+
+    Args:
+        harness: Harness whose engine the read borrows.
+        run_id: Run identifier to read.
+
+    Returns:
+        The stored result document, as JSON-shaped values.
+
+    Raises:
+        AssertionError: If the run never stored a result document.
+    """
+    checkpoint = _stored_run(harness, run_id).checkpoint_at(AnalysisRunStage.RESULT_READY)
+    assert checkpoint is not None, f"{run_id} stored no result document"
+    return dict(checkpoint.payload)
+
+
+def _work_rows(engine: Engine) -> list[sa.Row[tuple[object, ...]]]:
+    """Read every queue row in a stable order.
+
+    Args:
+        engine: This test's engine.
+
+    Returns:
+        The raw rows.
+    """
+    with read_transaction(engine) as connection:
+        return list(
+            connection.execute(
+                select(ANALYSIS_WORK_ITEMS).order_by(ANALYSIS_WORK_ITEMS.c.work_item_id)
+            ).all()
+        )
+
+
+def _run_rows(engine: Engine) -> list[sa.Row[tuple[object, ...]]]:
+    """Read every operation-run row in a stable order.
+
+    Args:
+        engine: This test's engine.
+
+    Returns:
+        The raw rows.
+    """
+    with read_transaction(engine) as connection:
+        return list(
+            connection.execute(select(OPERATION_RUNS).order_by(OPERATION_RUNS.c.run_id)).all()
+        )
+
+
+def _checkpoint_count(engine: Engine) -> int:
+    """Count the checkpoint rows this test's database holds.
+
+    Args:
+        engine: This test's engine.
+
+    Returns:
+        The row count.
+    """
+    with read_transaction(engine) as connection:
+        return int(
+            connection.execute(
+                select(func.count()).select_from(OPERATION_RUN_CHECKPOINTS)
+            ).scalar_one()
+        )
+
+
+def _rewind_to_committed_analysis(harness: _Harness, run_id: str) -> None:
+    """Put one run back into the state a process killed before rendering leaves behind.
+
+    The attempt committed its analysis and then stopped before the result document was written. The
+    fixture reproduces that state directly — the result checkpoint is removed and the queue row is
+    queued again — because this card adds no way to stop the typed commit halfway, and inventing one
+    would be test-only product code.
+
+    Args:
+        harness: Harness whose engine is written.
+        run_id: Run whose rendered result is removed and whose queue row is requeued.
+    """
+    with write_transaction(harness.engine) as connection:
+        connection.execute(
+            delete(OPERATION_RUN_CHECKPOINTS).where(
+                OPERATION_RUN_CHECKPOINTS.c.run_id == run_id,
+                OPERATION_RUN_CHECKPOINTS.c.stage == AnalysisRunStage.RESULT_READY.value,
+            )
+        )
+        connection.execute(
+            update(ANALYSIS_WORK_ITEMS)
+            .where(ANALYSIS_WORK_ITEMS.c.run_id == run_id)
+            .values(
+                state=WorkItemState.QUEUED.value,
+                phase=WorkItemPhase.QUEUED.value,
+                revision=ANALYSIS_WORK_ITEMS.c.revision + 1,
+                lease_token=None,
+                lease_expires_at=None,
+                error_code=None,
+            )
+        )
+
+
+def _worker_threads() -> list[threading.Thread]:
+    """Return every live thread carrying the executor's documented name.
+
+    Returns:
+        The matching threads, which is exactly one while an enabled deployment serves requests.
+    """
+    return [
+        thread for thread in threading.enumerate() if thread.name == ANALYSIS_WORKER_THREAD_NAME
+    ]
+
+
+def test_two_claimants_produce_at_most_one_active_dispatch(harness: _Harness) -> None:
+    """While one claim is inside its provider call, a second claimant dispatches nothing."""
+    admitted = _start_job(harness)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold() -> None:
+        """Signal that the call was entered and wait for the test to release it."""
+        entered.set()
+        assert release.wait(timeout=WAIT_SECONDS), "the scripted call was never released"
+
+    harness.gateway.on_generate = hold
+    first_ticks: list[WorkerTick] = []
+
+    def run_first() -> None:
+        """Run one tick of the first claimant on its own thread."""
+        first_ticks.append(_worker(harness, holder="worker:one").run_once(now=harness.clock.now))
+
+    thread = threading.Thread(target=run_first, name="infer-worker-one", daemon=True)
+    thread.start()
+    try:
+        assert entered.wait(timeout=WAIT_SECONDS), "the first claimant never reached the provider"
+        # The second claimant polls while the first is inside the call. It must take nothing, and it
+        # must not block or raise: the first holds no write transaction across the call.
+        second = _worker(harness, holder="worker:two").run_once(now=harness.clock.now)
+    finally:
+        release.set()
+        thread.join(timeout=WAIT_SECONDS)
+
+    assert not thread.is_alive()
+    assert second == WorkerTick(claimed=None, state=None, called_provider=False)
+    assert len(first_ticks) == 1
+    assert first_ticks[0].claimed == admitted.work_item_id
+    assert first_ticks[0].state is WorkItemState.COMPLETE
+    assert first_ticks[0].called_provider is True
+    # Exactly one dispatch: one recorded generation and one committed analysis.
+    assert len(harness.gateway.calls) == 1
+    run = _stored_run(harness, admitted.run_id)
+    assert [checkpoint.stage for checkpoint in run.checkpoints] == [
+        AnalysisRunStage.ANALYSIS_COMMITTED,
+        AnalysisRunStage.RESULT_READY,
+    ]
+    item = _work_item(harness, admitted.run_id)
+    assert item.state is WorkItemState.COMPLETE
+    assert item.attempt_generation == 1
+
+
+def test_a_live_lease_is_refused_and_an_expired_one_is_reclaimed(harness: _Harness) -> None:
+    """A live claim is left alone; once it has lapsed, the next claimant takes and runs it."""
+    admitted = _start_job(harness)
+    staged = harness.work_items.claim_next(
+        holder="worker:one", now=harness.clock.now, lease_seconds=LEASE_SECONDS
+    )
+    assert staged is not None
+    assert staged.work_item_id == admitted.work_item_id
+
+    blocked = _worker(harness, holder="worker:two").run_once(now=harness.clock.now)
+
+    assert blocked == WorkerTick(claimed=None, state=None, called_provider=False)
+    assert harness.gateway.calls == []
+    live = _work_item(harness, admitted.run_id)
+    assert live.attempt_generation == staged.attempt_generation
+    assert live.lease_token == staged.lease_token
+    assert live.state is WorkItemState.RUNNING
+
+    lapsed = harness.clock.plus(LEASE_SECONDS + 1)
+    tick = _worker(harness, holder="worker:two", clock=lapsed).run_once(now=lapsed.now)
+
+    assert tick.claimed == admitted.work_item_id
+    assert tick.state is WorkItemState.COMPLETE
+    assert tick.called_provider is True
+    assert len(harness.gateway.calls) == 1
+    reclaimed = _work_item(harness, admitted.run_id)
+    assert reclaimed.attempt_generation == staged.attempt_generation + 1
+    assert reclaimed.lease_token is None
+    assert reclaimed.lease_expires_at is None
+
+
+def test_a_restart_runs_only_unsent_work_and_keeps_the_committed_result(
+    harness: _Harness,
+) -> None:
+    """A fresh process picks up undispatched work once, and never pays for a committed result."""
+    first = _start_job(harness)
+    second = _start_job(harness, source_id=OTHER_JOB_SOURCE_ID, key=SECOND_JOB_KEY)
+    # A previous process claimed the first row and died before dispatching it: the queue row is
+    # `running` with a lease nobody renews, and no provider call was made.
+    killed = harness.work_items.claim_next(
+        holder="worker:killed", now=harness.clock.now, lease_seconds=LEASE_SECONDS
+    )
+    assert killed is not None
+    assert killed.work_item_id == first.work_item_id
+    assert harness.gateway.calls == []
+
+    later = harness.clock.plus(LEASE_SECONDS + 1)
+    restarted = _worker(harness, holder="worker:restarted", clock=later)
+    recovered = restarted.run_once(now=later.now)
+
+    assert recovered.claimed == first.work_item_id
+    assert recovered.state is WorkItemState.COMPLETE
+    assert len(harness.gateway.calls) == 1
+    # The second admission was never dispatched: it is still the queued work a restart runs.
+    waiting = _work_item(harness, second.run_id)
+    assert waiting.state is WorkItemState.QUEUED
+    assert waiting.attempt_generation == 0
+    committed = _result_document(harness, first.run_id)
+
+    following = restarted.run_once(now=later.plus(1).now)
+    idle = restarted.run_once(now=later.plus(2).now)
+
+    assert following.claimed == second.work_item_id
+    assert following.state is WorkItemState.COMPLETE
+    assert len(harness.gateway.calls) == 2
+    assert idle == WorkerTick(claimed=None, state=None, called_provider=False)
+    assert len(harness.gateway.calls) == 2
+    # The recovered attempt's result is exactly what it rendered: nothing was regenerated for it.
+    assert _result_document(harness, first.run_id) == committed
+
+
+def test_an_analysis_committed_checkpoint_renders_with_no_new_model_call(
+    harness: _Harness,
+) -> None:
+    """A run stranded after its analysis re-renders its result without contacting a provider."""
+    admitted = _start_job(harness)
+    completed = _worker(harness, holder="worker:one").run_once(now=harness.clock.now)
+    assert completed.state is WorkItemState.COMPLETE
+    rendered = _result_document(harness, admitted.run_id)
+    calls_before = len(harness.gateway.calls)
+
+    _rewind_to_committed_analysis(harness, admitted.run_id)
+    reraised = _work_item(harness, admitted.run_id)
+    assert reraised.state is WorkItemState.QUEUED
+
+    later = harness.clock.plus(LEASE_SECONDS + 1)
+    tick = _worker(harness, holder="worker:two", clock=later).run_once(now=later.now)
+
+    assert tick.claimed == admitted.work_item_id
+    assert tick.state is WorkItemState.COMPLETE
+    assert tick.called_provider is False
+    assert len(harness.gateway.calls) == calls_before
+    run = _stored_run(harness, admitted.run_id)
+    assert [checkpoint.stage for checkpoint in run.checkpoints] == [
+        AnalysisRunStage.ANALYSIS_COMMITTED,
+        AnalysisRunStage.RESULT_READY,
+    ]
+    assert _result_document(harness, admitted.run_id) == rendered
+
+
+def test_an_old_generation_cannot_publish_after_lease_loss(harness: _Harness) -> None:
+    """A claimant whose lease was taken mid-call publishes nothing, not even a failure."""
+    admitted = _start_job(harness)
+
+    def steal() -> None:
+        """Reclaim the row for a second claimant while the first is inside its call."""
+        stolen = harness.work_items.claim_next(
+            holder="worker:two",
+            now=harness.clock.plus(LEASE_SECONDS + 1).now,
+            lease_seconds=LEASE_SECONDS,
+        )
+        assert stolen is not None
+        assert stolen.work_item_id == admitted.work_item_id
+
+    harness.gateway.on_generate = steal
+    loser = _worker(harness, holder="worker:one").run_once(now=harness.clock.now)
+
+    # The call happened, so the tick reports that it dispatched; nothing else it could report is
+    # true of a row it no longer owns.
+    assert loser.claimed == admitted.work_item_id
+    assert loser.state is None
+    assert loser.called_provider is True
+    assert len(harness.gateway.calls) == 1
+    current = _work_item(harness, admitted.run_id)
+    assert current.state is WorkItemState.RUNNING
+    assert current.attempt_generation == 2
+    assert current.lease_token is not None
+    assert current.lease_token.startswith("worker:two:claim:")
+    # Not one publish of the losing claim reached the row.
+    assert current.phase is WorkItemPhase.QUEUED
+    assert current.error_code is None
+    run = _stored_run(harness, admitted.run_id)
+    assert run.checkpoint_at(AnalysisRunStage.ANALYSIS_COMMITTED) is None
+    assert run.checkpoint_at(AnalysisRunStage.RESULT_READY) is None
+
+
+def test_a_deletion_mid_flight_leaves_no_completed_work_item(harness: _Harness) -> None:
+    """A journey deleted during the call leaves no queue row, no run and no completed item."""
+    admitted = _start_job(harness)
+
+    def delete_journey() -> None:
+        """Delete the journey the attempt is scoped to, cascading its queue row and run."""
+        with write_transaction(harness.engine) as connection:
+            connection.execute(delete(JOURNEYS).where(JOURNEYS.c.journey_id == JOURNEY))
+
+    harness.gateway.on_generate = delete_journey
+    tick = _worker(harness, holder="worker:one").run_once(now=harness.clock.now)
+
+    assert tick.claimed == admitted.work_item_id
+    assert tick.state is None
+    assert len(harness.gateway.calls) == 1
+    assert _work_rows(harness.engine) == []
+    assert _run_rows(harness.engine) == []
+    assert _checkpoint_count(harness.engine) == 0
+
+
+def test_status_reads_answer_while_the_scripted_call_is_in_flight(harness: _Harness) -> None:
+    """A status read answers inside the provider call, so polling is never blocked by a tick."""
+    admitted = _start_job(harness)
+    observed: list[tuple[WorkItemState, WorkItemPhase | None]] = []
+
+    def read_status() -> None:
+        """Read the operation's status through the admission boundary, inside the call."""
+        summary = harness.admission.read(harness.scope, admitted.run_id).summary
+        observed.append((summary.state, summary.phase))
+
+    harness.gateway.on_generate = read_status
+    work_items = _RecordingWorkItems(harness.engine)
+    tick = _worker(harness, holder="worker:one", work_items=work_items).run_once(
+        now=harness.clock.now
+    )
+
+    assert observed == [(WorkItemState.RUNNING, WorkItemPhase.REQUESTING_MODEL)]
+    # The phases published are the boundaries the attempt crossed, in the documented order.
+    assert work_items.phases == [
+        WorkItemPhase.LOADING_INPUTS,
+        WorkItemPhase.REQUESTING_MODEL,
+        WorkItemPhase.VALIDATING,
+        WorkItemPhase.COMMITTING,
+        WorkItemPhase.READY,
+    ]
+    assert tick.state is WorkItemState.COMPLETE
+    final = harness.admission.read(harness.scope, admitted.run_id).summary
+    assert final.state is WorkItemState.COMPLETE
+    assert final.phase is WorkItemPhase.READY
+
+
+def test_a_failed_run_publishes_its_closed_error_code_and_no_result(harness: _Harness) -> None:
+    """A typed provider refusal becomes a closed `failed` report with no result behind it."""
+    admitted = _start_job(harness)
+    harness.gateway.failure = ProviderFailure(
+        ErrorCode.PROVIDER_UNAVAILABLE, "synthetic provider refusal", retryable=False
+    )
+
+    tick = _worker(harness, holder="worker:one").run_once(now=harness.clock.now)
+
+    assert tick.claimed == admitted.work_item_id
+    assert tick.state is WorkItemState.FAILED
+    assert tick.called_provider is True
+    item = _work_item(harness, admitted.run_id)
+    assert item.state is WorkItemState.FAILED
+    assert item.error_code is ErrorCode.PROVIDER_UNAVAILABLE
+    assert item.lease_token is None
+    assert item.lease_expires_at is None
+    run = _stored_run(harness, admitted.run_id)
+    assert run.status is OperationStatus.FAILED
+    assert run.error_code is ErrorCode.PROVIDER_UNAVAILABLE
+    assert run.checkpoint_at(AnalysisRunStage.ANALYSIS_COMMITTED) is None
+    assert run.checkpoint_at(AnalysisRunStage.RESULT_READY) is None
+    summary = harness.admission.read(harness.scope, admitted.run_id).summary
+    assert summary.state is WorkItemState.FAILED
+    assert summary.error_code is ErrorCode.PROVIDER_UNAVAILABLE
+
+
+def test_a_review_item_stays_queued_until_its_executor_lands(harness: _Harness) -> None:
+    """Only `job` rows are claimed; a review parent waits for the card that runs it."""
+    admitted = _start_review(harness)
+
+    tick = _worker(harness, holder="worker:one").run_once(now=harness.clock.now)
+
+    assert tick == WorkerTick(claimed=None, state=None, called_provider=False)
+    assert harness.gateway.calls == []
+    item = _work_item(harness, admitted.run_id)
+    assert item.kind is WorkItemKind.REVIEW
+    assert item.state is WorkItemState.QUEUED
+    assert item.phase is WorkItemPhase.QUEUED
+    assert item.attempt_generation == 0
+    assert item.lease_token is None
+    assert _stored_run(harness, admitted.run_id).checkpoints == ()
+    # Nothing is broken about the row: the executor that will own it can claim it.
+    claimed = harness.work_items.claim_next(
+        holder="review:future",
+        now=harness.clock.now,
+        lease_seconds=LEASE_SECONDS,
+        kinds=(WorkItemKind.REVIEW,),
+    )
+    assert claimed is not None
+    assert claimed.work_item_id == admitted.work_item_id
+
+
+def test_the_worker_is_off_by_default_and_stops_within_the_lifespan_timeout(
+    migrated_db_path: Path,
+) -> None:
+    """No worker starts with the default settings, and an enabled one stops at shutdown."""
+    assert 0 < ANALYSIS_WORKER_JOIN_SECONDS <= 30
+    default_app = create_app(_settings(migrated_db_path, worker_enabled=False))
+    with TestClient(default_app, base_url=BASE_URL):
+        assert cast("AnalysisWorker | None", default_app.state.analysis_worker) is None
+        assert _worker_threads() == []
+
+    enabled_app = create_app(_settings(migrated_db_path, worker_enabled=True))
+    with TestClient(enabled_app, base_url=BASE_URL):
+        serving = _worker_threads()
+        assert len(serving) == 1
+        assert serving[0].is_alive()
+        assert cast("AnalysisWorker | None", enabled_app.state.analysis_worker) is not None
+    # The lifespan set the stop event and joined the thread inside its documented bound.
+    assert _worker_threads() == []
+
+
+def test_the_pinned_entry_point_executes_the_admission_operation_and_refuses_foreign_pins(
+    harness: _Harness,
+) -> None:
+    """The service accepts the admission's operation name and only the run's own pinned inputs."""
+    admitted = _start_job(harness)
+    service = _service(harness)
+    run = harness.runs.stored_run(harness.scope, admitted.run_id)
+    # The admission records its own operation name on the reserved run; the pinned entry point
+    # accepts it, which is what keeps the queued run and the synchronous handler on one composition.
+    assert run.operation == "analysis_operation:job"
+    assert len(run.inputs) == 1
+
+    with pytest.raises(ValidationFailure) as refused:
+        service.run_pinned_job(harness.scope, run_id=admitted.run_id, inputs=())
+
+    assert refused.value.code is ErrorCode.INVALID_DOCUMENT
+    assert harness.gateway.calls == []
+    document = service.run_pinned_job(harness.scope, run_id=admitted.run_id, inputs=run.inputs)
+    assert document.analysis_run_id == admitted.run_id
+    assert len(harness.gateway.calls) == 1
+    stored = _stored_run(harness, admitted.run_id)
+    assert stored.checkpoint_at(AnalysisRunStage.RESULT_READY) is not None
+
+
+def test_a_marked_dispatch_without_a_receipt_reports_interrupted(harness: _Harness) -> None:
+    """A dispatch marker with no committed analysis is reported as interrupted, not re-run."""
+    admitted = _start_job(harness)
+    # INF-A05 writes this marker before a provider call; this card only honours it, so the test
+    # stages the state the earlier dispatch left behind.
+    with write_transaction(harness.engine) as connection:
+        connection.execute(
+            update(ANALYSIS_WORK_ITEMS)
+            .where(ANALYSIS_WORK_ITEMS.c.run_id == admitted.run_id)
+            .values(dispatch_started_at=START.isoformat())
+        )
+
+    tick = _worker(harness, holder="worker:one").run_once(now=harness.clock.now)
+
+    assert tick.claimed == admitted.work_item_id
+    assert tick.state is WorkItemState.INTERRUPTED
+    assert tick.called_provider is False
+    assert harness.gateway.calls == []
+    item = _work_item(harness, admitted.run_id)
+    assert item.state is WorkItemState.INTERRUPTED
+    assert item.lease_token is None
+    assert item.lease_expires_at is None
+    assert _stored_run(harness, admitted.run_id).checkpoints == ()

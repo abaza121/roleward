@@ -351,6 +351,34 @@ NO_RESULT_MESSAGE: Final[str] = (
     "read is only possible once the stage is result_ready."
 )
 
+#: Safe text a pinned execution whose handed-in inputs are not the run's own pins carries.
+PINNED_INPUTS_MESSAGE: Final[str] = (
+    "A pinned analysis attempt runs from the exact input versions its admission recorded; a caller "
+    "naming different versions would make the attempt read text the queue never reserved."
+)
+
+#: Safe text a pinned attempt whose stored snapshot no longer holds the pinned version carries.
+PINNED_SOURCE_MOVED_MESSAGE: Final[str] = (
+    "The stored snapshot no longer holds the version the queue pinned before dispatch, so the "
+    "attempt is refused rather than analysing text the learner did not reserve."
+)
+
+#: Phase boundaries the pinned execution path reports to its executor.
+#:
+#: The vocabulary is the queue's own `WorkItemPhase` names, narrowed to the three boundaries this
+#: composition actually crosses: the request boundary, the check of the accepted analysis against
+#: the records it mints, and the commit. Naming them here keeps the service's callback typed without
+#: importing the registry's enum into it.
+type PinnedPhase = Literal["requesting_model", "validating", "committing"]
+
+#: Operation names a queued job run may carry when the executor executes it.
+#:
+#: `analyse_job` is the synchronous operation's name, and `analysis_operation:job` is the name
+#: admission records for the same work (see `analysis_operations.operation_name`); the literal is
+#: repeated here rather than imported because that module imports this one. A test compares it with
+#: the admitted row so the two cannot drift apart silently.
+_PINNED_JOB_OPERATIONS: Final[frozenset[str]] = frozenset({ANALYSE_JOB, "analysis_operation:job"})
+
 #: Safe text an extraction read from a research run whose pinned passages changed carries.
 RESEARCH_DIVERGED_MESSAGE: Final[str] = (
     "The pinned research result no longer reproduces from the reviewed catalog and fixture corpus; "
@@ -2310,41 +2338,160 @@ class AnalysisService:
         )
         if opened.phase is AnalysisRunPhase.REPLAY:
             return _stored_result(opened.run, ANALYSE_JOB, AnalyseJobResult, replayed=True)
+        return self._job_attempt(
+            request.scope,
+            opened.run,
+            captured=captured,
+            catalog_version=catalog_version,
+            idempotency_key=(
+                opened.run.idempotency_key
+                if opened.phase is AnalysisRunPhase.RENDER
+                else payload.idempotency_key
+            ),
+            replay=opened.phase is AnalysisRunPhase.RENDER,
+        )
+
+    def run_pinned_job(
+        self,
+        scope: Scope,
+        *,
+        run_id: RunId,
+        inputs: tuple[InputPin, ...],
+        on_phase: Callable[[PinnedPhase], None] | None = None,
+    ) -> AnalyseJobResult:
+        """Execute, or re-render, the job analysis one admission already pinned.
+
+        This is the entry point a queue executor calls instead of starting an operation: the
+        reserved run already holds its exact input versions, so nothing here resolves a version,
+        mints an identifier or applies a rule the synchronous handler does not apply. The attempt is
+        the same composition — the recorded pins are re-read through the scope-filtered
+        captured-source path, the reviewed catalog version is read once for the attempt, the
+        operation's own extraction runs under the run identifier the admission reserved, and the
+        analysis, its derived records and its rendered result are committed by that same typed path.
+
+        Two states are distinguished by the run itself. A run that already holds its
+        `analysis_committed` checkpoint is re-rendered from the stored proposal through the replay
+        gateway, which calls no provider. A run that holds no analysis is dispatched through the
+        real gateway. Either way the projection, the derived records and the result document are
+        produced by the same handler code the synchronous route uses, so a queued attempt and a
+        request-time attempt cannot drift apart.
+
+        Args:
+            scope: Authenticated owner and journey the queue row named; never a request payload.
+            run_id: Reserved `run:<uuid7>` identifier the admission answered with.
+            inputs: Exact pinned input versions the caller read from the same run. They are compared
+                with the stored pins before anything runs, so an attempt can never read text the
+                queue did not reserve.
+            on_phase: Optional observer the executor uses to publish the phase boundaries this
+                composition crosses: the request boundary, the check of the accepted analysis
+                against the records it mints, and the commit. An observer that raises stops the
+                attempt, which is what fences a claimant that lost its lease.
+
+        Returns:
+            The committed job result document, or the re-rendered one for an already committed
+            analysis.
+
+        Raises:
+            NotFoundFailure: If the run, its journey or its pinned snapshot is not visible in this
+                scope, or the run was deleted in flight.
+            ValidationFailure: `INVALID_DOCUMENT` when the run is not a job analysis, or the pins
+                handed in are not the run's own.
+            InvalidDocumentFailure: If a stored run, snapshot or proposal cannot be decoded, or the
+                snapshot no longer holds the pinned version.
+            RolewardError: Any typed failure the extraction path raises, after the run recorded it.
+        """
+        run = self._runs.stored_run(scope, run_id)
+        if run.operation not in _PINNED_JOB_OPERATIONS:
+            raise ValidationFailure(ErrorCode.INVALID_DOCUMENT, WRONG_OPERATION_MESSAGE)
+        if run.inputs != inputs:
+            raise ValidationFailure(
+                ErrorCode.INVALID_DOCUMENT, PINNED_INPUTS_MESSAGE, details={"field": "inputs"}
+            )
+        pin = _single_pin(run)
+        captured = self._pinned_source(scope, pin.source_id)
+        if captured.version != pin.version:
+            raise InvalidDocumentFailure(PINNED_SOURCE_MOVED_MESSAGE, field="source_id")
+        catalog_version = self._pinned_catalog_version()
+        return self._job_attempt(
+            scope,
+            run,
+            captured=captured,
+            catalog_version=catalog_version,
+            idempotency_key=run.idempotency_key,
+            replay=run.checkpoint_at(AnalysisRunStage.ANALYSIS_COMMITTED) is not None,
+            on_phase=on_phase,
+        )
+
+    def _job_attempt(
+        self,
+        scope: Scope,
+        run: StoredAnalysisRun,
+        *,
+        captured: CapturedSource,
+        catalog_version: int,
+        idempotency_key: str,
+        replay: bool,
+        on_phase: Callable[[PinnedPhase], None] | None = None,
+    ) -> AnalyseJobResult:
+        """Run one job attempt — real or replayed — and commit it under `run.run_id`.
+
+        The composition is the one the handler always had: extract through the operation's own task
+        contract, commit the records the projection derives together with the analysis checkpoint,
+        then store the rendered result document. Extracting, projecting, validating and committing
+        stay where they were, so the observer only marks the boundaries this composition crosses and
+        never decides anything.
+
+        Args:
+            scope: Authenticated owner and journey the attempt is authorised for.
+            run: Stored run the attempt commits through; its identifier is what every write names.
+            captured: The pinned captured snapshot, already re-read and re-verified in this scope.
+            catalog_version: Reviewed catalog version read once for this attempt.
+            idempotency_key: Replay key the attempt records.
+            replay: True to re-render the committed proposal without calling a provider.
+            on_phase: Observer of the phase boundaries, or `None` for the request-time path.
+
+        Returns:
+            The result document, now stored at `result_ready`.
+
+        Raises:
+            RolewardError: Any typed failure the extraction path raises. A dispatched attempt's
+                failure is recorded on the run before the failure propagates.
+            InvalidDocumentFailure: If the committed run is missing provenance a result needs.
+        """
         committer = AnalysisRecordCommitter(self._runs)
-        if opened.phase is AnalysisRunPhase.RENDER:
+        if replay:
             analysis = job_analysis.analyse_job(
-                self._replay_runner(opened.run, committer),
-                request.scope,
+                self._replay_runner(run, committer),
+                scope,
                 job=captured,
                 catalog_version=catalog_version,
-                idempotency_key=opened.run.idempotency_key,
+                idempotency_key=idempotency_key,
                 limits=self._limits,
             )
         else:
+            _report_phase(on_phase, "requesting_model")
             try:
                 analysis = job_analysis.analyse_job(
-                    self._runner(run_id=opened.run.run_id, committer=committer),
-                    request.scope,
+                    self._runner(run_id=run.run_id, committer=committer),
+                    scope,
                     job=captured,
                     catalog_version=catalog_version,
-                    idempotency_key=payload.idempotency_key,
+                    idempotency_key=idempotency_key,
                     limits=self._limits,
                 )
             except RolewardError as error:
                 self._runs.fail_run(
-                    request.scope,
-                    opened.run.run_id,
-                    error_code=error.code,
-                    finished_at=self._clock(),
+                    scope, run.run_id, error_code=error.code, finished_at=self._clock()
                 )
                 raise
         # The projection is the only place the stored slices and the validated slugs exist
         # together, so the records are derived from it and committed with the analysis checkpoint
         # that produced them, in one transaction rather than a second write.
-        committer.commit_derived(
-            _requirement_records(self._store, request.scope, analysis, self._new_record_id)
-        )
-        return self._store_job_result(request.scope, opened.run.run_id, analysis)
+        _report_phase(on_phase, "validating")
+        records = _requirement_records(self._store, scope, analysis, self._new_record_id)
+        _report_phase(on_phase, "committing")
+        committer.commit_derived(records)
+        return self._store_job_result(scope, run.run_id, analysis)
 
     def _handle_analyse_candidate(self, request: OperationRequest) -> AnalyseCandidateResult:
         """Handler of `analyse_candidate`: prove scope, pin the CV and catalog, then extract.
@@ -4729,6 +4876,21 @@ def _translated_failure(error: ContractValidationError) -> RolewardError:
         str(error),
         retryable=error.code is ErrorCode.STALE_VERSION,
     )
+
+
+def _report_phase(on_phase: Callable[[PinnedPhase], None] | None, phase: PinnedPhase) -> None:
+    """Report one phase boundary to the executor that supplied an observer.
+
+    Args:
+        on_phase: Observer the executor passed, or `None` on the request-time path.
+        phase: Boundary this composition just reached.
+
+    Returns:
+        None. An observer that raises propagates unchanged, which is how a claimant that lost its
+        lease stops the attempt before anything is committed.
+    """
+    if on_phase is not None:
+        on_phase(phase)
 
 
 def _single_pin(run: StoredAnalysisRun) -> InputPin:

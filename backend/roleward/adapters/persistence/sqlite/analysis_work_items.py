@@ -50,16 +50,49 @@ connection. `for_run` and `active_with_digest` are the two reads admission needs
 membership of one reserved run, and the in-flight work one compatibility digest already describes.
 Neither decides admission: whether a candidate may be joined is decided by the write transaction
 that records the alias, so this module still owns membership only.
+
+Claim, fence and the one owner of a dispatch
+--------------------------------------------
+The queue's executor needs four more operations, and they are the smallest set that can express
+one dispatch without a second source of truth. `claim_next` takes the oldest eligible row inside
+one `BEGIN IMMEDIATE`, increments `attempt_generation`, mints `lease_token` and leaves the row
+`running`; a concurrent claim therefore sees no eligible row and receives `None` rather than a
+refused value or a blocked poll, because a poll is not a conflict. `renew` extends that lease and
+`publish` moves the state and phase a status read renders, both conditional on the exact
+`(work_item_id, attempt_generation, lease_token)` the claimant was given, so a claimant whose lease
+lapsed or whose row was reclaimed writes nothing and raises `StaleLeaseFailure`. `release` gives the
+row back — clearing the token and expiry and leaving the state alone — which is how an abandoned
+claim becomes claimable without pretending it finished.
+
+The lease token embeds the claimant's own holder name, minted per claim, so a token is a capability
+that names who holds it: `renew`, `publish` and `release` refuse a token that does not carry the
+caller's holder before they touch the database, and the statement then refuses a row whose stored
+token or generation has moved on. Publishing a terminal state clears the lease, because a finished
+row holds no claim; a row that is still in flight keeps it, because that row is what the fence
+protects.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC, datetime
+import secrets
+from collections.abc import Collection
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import ColumnElement, Connection, Engine, Row, case, insert, select
+from sqlalchemy import (
+    ColumnElement,
+    Connection,
+    Engine,
+    Row,
+    and_,
+    case,
+    insert,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.exc import IntegrityError
 
 from roleward.adapters.persistence.sqlite.metadata import ANALYSIS_WORK_ITEMS
@@ -72,6 +105,7 @@ from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import InvalidDocumentFailure
 from roleward.engine.runtime.errors import NotFoundFailure, ValidationFailure
+from roleward.engine.runtime.runner import LeaseLapsedFailure
 
 #: Safe text one work item reports when a value is outside a closed vocabulary. It names the field,
 #: never the value, so a refusal cannot become a place where stored or caller text is echoed.
@@ -98,6 +132,38 @@ AMBIGUOUS_RUN_MESSAGE: Final[str] = (
     "The analysis run is named by more than one work item in this scope; admission writes exactly "
     "one queue membership per reserved run, so a second row is a registry defect."
 )
+
+#: Safe text a claim write that lost the row between its own read and write carries.
+CLAIM_WRITE_DEFECT_MESSAGE: Final[str] = (
+    "The analysis work item changed inside BEGIN IMMEDIATE, which the write lock makes impossible; "
+    "the claim is a defect rather than a lost race, so nothing is published."
+)
+
+#: Separator between the holder a claim names and the nonce that makes it one claim.
+_LEASE_TOKEN_SEPARATOR: Final[str] = ":claim:"
+
+#: Bytes of per-claim nonce inside a lease token. Sixteen bytes is the standard opaque-token size
+#: and is not a credential: the token fences one row and names no owner, journey or account.
+_LEASE_NONCE_BYTES: Final[int] = 16
+
+
+class StaleLeaseFailure(LeaseLapsedFailure):
+    """The claim a caller holds is no longer the live one, so nothing was written.
+
+    This is the work registry's name for the engine runtime's lapsed lease, and it inherits that
+    vocabulary on purpose: one closed code (`IDEMPOTENCY_CONFLICT`), one fixed message naming the
+    operation and no owner, journey, row identifier or token, and `retryable=False`, because the
+    caller has to read the row again before it may write. It is raised when the row's
+    `attempt_generation` or `lease_token` no longer match the claim, when the row was reclaimed by a
+    later claim, and when the row was deleted in flight (a write that matches no row is a write
+    that lost its claim).
+
+    Attributes:
+        code: Always `IDEMPOTENCY_CONFLICT`.
+        message: The runtime's fixed lapsed-lease sentence.
+        details: `operation`, the work item's kind; it names no row.
+        retryable: Always False.
+    """
 
 
 class WorkItemKind(StrEnum):
@@ -513,6 +579,262 @@ class AnalysisWorkItemStore:
             ).all()
         return tuple(_decoded(row) for row in rows)
 
+    def claim_next(
+        self,
+        *,
+        holder: str,
+        now: datetime,
+        lease_seconds: int,
+        kinds: Collection[WorkItemKind] = (WorkItemKind.JOB,),
+    ) -> AnalysisWorkItem | None:
+        """Claim the oldest eligible work item, or report that none is claimable now.
+
+        This is the queue's one dispatch decision, taken inside one `BEGIN IMMEDIATE` so two
+        claimants cannot both read the same row as eligible. The row is eligible while it is
+        `queued`, or while it is `running` and its lease has lapsed (or was released, which clears
+        the expiry without touching the state). The claim increments `attempt_generation`, which is
+        the fence every later write of this claim is compared with, mints a fresh `lease_token` that
+        embeds `holder`, and leaves the row `running` at phase `queued`.
+
+        A claim is a poll, not a conflict: when nothing is eligible, or the only eligible row is
+        held by a live lease, this returns `None` instead of raising, so a worker's idle tick cannot
+        turn another holder's live claim into an error.
+
+        Args:
+            holder: Claimant identity this claim is recorded under. It is embedded in the token and
+                is never stored as a separate column, so the row states no operator, host or user.
+            now: Claim instant supplied by the caller's clock; the lease expires from it.
+            lease_seconds: How long the claim is live, in whole seconds; at least one.
+            kinds: Operation families this claim may take. Only `job` parents have an executor, so
+                `review` work stays `queued` until its own card wires one.
+
+        Returns:
+            The claimed row, decoded from the same transaction, or `None` when nothing was
+            claimable.
+
+        Raises:
+            ValueError: If `lease_seconds` is not positive, or `now` is naive. Both are caller
+                defects: a zero-second lease would hand out a claim that is already stale, and a
+                naive instant would compare as local time on one machine and UTC on another.
+            InvalidDocumentFailure: If a stored column cannot be decoded.
+            RuntimeError: If the row changed between this transaction's own read and its write,
+                which the `BEGIN IMMEDIATE` write lock makes impossible.
+        """
+        if lease_seconds < 1:
+            raise ValueError("a work item lease lasts at least one second")
+        expires_at = now + timedelta(seconds=lease_seconds)
+        families = sorted({kind.value for kind in kinds})
+        if not families:
+            return None
+        with write_transaction(self._engine) as connection:
+            row = connection.execute(
+                select(ANALYSIS_WORK_ITEMS)
+                .where(
+                    ANALYSIS_WORK_ITEMS.c.kind.in_(families),
+                    _claimable(now),
+                )
+                .order_by(ANALYSIS_WORK_ITEMS.c.created_at, ANALYSIS_WORK_ITEMS.c.work_item_id)
+                .limit(1)
+            ).one_or_none()
+            if row is None:
+                return None
+            stored = _decoded(row)
+            claimed = replace(
+                stored,
+                state=WorkItemState.RUNNING,
+                phase=WorkItemPhase.QUEUED,
+                revision=stored.revision + 1,
+                attempt_generation=stored.attempt_generation + 1,
+                lease_token=_lease_token(holder),
+                lease_expires_at=expires_at,
+                updated_at=now,
+            )
+            changed = connection.execute(
+                update(ANALYSIS_WORK_ITEMS)
+                .where(
+                    ANALYSIS_WORK_ITEMS.c.work_item_id == claimed.work_item_id,
+                    ANALYSIS_WORK_ITEMS.c.attempt_generation == stored.attempt_generation,
+                )
+                .values(**_written_columns(claimed, now=now))
+            ).rowcount
+            if changed != 1:
+                raise RuntimeError(CLAIM_WRITE_DEFECT_MESSAGE)
+            written = _row_for(connection, claimed.work_item_id)
+        if written is None:
+            raise RuntimeError(CLAIM_WRITE_DEFECT_MESSAGE)
+        return _decoded(written)
+
+    def renew(
+        self,
+        item: AnalysisWorkItem,
+        *,
+        holder: str,
+        now: datetime,
+        lease_seconds: int,
+    ) -> AnalysisWorkItem:
+        """Extend one live claim's lease, fenced by its generation and token.
+
+        Args:
+            item: The claimed row, carrying the generation and token this claim was given.
+            holder: Claimant identity the row's token must name.
+            now: Renewal instant supplied by the caller's clock.
+            lease_seconds: How long the lease is live from `now`, in whole seconds; at least one.
+
+        Returns:
+            The stored row, with its new expiry and revision.
+
+        Raises:
+            StaleLeaseFailure: If the row's generation or token no longer match the claim, if it
+                already holds another claim, or if it was deleted; nothing is written.
+            ValueError: If `lease_seconds` is not positive, or `now` is naive.
+            InvalidDocumentFailure: If a stored column cannot be decoded.
+        """
+        if lease_seconds < 1:
+            raise ValueError("a work item lease lasts at least one second")
+        return self._write_claim(
+            item,
+            holder=holder,
+            generation=item.attempt_generation,
+            changes={
+                "lease_expires_at": _timestamp_text(now + timedelta(seconds=lease_seconds)),
+                "revision": item.revision + 1,
+                "updated_at": _timestamp_text(now),
+            },
+        )
+
+    def publish(
+        self,
+        item: AnalysisWorkItem,
+        *,
+        holder: str,
+        generation: int,
+        now: datetime,
+        state: WorkItemState | None = None,
+        phase: WorkItemPhase | None = None,
+        error_code: ErrorCode | None = None,
+    ) -> AnalysisWorkItem:
+        """Publish the state, phase and closed failure code a status read renders.
+
+        The write is conditional on the claim this caller was given — its work item, generation,
+        token, owner and journey — so a claimant whose lease lapsed, whose row was reclaimed, or
+        whose row was deleted publishes nothing and raises `StaleLeaseFailure`. A member left `None`
+        keeps its stored value, which is what lets one tick move a phase without restating a state.
+
+        Publishing a terminal state clears the claim's token and expiry, because a finished row
+        holds no lease; a row that stays in flight keeps the fence that protects it.
+
+        Args:
+            item: The claimed row read by this claim.
+            holder: Claimant identity the row's token must name.
+            generation: Attempt generation this claim was given by `claim_next`.
+            now: Publication instant supplied by the caller's clock.
+            state: State to publish, or `None` to leave the stored one.
+            phase: Execution marker to publish, or `None` to leave the stored one.
+            error_code: Closed failure code to record, or `None` to leave the stored one.
+
+        Returns:
+            The stored row, decoded from the same transaction.
+
+        Raises:
+            ValidationFailure: `INVALID_DOCUMENT` if a published value is outside its closed
+                vocabulary.
+            StaleLeaseFailure: If the claim is no longer live; nothing is written.
+            ValueError: If `now` is naive.
+            InvalidDocumentFailure: If a stored column cannot be decoded.
+        """
+        _require_claim(item, holder)
+        published_state = item.state if state is None else state
+        terminal = published_state not in ACTIVE_WORK_STATES
+        updated = replace(
+            item,
+            state=published_state,
+            phase=item.phase if phase is None else phase,
+            error_code=item.error_code if error_code is None else error_code,
+            revision=item.revision + 1,
+            lease_token=None if terminal else item.lease_token,
+            lease_expires_at=None if terminal else item.lease_expires_at,
+            updated_at=now,
+        )
+        return self._write_claim(
+            item,
+            holder=holder,
+            generation=generation,
+            changes=_written_columns(updated, now=now),
+        )
+
+    def release(
+        self, item: AnalysisWorkItem, *, holder: str, generation: int, now: datetime
+    ) -> None:
+        """Give one claim's lease back without changing what the row reports.
+
+        The state is deliberately untouched: releasing says "this claimant is no longer executing",
+        not "the work finished". The row therefore keeps the state it reached and loses its fence,
+        which makes a `running` row with no expiry eligible for the next claim — the recovery rule a
+        restart relies on. An explicit retry is INF-A05's and never runs through this method.
+
+        Args:
+            item: The claimed row read by this claim.
+            holder: Claimant identity the row's token must name.
+            generation: Attempt generation this claim was given by `claim_next`.
+            now: Release instant supplied by the caller's clock.
+
+        Raises:
+            StaleLeaseFailure: If the claim is no longer live; nothing is written.
+            ValueError: If `now` is naive.
+            InvalidDocumentFailure: If a stored column cannot be decoded.
+        """
+        _require_claim(item, holder)
+        released = replace(
+            item,
+            revision=item.revision + 1,
+            lease_token=None,
+            lease_expires_at=None,
+            updated_at=now,
+        )
+        self._write_claim(
+            item,
+            holder=holder,
+            generation=generation,
+            changes=_written_columns(released, now=now),
+        )
+
+    def _write_claim(
+        self,
+        item: AnalysisWorkItem,
+        *,
+        holder: str,
+        generation: int,
+        changes: dict[str, object],
+    ) -> AnalysisWorkItem:
+        """Write one fenced change to a claimed row and read it back in the same transaction.
+
+        Args:
+            item: The claimed row; its generation and token are the fence.
+            holder: Claimant identity the row's token must name.
+            generation: Attempt generation the caller believes it holds.
+            changes: Column values to write, already rendered and validated by the caller's record.
+
+        Returns:
+            The stored row, decoded from the same transaction.
+
+        Raises:
+            StaleLeaseFailure: If no row carries the claim's generation and token in its scope, or
+                the row cannot be read back; nothing is written in the first case.
+            InvalidDocumentFailure: If a stored column cannot be decoded.
+        """
+        with write_transaction(self._engine) as connection:
+            changed = connection.execute(
+                update(ANALYSIS_WORK_ITEMS)
+                .where(*_claim_filters(item, generation))
+                .values(**changes)
+            ).rowcount
+            if changed != 1:
+                raise StaleLeaseFailure(operation=item.kind.value)
+            written = _row_for(connection, item.work_item_id)
+        if written is None:
+            raise StaleLeaseFailure(operation=item.kind.value)
+        return _decoded(written)
+
 
 def _column_values(
     item: AnalysisWorkItem, *, created_at: datetime, updated_at: datetime
@@ -623,6 +945,104 @@ def write_work_item(
     if written is None:
         raise RuntimeError(WORK_ITEM_WRITE_DEFECT_MESSAGE)
     return _decoded(written)
+
+
+def _claimable(now: datetime) -> ColumnElement[bool]:
+    """Return the predicate one claim applies to decide which rows are eligible.
+
+    A queued row is always eligible. A `running` row is eligible once its lease has lapsed, or
+    when it holds no expiry at all: a released claim clears the expiry and leaves the state alone,
+    so that row is abandoned execution rather than live work. Every other state is terminal or a
+    step that no executor of this registry owns, so it is never claimed.
+
+    Args:
+        now: Claim instant supplied by the caller's clock; compared with the stored expiry text.
+
+    Returns:
+        The eligibility disjunction, ready to be ANDed with the kind filter inside one statement.
+
+    Raises:
+        ValueError: If `now` is naive, which `_timestamp_text` refuses.
+    """
+    queued = ANALYSIS_WORK_ITEMS.c.state == WorkItemState.QUEUED.value
+    running = ANALYSIS_WORK_ITEMS.c.state == WorkItemState.RUNNING.value
+    lapsed = or_(
+        ANALYSIS_WORK_ITEMS.c.lease_expires_at.is_(None),
+        ANALYSIS_WORK_ITEMS.c.lease_expires_at <= _timestamp_text(now),
+    )
+    return or_(queued, and_(running, lapsed))
+
+
+def _claim_filters(item: AnalysisWorkItem, generation: int) -> tuple[ColumnElement[bool], ...]:
+    """Return the predicates that fence one write to the claim a caller was given.
+
+    Args:
+        item: The claimed row, whose stored token must still be the token of this claim.
+        generation: Attempt generation the caller believes it holds.
+
+    Returns:
+        The row's identifier, its two scope columns, its generation and its token. Filtering the
+        scope as well as the key keeps a foreign row the same stale claim rather than a widened
+        write, and requiring a non-null token keeps a released or terminal row unclaimable.
+    """
+    return (
+        ANALYSIS_WORK_ITEMS.c.work_item_id == item.work_item_id,
+        ANALYSIS_WORK_ITEMS.c.owner_id == item.owner_id,
+        ANALYSIS_WORK_ITEMS.c.journey_id == item.journey_id,
+        ANALYSIS_WORK_ITEMS.c.attempt_generation == generation,
+        ANALYSIS_WORK_ITEMS.c.lease_token == item.lease_token,
+        ANALYSIS_WORK_ITEMS.c.lease_token.is_not(None),
+    )
+
+
+def _lease_token(holder: str) -> str:
+    """Mint one opaque lease token that names the claimant that holds it.
+
+    Args:
+        holder: Claimant identity the claim is recorded under.
+
+    Returns:
+        `<holder>:claim:<random>`; the nonce makes two claims of one holder distinct, and the prefix
+        lets `_require_claim` refuse a token minted for somebody else before a statement runs. It is
+        a fence, not a credential: it names no owner, journey, account or host.
+    """
+    return f"{holder}{_LEASE_TOKEN_SEPARATOR}{secrets.token_hex(_LEASE_NONCE_BYTES)}"
+
+
+def _require_claim(item: AnalysisWorkItem, holder: str) -> None:
+    """Prove one caller holds the claim a row was read with.
+
+    Args:
+        item: The row the caller believes it claimed.
+        holder: Claimant identity the row's token must name.
+
+    Raises:
+        StaleLeaseFailure: If the row carries no claim, or one minted for another holder. This is a
+            cheap pre-check; the statement below it is the authority, because a row reclaimed or
+            deleted after this read is refused there.
+    """
+    token = item.lease_token
+    if token is None or not token.startswith(f"{holder}{_LEASE_TOKEN_SEPARATOR}"):
+        raise StaleLeaseFailure(operation=item.kind.value)
+
+
+def _written_columns(item: AnalysisWorkItem, *, now: datetime) -> dict[str, object]:
+    """Render one claimed row as the column values a fenced write binds.
+
+    Args:
+        item: The row as it should be stored after this write, already validated by the record
+            itself.
+        now: Instant of the write, used when the record states none.
+
+    Returns:
+        Column name to value, reusing `_column_values` so a claimed row is rendered exactly like an
+        appended one and no second copy of the column list exists.
+
+    Raises:
+        ValueError: If the write instant, or the record's own `created_at`, is naive.
+    """
+    created_at = item.created_at if item.created_at is not None else now
+    return _column_values(item, created_at=created_at, updated_at=now)
 
 
 def _scope_filters(scope: Scope) -> tuple[ColumnElement[bool], ...]:
