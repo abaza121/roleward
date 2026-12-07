@@ -1,7 +1,15 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { components, operations } from "../../api/generated";
 import type { InputMetadata } from "../../api/i1Inputs";
+import type {
+  AnalysisOperationSummary,
+  AnalysisStep,
+  OperationState,
+  StepPhase,
+  StepStage,
+  StepState,
+} from "../analysis/analysisProgress";
 import {
   failureBody,
   jsonResponse,
@@ -35,8 +43,23 @@ import { renderRoute } from "../../test/renderRoute";
 /** Path of the one journey the session sees, as the client builds it. */
 const JOURNEY_PATH = `/api/v1/journeys/${encodeURIComponent(JOURNEY_ID)}`;
 
-/** Path of that journey's analysis collection. */
+/** Path of the journey's analysis collection. */
 const ANALYSES_PATH = `${JOURNEY_PATH}/analyses`;
+
+/** Path of the journey's additive analysis-operation collection. */
+const OPERATIONS_PATH = `${JOURNEY_PATH}/analysis-operations`;
+
+/** The latest-by-kind read the page makes on mount, which is how a reload reattaches. */
+const LATEST_REVIEW_PATH = `${OPERATIONS_PATH}?kind=review`;
+
+/** Identifier of the durable review operation this suite scripts. */
+const OPERATION_RUN_ID = "run:0190f3a0-c000-7000-8000-abcdefabcdef";
+
+/** The durable operation's status path. */
+const OPERATION_STATUS_PATH = `${OPERATIONS_PATH}/${encodeURIComponent(OPERATION_RUN_ID)}`;
+
+/** The durable operation's explicit retry path. */
+const OPERATION_RETRY_PATH = `${OPERATION_STATUS_PATH}/retry`;
 
 /** Saved job advert the page analyses. */
 const JOB_INPUT_ID = "source:0190f3a0-1000-7000-8000-abcdefabcdef";
@@ -121,6 +144,141 @@ function requirementsPathOf(runId: string): string {
  */
 function gapsPathOf(runId: string): string {
   return `${ANALYSES_PATH}/${encodeURIComponent(runId)}/gaps`;
+}
+
+/**
+ * Builds one published child step, exactly as the additive summary carries it.
+ * @param state Closed state the server published for the stage.
+ * @param phase Recorded execution phase, or null when none was recorded.
+ * @param runId Child run that carries the stage, or null when it has no attempt.
+ * @returns The step entry.
+ */
+function reviewStep(state: StepState, phase: StepPhase | null, runId: string | null): AnalysisStep {
+  return { state, phase, run_id: runId };
+}
+
+/** Members a durable review summary may replace in the default the suite analyses. */
+type OperationMembers = {
+  /** State the operation reports. */
+  readonly state: OperationState;
+  /** Monotonic revision per run; the next one each time the suite scripts a change. */
+  readonly revision: number;
+  /** Stage entries the operation publishes, keyed by stage. */
+  readonly steps: Partial<Record<StepStage, AnalysisStep>>;
+  /** Whether the server offers an explicit retry; false by default. */
+  readonly retryable?: boolean;
+  /** Closed error code the server published, when it published one. */
+  readonly errorCode?: string | null;
+  /** Run whose committed result the detail routes serve, when there is one. */
+  readonly resultRunId?: string | null;
+  /** Pinned inputs, which a reattach compares with the page's own selection. */
+  readonly inputs?: readonly { readonly source_id: string; readonly version: number }[];
+};
+
+/**
+ * Builds one review operation summary, member for member as the additive status route publishes it.
+ *
+ * The pinned inputs are the two saved snapshots this suite selects, so a summary is one the page may
+ * adopt unless a test deliberately pins another snapshot.
+ * @param members State, revision, published steps and the optional members to replace.
+ * @returns The operation summary document.
+ */
+function reviewOperation(members: OperationMembers): AnalysisOperationSummary {
+  return {
+    schema_version: 1,
+    run_id: OPERATION_RUN_ID,
+    kind: "review",
+    state: members.state,
+    revision: members.revision,
+    updated_at: "2026-12-05T10:00:02Z",
+    inputs: (
+      members.inputs ?? [
+        { source_id: JOB_INPUT_ID, version: 1 },
+        { source_id: CANDIDATE_INPUT_ID, version: 1 },
+      ]
+    ).map((input) => ({ source_id: input.source_id, version: input.version })),
+    steps: { ...members.steps },
+    retryable: members.retryable ?? false,
+    error_code: members.errorCode ?? null,
+    result_run_id: members.resultRunId ?? null,
+  };
+}
+
+/**
+ * The steps a review publishes while both children run and its gap stage is queued.
+ * @returns The three published entries, with the gap stage queued and not started.
+ */
+function bothChildrenRunning(): Partial<Record<StepStage, AnalysisStep>> {
+  return {
+    job: reviewStep("running", "requesting_model", JOB_RUN_ID),
+    candidate: reviewStep("running", "requesting_model", CANDIDATE_RUN_ID),
+    gaps: reviewStep("queued", "queued", null),
+  };
+}
+
+/**
+ * The steps of a review whose advert stage committed while the experience stage still runs.
+ * @returns The three published entries, with the gap stage not started.
+ */
+function advertFinishedCandidateRunning(): Partial<Record<StepStage, AnalysisStep>> {
+  return {
+    job: reviewStep("complete", "ready", JOB_RUN_ID),
+    candidate: reviewStep("running", "validating", CANDIDATE_RUN_ID),
+    gaps: reviewStep("pending", null, null),
+  };
+}
+
+/**
+ * The steps of a review whose three stages all committed their result.
+ * @returns The three published entries, each naming its child run.
+ */
+function everyStageFinished(): Partial<Record<StepStage, AnalysisStep>> {
+  return {
+    job: reviewStep("complete", "ready", JOB_RUN_ID),
+    candidate: reviewStep("complete", "ready", CANDIDATE_RUN_ID),
+    gaps: reviewStep("complete", "ready", GAPS_RUN_ID),
+  };
+}
+
+/**
+ * The steps of a review whose experience stage failed before the gap analysis started.
+ * @returns The three published entries, with the gap stage skipped.
+ */
+function experienceFailed(): Partial<Record<StepStage, AnalysisStep>> {
+  return {
+    job: reviewStep("complete", "ready", JOB_RUN_ID),
+    candidate: reviewStep("failed", null, CANDIDATE_RUN_ID),
+    gaps: reviewStep("skipped", null, null),
+  };
+}
+
+/**
+ * Builds the queued receipt the operation start route answers with.
+ * @returns The `202` envelope carrying a queued review summary at revision 1.
+ */
+function queuedReview(): Response {
+  return jsonResponse(
+    202,
+    successBody(
+      reviewOperation({
+        state: "queued",
+        revision: 1,
+        steps: {
+          job: reviewStep("queued", "queued", JOB_RUN_ID),
+          candidate: reviewStep("queued", "queued", CANDIDATE_RUN_ID),
+          gaps: reviewStep("pending", null, null),
+        },
+      }),
+    ),
+  );
+}
+
+/**
+ * Answers one additive operation route as a build without it answers.
+ * @returns The documented failure envelope for an absent route.
+ */
+function absentOperationRoute(): Response {
+  return jsonResponse(404, failureBody("NOT_FOUND", "No analysis operation route is mounted."));
 }
 
 /** Path of the journey's review decision route. */
@@ -522,6 +680,10 @@ type Answers = {
   readonly journeys?: () => Response;
   readonly reviewRead?: (request: StubbedRequest) => Response | Promise<Response>;
   readonly reviewWrite?: (request: StubbedRequest) => Response | Promise<Response>;
+  readonly latestReview?: () => Response | Promise<Response>;
+  readonly operationStart?: (request: StubbedRequest) => Response | Promise<Response>;
+  readonly operationStatus?: () => Response | Promise<Response>;
+  readonly operationRetry?: (request: StubbedRequest) => Response | Promise<Response>;
 };
 
 /** The requests one test observed, in the order the page sent them. */
@@ -532,6 +694,8 @@ type Recorder = {
   readonly gaps: StubbedRequest[];
   readonly reviewReads: StubbedRequest[];
   readonly reviewWrites: StubbedRequest[];
+  /** Every additive analysis-operation request: the mount probe, starts, statuses and retries. */
+  readonly operations: StubbedRequest[];
 };
 
 /**
@@ -564,6 +728,7 @@ function serve(answers: Answers = {}): Recorder {
     gaps: [],
     reviewReads: [],
     reviewWrites: [],
+    operations: [],
   };
   const stubs: ApiStub[] = [
     // The shell's own handshake: build metadata and the session the guard reads.
@@ -594,6 +759,38 @@ function serve(answers: Answers = {}): Recorder {
       respond: (request) => {
         recorder.starts.push(request);
         return (answers.start ?? defaultStart)(request);
+      },
+    },
+    // The additive operation route: absent in a build without it, and scripted by the durable
+    // tests. The mount's latest-by-kind read is what a reload reattaches through.
+    {
+      path: LATEST_REVIEW_PATH,
+      respond: (request) => {
+        recorder.operations.push(request);
+        return (answers.latestReview ?? absentOperationRoute)();
+      },
+    },
+    {
+      path: OPERATIONS_PATH,
+      method: "POST",
+      respond: (request) => {
+        recorder.operations.push(request);
+        return (answers.operationStart ?? absentOperationRoute)(request);
+      },
+    },
+    {
+      path: OPERATION_STATUS_PATH,
+      respond: (request) => {
+        recorder.operations.push(request);
+        return (answers.operationStatus ?? absentOperationRoute)();
+      },
+    },
+    {
+      path: OPERATION_RETRY_PATH,
+      method: "POST",
+      respond: (request) => {
+        recorder.operations.push(request);
+        return (answers.operationRetry ?? absentOperationRoute)(request);
       },
     },
     {
@@ -698,6 +895,62 @@ function deferred(): { readonly promise: Promise<void>; readonly release: () => 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
+
+/**
+ * Waits for the progress region to announce one milestone and returns the region that carries it.
+ *
+ * The region is replaced when the first summary arrives, so a test that kept the sentence shown before
+ * the poll answered would hold a detached element. This lookup resolves the region afresh once its
+ * live sentence is the expected one.
+ * @param sentence Text the region's status must read.
+ * @returns The progress region element on screen for that milestone.
+ */
+async function progressRegionShowing(sentence: string | RegExp): Promise<HTMLElement> {
+  await waitFor(() => {
+    const region = screen.getByRole("region", { name: "Analysis progress" });
+    expect(within(region).getByRole("status").textContent).toMatch(sentence);
+  });
+  return screen.getByRole("region", { name: "Analysis progress" });
+}
+
+/**
+ * The one member of Node's file-system module the motion check calls.
+ *
+ * The module name is held in a variable because the application's `tsconfig` types the browser build
+ * only: a literal `import("node:fs")` would need Node's ambient types, which this package
+ * deliberately does not install.
+ */
+const NODE_FILE_SYSTEM = "node:fs";
+
+/**
+ * Reads the stylesheet the shared progress view is written to.
+ *
+ * The file is read from the test process rather than imported: a Vite CSS-module import resolves to
+ * an object whose keys are the hashed class names, and the declarations are what the reduced-motion
+ * check reads.
+ * @returns The stylesheet text, or null when the file is not beside this test.
+ */
+async function readProgressStylesheet(): Promise<string | null> {
+  const loaded: unknown = await import(NODE_FILE_SYSTEM);
+  if (
+    typeof loaded !== "object" ||
+    loaded === null ||
+    typeof (loaded as Record<string, unknown>).readFileSync !== "function"
+  ) {
+    return null;
+  }
+  const reader = loaded as { readFileSync: (path: string, encoding: "utf8") => string };
+  const testPath = expect.getState().testPath;
+  if (testPath === undefined) {
+    return null;
+  }
+  const directory = testPath.split(/[\\/]/u).slice(0, -1).join("/");
+  try {
+    return reader.readFileSync(`${directory}/../analysis/AnalysisProgress.module.css`, "utf8");
+  } catch {
+    return null;
+  }
+}
 
 describe("AnalysisReviewPage", () => {
   it("starts the three analyses over the server's journey and renders their authoritative results", async () => {
@@ -1358,5 +1611,447 @@ describe("AnalysisReviewPage", () => {
     await screen.findByRole("heading", { name: /sign in/i });
     expect(screen.queryByRole("heading", { name: "Review the analysis" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
+  });
+
+  it("test_a_review_start_sends_one_operation_with_both_snapshot_ids", async () => {
+    // Arrange: the additive route serves a queued review operation, then reports both children
+    // running over the three stages it publishes.
+    const recorder = serve({
+      operationStart: () => queuedReview(),
+      operationStatus: () =>
+        jsonResponse(
+          200,
+          successBody(
+            reviewOperation({ state: "running", revision: 2, steps: bothChildrenRunning() }),
+          ),
+        ),
+    });
+    renderRoute("/app/journey/review");
+
+    // Act: start the review from the protected page.
+    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    const progress = await progressRegionShowing("The advert is waiting for the model.");
+
+    // Assert: exactly one operation start carries both saved snapshots, the session token and one
+    // replay key; the page issued no serial analysis start at all.
+    await waitFor(() => {
+      expect(
+        recorder.operations.filter(
+          (request) => request.url === OPERATIONS_PATH && request.method === "POST",
+        ),
+      ).toHaveLength(1);
+    });
+    const start = recorder.operations.find(
+      (request) => request.url === OPERATIONS_PATH && request.method === "POST",
+    );
+    expect(start?.headers.get("X-CSRF-Token")).toBe(SESSION_VIEW.csrf_token);
+    expect(UUID_PATTERN.test(start?.headers.get("Idempotency-Key") ?? "")).toBe(true);
+    expect(bodyOf(start)).toEqual({
+      schema_version: 1,
+      kind: "review",
+      job_source_id: JOB_INPUT_ID,
+      candidate_source_id: CANDIDATE_INPUT_ID,
+    });
+    expect(recorder.starts).toHaveLength(0);
+
+    // Assert: the mount read the latest review once and adopted nothing, and the poll follows the
+    // operation the start receipt named.
+    expect(recorder.operations.filter((request) => request.url === LATEST_REVIEW_PATH)).toHaveLength(
+      1,
+    );
+    await waitFor(() => {
+      expect(
+        recorder.operations.filter((request) => request.url === OPERATION_STATUS_PATH).length,
+      ).toBeGreaterThanOrEqual(1);
+    });
+    expect(within(progress).getByRole("status").textContent).toBe(
+      "The advert is waiting for the model.",
+    );
+  });
+
+  it("test_both_children_running_and_a_queued_gap_are_rendered_from_the_server_steps", async () => {
+    // Arrange: the summary reports both children running while the gap stage is still queued.
+    serve({
+      operationStart: () => queuedReview(),
+      operationStatus: () =>
+        jsonResponse(
+          200,
+          successBody(
+            reviewOperation({ state: "running", revision: 2, steps: bothChildrenRunning() }),
+          ),
+        ),
+    });
+    renderRoute("/app/journey/review");
+
+    // Act
+    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    const progress = await progressRegionShowing("The advert is waiting for the model.");
+
+    // Assert: the three published stages are listed in order, each from its own step.
+    const steps = within(progress).getAllByRole("listitem");
+    expect(steps).toHaveLength(3);
+    expect(steps[0]?.textContent).toContain("The advert");
+    expect(steps[0]?.textContent).toContain("waiting for the model");
+    expect(steps[1]?.textContent).toContain("Your experience");
+    expect(steps[1]?.textContent).toContain("waiting for the model");
+    expect(steps[2]?.textContent).toContain("The gap analysis");
+
+    // Assert: the queued gap stage reads as queued, never as running or finished.
+    expect(steps[2]?.textContent).toContain("is queued");
+    expect(steps[2]?.textContent).not.toContain("is running");
+    expect(steps[2]?.textContent).not.toContain("finished");
+
+    // Assert: exactly one stage is current, and it is the advert stage.
+    const current = steps.filter((step) => step.getAttribute("aria-current") === "step");
+    expect(current).toHaveLength(1);
+    expect(current[0]).toBe(steps[0]);
+
+    // Assert: no result panel is rendered before the server reports a committed stage.
+    expect(screen.queryByRole("region", { name: "Requirements" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Candidate mappings" })).toBeNull();
+  });
+
+  it("test_a_failed_candidate_shows_retry_and_never_suggests_gap_completion", async () => {
+    // Arrange: the experience stage failed, the server published the gap stage as skipped and it
+    // offers one explicit retry of the outcome.
+    const recorder = serve({
+      operationStart: () => queuedReview(),
+      operationStatus: () =>
+        jsonResponse(
+          200,
+          successBody(
+            reviewOperation({
+              state: "failed",
+              revision: 3,
+              steps: experienceFailed(),
+              retryable: true,
+              errorCode: "INVALID_MODEL_OUTPUT",
+            }),
+          ),
+        ),
+      operationRetry: () => queuedReview(),
+    });
+    renderRoute("/app/journey/review");
+
+    // Act
+    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    const progress = await progressRegionShowing("Your experience failed.");
+    const alert = await screen.findByRole("alert");
+
+    // Assert: the failed child is named where it failed and the gap stage reads as skipped.
+    const steps = within(progress).getAllByRole("listitem");
+    expect(steps[0]?.textContent).toContain("has finished");
+    expect(steps[1]?.textContent).toContain("failed");
+    expect(steps[2]?.textContent).toContain("was skipped");
+    expect(progress.textContent).not.toMatch(/gap analysis has finished/iu);
+    expect(progress.textContent).not.toMatch(/gap analysis[^.]*complete/iu);
+
+    // Assert: the server's own code and this page's sentence explain the outcome, and the only
+    // retry control is the explicit one beside the progress.
+    expect(within(alert).getByText(/INVALID_MODEL_OUTPUT/)).toBeDefined();
+    expect(within(alert).getByText(/The review failed and committed no complete result\./)).toBeDefined();
+    const retry = within(progress).getByRole("button", { name: "Try again" });
+    expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);
+
+    // Act: the learner asks for one new attempt.
+    fireEvent.click(retry);
+
+    // Assert: the retry is one request under its own key, which is not the start's key.
+    await waitFor(() => {
+      expect(
+        recorder.operations.filter((request) => request.url === OPERATION_RETRY_PATH),
+      ).toHaveLength(1);
+    });
+    const retried = recorder.operations.find(
+      (request) => request.url === OPERATION_RETRY_PATH,
+    );
+    expect(retried?.headers.get("X-CSRF-Token")).toBe(SESSION_VIEW.csrf_token);
+    expect(UUID_PATTERN.test(retried?.headers.get("Idempotency-Key") ?? "")).toBe(true);
+    const startKey = recorder.operations.find(
+      (request) => request.url === OPERATIONS_PATH && request.method === "POST",
+    )?.headers.get("Idempotency-Key");
+    expect(retried?.headers.get("Idempotency-Key")).not.toBe(startKey);
+  });
+
+  it("test_a_finished_child_reads_its_result_from_the_existing_detail_route", async () => {
+    // Arrange: the advert stage commits while the experience stage still runs, then every stage
+    // commits and the operation names the gap run its result belongs to.
+    let reads = 0;
+    const recorder = serve({
+      operationStart: () => queuedReview(),
+      operationStatus: () => {
+        reads += 1;
+        return reads === 1
+          ? jsonResponse(
+              200,
+              successBody(
+                reviewOperation({
+                  state: "running",
+                  revision: 2,
+                  steps: advertFinishedCandidateRunning(),
+                }),
+              ),
+            )
+          : jsonResponse(
+              200,
+              successBody(
+                reviewOperation({
+                  state: "complete",
+                  revision: 3,
+                  steps: everyStageFinished(),
+                  resultRunId: GAPS_RUN_ID,
+                }),
+              ),
+            );
+      },
+    });
+    renderRoute("/app/journey/review");
+
+    // Act
+    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+
+    // Assert: the finished advert step is read from the requirements route at its child run, and
+    // its panel renders while the rest of the operation is still running.
+    const requirements = await screen.findByRole("region", { name: "Requirements" });
+    expect(
+      within(requirements).getByRole("heading", { name: /build deterministic fixtures/ }),
+    ).toBeDefined();
+    expect(recorder.requirements.map((read) => read.url)).toEqual([
+      requirementsPathOf(JOB_RUN_ID),
+    ]);
+
+    // Assert: the completed operation is read from the gaps route at its own child run, exactly as
+    // the serial chain reads a committed gap analysis.
+    const mappings = await screen.findByRole("region", { name: "Candidate mappings" });
+    expect(within(mappings).getByRole("heading", { name: SKILL_ID })).toBeDefined();
+    await waitFor(() => {
+      expect(recorder.gaps.map((read) => read.url)).toEqual([gapsPathOf(GAPS_RUN_ID)]);
+    });
+
+    // Assert: the correction and review controls the page already had are on screen, and the
+    // progress region reports the server's completion rather than a stage still running.
+    await screen.findByRole("heading", { name: "Review decisions" });
+    await progressRegionShowing("The review has finished.");
+  });
+
+  it("test_reload_reattaches_only_the_summary_pinned_to_the_selected_snapshots", async () => {
+    // Arrange: the journey's latest operation analysed another saved advert, so it is not this
+    // selection's operation and may not be shown as its progress.
+    const foreign = serve({
+      latestReview: () =>
+        jsonResponse(
+          200,
+          successBody(
+            reviewOperation({
+              state: "running",
+              revision: 2,
+              steps: bothChildrenRunning(),
+              inputs: [
+                { source_id: "source:0190f3a0-d000-7000-8000-abcdefabcdef", version: 1 },
+                { source_id: CANDIDATE_INPUT_ID, version: 1 },
+              ],
+            }),
+          ),
+        ),
+    });
+    renderRoute("/app/journey/review");
+
+    // Act: the mount reattach read answers with that other operation.
+    await screen.findByRole("button", { name: "Start the analyses" });
+    await waitFor(() => {
+      expect(foreign.operations.filter((request) => request.url === LATEST_REVIEW_PATH)).toHaveLength(
+        1,
+      );
+    });
+
+    // Assert: nothing was adopted or dispatched, so the page stays idle.
+    const idle = screen.getByRole("region", { name: "Analysis progress" });
+    expect(within(idle).getByRole("status").textContent).toBe("No analysis has been started.");
+    expect(foreign.operations.filter((request) => request.url === OPERATION_STATUS_PATH)).toHaveLength(
+      0,
+    );
+    expect(
+      foreign.operations.filter(
+        (request) => request.url === OPERATIONS_PATH && request.method === "POST",
+      ),
+    ).toHaveLength(0);
+    cleanup();
+
+    // Arrange: a reload on the same selection, whose latest operation pins exactly these snapshots.
+    const reattached = serve({
+      latestReview: () =>
+        jsonResponse(
+          200,
+          successBody(
+            reviewOperation({ state: "running", revision: 2, steps: bothChildrenRunning() }),
+          ),
+        ),
+      operationStatus: () =>
+        jsonResponse(
+          200,
+          successBody(
+            reviewOperation({ state: "running", revision: 2, steps: bothChildrenRunning() }),
+          ),
+        ),
+    });
+    renderRoute("/app/journey/review");
+
+    // Assert: the pinned operation's progress is shown without a new dispatch.
+    await progressRegionShowing("The advert is waiting for the model.");
+    await waitFor(() => {
+      expect(
+        reattached.operations.filter((request) => request.url === OPERATION_STATUS_PATH).length,
+      ).toBeGreaterThanOrEqual(1);
+    });
+    expect(
+      reattached.operations.filter(
+        (request) => request.url === OPERATIONS_PATH && request.method === "POST",
+      ),
+    ).toHaveLength(0);
+    expect(reattached.starts).toHaveLength(0);
+  });
+
+  it("test_a_double_activation_creates_one_operation", async () => {
+    // Arrange: hold the operation start until the test has activated the control twice.
+    const gate = deferred();
+    const recorder = serve({
+      operationStart: async () => {
+        await gate.promise;
+        return queuedReview();
+      },
+      operationStatus: () =>
+        jsonResponse(
+          200,
+          successBody(
+            reviewOperation({ state: "running", revision: 2, steps: bothChildrenRunning() }),
+          ),
+        ),
+    });
+    renderRoute("/app/journey/review");
+
+    // Act: two activations while the first request is still in flight.
+    const start = await screen.findByRole("button", { name: "Start the analyses" });
+    fireEvent.click(start);
+    fireEvent.click(screen.getByRole("button", { name: "Analysing" }));
+
+    // Assert: the control reports the pending activation and one operation was sent.
+    await waitFor(() => {
+      expect(
+        recorder.operations.filter(
+          (request) => request.url === OPERATIONS_PATH && request.method === "POST",
+        ),
+      ).toHaveLength(1);
+    });
+    gate.release();
+
+    // Assert: the joined activation still produces one operation and no serial start.
+    await progressRegionShowing("The advert is waiting for the model.");
+    expect(
+      recorder.operations.filter(
+        (request) => request.url === OPERATIONS_PATH && request.method === "POST",
+      ),
+    ).toHaveLength(1);
+    expect(recorder.starts).toHaveLength(0);
+  });
+
+  it("test_a_missing_additive_route_keeps_the_existing_serial_chain", async () => {
+    // Arrange: this build answers the additive routes as absent and keeps its serial analysis routes.
+    const recorder = serve();
+    renderRoute("/app/journey/review");
+
+    // Act: start the review, which probes the additive route once before falling back.
+    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    await screen.findByRole("region", { name: "Candidate mappings" });
+
+    // Assert: the three serial starts ran in the same order, over the same routes, with the same
+    // result reads the page made before the additive route existed.
+    expect(recorder.starts.map(kindOf)).toEqual(["job", "candidate", "gaps"]);
+    expect(recorder.statuses.map((read) => read.url)).toEqual([
+      statusPathOf(JOB_RUN_ID),
+      statusPathOf(CANDIDATE_RUN_ID),
+      statusPathOf(GAPS_RUN_ID),
+    ]);
+    expect(recorder.requirements.map((read) => read.url)).toEqual([requirementsPathOf(JOB_RUN_ID)]);
+    expect(recorder.gaps.map((read) => read.url)).toEqual([gapsPathOf(GAPS_RUN_ID)]);
+
+    // Assert: the additive route was probed once on mount and once on the start, and no durable
+    // operation exists.
+    expect(recorder.operations.filter((request) => request.url === LATEST_REVIEW_PATH)).toHaveLength(
+      1,
+    );
+    expect(
+      recorder.operations.filter(
+        (request) => request.url === OPERATIONS_PATH && request.method === "POST",
+      ),
+    ).toHaveLength(1);
+
+    // Assert: the page's own serial progress and its copy are the ones on screen.
+    const progress = screen.getByRole("region", { name: "Analysis progress" });
+    await waitFor(() => {
+      expect(within(progress).getByRole("status").textContent).toContain(
+        "All three analyses finished.",
+      );
+    });
+  });
+
+  it("test_the_progress_region_announces_once_and_honours_reduced_motion", async () => {
+    // Arrange: every status read reports the same phase at a newer revision, which is the repeat a
+    // poll of a long stage produces.
+    let reads = 0;
+    const recorder = serve({
+      operationStart: () => queuedReview(),
+      operationStatus: () => {
+        reads += 1;
+        return jsonResponse(
+          200,
+          successBody(
+            reviewOperation({
+              state: "running",
+              revision: reads + 1,
+              steps: bothChildrenRunning(),
+            }),
+          ),
+        );
+      },
+    });
+    renderRoute("/app/journey/review");
+
+    // Act: start the review and wait for the first announced milestone.
+    fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+    const progress = await progressRegionShowing("The advert is waiting for the model.");
+    const status = within(progress).getByRole("status");
+    expect(progress.getAttribute("aria-busy")).toBe("true");
+    const mutations: MutationRecord[] = [];
+    const observer = new MutationObserver((records) => {
+      mutations.push(...records);
+    });
+    observer.observe(status, { childList: true, characterData: true, subtree: true });
+
+    // Act: a later poll reports the same phase again.
+    await waitFor(() => {
+      expect(
+        recorder.operations.filter((request) => request.url === OPERATION_STATUS_PATH).length,
+      ).toBeGreaterThanOrEqual(2);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Assert: no text changed, so the milestone was announced once.
+    expect(mutations).toHaveLength(0);
+    expect(status.textContent).toBe("The advert is waiting for the model.");
+
+    // Assert: the region shows no percentage, no native progress value and no inline motion, and the
+    // stylesheet it is written to declares no animation or transition to reduce.
+    expect(progress.querySelectorAll("[style]")).toHaveLength(0);
+    expect(progress.querySelector("progress")).toBeNull();
+    expect(progress.querySelector("[aria-valuenow]")).toBeNull();
+    const css = await readProgressStylesheet();
+    expect(css).not.toBeNull();
+    const declarations = (css ?? "").replace(/\/\*[\s\S]*?\*\//gu, "");
+    expect(declarations).not.toMatch(/animation/iu);
+    expect(declarations).not.toMatch(/transition/iu);
+    expect(declarations).not.toMatch(/@keyframes/iu);
+    observer.disconnect();
   });
 });
