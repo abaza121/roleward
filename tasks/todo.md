@@ -229,11 +229,14 @@ Likely files — `src/components/PrimaryNavigation.tsx`, `PrimaryNavigation.modu
 
 ### LR-15 — Clarify the existing assessment handoff
 
-- [ ] **B · 1–1.5 h · M · LR-10.** Make the answer, criteria, submission, rubric feedback and retry sequence legible in the existing assessment view. Preserve the frozen activity, lesson, source and rubric references at the boundary.
-- [ ] **Accept** when learners can inspect criteria before submitting, review feedback and find the next action or retry. Failed submission gives recoverable feedback and older attempts and assistance history remain inspectable as supported.
-- [ ] **Verify** `npm run test -- --run src/features/assessment src/features/notebook` and the assessment handoff in `i5-journey.spec.ts`, including a recoverable failure case in the focused suite.
+- [x] **B · 1–1.5 h · M · LR-10.** Make the answer, criteria, submission, rubric feedback and retry sequence legible in the existing assessment view. Preserve the frozen activity, lesson, source and rubric references at the boundary.
+- [x] **Accept** when learners can inspect criteria before submitting, review feedback and find the next action or retry. Failed submission gives recoverable feedback and older attempts and assistance history remain inspectable as supported.
+- [x] **Verify** `npm run test -- --run src/features/assessment src/features/notebook` and the assessment handoff in `i5-journey.spec.ts`, including a recoverable failure case in the focused suite.
 
 Likely files — `src/features/assessment/AssessmentPage.tsx`, `AssessmentPage.module.css`, `AssessmentPage.test.tsx`, `src/features/notebook/AssessmentLink.tsx`.
+
+**Evidence.** Lane D `71b5585`, merged (see log). The ready view states one five-step sequence in **How this works**, keeps the criteria before the form (not behind a disclosure), labels the attempt region, and adds one sentence plus a **Filed record** provenance row to the judgement naming the judgement and attempt identifiers — it does not invent an older-attempt list the read does not publish. Frozen target values and the rubric identifier are printed verbatim; a failed submission keeps the answer and the same submit control; a refused session keeps its no-retry state. Integration `npm run test -- --run src/features/assessment src/features/notebook` → 159 passed.
+
 
 ### LR-16 — Put the export action first
 
@@ -311,6 +314,7 @@ records what this run merged; a checked `todo-infer.md` card without a row here 
 | INF-E02 | A `oystercatcher` | `13984db` | `857e987` | merged; 105 focused tests; 11 closed scope samples over the lesson case and its two pinned passages |
 | INF-C03 | E `sandworm` | `c2cf26a` | `50df146` | merged; 53 adapter+telemetry tests; stream observation with TTFT None when no content delta, usage None when unreported, assembled text through the same strict validation |
 | INF-C04 | E `sandworm` | — | — | dispatched: scripted benchmark CLI |
+| INF-E04 | A `oystercatcher` | — | — | dispatched: pack-to-lesson arrangement benchmark |
 | INF-B03 | G `prawn` | — | — | dispatched: goal advert progress from the durable contract, with the synchronous fallback |
 
 ### Repair cards
