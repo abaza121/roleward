@@ -293,8 +293,9 @@ No new `ErrorCode`; refusals use the closed set (`NOT_FOUND`, `STALE_VERSION`, `
   `IS_SPECIALISATION_OF` edges over the 45 entries with basis, provenance and condition; acyclic and
   endpoint-valid under the existing validator.
 - `backend/roleward/engine/goal_templates.v1.json`: role, project and new-stack templates across
-  backend, CUDA/GPU and game engineering; each target is a canonical `skill:`/`concept:` id with
-  priority, depth, rationale and provenance; no target outside the catalogue.
+  backend, CUDA/GPU and game engineering; each target is a canonical `skill:` id with priority, depth, rationale and provenance
+  (a concept is a graph node, not a goal target: `GoalTarget` and `PathStep` are skill-only, and the
+  loader refuses a concept target); no target outside the catalogue.
 - Both load through the engine's read-only loader, are hashed in `evaluations/manifests/`, and pin a
   document version on the goal and the path. The frozen `knowledge_seed.v1.json` bytes do not change.
 

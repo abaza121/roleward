@@ -132,18 +132,43 @@ contradiction is material *to this projection* (only a demonstration can be cont
 claimed-material review of a judgement the projection does not demonstrate therefore records itself
 without downgrading anything, and no rule here has to guess.
 
+Observations are minted, resolved and never confirmed
+----------------------------------------------------
+A validated proposal's observations used to be dropped on commit: the judgement was written with
+`observation_ids=()` and the signal the assessor noticed left no trace. `assess_attempt` now mints
+one `suspected` `Observation` per validated proposal through the evidence policy's own
+`mint_observations`, so there is one shape of observation record in the repository and not a second
+one invented here. IDD §5.3 stores observations with "evidence, applicability and status", and a
+single weak signal is suspected rather than a permanent label, so `observation_ids` names the rows
+the commit wrote and the judging attempt is their reference even when the judgement minted no
+evidence.
+
+The card originally said nothing here moves a skill state. That is not true of the I4 fold and the
+correction is deliberate (Q-I5-014): the fold treats a **live** suspected `possible_misconception`
+about a demonstrated skill as material conflict (IDD §5.2 "Material disagreement"), so persisting a
+suspicion can legitimately show `needs_review`. The honest rule is therefore two halves, and both
+live here: a suspicion the assessor raised stays `suspected` and may hold the skill in review, and a
+later assessment whose published aggregate is `met` resolves every live suspected observation for
+the skills this activity's objectives target. Nothing confirms one. A suspicion with no later `met`
+assessment keeps the skill in review, which is the honest outcome rather than a tidied one.
+
+One transaction writes the evaluation, the observations it minted and the resolutions it caused
+through `EvaluationCommitStore`, a port beside `AttemptStore` that an adapter implements over the
+record store's own `write_record_version`. No encoder is duplicated: the port exists because
+`RecordStore` has no multi-record transaction and this card may not widen it, and because a partial
+commit would leave an evaluation naming observations that were never stored.
+
 What this module does not do
 ----------------------------
 It does not open a connection, run SQL, read a clock of its own, mint a review identifier of its own
 or import an adapter. Records come through `RecordStore`, the lesson and its frozen rubric through
-the I3.05 `LessonStore` port (read only), and attempts plus the replay guard through `AttemptStore`,
-which X.10 implements. It persists no observation: validating the proposal's observations is this
-card's scope, and minting suspected observations with their evidence links is the I4 evidence-policy
-step. It also does not yet implement the replay guard for an assessment: the registered payload
-carries a replay key, but a key lookup and an atomic evaluation commit are an `EvaluationStore` port
-X.10 must add beside the existing attempt adapter if the replay case T21 is required. It commits no
-review note either: the review operation and its superseding resolution live in the I4.04 evidence
-policy, because they reproject the state this module's judgement is folded into.
+the I3.05 `LessonStore` port (read only), attempts plus the replay guard through `AttemptStore`,
+and the one multi-record commit through `EvaluationCommitStore`, which X.10 implements. It confirms
+no observation and resolves one only under a later `met` aggregate. It also does not yet implement
+the replay guard for an assessment: the registered payload carries a replay key, but a key lookup
+and the receipt file are the mounting card's job. It commits no review note: the review operation
+and its superseding resolution live in the I4.04 evidence policy, because they reproject the state
+this module's judgement is folded into.
 """
 
 from __future__ import annotations
@@ -171,6 +196,7 @@ from roleward.engine.contracts.assessment import (
     Observation,
     ObservationKind,
     ObservationProposal,
+    ObservationStatus,
     ReadinessCoverage,
     ReadinessItem,
     ReadinessReport,
@@ -196,6 +222,7 @@ from roleward.engine.contracts.ids import (
     EvaluationId,
     EvidenceId,
     ObjectiveId,
+    ObservationId,
     PlanId,
     RequirementId,
     RubricId,
@@ -897,6 +924,150 @@ class _AssessorView:
     references: tuple[PassageRecord, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class EvaluationCommit:
+    """Everything one assessment commit writes, prepared before the transaction opens.
+
+    A plain value: the evaluation, the observations this judgement minted and the observations a
+    later adequate judgement resolved. It holds no connection, no clock and no callback, so the
+    model call and every derivation happen before the commit path opens a write transaction.
+
+    Attributes:
+        evaluation: The validated judgement to store at record version 1 of its own identifier.
+        observations: The `suspected` observations minted for this judgement, each at version 1 of
+            its own identifier. Empty when the proposal stated none.
+        resolved: The live suspected observations this judgement resolved, each already carrying its
+            next version's payload with the `resolved` status. Empty unless the aggregate was `met`.
+        expected_versions: The exact version each resolved observation currently stands at, keyed by
+            identifier, so the adapter refuses a concurrent write instead of overwriting one. Empty
+            when nothing is resolved.
+    """
+
+    evaluation: Evaluation
+    observations: tuple[Observation, ...] = ()
+    resolved: tuple[Observation, ...] = ()
+    expected_versions: Mapping[ObservationId, int] = MappingProxyType({})
+
+    def __post_init__(self) -> None:
+        """Refuse a commit whose three parts cannot describe one judgement.
+
+        Raises:
+            ValueError: If the evaluation does not name exactly the observations this commit mints,
+                if a resolved record is not `resolved`, if a minted record is not `suspected`, or if
+                the expected versions do not cover every resolved record. Each case would write a
+                judgement and a record that disagree, which is worse than writing neither.
+        """
+        minted = tuple(sorted(observation.id for observation in self.observations))
+        if tuple(sorted(self.evaluation.observation_ids)) != minted:
+            raise ValueError(
+                "an evaluation names exactly the observations its own commit mints; a judgement "
+                "that named another set would point at a record this transaction never wrote."
+            )
+        for observation in self.observations:
+            if observation.status is not ObservationStatus.SUSPECTED:
+                raise ValueError(
+                    "an assessment mints suspected observations only; IDD §5.3 keeps a single "
+                    "signal from becoming a permanent or confirmed label."
+                )
+        for observation in self.resolved:
+            if observation.status is not ObservationStatus.RESOLVED:
+                raise ValueError(
+                    "a resolved observation carries the resolved status; anything else would "
+                    "rewrite a live suspicion into a state this judgement did not decide."
+                )
+        if set(self.expected_versions) != {record.id for record in self.resolved}:
+            raise ValueError(
+                "expected_versions names every resolved observation exactly once, so the adapter "
+                "can refuse a concurrent write instead of overwriting one."
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class CommittedEvaluation:
+    """What one `EvaluationCommitStore.commit_evaluation` call wrote, hash-verified.
+
+    Attributes:
+        evaluation: The stored judgement, read back through the record store.
+        observations: The stored `suspected` observations, in identifier order.
+        resolved: The stored `resolved` observations, in identifier order.
+    """
+
+    evaluation: Evaluation
+    observations: tuple[Observation, ...]
+    resolved: tuple[Observation, ...]
+
+
+@runtime_checkable
+class StoredObservation(Protocol):
+    """One live suspected observation and the version it currently stands at.
+
+    The version is what makes a resolution a compare-and-set rather than an overwrite: a concurrent
+    assessment that already resolved the same suspicion must not be silently overwritten.
+    """
+
+    @property
+    def observation(self) -> Observation:
+        """Return the stored suspected observation."""
+        ...
+
+    @property
+    def version(self) -> RecordVersion:
+        """Return the record version the observation currently stands at."""
+        ...
+
+
+class EvaluationCommitStore(Protocol):
+    """The scope-filtered observation reads and the one multi-record assessment commit.
+
+    ADR-002 makes the record store the only authoritative write route, but `RecordStore` has no
+    multi-record transaction: an evaluation naming observations that a separate write never stored
+    would be a judgement pointing at nothing. This port is the seam that makes the pair atomic. The
+    adapter owns the SQL and reuses the record store's own `write_record_version`, so no encoder,
+    version rule or scope filter is restated. It lives here rather than in `ports/store.py` because
+    the store port is the generic record surface while this write belongs to one operation.
+    """
+
+    def live_suspected_observations(
+        self, scope: Scope, skill_ids: Collection[SkillId]
+    ) -> tuple[StoredObservation, ...]:
+        """Read every live suspected observation about one set of skills in the scope.
+
+        Args:
+            scope: Owner and journey the observations must be visible in.
+            skill_ids: Canonical skills this assessment's activity targets. An observation naming
+                another skill, a concept only, or no skill at all is not a resolution candidate: a
+                judgement for one activity never retires a suspicion about a skill it did not judge.
+
+        Returns:
+            The candidate records with their current versions, in identifier order so the commit is
+            deterministic. Empty when the scope holds none.
+
+        Raises:
+            InvalidDocumentFailure: If a stored observation row does not decode as an observation.
+        """
+        ...
+
+    def commit_evaluation(self, scope: Scope, request: EvaluationCommit) -> CommittedEvaluation:
+        """Write one judgement, its observations and its resolutions in one short transaction.
+
+        Args:
+            scope: Owner and journey every row is scoped to; the row's scope columns come from here.
+            request: The prepared judgement, minted observations and resolved observations.
+
+        Returns:
+            The stored records, each read back hash-verified through the record store's own codec.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` when a resolved observation moved since it was read,
+                or when an identifier this commit creates already exists. Nothing is written either
+                way.
+            NotFoundFailure: If the scope names a journey this owner does not have.
+            InvalidDocumentFailure: If a row cannot be stored as, or read back as, its contract.
+            ValueError: If the request is malformed; a caller defect, not a learner outcome.
+        """
+        ...
+
+
 def assess_attempt(
     scope: Scope,
     payload: AssessAttemptPayload,
@@ -908,6 +1079,8 @@ def assess_attempt(
     gateway: ModelGateway,
     clock: Callable[[], datetime],
     new_evaluation_id: Callable[[], EvaluationId],
+    evaluations: EvaluationCommitStore | None = None,
+    new_observation_id: Callable[[], ObservationId] | None = None,
     proposal_model: type[StrictModel] = AssessorProposal,
     limits: GenerationLimits = ASSESSOR_GENERATION_LIMITS,
 ) -> Evaluation:
@@ -916,16 +1089,18 @@ def assess_attempt(
     The order is observable and is the card's contract: refuse a caller defect, read the attempt and
     the records it pins, refuse a rubric that moved under it, render the minimal view, call the
     model outside every transaction, validate the proposal against the rubric and the stored
-    response, compute the aggregate with the published rules, then commit exactly one evaluation and
-    read it back hash-verified. Every refusal happens before the single write, so a rejected
-    proposal leaves no evaluation behind.
+    response, compute the aggregate with the published rules, then commit the judgement, the
+    observations it minted and any resolution it caused in one transaction, and read them back
+    hash-verified. Every refusal happens before the single write, so a rejected proposal leaves no
+    evaluation and no observation behind.
 
     Args:
         scope: Journey-scoped authorisation; an evaluation belongs to the journey's attempt.
         payload: Registered `assess_attempt` payload: the attempt to judge and a replay key.
         run_id: `run:<uuid7>` operation run that made the assessment, recorded on the provenance.
-        records: Scope-filtered record store the activity, objectives, rubric and pack are read from
-            and the evaluation is written through.
+        records: Scope-filtered record store the activity, objectives, rubric and pack are read
+            from. The evaluation itself is written through `evaluations`, because a judgement and
+            the observations it names must land in one transaction.
         lessons: The I3.05 lesson port, read only: the exact lesson version and its cited passages.
         attempts: Scope-filtered attempt rows; the attempt is read by its identifier.
         gateway: Model gateway the assessor proposal is generated through. The engine treats its
@@ -933,6 +1108,13 @@ def assess_attempt(
         clock: Callable returning the assessment instant; it must be timezone-aware.
         new_evaluation_id: Authority that mints the `evaluation:<uuid7>` identifier. It is called
             only when an evaluation will be committed.
+        evaluations: The multi-record commit port: it reads the live suspected observations a `met`
+            aggregate resolves and writes the judgement with everything it names in one short
+            transaction. `None` keeps the observation-free path: the judgement is written through
+            `records.put` with no observations, which is what a caller that has not composed the
+            port gets rather than a judgement naming rows nobody stored.
+        new_observation_id: Authority that mints each `observation:<uuid7>` identifier. It is called
+            only for a proposal that stated observations, and only after every refusal has passed.
         proposal_model: Strict output model the gateway must satisfy. It is `AssessorProposal` for a
             production composition; the scripted fixture family records a rejection case under its
             own registered schema name, and that name is the adapter's case selector (X.06). A
@@ -941,14 +1123,17 @@ def assess_attempt(
 
     Returns:
         The stored evaluation, read back from the immutable record with its aggregate computed by
-        `aggregate_criterion_results`.
+        `aggregate_criterion_results` and `observation_ids` naming the suspected observations this
+        commit wrote.
 
     Raises:
         ValueError: If the scope is not journey-scoped, the payload is not an
             `AssessAttemptPayload`, the proposal model is not an `AssessorProposal` subclass, the
             limits are not one `GenerationLimits`, the clock is not callable, the run identifier is
             not a `run:<uuid7>` value, or the identifier factory returns something that is not an
-            `evaluation:<uuid7>` value. Caller defects, refused before anything is read.
+            `evaluation:<uuid7>` value. Caller defects, refused before anything is read. Also if
+            `evaluations` is given without `new_observation_id`: a port that writes observations
+            with no way to mint one is a composition defect.
         NotFoundFailure: If the attempt, its activity, its objective, its exact lesson version, its
             rubric or the pack it pins is not visible in the scope. A foreign attempt and an
             unknown one raise the identical failure.
@@ -961,13 +1146,18 @@ def assess_attempt(
         ProviderFailure: `INVALID_MODEL_OUTPUT` when the gateway's own bounded repair fails, or when
             it reports provenance this operation cannot record.
         InvalidDocumentFailure: If a stored record or lesson row does not decode, names another
-            identifier, or the committed evaluation cannot be read back as the one written. The last
+            identifier, or the committed records cannot be read back as the ones written. The last
             case is a stored-content defect, not a learner outcome.
     """
     if scope.journey_id is None:
         raise ValueError("assess_attempt needs a journey-scoped Scope")
     if type(payload) is not AssessAttemptPayload:
         raise ValueError("assess_attempt needs one AssessAttemptPayload")
+    if evaluations is not None and new_observation_id is None:
+        raise ValueError(
+            "assess_attempt needs an observation identifier factory when it is given the commit "
+            "port; a port that writes observations with no way to mint one cannot be satisfied."
+        )
     try:
         if not issubclass(proposal_model, AssessorProposal):
             raise ValueError("an assessor proposal model must be an AssessorProposal subclass")
@@ -1017,26 +1207,77 @@ def assess_attempt(
             field="criterion_results",
         ) from error
 
-    evaluation = Evaluation(
-        id=_minted_evaluation_id(new_evaluation_id),
-        attempt_id=attempt.id,
-        activity_id=attempt.activity_id,
-        rubric_id=rubric.id,
-        rubric_version=rubric.version,
-        criterion_results=proposal.criterion_results,
-        aggregate=aggregate,
-        # Observations are validated here and minted by the evidence-policy step: this card writes
-        # the judgement, not a second learner record.
-        observation_ids=(),
-        feedback=proposal.feedback,
-        provenance=_evaluation_provenance(
-            prompt_version=generation.prompt_version,
-            model_version=generation.model_version,
-            run_id=operation_run,
-        ),
-        evaluated_at=instant,
+    # The identifier is minted once here and reused, so the judgement and the records it names
+    # cannot disagree about which assessment they belong to.
+    evaluation_id = _minted_evaluation_id(new_evaluation_id)
+    provenance = _evaluation_provenance(
+        prompt_version=generation.prompt_version,
+        model_version=generation.model_version,
+        run_id=operation_run,
     )
-    return _commit_evaluation(records, scope, evaluation, instant)
+
+    def _judgement(observation_ids: tuple[ObservationId, ...]) -> Evaluation:
+        """Build the validated judgement naming the observations one commit writes.
+
+        Args:
+            observation_ids: The suspected observations this commit minted, each once and sorted.
+
+        Returns:
+            The immutable judgement, with the runtime-computed aggregate and the reported
+            provenance.
+        """
+        return Evaluation(
+            id=evaluation_id,
+            attempt_id=attempt.id,
+            activity_id=attempt.activity_id,
+            rubric_id=rubric.id,
+            rubric_version=rubric.version,
+            criterion_results=proposal.criterion_results,
+            aggregate=aggregate,
+            observation_ids=observation_ids,
+            feedback=proposal.feedback,
+            provenance=provenance,
+            evaluated_at=instant,
+        )
+
+    if evaluations is None:
+        # No commit port means no observation write, so the judgement names none: minting here
+        # would create a row outside every transaction and leave the judgement pointing at it
+        # through a second, unrelated write. A composition that wants observations composes the
+        # port; this path is the observation-free one it replaces.
+        return _commit_evaluation(records, scope, _judgement(()), instant)
+
+    # The observations are minted from the validated proposal through the evidence policy's own
+    # helper, so this module never invents a second observation shape. A proposal with no evidence
+    # still rests on the judging attempt: that is what makes the signal reviewable later (IDD §5.3).
+    observations = _minted_observations(
+        evaluation=_judgement(()),
+        attempt=attempt,
+        proposals=proposal.observations,
+        applicability=_observation_applicability(activity, rubric, attempt),
+        new_observation_id=new_observation_id,
+    )
+    evaluation = _judgement(tuple(sorted(observation.id for observation in observations)))
+    resolved = _resolved_observations(
+        evaluations=evaluations,
+        scope=scope,
+        aggregate=aggregate,
+        skill_ids=frozenset(_targeted_skills(objectives)),
+    )
+    committed = evaluations.commit_evaluation(
+        scope,
+        EvaluationCommit(
+            evaluation=evaluation,
+            observations=observations,
+            resolved=tuple(record for record, _ in resolved),
+            expected_versions=MappingProxyType(
+                {record.id: version for record, version in resolved}
+            ),
+        ),
+    )
+    return _require_committed_evaluation(
+        committed, evaluation=evaluation, observations=observations, resolved=resolved
+    )
 
 
 def validated_assessor_proposal(
@@ -1724,6 +1965,211 @@ def _minted_evaluation_id(new_evaluation_id: Callable[[], EvaluationId]) -> Eval
         raise ValueError(
             "the evaluation identifier factory returned a value D-04 does not allow"
         ) from error
+
+
+def _minted_observations(
+    *,
+    evaluation: Evaluation,
+    attempt: Attempt,
+    proposals: Sequence[ObservationProposal],
+    applicability: str,
+    new_observation_id: Callable[[], ObservationId] | None,
+) -> tuple[Observation, ...]:
+    """Mint one suspected observation per validated proposal, through the evidence policy.
+
+    The evidence policy owns the one observation shape: it has no status parameter, so a single
+    answer cannot confirm its own suspicion, and it links the judging attempt even when the
+    judgement minted no evidence. This module delegates rather than building a second shape, so the
+    two callers of that record cannot drift.
+
+    Args:
+        evaluation: The judgement being committed, which must describe `attempt`.
+        attempt: The immutable attempt the judgement was made from.
+        proposals: Validated observation proposals, in the order the judgement stated them.
+        applicability: Where the observations apply (IDD §5.3).
+        new_observation_id: Authority that mints each identifier. It is called only for a proposal
+            that survived validation, so a refused proposal mints nothing.
+
+    Returns:
+        One `suspected` observation per proposal, in proposal order; empty when none was stated.
+
+    Raises:
+        ValueError: If a proposal was stated but no identifier factory was supplied, or the evidence
+            policy refuses the link between the judgement and the attempt.
+        InvalidDocumentFailure: If the evaluation does not describe the attempt.
+    """
+    if not proposals:
+        # A judgement that noticed nothing mints nothing, so the factory is never called and an
+        # observation-free assessment needs no identifier authority at all.
+        return ()
+    if new_observation_id is None:
+        raise ValueError(
+            "an assessment whose proposal states observations needs an observation identifier "
+            "factory; without one the signal the assessor noticed could not be stored."
+        )
+    # Imported here rather than at module scope: the evidence policy imports this module for the
+    # review-note codec, so a module-level import would make the two cyclic.
+    from roleward.engine.runtime.evidence import mint_observations  # noqa: PLC0415
+
+    return mint_observations(
+        evaluation=evaluation,
+        attempt=attempt,
+        proposals=proposals,
+        # This card mints no evidence: the accepted-evidence records are the mounting composition's
+        # job, after the judgement is committed. A suspicion therefore rests on the attempt alone.
+        evidence_ids=(),
+        applicability=applicability,
+        new_observation_id=new_observation_id,
+    )
+
+
+def _observation_applicability(activity: Activity, rubric: Rubric, attempt: Attempt) -> str:
+    """Render where one assessment's observations apply, from engine-chosen values only.
+
+    IDD §5.3 requires applicability so a reader can tell what a note is about. The proposal carries
+    its own applicability per observation and that is what is stored; this value is the fallback
+    the evidence policy records for the whole set and names only records and ordinals this runtime
+    already holds, never model prose.
+
+    Args:
+        activity: The activity the judged attempt answers.
+        rubric: The frozen rubric the attempt was judged against.
+        attempt: The immutable attempt the observations were noticed in.
+
+    Returns:
+        A one-line description naming the activity, the rubric version and the attempt ordinal.
+    """
+    return (
+        f"{activity.id} attempt {attempt.attempt_number} judged against {rubric.id} "
+        f"version {rubric.version}"
+    )
+
+
+def _targeted_skills(objectives: Sequence[LearningObjective]) -> tuple[SkillId, ...]:
+    """Collect the canonical skills one activity's objectives target.
+
+    A `concept:` target is left out: a resolution retires a suspicion about a *skill*, and an
+    observation that names only a concept says nothing about a skill's state. The result is sorted
+    and de-duplicated so the read that looks for candidates is deterministic.
+
+    Args:
+        objectives: The activity's objectives, with the lesson's own included.
+
+    Returns:
+        Each targeted skill once, in identifier order.
+    """
+    return tuple(
+        sorted({objective.target_id for objective in objectives if "skill:" in objective.target_id})
+    )
+
+
+def _resolved_observations(
+    *,
+    evaluations: EvaluationCommitStore | None,
+    scope: Scope,
+    aggregate: RubricOutcome,
+    skill_ids: frozenset[SkillId],
+) -> tuple[tuple[Observation, RecordVersion], ...]:
+    """Decide which live suspicions this judgement resolves, without writing anything.
+
+    Engine Spec §5.4 and IDD §5.3 allow a later adequate answer to resolve a suspicion, and this is
+    the one place that decides it: an aggregate other than `met` resolved nothing, so a weak or
+    partial judgement leaves every suspicion exactly where it was. Only `met` retires them, and
+    only for the skills this activity's own objectives target, because a judgement for one activity
+    never retires a suspicion about a skill it did not judge. Nothing is ever confirmed.
+
+    Args:
+        evaluations: The commit port whose candidate read is used, or `None` when the caller has no
+            port and therefore writes no observations to resolve.
+        scope: Owner and journey the candidates must be visible in.
+        aggregate: The aggregate this judgement published.
+        skill_ids: Canonical skills this activity's objectives target.
+
+    Returns:
+        One `(record, expected_version)` pair per resolved suspicion, in identifier order: the
+        record carries the `resolved` status and the next version's payload, and the version is the
+        one it currently stands at, so the adapter refuses a concurrent write. Empty when the
+        aggregate is not `met`, the port is absent, or no live suspicion exists.
+
+    Raises:
+        InvalidDocumentFailure: If a stored observation row does not decode.
+    """
+    if evaluations is None or aggregate is not RubricOutcome.MET or not skill_ids:
+        return ()
+    candidates = evaluations.live_suspected_observations(scope, skill_ids)
+    resolved: list[tuple[Observation, RecordVersion]] = []
+    for candidate in candidates:
+        observation = candidate.observation
+        if observation.status is not ObservationStatus.SUSPECTED:
+            continue
+        resolved.append(
+            (
+                Observation(
+                    id=observation.id,
+                    kind=observation.kind,
+                    statement=observation.statement,
+                    concept_id=observation.concept_id,
+                    skill_id=observation.skill_id,
+                    # Erased. History: the record keeps its evidence and attempt references, so
+                    # the note stays readable while it stops arguing against the skill.
+                    status=ObservationStatus.RESOLVED,
+                    evidence_ids=observation.evidence_ids,
+                    attempt_ids=observation.attempt_ids,
+                    applicability=observation.applicability,
+                    superseded_by=None,
+                ),
+                candidate.version,
+            )
+        )
+    return tuple(resolved)
+
+
+def _require_committed_evaluation(
+    committed: CommittedEvaluation,
+    *,
+    evaluation: Evaluation,
+    observations: Sequence[Observation],
+    resolved: Sequence[tuple[Observation, RecordVersion]],
+) -> Evaluation:
+    """Prove the adapter stored exactly the records this assessment asked it to write.
+
+    Args:
+        committed: What the commit port read back, hash-verified.
+        evaluation: The judgement this call asked to write.
+        observations: The suspected observations it asked to mint.
+        resolved: The resolutions it asked to record with their expected versions.
+
+    Returns:
+        The stored evaluation, which is the operation's result.
+
+    Raises:
+        InvalidDocumentFailure: If the stored judgement differs from the one written, or the stored
+            observation or resolved sets name another record. Each case is a stored-content defect
+            rather than a learner outcome.
+    """
+    if committed.evaluation != evaluation:
+        raise InvalidDocumentFailure(
+            "the stored evaluation differs from the judgement the commit accepted",
+            record_id=evaluation.id,
+            field="aggregate",
+        )
+    if tuple(sorted(record.id for record in committed.observations)) != tuple(
+        sorted(record.id for record in observations)
+    ):
+        raise InvalidDocumentFailure(
+            "the stored observations are not the ones this judgement minted",
+            record_id=evaluation.id,
+            field="observation_ids",
+        )
+    if tuple(sorted(record.id for record in committed.resolved)) != tuple(
+        sorted(record.id for record, _ in resolved)
+    ):
+        raise InvalidDocumentFailure(
+            "the stored resolutions are not the ones this judgement caused",
+            record_id=evaluation.id,
+            field="observation_ids",
+        )
+    return committed.evaluation
 
 
 def _activity(records: RecordStore, scope: Scope, activity_id: ActivityId) -> Activity:

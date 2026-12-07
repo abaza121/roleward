@@ -341,6 +341,31 @@ async function completeGoalStep(): Promise<void> {
 }
 
 /**
+ * Adds one reviewed catalogue entry to the skills step through its combobox list.
+ *
+ * The picker is a combobox over a listbox rather than a row of Add buttons, so the rail tests choose
+ * an option the way a learner does: focus the search field, arrow to the entry and press Enter. The
+ * accessible name of the option is what the reviewed entry publishes, which is what the assertions
+ * below name.
+ * @param label Reviewed label of the skill to add.
+ */
+async function addSkill(label: string): Promise<void> {
+  const search = await screen.findByRole("combobox", { name: "Find a skill to add" }, STEP_WAIT);
+  search.focus();
+  const options = await screen.findAllByRole("option", {}, STEP_WAIT);
+  const target = options.findIndex((option) =>
+    (option.textContent ?? "").startsWith(label),
+  );
+  if (target < 0) {
+    throw new Error(`${label} is not in the reviewed list`);
+  }
+  for (let step = 0; step <= target; step += 1) {
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+  }
+  fireEvent.keyDown(search, { key: "Enter" });
+}
+
+/**
  * Adds one skill from the catalogue, answers its level and continues.
  * @param label Reviewed label of the skill to add.
  * @param level Accessible name of the level radio to choose.
@@ -349,7 +374,7 @@ async function completeSkillsStep(
   label = "TypeScript",
   level = "Self-reported: used it in a project",
 ): Promise<void> {
-  fireEvent.click(await screen.findByRole("button", { name: `Add ${label}` }, STEP_WAIT));
+  await addSkill(label);
   fireEvent.click(screen.getByRole("radio", { name: level }));
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await screen.findByRole("heading", { level: 2, name: "Availability" }, STEP_WAIT);
@@ -605,7 +630,7 @@ describe("OnboardingRail", () => {
     await completeGoalStep();
 
     // Act
-    fireEvent.click(await screen.findByRole("button", { name: "Add TypeScript" }), STEP_WAIT);
+    await addSkill("TypeScript");
     const group = screen.getByRole("group", { name: "How have you used TypeScript?" });
     const radios = within(group).getAllByRole("radio");
 
@@ -616,7 +641,11 @@ describe("OnboardingRail", () => {
     }
     expect(screen.getByText(/Every level here is self-reported/i)).toBeDefined();
     // Only reviewed entries may be chosen.
-    expect(screen.queryByRole("button", { name: /Add An unreviewed entry/ })).toBeNull();
+    expect(
+      screen
+        .getByRole("listbox", { name: "Reviewed skills to add" })
+        .textContent?.includes("An unreviewed entry"),
+    ).toBe(false);
   });
 
   it("test_the_profile_is_committed_at_the_skills_step", async () => {
@@ -625,7 +654,7 @@ describe("OnboardingRail", () => {
     await waitForAccountStep();
     await signIn();
     await completeGoalStep();
-    fireEvent.click(await screen.findByRole("button", { name: "Add TypeScript" }), STEP_WAIT);
+    await addSkill("TypeScript");
     fireEvent.click(screen.getByRole("radio", { name: "Self-reported: never used it" }));
 
     // Act: Continue is the commit; there is no Save control anywhere on the rail.
@@ -717,7 +746,7 @@ describe("OnboardingRail", () => {
     await waitForAccountStep();
     await signIn();
     await completeGoalStep();
-    fireEvent.click(await screen.findByRole("button", { name: "Add TypeScript" }), STEP_WAIT);
+    await addSkill("TypeScript");
     fireEvent.click(screen.getByRole("radio", { name: "Self-reported: know the basics" }));
 
     // Act
@@ -772,7 +801,7 @@ describe("OnboardingRail", () => {
     await waitForAccountStep();
     await signIn();
     await completeGoalStep();
-    fireEvent.click(await screen.findByRole("button", { name: "Add TypeScript" }), STEP_WAIT);
+    await addSkill("TypeScript");
     fireEvent.click(screen.getByRole("radio", { name: "Self-reported: used it in a project" }));
 
     // Act

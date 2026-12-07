@@ -13,6 +13,11 @@ Rules this module implements
   `knowledge_seed.v1.json`, so a template can never point a learner at a skill the reviewed
   catalogue does not hold (ADR-014 decision 9). An identifier outside `node_ids` stops the load
   instead of being dropped, because a silently shortened template would derive a quieter gap.
+* **Every target is a skill, not a concept.** The seed carries both `skill:` and `concept:` entries,
+  so membership alone would admit a concept. `GoalTemplateTarget.skill_id`, `GoalTarget.skill_id`
+  and `PathStep.skill_id` are all `SkillId` (`^skill:`), so a concept target would load here and
+  then be refused by the goal contract when a goal was derived from the template. The loader
+  therefore requires the `skill:` prefix as well, and refuses a concept target by name.
 * **Priority and depth reuse the contract's own vocabularies.** `RequirementPriority` is the closed
   `essential`/`desirable`/`uncertain` set (Engine Spec §5.2, §5.4; PRD US-02) and `ObjectiveDepth`
   is the non-empty depth string §3.1 describes, so a template target and a job requirement are
@@ -105,6 +110,9 @@ _TEMPLATE_BASES: Final[frozenset[str]] = frozenset({"seed_entries", "authored"})
 
 #: Bases one target may state: taken from a named seed entry, or authored without it.
 _TARGET_BASES: Final[frozenset[str]] = frozenset({"seed_entry", "authored"})
+
+#: Prefix every goal target must carry: the contracts' `SkillId` grammar, not the concept one.
+_SKILL_PREFIX: Final[str] = "skill:"
 
 #: A link, in the two forms a written document would carry one: a scheme or a bare host prefix.
 _URL_PATTERN: Final[re.Pattern[str]] = re.compile(
@@ -709,6 +717,14 @@ def _target(value: object, node_ids: Collection[str], where: str) -> TemplateTar
         raise GoalTemplatesError(
             f"{where} names skill {skill_id!r}, which the committed seed does not carry; a target "
             "resolves to the reviewed catalogue or it is refused (PRD US-24, ADR-014 decision 9)."
+        )
+    # Membership is wider than a target may be: the seed holds concepts too, and both
+    # `GoalTarget.skill_id` and `PathStep.skill_id` are `SkillId`, so a concept accepted here
+    # would be refused later, when a goal was derived from a template that loaded cleanly.
+    if not skill_id.startswith(_SKILL_PREFIX):
+        raise GoalTemplatesError(
+            f"{where} names {skill_id!r}, which is not a skill; a goal target is a skill, so a "
+            "concept cannot become a goal target or a path step."
         )
     named = f"{where} ({skill_id})"
     return TemplateTarget(

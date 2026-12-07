@@ -11,6 +11,10 @@ its gate:
   seeded domains appear, so no goal type is a single unreviewed sample and no domain is dropped;
 * every target resolves to a canonical seed entry, no template repeats a target, every template has
   at least one essential target, and every target states a priority, a depth and a rationale;
+* every target is a **skill**, not a concept: `GoalTemplateTarget.skill_id`, `GoalTarget.skill_id`
+  and `PathStep.skill_id` are all `SkillId`, so a concept target would load here and then be
+  refused when a goal was derived from the template. The test
+  `test_a_concept_target_is_refused_by_the_loader` proves the loader refuses one by name;
 * no title, summary or rationale names an employer, a person or a link, because a template is
   authored advice rather than a posting;
 * the loader is deterministic and read-only: two loads share a digest, loading the committed
@@ -354,6 +358,11 @@ def test_every_target_resolves_to_a_seed_entry(
         assert MIN_TARGETS <= len(template.targets) <= MAX_TARGETS
         for target in template.targets:
             assert target.skill_id in node_ids, f"{template.slug} names an unseeded skill"
+            # Membership is necessary but not sufficient: the seed holds concepts too, and a goal
+            # target must be a `SkillId` that can become a path step.
+            assert target.skill_id.startswith("skill:"), (
+                f"{template.slug} targets {target.skill_id}, which is not a skill"
+            )
             entry = target.provenance.seed_entry
             if target.provenance.basis == "seed_entry":
                 assert entry in node_ids, f"{template.slug} cites an unseeded entry"
@@ -499,6 +508,36 @@ def test_the_loader_refuses_an_unknown_skill(node_ids: frozenset[str]) -> None:
     target_provenance["seed_entry"] = "skill:not-in-the-seed"
     with pytest.raises(GoalTemplatesError, match="skill:not-in-the-seed"):
         _load(unknown_entry, node_ids)
+
+
+def test_a_concept_target_is_refused_by_the_loader(node_ids: frozenset[str]) -> None:
+    """A `concept:` target is refused by name, because a goal target must be a skill.
+
+    The seed carries concepts as well as skills, so the catalogue membership check alone would
+    admit one. `GoalTarget.skill_id` and `PathStep.skill_id` are `SkillId`, so a concept target
+    would load here and only be refused later, when a goal was derived from the template. The
+    probe mutates a copy: `concept:dependency-inversion-principle` is a real seed entry, so the
+    refusal proves the prefix rule rather than an unseeded identifier.
+    """
+    document = _templates_document()
+    template = next(
+        entry for entry in _templates(document) if entry["slug"] == "csharp-background-service"
+    )
+    # The probe re-points an existing target at a seeded concept, so the only rule it can trip is
+    # the skill-prefix one: the identifier stays catalogue knowledge.
+    targets = _targets_of(template)
+    assert targets
+    targets[0]["skill_id"] = "concept:dependency-inversion-principle"
+    provenance = _mapping(targets[0]["provenance"])
+    provenance["seed_entry"] = "concept:dependency-inversion-principle"
+    assert "concept:dependency-inversion-principle" in node_ids
+
+    with pytest.raises(GoalTemplatesError) as refused:
+        _load(document, node_ids)
+    message = str(refused.value)
+    assert "csharp-background-service" in message
+    assert "concept:dependency-inversion-principle" in message
+    assert "a goal target is a skill" in message
 
 
 def test_the_loader_refuses_a_template_without_an_essential_target(

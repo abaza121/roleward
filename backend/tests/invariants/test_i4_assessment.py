@@ -47,6 +47,7 @@ from sqlalchemy import Engine, event, func, insert, select
 
 from roleward.adapters.llm.scripted import PROMPTS_ROOT, ScriptedGateway
 from roleward.adapters.persistence.assessment import SqliteAttemptStore
+from roleward.adapters.persistence.evaluations import SqliteEvaluationStore
 from roleward.adapters.persistence.lessons import SqliteLessonStore
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import (
@@ -60,6 +61,8 @@ from roleward.engine.contracts.assessment import (
     AssessorProposal,
     Attempt,
     Evaluation,
+    Observation,
+    ObservationStatus,
     ResponseExcerpt,
 )
 from roleward.engine.contracts.base import PlainProse, StrictModel
@@ -70,6 +73,7 @@ from roleward.engine.contracts.ids import (
     AttemptId,
     EvaluationId,
     ObjectiveId,
+    ObservationId,
     ProfileId,
     RubricId,
     RunId,
@@ -495,6 +499,41 @@ def evaluation_ids() -> Iterator[Callable[[], EvaluationId]]:
     yield mint
 
 
+@pytest.fixture()
+def evaluations(engine: Engine) -> SqliteEvaluationStore:
+    """Build the multi-record assessment commit port over this test's engine.
+
+    Args:
+        engine: This test's engine.
+
+    Returns:
+        The adapter that writes a judgement, its observations and its resolutions in one
+        transaction.
+    """
+    return SqliteEvaluationStore(engine)
+
+
+@pytest.fixture()
+def observation_ids() -> Iterator[Callable[[], ObservationId]]:
+    """Yield one fresh `observation:<uuid7>` identifier per call, so a rerun is byte-identical.
+
+    Yields:
+        The next identifier of a fixed sequence inside the test's own UUIDv7 space.
+    """
+    sequence = {"next": 0}
+
+    def mint() -> ObservationId:
+        """Mint the next fixed observation identifier.
+
+        Returns:
+            The next `observation:<uuid7>` value.
+        """
+        sequence["next"] += 1
+        return f"observation:0190f3a0-4000-7000-8000-{sequence['next']:012d}"
+
+    yield mint
+
+
 def _seed(
     engine: Engine,
     scope: Scope,
@@ -903,6 +942,8 @@ def _assess(
     attempts: SqliteAttemptStore,
     gateway: ModelGateway,
     evaluation_ids: Callable[[], EvaluationId],
+    evaluations: SqliteEvaluationStore | None = None,
+    observation_ids: Callable[[], ObservationId] | None = None,
     proposal_model: type[StrictModel] = AssessorProposal,
 ) -> Evaluation:
     """Call the assessment operation with this module's fixed clock, run and identifier factory.
@@ -915,6 +956,11 @@ def _assess(
         attempts: The attempt store.
         gateway: Model gateway the proposal comes from.
         evaluation_ids: Callable minting the next evaluation identifier.
+        evaluations: The multi-record commit port, when the test asserts what the commit wrote.
+            Omitting it keeps the observation-free path the other assertions in this module were
+            written against.
+        observation_ids: Callable minting the next observation identifier; required whenever
+            `evaluations` is given and the recorded proposal states observations.
         proposal_model: Strict output model the gateway must satisfy.
 
     Returns:
@@ -931,6 +977,8 @@ def _assess(
         gateway=gateway,
         clock=lambda: FIXED_TIME,
         new_evaluation_id=evaluation_ids,
+        evaluations=evaluations,
+        new_observation_id=observation_ids,
         proposal_model=proposal_model,
         limits=ASSESSOR_GENERATION_LIMITS,
     )
@@ -1475,7 +1523,9 @@ def test_required_failures_with_no_progress_are_not_met(
     records: SqliteRecordStore,
     lessons: SqliteLessonStore,
     attempts: SqliteAttemptStore,
+    evaluations: SqliteEvaluationStore,
     evaluation_ids: Callable[[], EvaluationId],
+    observation_ids: Callable[[], ObservationId],
 ) -> None:
     """Every required criterion failing is `not_met`, and the model's observation is accepted."""
     scenario = _seed(engine, scope, records, lessons)
@@ -1495,13 +1545,20 @@ def test_required_failures_with_no_progress_are_not_met(
         attempts=attempts,
         gateway=ScriptedGateway(),
         evaluation_ids=evaluation_ids,
+        evaluations=evaluations,
+        observation_ids=observation_ids,
     )
 
     assert evaluation.aggregate is RubricOutcome.NOT_MET
-    # The committed observation names skill:api-idempotency, a target of the activity's objective.
-    # It is validated but not minted here: the evidence-policy step owns observation records.
-    assert evaluation.observation_ids == ()
-    assert _observation_count(engine, scope) == 0
+    # The proposal's one observation names skill:api-idempotency, a target of the activity's
+    # objective, so it is stored as exactly one suspected row and the judgement names it. A single
+    # weak signal stays suspected: nothing here confirms it (IDD §5.3, Q-I5-014).
+    assert len(evaluation.observation_ids) == 1
+    assert _observation_count(engine, scope) == 1
+    stored = records.read(scope, evaluation.observation_ids[0]).payload
+    assert isinstance(stored, Observation)
+    assert stored.status is ObservationStatus.SUSPECTED
+    assert stored.attempt_ids == (attempt.id,)
 
 
 def test_required_criteria_that_cannot_be_judged_are_insufficient(

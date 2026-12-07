@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useCallback, useId, useState } from "react";
 import type { JSX } from "react";
 import type { LessonCitation, SessionDraft, TutorTurn } from "../../api/sessions";
 import type { CitedSource } from "./citationSource";
@@ -49,6 +49,9 @@ const HINT_STATE =
 const SOLUTION_STATE =
   "The direct solution is requested with your next message. Nothing is revealed until the tutor answers, and viewing it records a solution exposure.";
 
+/** The one extra mode the compact action strip can have open, or null when both are closed. */
+type OpenMode = "worked_example" | "mock_interview" | null;
+
 /**
  * Renders the persistent tutor conversation, the assistance controls and the composer.
  *
@@ -62,8 +65,16 @@ const SOLUTION_STATE =
  * sits outside it, so a screen reader hears "the tutor is answering" once rather than every delta.
  * The hint and direct-solution controls are explicit, state what they will do and what they record,
  * and the answer shows the assistance the server actually recorded on it.
+ *
+ * **One compact strip, one docked composer.** The assistance controls and the two extra modes are a
+ * row of small actions beside the composer rather than a second column of panels: the worked
+ * example and the timed mock interview open in place, one at a time, from a control that states
+ * whether it is expanded. The composer is the last thing in the column and sticks to the bottom of
+ * the viewport, so the message box is reachable from anywhere in a long conversation. The panels
+ * themselves are unchanged when they are open — same headings, same sentences, same controls — so
+ * one extra click is the whole cost of the smaller strip.
  * @param props The session identity, the restored exchange, the source lookup and the citation action.
- * @returns The conversation region with its transcript, controls and composer.
+ * @returns The conversation region with its transcript, the action strip and the composer.
  */
 export function TutorChat(props: TutorChatProps): JSX.Element {
   const conversation = useTutorConversation({
@@ -75,18 +86,31 @@ export function TutorChat(props: TutorChatProps): JSX.Element {
     draft: props.draft,
     resumed: props.resumed,
   });
+  const [openMode, setOpenMode] = useState<OpenMode>(null);
   const prefix = useId();
   const titleId = `${prefix}-title`;
   const helpTitleId = `${prefix}-help-title`;
-  const modesTitleId = `${prefix}-modes-title`;
   const composerId = `${prefix}-composer`;
   const composerHelpId = `${prefix}-composer-help`;
+  const workedExampleId = `${prefix}-worked-example`;
+  const mockInterviewId = `${prefix}-mock-interview`;
   const pending = conversation.pending;
   const canSend = !conversation.busy && conversation.composer.trim() !== "";
   // The composer is the only copy of the message, so what the modes report is read back from it. A
   // composed request the learner has edited stops being reported as the control's own text.
   const composed = composedRequest(conversation.composer);
   const composerHasText = conversation.composer.trim() !== "";
+
+  /**
+   * Opens or closes one extra mode.
+   *
+   * One mode is open at a time, so the strip never grows into the block of panels this layout
+   * replaced; activating the open mode's own control closes it again.
+   * @param mode The mode the activated control belongs to.
+   */
+  const toggleMode = useCallback((mode: Exclude<OpenMode, null>): void => {
+    setOpenMode((current) => (current === mode ? null : mode));
+  }, []);
 
   return (
     <section className={styles.region} aria-labelledby={titleId} aria-busy={conversation.busy}>
@@ -154,7 +178,8 @@ export function TutorChat(props: TutorChatProps): JSX.Element {
           carries the assistance the server recorded, and viewing a hint or the direct solution is
           recorded as an exposure against this session, lesson version and objective.
         </p>
-        <div className={styles.actions}>
+        {/* One compact strip: the assistance controls, then the two modes as disclosures. */}
+        <div className={styles.chatActions}>
           <button
             aria-pressed={conversation.requestedAssistance === "hints"}
             className={styles.button}
@@ -184,32 +209,53 @@ export function TutorChat(props: TutorChatProps): JSX.Element {
               Cancel the assistance request
             </button>
           )}
+          {/* Each mode is one compact action; its panel opens in place, one at a time. */}
+          <button
+            aria-controls={workedExampleId}
+            aria-expanded={openMode === "worked_example"}
+            className={styles.button}
+            onClick={() => toggleMode("worked_example")}
+            type="button"
+          >
+            {openMode === "worked_example" ? "Hide the worked example" : "Show the worked example"}
+          </button>
+          <button
+            aria-controls={mockInterviewId}
+            aria-expanded={openMode === "mock_interview"}
+            className={styles.button}
+            onClick={() => toggleMode("mock_interview")}
+            type="button"
+          >
+            {openMode === "mock_interview"
+              ? "Hide the mock interview"
+              : "Show the mock interview"}
+          </button>
         </div>
         <p className={styles.statusLine}>
           {armedSentence(conversation.requestedAssistance)}
         </p>
-      </section>
 
-      <section className={styles.subregion} aria-labelledby={modesTitleId}>
-        <h3 className={styles.subtitle} id={modesTitleId}>
-          Other ways to work
-        </h3>
-        <p className={styles.notice}>
-          Neither control here sends anything. Each one places one fixed message in your message
-          box, where you can read and edit it before you send it yourself.
-        </p>
-        <WorkedExamplePanel
-          busy={conversation.busy}
-          composed={composed?.kind === "worked_example"}
-          composerHasText={composerHasText}
-          onCompose={conversation.composeWorkedExample}
-        />
-        <MockInterviewPanel
-          busy={conversation.busy}
-          composerHasText={composerHasText}
-          onAnnounce={conversation.announce}
-          onComposeRequest={conversation.composeMockInterview}
-        />
+        {/* Both modes are rendered only while open, so nothing unreachable sits in the tab order. */}
+        {openMode === "worked_example" ? (
+          <div id={workedExampleId}>
+            <WorkedExamplePanel
+              busy={conversation.busy}
+              composed={composed?.kind === "worked_example"}
+              composerHasText={composerHasText}
+              onCompose={conversation.composeWorkedExample}
+            />
+          </div>
+        ) : null}
+        {openMode === "mock_interview" ? (
+          <div id={mockInterviewId}>
+            <MockInterviewPanel
+              busy={conversation.busy}
+              composerHasText={composerHasText}
+              onAnnounce={conversation.announce}
+              onComposeRequest={conversation.composeMockInterview}
+            />
+          </div>
+        ) : null}
       </section>
 
       <form
