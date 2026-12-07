@@ -1,0 +1,73 @@
+/*
+ * The week panel: the plan page's opening region, and the only surface card above the approval.
+ *
+ * Colour, type, spacing and radius come from the `--rw-*` token set and its `--roleward-*`
+ * compatibility names, so the card keeps the shell's canvas and surface treatment. The card's edge is
+ * the decorative border token, because it separates one surface from the page and is never a control
+ * boundary; nothing here is interactive, so the card needs no focus or hover state of its own. The
+ * narrative is the plan's own words, so it sits in a quiet accent block rather than a second card.
+ */
+.panel {
+  min-inline-size: 0;
+  max-inline-size: 44rem;
+  margin-block-start: var(--rw-space-4);
+  padding: var(--rw-space-5);
+  border: 1px solid var(--rw-color-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--rw-color-surface);
+}
+
+.title {
+  margin: 0;
+  color: var(--rw-color-ink);
+  font-family: var(--rw-font-display);
+  font-size: var(--rw-text-title);
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+/* The state line repeats the page's own draft and approved words, quieter than the heading. */
+.state {
+  margin-block: var(--rw-space-2) 0;
+  color: var(--rw-color-ink-muted);
+  font-size: var(--rw-text-small);
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: break-word;
+}
+
+.commitment {
+  max-inline-size: 68ch;
+  margin-block: var(--rw-space-3) 0;
+  color: var(--rw-color-ink);
+  font-size: var(--rw-text-body);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+}
+
+.subtitle {
+  margin-block: var(--rw-space-4) 0;
+  color: var(--rw-color-ink);
+  font-size: var(--rw-text-subtitle);
+  line-height: 1.3;
+}
+
+/* The narrative is quoted from the document, so a rule marks it as the plan's words. */
+.narrative {
+  max-inline-size: 68ch;
+  margin-block: var(--rw-space-2) 0;
+  padding-inline-start: var(--rw-space-3);
+  border-inline-start: 3px solid var(--rw-color-border);
+  color: var(--rw-color-ink);
+  font-size: var(--rw-text-body);
+  line-height: 1.6;
+}
+
+/* An absent section or narrative is stated in muted prose; it is never an empty block. */
+.note {
+  max-inline-size: 68ch;
+  margin-block: var(--rw-space-3) 0;
+  color: var(--rw-color-ink-muted);
+  font-size: var(--rw-text-small);
+  line-height: 1.6;
+}

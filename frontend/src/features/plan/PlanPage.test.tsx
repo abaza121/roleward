@@ -326,6 +326,32 @@ function readResponse(summary: PlanVersionSummary, document: PlanDocument | null
 }
 
 /**
+ * Stubs the three reads a ready plan page makes, for every version the test publishes.
+ *
+ * The table is built from the summaries themselves, so a test that opens another version cannot
+ * forget to describe that version's document read.
+ * @param versions Summaries the collection reports.
+ * @param documents Documents keyed by version number.
+ */
+function stubReadyPage(
+  versions: readonly PlanVersionSummary[],
+  documents: ReadonlyMap<number, PlanDocument>,
+): void {
+  vi.stubGlobal(
+    "fetch",
+    stubFetch([
+      SESSION_STUB,
+      JOURNEYS_STUB,
+      { path: PLANS_PATH, respond: () => collectionResponse(versions) },
+      ...versions.map((entry) => ({
+        path: versionPath(entry.version),
+        respond: () => readResponse(entry, documents.get(entry.version) ?? null),
+      })),
+    ]),
+  );
+}
+
+/**
  * Builds the success envelope one activation answers with.
  * @param receipt The approved and superseded versions with the recorded acknowledgement.
  * @returns The enveloped response the client reads.
@@ -452,6 +478,22 @@ function tableColumn(columnIndex: number): readonly string[] {
   });
 }
 
+/**
+ * Reads the accessible names of the page's regions in the order they appear.
+ *
+ * Every region is a `section` named by its own heading, so this list is the page's reading order
+ * stated in one place. Only direct children of the page are read: a rendered Markdown heading inside
+ * a region is content, not a region of its own.
+ * @returns One region heading text per region, in document order.
+ */
+function regionHeadings(): readonly string[] {
+  const page = screen.getByRole("region", { name: "Plan" });
+  return Array.from(page.querySelectorAll(":scope > section[aria-labelledby]")).map((section) => {
+    const labelledBy = section.getAttribute("aria-labelledby");
+    return labelledBy === null ? "" : (document.getElementById(labelledBy)?.textContent ?? "");
+  });
+}
+
 /** Path of one synthetic plan version. */
 function versionPath(version: number): string {
   return `${PLANS_PATH}/${String(version)}`;
@@ -536,12 +578,25 @@ describe("PlanPage", () => {
 
     const container = renderPlanPage();
     await screen.findByRole("heading", { level: 2, name: "Weekly budget" });
+    const budget = screen.getByRole("region", { name: "Weekly budget" });
 
-    // The hostile line in the fixture asked for raw markup; the one pipeline dropped all of it.
+    // The hostile line in the fixture asked for raw markup; the one pipeline dropped all of it, so
+    // the sanitised region renders neither the element nor its text.
     expect(container.querySelector("script")).toBeNull();
     expect(container.querySelector("iframe")).toBeNull();
-    expect(container.textContent).not.toContain("window.__planInjected");
+    expect("__planInjected" in window).toBe(false);
+    expect(budget.textContent).not.toContain("window.__planInjected");
     expect(container.querySelector("img, object, embed, form")).toBeNull();
+
+    // The curriculum view renders each section's committed bytes as text, so the same string is
+    // reachable there inside a `pre` and nowhere as an element.
+    const curriculum = screen.getByRole("region", { name: "The eight sections of this plan" });
+    const curriculumText = Array.from(curriculum.querySelectorAll("pre")).map(
+      (block) => block.textContent ?? "",
+    );
+    expect(curriculumText.some((text) => text.includes("<script>window.__planInjected"))).toBe(
+      true,
+    );
   });
 
   it("itemises every uncovered objective with the reason the plan recorded", async () => {
@@ -1413,6 +1468,138 @@ describe("PlanPage", () => {
     expect(screen.getByRole("checkbox", { name: /I have read the objectives/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: `Approve version ${DRAFT_VERSION}` })).toBeTruthy();
     expect(screen.getByRole("heading", { level: 1, name: "Plan" })).toBeTruthy();
+  });
+
+  it("puts the week, budget and uncovered objectives above the approval", async () => {
+    stubReadyPage(
+      [DRAFT_SUMMARY],
+      new Map([
+        [
+          DRAFT_VERSION,
+          planDocument({ version: DRAFT_VERSION, rows: DRAFT_ROWS, uncovered: UNCOVERED }),
+        ],
+      ]),
+    );
+
+    renderPlanPage();
+    await screen.findByRole("heading", { level: 2, name: "Approve this draft" });
+
+    const headings = regionHeadings();
+    expect(headings[0]).toBe("Where this plan starts");
+    expect(headings.indexOf("Where this plan starts")).toBeLessThan(
+      headings.indexOf("Weekly budget"),
+    );
+    expect(headings.indexOf("Weekly budget")).toBeLessThan(
+      headings.indexOf("Objectives this plan does not cover"),
+    );
+    expect(headings.indexOf("Objectives this plan does not cover")).toBeLessThan(
+      headings.indexOf("Approve this draft"),
+    );
+  });
+
+  it("puts version history after the approval and the curriculum after both", async () => {
+    stubReadyPage(
+      [DRAFT_SUMMARY],
+      new Map([
+        [
+          DRAFT_VERSION,
+          planDocument({ version: DRAFT_VERSION, rows: DRAFT_ROWS, uncovered: UNCOVERED }),
+        ],
+      ]),
+    );
+
+    renderPlanPage();
+    await screen.findByRole("heading", { level: 2, name: "Approve this draft" });
+
+    // The settled order keeps both secondary views after the decision: the curriculum follows the
+    // approval, and the version history follows the curriculum as the last region on the page.
+    const headings = regionHeadings();
+    expect(headings).toHaveLength(7);
+    expect(headings.indexOf("Approve this draft")).toBeLessThan(
+      headings.indexOf("The eight sections of this plan"),
+    );
+    expect(headings.indexOf("Approve this draft")).toBeLessThan(
+      headings.indexOf("Plan versions"),
+    );
+    expect(headings.at(-1)).toBe("Plan versions");
+  });
+
+  it("keeps the draft and approved states distinguishable after the reorder", async () => {
+    stubReadyPage(
+      [DRAFT_SUMMARY, NEXT_SUMMARY],
+      new Map([
+        [
+          DRAFT_VERSION,
+          planDocument({ version: DRAFT_VERSION, rows: DRAFT_ROWS, uncovered: UNCOVERED }),
+        ],
+        [NEXT_VERSION, planDocument({ version: NEXT_VERSION, rows: NEXT_ROWS, uncovered: [] })],
+      ]),
+    );
+
+    renderPlanPage();
+    await screen.findByRole("heading", { level: 2, name: "Approve this draft" });
+
+    // The opened version is a draft: the week region says so in the page's own words and the
+    // approval region offers the decision.
+    expect(
+      screen.getByRole("region", { name: "Where this plan starts" }).textContent,
+    ).toContain("Version 3 — draft awaiting your decision");
+    expect(screen.getByRole("checkbox", { name: /I have read the objectives/u })).toBeTruthy();
+    expect(screen.getByRole("button", { name: `Approve version ${DRAFT_VERSION}` })).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("radio", { name: "Version 4 — approved, the journey works through it" }),
+    );
+
+    await screen.findByText(/Version 4 is already approved/iu);
+    // The approved version is named as approved in both regions, and no decision is offered.
+    expect(
+      screen.getByRole("region", { name: "Where this plan starts" }).textContent,
+    ).toContain("Version 4 — approved, the journey works through it");
+    expect(screen.queryByRole("button", { name: /Approve version/u })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /I have read the objectives/u })).toBeNull();
+    expect(screen.getByRole("region", { name: "Approve this draft" }).textContent).toContain(
+      "Version 4 is already approved, so there is no draft decision to send for it.",
+    );
+  });
+
+  it("keeps one top-level heading and a labelled landmark for every region", async () => {
+    stubReadyPage(
+      [DRAFT_SUMMARY],
+      new Map([
+        [
+          DRAFT_VERSION,
+          planDocument({ version: DRAFT_VERSION, rows: DRAFT_ROWS, uncovered: UNCOVERED }),
+        ],
+      ]),
+    );
+
+    const container = renderPlanPage();
+    await screen.findByRole("heading", { level: 2, name: "Approve this draft" });
+
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole("heading", { level: 1, name: "Plan" })).toBeTruthy();
+
+    // Every region is a section named by its own heading, and every one of them is a landmark.
+    const regions = Array.from(container.querySelectorAll("section"));
+    expect(regions).toHaveLength(8);
+    for (const region of regions) {
+      const labelledBy = region.getAttribute("aria-labelledby");
+      expect(labelledBy).not.toBeNull();
+      expect(document.getElementById(labelledBy ?? "")?.textContent).toBeTruthy();
+    }
+    for (const name of [
+      "Where this plan starts",
+      "Weekly budget",
+      "Objectives this plan does not cover",
+      "Approve this draft",
+      "The eight sections of this plan",
+      "The draft you are reading",
+      "Plan versions",
+      "Plan",
+    ]) {
+      expect(screen.getByRole("region", { name })).toBeTruthy();
+    }
   });
 
   it("makes no mastery, readiness, score, percentage or hiring claim anywhere on the page", async () => {

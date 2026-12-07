@@ -14,11 +14,46 @@
  * be compared for the one contradiction that would prove a week was over its capacity. The
  * comparison uses the summary's own totals — per-week scheduled minutes are not published
  * structurally — and it never derives a per-week breakdown.
+ *
+ * **How is a section named?** The eight section values are a closed vocabulary, so their reader-
+ * facing labels and their frozen order are published here, and a region that lists sections reads
+ * them from this module instead of spelling its own copy.
  */
 import type { PlanDocument, PlanSectionContent, PlanVersionSummary } from "../../api/plans";
 
 /** Identifier of the document section that carries the weekly roadmap. */
 const ROADMAP_SECTION = "weekly_roadmap";
+
+/**
+ * Labels of the eight named sections, keyed by the closed vocabulary the contract publishes.
+ *
+ * The labels are written here rather than in a component module because a plain value beside a
+ * component breaks Fast Refresh, and because the region and its tests can then read the same words.
+ */
+export const PLAN_SECTION_LABELS: Readonly<
+  Record<PlanSectionContent["section"], string>
+> = {
+  preparation_strategy: "Preparation strategy",
+  weekly_roadmap: "Weekly roadmap",
+  portfolio_project: "Main portfolio project",
+  certification_strategy: "Certification strategy",
+  essential_resources: "Essential learning resources",
+  interview_preparation: "Interview preparation",
+  progress_tracking: "Progress tracking",
+  personalised_priorities: "Personalised priorities",
+};
+
+/** The eight named sections in the order the contract fixes, which is the document's own order. */
+export const PLAN_SECTION_ORDER: readonly PlanSectionContent["section"][] = [
+  "preparation_strategy",
+  "weekly_roadmap",
+  "portfolio_project",
+  "certification_strategy",
+  "essential_resources",
+  "interview_preparation",
+  "progress_tracking",
+  "personalised_priorities",
+];
 
 /** One exact version of one plan lineage: the two values the version read is addressed with. */
 export type PlanVersionChoice = {
