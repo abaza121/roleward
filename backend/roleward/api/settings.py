@@ -82,6 +82,13 @@ Both names are published through `SETTING_NAMES` and `.env.example`, immediately
 operation-lease pair: the worker's lease fences a claimed work item the way the run's lease fences a
 claimed run, so an operator reads the two together, and the queue stays opt-in because the enabled
 flag defaults to `False`.
+
+INF-A06 adds the one strategy setting, beside the two it relies on:
+
+* **`ROLEWARD_ANALYSIS_REVIEW_TWO_WAY_ENABLED`** is `False` by default, because the application runs
+  a review's three stages one at a time and the overlap is an experiment. Setting it alone does not
+  start an overlap: the executor still needs the aggregate spend admission, so a deployment without
+  a configured reservation port keeps the serial chain it already had.
 """
 
 from __future__ import annotations
@@ -325,6 +332,7 @@ SETTING_NAMES: Final[tuple[str, ...]] = (
     "ROLEWARD_OPERATION_MAX_ATTEMPTS",
     "ROLEWARD_ANALYSIS_WORKER_ENABLED",
     "ROLEWARD_ANALYSIS_WORKER_LEASE_SECONDS",
+    "ROLEWARD_ANALYSIS_REVIEW_TWO_WAY_ENABLED",
     "ROLEWARD_RETRIEVAL_CEILING",
     "ROLEWARD_OWNER_PLAN_GENERATION_LIMIT",
     "ROLEWARD_OWNER_RESEARCH_RUN_LIMIT",
@@ -477,6 +485,10 @@ class Settings(BaseSettings):
             analysis routes keep their current path and status codes exactly.
         analysis_worker_lease_seconds: How long one claimed work item is fenced, in whole seconds. A
             claim that lapses can no longer publish its phase or its result.
+        analysis_review_two_way_enabled: Whether a claimed review asks its executor for the
+            two-extraction overlap (INF-A06). `False` is the documented default: the review runs
+            job, candidate and gap one at a time, which is the strategy plan section 3 ships until
+            the offline comparison is measured.
         retrieval_ceiling: Most passages one retrieval manifest may keep, applied before ranking.
         owner_plan_generation_limit: Per-owner ceiling on plan generations (X.11 enforces it).
         owner_research_run_limit: Per-owner ceiling on bounded research runs.
@@ -559,6 +571,7 @@ class Settings(BaseSettings):
     analysis_worker_lease_seconds: int = Field(
         default=DEFAULT_ANALYSIS_WORKER_LEASE_SECONDS, ge=1, le=MAX_OPERATION_LEASE_SECONDS
     )
+    analysis_review_two_way_enabled: bool = False
     retrieval_ceiling: int = Field(
         default=DEFAULT_RETRIEVAL_CEILING, ge=1, le=MAX_RETRIEVAL_CEILING
     )
