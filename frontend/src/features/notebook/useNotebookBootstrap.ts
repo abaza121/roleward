@@ -33,6 +33,17 @@
  * remount can repeat it — and the accepted state afterwards shows the lesson's own
  * `accepted_limited_pack` and `limited_objective_ids`. Reloading or leaving the limited state sends
  * no lesson request.
+ *
+ * **A link may name the activity, and a refusal is stated rather than substituted.** The page parses
+ * one launch intent out of the address and hands it here already parsed, because a query string is
+ * untrusted input like any other. The progress and activities reads stay the only authority on the
+ * plan, its version and what may be taught: the activities read is pinned to the report's own
+ * `plan_version`, never to the version the link named, and a named activity whose version has moved,
+ * which the approved plan does not schedule, or which carries no frozen rubric is refused with the
+ * reason it failed before any pack, lesson or session request is sent. A refused launch sends no
+ * write of any kind and leaves the intent in the address, so a retry or reload names the same
+ * target. A defective query never reaches the effect at all: the page renders its own region and
+ * this hook reads nothing.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SessionView } from "../../api/client";
@@ -48,8 +59,9 @@ import type {
   LessonPackStatus,
   SessionStart,
 } from "../../api/sessions";
-import { selectPlanActivity } from "./notebookActivities";
+import { selectPlanActivity, isAssessableActivity } from "./notebookActivities";
 import type { AssessableActivity } from "./notebookActivities";
+import type { LaunchParse, NotebookLaunchIntent } from "./notebookLaunch";
 import { toFailureInfo } from "./notebookFailure";
 import type { FailureInfo } from "./useNotebookSources";
 
@@ -125,6 +137,20 @@ export type BootstrapState =
       readonly outcome: PreLessonOutcome;
     }
   | {
+      /** The address named an activity this plan cannot open, so no pack, lesson or session exists. */
+      readonly kind: "launch_unavailable";
+      /** Which settled refusal applies: the version moved, the activity is absent, or it has no rubric. */
+      readonly reason: "stale" | "missing" | "unassessable";
+      /** The intent the address carried, exactly as the parser read it and still unvalidated. */
+      readonly intent: NotebookLaunchIntent;
+      /** The progress report whose own plan version the activities were read at. */
+      readonly report: NextActionReport;
+      /** Every activity the read published, so the page can state the read's own facts. */
+      readonly activities: readonly PlanActivityEntry[];
+      /** Always null in this version: a refusal names no activity it would teach beside it. */
+      readonly chosen: AssessableActivity | null;
+    }
+  | {
       /** One step was refused or unreadable; the page names the step and the typed code. */
       readonly kind: "failed";
       /** The step whose request failed. */
@@ -145,6 +171,8 @@ export type UseNotebookBootstrapOptions = {
   readonly journeyId: string;
   /** The in-memory session view, or null when no session is presented. */
   readonly session: SessionView | null;
+  /** The launch the page parsed out of the address; the hook reads no URL itself. */
+  readonly launch: LaunchParse;
 };
 
 /** The bootstrap state and the three explicit actions the page may offer. */
@@ -162,13 +190,6 @@ export type NotebookBootstrapModel = {
    * hook consumes it exactly once. It does nothing in any other state.
    */
   readonly acceptLimitedPack: () => void;
-  /**
-   * Opens the activity the learner picked, re-running the chain for that activity.
-   *
-   * The pick is a preference, not an instruction: a reading activity carries no rubric, so the
-   * selection rule keeps the chain on an activity the lesson route accepts.
-   */
-  readonly chooseActivity: (activityId: string) => void;
 };
 
 /** The sentence the page shows while each step is in flight. */
@@ -246,9 +267,27 @@ export function limitedReport(outcome: BootstrapOutcome): LimitedReport | null {
 }
 
 /**
- * Runs the bootstrap and holds its state, including the learner's activity pick and the one
- * explicit limited-pack confirmation.
- * @param options Journey and the session view the page holds.
+ * Writes the address target a limited-pack confirmation belongs to.
+ *
+ * The confirmation is a decision about one activity's pack, so it is keyed by the activity and the
+ * plan version the address named when it was made. A navigation that names another target must not
+ * materialise the confirmed pack, and an ordinary entry is its own distinct key.
+ * @param launch The parse of the address the page currently holds.
+ * @returns The target key, or the empty string for the ordinary entry.
+ */
+function launchTargetKey(launch: LaunchParse): string {
+  return launch.kind === "valid"
+    ? `${launch.intent.activityId}@${String(launch.intent.planVersion)}`
+    : "";
+}
+
+/**
+ * Runs the bootstrap and holds its state, including the one explicit limited-pack confirmation.
+ *
+ * The launch the page parsed is an input like the session is: this hook does not read the address,
+ * and the URL is the only authority on which activity was named — there is no preferred activity
+ * held here, so a choice is a navigation and a reload revalidates the same target.
+ * @param options Journey, the session view and the parsed launch the page holds.
  * @returns One state to render and the actions the state offers.
  */
 export function useNotebookBootstrap(
@@ -257,17 +296,33 @@ export function useNotebookBootstrap(
   const [state, setState] = useState<BootstrapState>({ kind: "idle" });
   const [attempt, setAttempt] = useState(0);
   const [confirmation, setConfirmation] = useState<PreLessonOutcome | null>(null);
-  const [preferredActivityId, setPreferredActivityId] = useState<string | null>(null);
   const [plan, setPlan] = useState<PlanActivitiesView | null>(null);
   // The confirmation the effect has already acted on; a ref, so no render can repeat it.
   const consumed = useRef<PreLessonOutcome | null>(null);
+  // The address target the pending confirmation was made under; a navigation to another target
+  // withdraws it, because a learner who moved away from an activity did not confirm that one.
+  const confirmedTarget = useRef<string | null>(null);
   const ownerId = options.session?.owner_id ?? null;
   const csrfToken = options.session?.csrf_token ?? null;
+  const launch = options.launch;
+  const targetKey = launchTargetKey(launch);
 
   useEffect(() => {
     if (ownerId === null || csrfToken === null) {
       // No session means no request, so the effect has nothing to synchronise and the model
       // reports the idle state below rather than writing one from inside the effect.
+      return;
+    }
+    if (launch.kind === "incomplete" || launch.kind === "malformed") {
+      // A defective link is the page's own region: it sends no request of any kind, not even the
+      // progress read, so the intent's defect cannot be mistaken for a plan the server refused.
+      return;
+    }
+    if (confirmation !== null && confirmedTarget.current !== targetKey) {
+      // The address now names another target, so the decision to accept that pack is withdrawn
+      // rather than materialised for an activity the learner has moved away from.
+      setConfirmation(null);
+      confirmedTarget.current = null;
       return;
     }
     // Each run owns one abort controller for the progress read; cancelling it on unmount or on a
@@ -371,8 +426,10 @@ export function useNotebookBootstrap(
           return;
         }
         const recommendation = report.next_action ?? null;
-        if (recommendation === null) {
-          // A null recommendation is the route's own answer, not a failure: it is announced.
+        if (recommendation === null && launch.kind !== "valid") {
+          // A null recommendation is the route's own answer, not a failure: it is announced. A
+          // launch that names an activity is the one exception, because that activity can open even
+          // when the runtime recommends nothing at this watermark.
           setState({ kind: "no_next_action", report });
           return;
         }
@@ -388,15 +445,68 @@ export function useNotebookBootstrap(
         if (cancelled) {
           return;
         }
-        // The read's own rubric references decide what can be taught: a recommended reading activity
-        // falls through to the first scheduled activity that carries one, and a plan that carries
-        // none ends the sequence here rather than at the lesson route's refusal.
-        const chosen = selectPlanActivity({
-          activities: document.activities,
-          recommendationActivityId: recommendation.activity_id,
-          preferredActivityId,
+        // The read's own rubric references decide what can be taught, and a valid launch is
+        // validated against them in the settled order before any write is attempted.
+        let chosen: AssessableActivity | null;
+        if (launch.kind === "valid") {
+          const intent = launch.intent;
+          /**
+           * Refuses the named activity with one reason and publishes the drawer's read on the way.
+           * @param reason The settled refusal this link produced.
+           */
+          const unavailable = (reason: "stale" | "missing" | "unassessable"): void => {
+            // The drawer opens from these read values even in a refusal, so the panel states the
+            // plan's own version rather than a number this page invented.
+            setPlan({
+              document,
+              chosen: null,
+              recommendedActivityId: report.next_action?.activity_id ?? null,
+            });
+            setState({
+              kind: "launch_unavailable",
+              reason,
+              intent,
+              report,
+              activities: document.activities,
+              chosen: null,
+            });
+          };
+
+          // 1. The link was made against a plan version the approved plan has moved past.
+          if (intent.planVersion !== report.plan_version) {
+            unavailable("stale");
+            return;
+          }
+          // 2. The approved plan at this version schedules no activity with that stored reference.
+          const entry = document.activities.find(
+            (activity) => activity.activity_id === intent.activityId,
+          );
+          if (entry === undefined) {
+            unavailable("missing");
+            return;
+          }
+          // 3. The entry exists but carries no frozen rubric, so its lesson route would refuse it.
+          if (!isAssessableActivity(entry)) {
+            unavailable("unassessable");
+            return;
+          }
+          // 4. The named activity is what is taught, whatever the recommendation and plan order say.
+          chosen = entry;
+        } else {
+          // The ordinary entry keeps the selection rule: a recommended reading activity falls
+          // through to the first scheduled activity that carries a rubric, and a plan that carries
+          // none ends the sequence here rather than at the lesson route's refusal.
+          chosen = selectPlanActivity({
+            activities: document.activities,
+            recommendationActivityId: recommendation?.activity_id ?? null,
+            preferredActivityId: null,
+          });
+        }
+        setPlan({
+          document,
+          chosen,
+          recommendedActivityId: report.next_action?.activity_id ?? null,
         });
-        setPlan({ document, chosen, recommendedActivityId: recommendation.activity_id });
         if (chosen === null) {
           setState({
             kind: "no_assessable_activity",
@@ -503,7 +613,7 @@ export function useNotebookBootstrap(
       cancelled = true;
       abort.abort();
     };
-  }, [ownerId, csrfToken, options.journeyId, attempt, confirmation, preferredActivityId]);
+  }, [ownerId, csrfToken, options.journeyId, attempt, confirmation, launch, targetKey]);
 
   const restart = useCallback((): void => {
     // A retry is a fresh attempt at the same steps; the server's own reuse is what makes it a resume
@@ -517,16 +627,11 @@ export function useNotebookBootstrap(
       return;
     }
     // The state's own outcome object is the confirmation, so a double activation in one render
-    // hands the effect the same value and still produces exactly one materialisation.
+    // hands the effect the same value and still produces exactly one materialisation. The target
+    // it belongs to is recorded with it, so a later navigation can withdraw it.
+    confirmedTarget.current = targetKey;
     setConfirmation(state.outcome);
-  }, [state]);
-
-  const chooseActivity = useCallback((activityId: string): void => {
-    // A new pick is a new chain: a pending limited-pack confirmation belongs to the activity the
-    // learner moved away from, so it is dropped rather than materialised for the wrong one.
-    setConfirmation(null);
-    setPreferredActivityId((current) => (current === activityId ? current : activityId));
-  }, []);
+  }, [state, targetKey]);
 
   // Without a session the page renders its own notice, so the idle state is derived rather than
   // written into state, which keeps the effect free of a synchronous state update.
@@ -535,6 +640,5 @@ export function useNotebookBootstrap(
     plan: ownerId === null ? null : plan,
     restart,
     acceptLimitedPack,
-    chooseActivity,
   };
 }
