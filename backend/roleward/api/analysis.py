@@ -2133,12 +2133,7 @@ class AnalysisService:
             InvalidDocumentFailure: If the stored document is not a captured source, or its text no
                 longer matches the recorded hash.
         """
-        stored = self._store.read(scope, source_id)
-        record = stored.payload
-        if not isinstance(record, CapturedSourceRecord):
-            raise InvalidDocumentFailure(RECORD_MISMATCH_MESSAGE, field="payload")
-        text = verify_text_hash(text=record.text, content_hash=record.snapshot.content_hash)
-        return record, text
+        return read_captured_source(self._store, scope, source_id)
 
     def run_status(self, scope: Scope, run_id: RunId) -> AnalysisRunStatusDocument:
         """Read one durable run's status, progress and result availability.
@@ -4469,6 +4464,38 @@ def _stored_snapshot(store: RecordStore, scope: Scope, snapshot: SourceSnapshot)
     if not isinstance(record, CapturedSourceRecord) or record.snapshot != snapshot:
         raise ValidationFailure(ErrorCode.INVALID_DOCUMENT, RECORD_MISMATCH_MESSAGE)
     return record.snapshot
+
+
+def read_captured_source(
+    store: RecordStore, scope: Scope, source_id: SourceId
+) -> tuple[CapturedSourceRecord, NormalisedText]:
+    """Read one stored capture record and re-verify its exact text hash.
+
+    The saved advert and the saved candidate are resolved through this one read by every path that
+    consumes them: the synchronous analysis operations through `AnalysisService._captured_source`,
+    and async admission through its pin-resolution step. One read means one refusal shape, so a
+    foreign, unknown or deleted identifier answers identically wherever it is asked for (D-06).
+
+    Args:
+        store: Scope-filtered record store.
+        scope: Authenticated owner and journey; the statement filters on it.
+        source_id: Snapshot to read.
+
+    Returns:
+        The stored document and its text, which the hash has proved unchanged.
+
+    Raises:
+        NotFoundFailure: If the snapshot is not visible in this scope, identical to an unknown
+            identifier.
+        InvalidDocumentFailure: If the stored document is not a captured source, or its text no
+            longer matches the recorded hash.
+    """
+    stored = store.read(scope, source_id)
+    record = stored.payload
+    if not isinstance(record, CapturedSourceRecord):
+        raise InvalidDocumentFailure(RECORD_MISMATCH_MESSAGE, field="payload")
+    text = verify_text_hash(text=record.text, content_hash=record.snapshot.content_hash)
+    return record, text
 
 
 def _stored_evidence(store: RecordStore, scope: Scope, evidence_id: EvidenceId) -> Evidence:
