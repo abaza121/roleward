@@ -1,21 +1,38 @@
 /*
- * Tests of the shared analysis progress view: the five behaviours INF-B03 freezes.
+ * Tests of the shared analysis progress view: the behaviours INF-B03 and UX-14 freeze.
  *
  * Every case drives the component through its props and asserts what a reader and a screen reader
- * observe — the accessible region's name, the live region's text, the marked step, the one control it
- * offers and the absence of motion or focus movement. The fixtures are the synthetic B01 summaries:
- * no learner text, source excerpt or result payload, and no real identifier.
+ * observe — the accessible region's name, the live regions' text, the marked step, the one estimate
+ * or none, the one control it offers, the one motion it hands the result over with and the absence of
+ * focus movement. The fixtures are the synthetic B01 summaries: no learner text, source excerpt or
+ * result payload, and no real identifier. Deadlines are built through the model, so no test states an
+ * instant the state model could not have derived.
  *
- * The live region is measured with a `MutationObserver` rather than by trusting the render count: a
- * repeat poll of the same stage must change no text, which is what keeps a screen reader from
- * re-announcing it. The stylesheet is read from disk because the question "is there motion to reduce"
- * is about declarations, not about the hashed class names a CSS-module import resolves to.
+ * The live regions are measured with a `MutationObserver` rather than by trusting the render count: a
+ * repeat poll of the same stage, and every one-second redraw of the estimate, must change no text a
+ * screen reader would speak. The stylesheet is read from disk because the question "is there motion
+ * to reduce" is about declarations, not about the hashed class names a CSS-module import resolves to;
+ * the handoff's single animation is the component's own, so it is observed through the browser
+ * animation API jsdom does not implement, which each test that needs it installs and removes.
  */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AnalysisProgress } from "./AnalysisProgress.jsx";
-import { STEP_STAGES } from "./analysisProgress";
-import type { AnalysisOperationSummary, AnalysisStep, StepStage } from "./analysisProgress";
+import {
+  STEP_STAGES,
+  applySummary,
+  deadlineOf,
+  intentKeyOf,
+  startAnalysis,
+  statusReadFailed,
+} from "./analysisProgress";
+import type {
+  AnalysisDeadline,
+  AnalysisOperationSummary,
+  AnalysisProgressState,
+  AnalysisStep,
+  StepStage,
+} from "./analysisProgress";
 import {
   jobComplete,
   jobFailed,
@@ -24,6 +41,15 @@ import {
   reviewRunning,
   withRepeatedPoll,
 } from "./analysisOperationFixtures";
+
+/** The instant every case starts its clock at, and stamps a start with. */
+const START = Date.parse("2026-12-07T10:00:00.000Z");
+
+/** The accessible name of the one estimate the surface renders. */
+const DEADLINE_LABEL = "Remaining time";
+
+/** The query the surface reads before it animates the result handoff. */
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 
 /**
  * The one member of Node's file-system module the motion check calls.
@@ -83,6 +109,218 @@ function stepOf(summary: AnalysisOperationSummary, stage: StepStage): AnalysisSt
     throw new Error(`the fixture published no ${stage} step`);
   }
   return step;
+}
+
+/** A clock a test moves by hand, standing in for the wall clock a page reads. */
+type MutableClock = {
+  /** Milliseconds since the epoch the surface reads as "now". */
+  at: number;
+};
+
+/**
+ * Builds a clock reading a fixed instant.
+ * @param at Milliseconds since the epoch to start at.
+ * @returns The mutable clock.
+ */
+function clockAt(at: number): MutableClock {
+  return { at };
+}
+
+/**
+ * Writes the ISO-8601 instant a deadline falls on.
+ * @param milliseconds Offset from {@link START}. A negative value is already in the past.
+ * @returns The published instant.
+ */
+function instantAfter(milliseconds: number): string {
+  return new Date(START + milliseconds).toISOString();
+}
+
+/**
+ * Stamps one published estimate onto a fixture summary.
+ * @param summary The fixture operation.
+ * @param milliseconds How far after {@link START} the server estimated the result.
+ * @returns The summary carrying that instant.
+ */
+function withDeadline(
+  summary: AnalysisOperationSummary,
+  milliseconds: number,
+): AnalysisOperationSummary {
+  return { ...summary, estimated_finish_at: instantAfter(milliseconds) };
+}
+
+/**
+ * The durable state one summary stands for, as a caller's own progress model would hold it.
+ * @param summary The summary the status route published.
+ * @returns The state the model produces for that summary.
+ */
+function durableState(summary: AnalysisOperationSummary): AnalysisProgressState {
+  return applySummary(
+    startAnalysis(summary.kind, intentKeyOf(summary), new Date(START).toISOString()),
+    summary,
+  );
+}
+
+/**
+ * Reads the deadline a caller passes after one successful status read.
+ * @param summary The summary that read returned.
+ * @returns The parsed deadline, counting down.
+ */
+function liveDeadline(summary: AnalysisOperationSummary): AnalysisDeadline {
+  return deadlineOf(durableState(summary));
+}
+
+/**
+ * Reads the deadline a caller passes after a status read failed.
+ * @param summary The last summary that was read successfully.
+ * @returns The parsed deadline, paused.
+ */
+function pausedDeadline(summary: AnalysisOperationSummary): AnalysisDeadline {
+  return deadlineOf(
+    statusReadFailed(durableState(summary), { code: "INTERNAL", retryable: true }),
+  );
+}
+
+/**
+ * Moves a clock and lets its interval fire, which is one simulated second of the page's life.
+ * @param clock The clock the surface reads.
+ * @param milliseconds How far to move it, and how much fake-timer time to run.
+ */
+function advance(clock: MutableClock, milliseconds: number): void {
+  clock.at += milliseconds;
+  act(() => {
+    vi.advanceTimersByTime(milliseconds);
+  });
+}
+
+/**
+ * Reads the visible text of one element with its whitespace collapsed.
+ * @param element The element to read, or null when the surface rendered none.
+ * @returns The visible sentence, empty for a missing element.
+ */
+function visibleText(element: Element | null): string {
+  return (element?.textContent ?? "").replace(/\s+/gu, " ").trim();
+}
+
+/**
+ * Reads the one estimate group this surface renders.
+ * @param panel The labelled progress region.
+ * @returns The group element, or null when the surface renders no countdown.
+ */
+function estimateGroup(panel: HTMLElement): HTMLElement | null {
+  return within(panel).queryByRole("group", { name: DEADLINE_LABEL });
+}
+
+/**
+ * Reads the visible estimate, which is the countdown's own sentence.
+ * @param panel The labelled progress region.
+ * @returns The sentence, empty when no countdown is rendered.
+ */
+function estimateText(panel: HTMLElement): string {
+  return visibleText(estimateGroup(panel));
+}
+
+/**
+ * Reads the panel's milestone sentence and the countdown's own polite region.
+ *
+ * The surface renders its milestone first and the estimate below it, so the first polite region is
+ * the milestone and the second belongs to the countdown. Each test needs both: the number must stay
+ * out of the milestone, and the only thing that announces an overdue or paused estimate is the
+ * countdown's own region.
+ * @param panel The labelled progress region.
+ * @returns The milestone element and the countdown's notice, or null when there is no countdown.
+ */
+function liveRegions(panel: HTMLElement): {
+  readonly milestone: HTMLElement;
+  readonly notice: HTMLElement | null;
+} {
+  const [milestone, notice] = within(panel).getAllByRole("status");
+  if (milestone === undefined) {
+    throw new Error("the progress region rendered no polite live region");
+  }
+  return { milestone, notice: notice ?? null };
+}
+
+/**
+ * Records every mutation a screen reader would speak, on one live region.
+ * @param element The live region to observe.
+ * @returns The record list, which the test reads after draining microtasks.
+ */
+function observeMutations(element: HTMLElement): MutationRecord[] {
+  const mutations: MutationRecord[] = [];
+  const observer = new MutationObserver((records) => {
+    mutations.push(...records);
+  });
+  observer.observe(element, { childList: true, characterData: true, subtree: true });
+  return mutations;
+}
+
+/**
+ * Lets queued `MutationObserver` callbacks run.
+ *
+ * jsdom delivers mutation records as microtasks, so a test that asserts "nothing was announced" has
+ * to drain them inside `act` before reading the record list.
+ */
+async function flushMutations(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
+/** One recorded handoff animation: the frames it played and the options it was started with. */
+type RecordedMotion = {
+  /** The frames the surface animated. */
+  readonly keyframes: readonly Keyframe[];
+  /** The duration, easing and iteration count it asked for. */
+  readonly options: KeyframeAnimationOptions;
+};
+
+/**
+ * Installs the browser animation API jsdom does not implement.
+ *
+ * The surface feature-detects `Element.animate` and reaches its end state without it, so a test that
+ * asserts the handoff motion has to provide the method. Every call is recorded with its frames and
+ * options, which is what makes "once, and only when motion is welcome" observable without a layout
+ * engine.
+ * @returns The recorded calls, and the function that puts the prototype back.
+ */
+function installAnimationApi(): {
+  readonly recorded: RecordedMotion[];
+  readonly restore: () => void;
+} {
+  const recorded: RecordedMotion[] = [];
+  const prototype = Element.prototype as { animate?: unknown };
+  const original = prototype.animate;
+  prototype.animate = function animate(
+    this: Element,
+    keyframes: Keyframe[],
+    options: KeyframeAnimationOptions,
+  ): Animation {
+    recorded.push({ keyframes, options });
+    return { cancel: () => undefined } as unknown as Animation;
+  };
+  return {
+    recorded,
+    restore: () => {
+      if (original === undefined) {
+        delete prototype.animate;
+        return;
+      }
+      prototype.animate = original;
+    },
+  };
+}
+
+/**
+ * Installs a `matchMedia` that answers the reduced-motion query as asked.
+ * @param reducedMotion Whether the reader asked for reduced motion.
+ */
+function installReducedMotion(reducedMotion: boolean): void {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: reducedMotion && query === REDUCED_MOTION_QUERY,
+    media: query,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  }));
 }
 
 describe("the analysis progress view", () => {
@@ -327,5 +565,368 @@ describe("the analysis progress view", () => {
     expect(declarations).not.toMatch(/transition/iu);
     expect(declarations).not.toMatch(/@keyframes/iu);
     expect(declarations).not.toMatch(/[^-]width:\s*\d+px/u);
+  });
+});
+
+describe("the deadline inside the progress surface", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("test_renders_the_one_estimate_of_this_attempt_and_no_percentage", () => {
+    // Arrange: a running advert operation the deployment calibrated at ninety seconds.
+    const clock = clockAt(START);
+    const summary = withDeadline(jobRunning("requesting_model"), 90_000);
+
+    // Act
+    render(
+      <AnalysisProgress
+        deadline={liveDeadline(summary)}
+        now={() => clock.at}
+        summary={summary}
+      />,
+    );
+    const panel = region();
+
+    // Assert: exactly one estimate, stated as minutes and seconds, and one timer driving it.
+    expect(within(panel).getAllByRole("group", { name: DEADLINE_LABEL })).toHaveLength(1);
+    expect(estimateText(panel)).toBe("Est. 1:30 left");
+    expect((panel.textContent ?? "").match(/Est\./gu) ?? []).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Assert: the number is not in the milestone region, and nothing here is a proportion.
+    const { milestone, notice } = liveRegions(panel);
+    expect(milestone.textContent).toBe("The advert is waiting for the model.");
+    expect(notice?.textContent).toBe("");
+    expect(panel.textContent ?? "").not.toMatch(/\d+\s*%/u);
+    expect(panel.textContent ?? "").not.toMatch(/percent|eta/iu);
+    expect(panel.querySelector("progress")).toBeNull();
+    expect(panel.querySelector("[aria-valuenow]")).toBeNull();
+  });
+
+  it("test_renders_no_countdown_without_an_eligible_deadline", () => {
+    // Arrange: a running operation whose summary published no estimate.
+    const clock = clockAt(START);
+    const summary = jobRunning("requesting_model");
+
+    // Act: no deadline prop at all, and then the model's own "there is none" answer.
+    const view = render(<AnalysisProgress now={() => clock.at} summary={summary} />);
+
+    // Assert: nothing is invented, so the panel keeps its stage sentence alone.
+    expect(estimateGroup(region())).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    view.rerender(
+      <AnalysisProgress
+        deadline={{ kind: "none", reason: "no_server_estimate" }}
+        now={() => clock.at}
+        summary={summary}
+      />,
+    );
+    expect(estimateGroup(region())).toBeNull();
+    expect(within(region()).getAllByRole("status")).toHaveLength(1);
+  });
+
+  it("test_ignores_a_deadline_that_names_another_run", () => {
+    // Arrange: a deadline derived from a different operation, paired with this one.
+    const clock = clockAt(START);
+    const summary = withDeadline(jobRunning("requesting_model"), 90_000);
+    const foreign = liveDeadline({
+      ...summary,
+      run_id: "run:01a50000-0009-7000-8000-000000000001",
+    });
+
+    // Act
+    render(<AnalysisProgress deadline={foreign} now={() => clock.at} summary={summary} />);
+
+    // Assert: another run's instant is never displayed beside this one, and nothing counts down.
+    expect(estimateGroup(region())).toBeNull();
+    expect(region().textContent ?? "").not.toContain("Est.");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("test_stops_the_countdown_when_the_operation_has_finished", () => {
+    // Arrange: a running operation counting down with its estimate on screen.
+    const clock = clockAt(START);
+    const running = withDeadline(jobRunning("requesting_model", { revision: 4 }), 30_000);
+    const deadline = liveDeadline(running);
+    const view = render(
+      <AnalysisProgress deadline={deadline} now={() => clock.at} summary={running} />,
+    );
+    expect(estimateText(region())).toBe("Est. 0:30 left");
+
+    // Act: the server commits the result, and the caller still holds the same parsed deadline.
+    view.rerender(
+      <AnalysisProgress deadline={deadline} now={() => clock.at} summary={jobComplete()} />,
+    );
+
+    // Assert: the countdown is gone, no timer is left, and the outcome is announced by the one
+    // milestone region that was already there.
+    expect(estimateGroup(region())).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(liveRegions(region()).milestone.textContent).toBe("The advert analysis has finished.");
+
+    // Act: the operation is decided the other way, which also ends the estimate.
+    view.rerender(
+      <AnalysisProgress
+        deadline={deadline}
+        now={() => clock.at}
+        summary={jobFailed("PROVIDER_UNAVAILABLE")}
+      />,
+    );
+
+    // Assert: a decided outcome shows no countdown either.
+    expect(estimateGroup(region())).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(liveRegions(region()).milestone.textContent).toBe("The advert failed.");
+  });
+
+  it("test_counts_down_once_per_second_without_announcing_a_tick", async () => {
+    // Arrange: a running operation with thirty seconds estimated, and both live regions observed.
+    const clock = clockAt(START);
+    const summary = withDeadline(jobRunning("validating", { revision: 3 }), 30_000);
+    render(
+      <AnalysisProgress
+        deadline={liveDeadline(summary)}
+        now={() => clock.at}
+        summary={summary}
+      />,
+    );
+    const panel = region();
+    const { milestone, notice } = liveRegions(panel);
+    const milestoneMutations = observeMutations(milestone);
+    const noticeMutations = notice === null ? [] : observeMutations(notice);
+
+    // Act: three seconds of the page's life.
+    advance(clock, 1_000);
+    advance(clock, 1_000);
+    advance(clock, 1_000);
+    await flushMutations();
+
+    // Assert: the number moved, and no screen reader heard a tick.
+    expect(estimateText(panel)).toBe("Est. 0:27 left");
+    expect(milestoneMutations).toHaveLength(0);
+    expect(noticeMutations).toHaveLength(0);
+    expect(milestone.textContent).toBe("The advert is checking the answer.");
+    expect(notice?.textContent).toBe("");
+  });
+
+  it("test_reads_the_same_remaining_time_after_a_reload", () => {
+    // Arrange: an attempt whose estimate was published ninety seconds before this reading.
+    const clock = clockAt(START + 45_000);
+    const summary = withDeadline(jobRunning("requesting_model"), 90_000);
+    const first = render(
+      <AnalysisProgress
+        deadline={liveDeadline(summary)}
+        now={() => clock.at}
+        summary={summary}
+      />,
+    );
+    const beforeReload = estimateText(region());
+
+    // Act: the page is closed and the same durable attempt is reattached from its document.
+    first.unmount();
+    render(
+      <AnalysisProgress
+        deadline={liveDeadline(summary)}
+        now={() => clock.at}
+        summary={summary}
+      />,
+    );
+
+    // Assert: the value comes from the absolute instant, so reopening shows what an open page would
+    // and exactly one timer drives it.
+    expect(beforeReload).toBe("Est. 0:45 left");
+    expect(estimateText(region())).toBe(beforeReload);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("test_pauses_the_estimate_while_reconnecting_and_announces_it_once", async () => {
+    // Arrange: a counting-down operation observed across a failed status read.
+    const clock = clockAt(START);
+    const summary = withDeadline(jobRunning("validating", { revision: 4 }), 60_000);
+    const view = render(
+      <AnalysisProgress
+        deadline={liveDeadline(summary)}
+        now={() => clock.at}
+        summary={summary}
+      />,
+    );
+    const panel = region();
+    expect(estimateText(panel)).toBe("Est. 1:00 left");
+    const { milestone, notice } = liveRegions(panel);
+    const mutations = notice === null ? [] : observeMutations(notice);
+
+    // Act: the status read fails, so the caller keeps the last summary and pauses the estimate.
+    view.rerender(
+      <AnalysisProgress
+        deadline={pausedDeadline(summary)}
+        now={() => clock.at}
+        summary={summary}
+      />,
+    );
+    await flushMutations();
+    const announced = mutations.length;
+
+    // Assert: the number is hidden, the reason is announced once and the timer is stopped, while the
+    // last stage the server reported is still named.
+    expect(estimateText(panel)).toBe("Estimate paused while reconnecting.");
+    expect(estimateText(panel)).not.toContain("Est.");
+    expect(notice?.textContent).toBe("Estimate paused while reconnecting.");
+    expect(milestone.textContent).toBe("The advert is checking the answer.");
+    expect(announced).toBeGreaterThan(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Act: a second read fails while the surface is already reconnecting.
+    advance(clock, 5_000);
+    view.rerender(
+      <AnalysisProgress
+        deadline={pausedDeadline(summary)}
+        now={() => clock.at}
+        summary={summary}
+      />,
+    );
+    await flushMutations();
+
+    // Assert: the pause is not announced again, and the hidden number did not drift.
+    expect(mutations).toHaveLength(announced);
+    expect(estimateText(panel)).toBe("Estimate paused while reconnecting.");
+  });
+
+  it("test_announces_overdue_once_and_stops_the_timer", async () => {
+    // Arrange: two seconds estimated, with both live regions observed.
+    const clock = clockAt(START);
+    const summary = withDeadline(jobRunning("requesting_model", { revision: 5 }), 2_000);
+    render(
+      <AnalysisProgress
+        deadline={liveDeadline(summary)}
+        now={() => clock.at}
+        summary={summary}
+      />,
+    );
+    const panel = region();
+    const { milestone, notice } = liveRegions(panel);
+    const milestoneMutations = observeMutations(milestone);
+    const mutations = notice === null ? [] : observeMutations(notice);
+    expect(estimateText(panel)).toBe("Est. 0:02 left");
+
+    // Act: the deadline passes while the work continues.
+    advance(clock, 2_000);
+    await flushMutations();
+    const announced = mutations.length;
+
+    // Assert: the estimate reads as overdue once, with no negative number and no timer left.
+    expect(estimateText(panel)).toBe("Taking longer than expected.");
+    expect(estimateText(panel)).not.toContain("-");
+    expect(notice?.textContent).toBe("Taking longer than expected.");
+    expect(announced).toBeGreaterThan(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Assert: the stage did not change, so the milestone region said nothing at all.
+    expect(milestoneMutations).toHaveLength(0);
+    expect(milestone.textContent).toBe("The advert is waiting for the model.");
+
+    // Act: more seconds pass in the same overdue state.
+    advance(clock, 1_000);
+    await flushMutations();
+
+    // Assert: the overdue sentence is announced once, not once per second.
+    expect(mutations).toHaveLength(announced);
+    expect(estimateText(panel)).toBe("Taking longer than expected.");
+  });
+
+  it("test_reads_the_result_immediately_and_moves_no_focus_during_the_handoff", () => {
+    // Arrange: a counting-down operation beside a control somewhere else on the page.
+    const clock = clockAt(START);
+    const running = withDeadline(jobRunning("requesting_model", { revision: 6 }), 20_000);
+    const deadline = liveDeadline(running);
+    const elsewhere = (
+      <button type="button">Somewhere else</button>
+    );
+    const view = render(
+      <>
+        {elsewhere}
+        <AnalysisProgress deadline={deadline} now={() => clock.at} summary={running} />
+      </>,
+    );
+    const control = screen.getByRole("button", { name: "Somewhere else" });
+    control.focus();
+
+    // Act: the server commits the result, which is the handoff the surface animates.
+    view.rerender(
+      <>
+        {elsewhere}
+        <AnalysisProgress deadline={deadline} now={() => clock.at} summary={jobComplete()} />
+      </>,
+    );
+
+    // Assert: without awaiting anything, the outcome is readable, focus stayed put, the region is no
+    // longer busy, and no inline style was written to animate the panel.
+    const panel = region();
+    expect(liveRegions(panel).milestone.textContent).toBe("The advert analysis has finished.");
+    expect(document.activeElement).toBe(control);
+    expect(panel.getAttribute("aria-busy")).toBe("false");
+    expect(panel.querySelectorAll("[style]")).toHaveLength(0);
+    expect(panel.querySelectorAll("button, a, input, select, textarea, [tabindex]")).toHaveLength(0);
+  });
+
+  it("test_animates_the_handoff_once_and_only_while_motion_is_welcome", () => {
+    // Arrange: the animation API jsdom does not implement, and a counting-down operation.
+    const animation = installAnimationApi();
+    try {
+      const clock = clockAt(START);
+      const running = withDeadline(jobRunning("requesting_model", { revision: 6 }), 20_000);
+      const deadline = liveDeadline(running);
+      const view = render(
+        <AnalysisProgress deadline={deadline} now={() => clock.at} summary={running} />,
+      );
+
+      // Assert: an estimate in progress does not animate anything.
+      expect(animation.recorded).toHaveLength(0);
+
+      // Act: the operation commits its result, which is the one handoff.
+      view.rerender(
+        <AnalysisProgress deadline={deadline} now={() => clock.at} summary={jobComplete()} />,
+      );
+
+      // Assert: one animation, played once, starting from a legible frame so reading never waits.
+      expect(animation.recorded).toHaveLength(1);
+      const [motion] = animation.recorded;
+      expect(motion?.options).toMatchObject({ iterations: 1 });
+      expect(motion?.keyframes[0]?.opacity).toBeGreaterThan(0);
+      expect(motion?.keyframes[1]?.opacity).toBe(1);
+
+      // Act: the same decided summary is polled again.
+      view.rerender(
+        <AnalysisProgress
+          deadline={deadline}
+          now={() => clock.at}
+          summary={jobComplete({ revision: 2 })}
+        />,
+      );
+
+      // Assert: the handoff is one event, so nothing replays on a repeat poll.
+      expect(animation.recorded).toHaveLength(1);
+
+      // Act: a reader who asked for reduced motion reaches the same handoff on their own surface.
+      view.unmount();
+      installReducedMotion(true);
+      const reduced = render(
+        <AnalysisProgress deadline={deadline} now={() => clock.at} summary={running} />,
+      );
+      reduced.rerender(
+        <AnalysisProgress deadline={deadline} now={() => clock.at} summary={jobComplete()} />,
+      );
+
+      // Assert: the result is on screen and no animation was started at all.
+      expect(liveRegions(region()).milestone.textContent).toBe("The advert analysis has finished.");
+      expect(animation.recorded).toHaveLength(1);
+    } finally {
+      animation.restore();
+    }
   });
 });
