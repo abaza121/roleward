@@ -701,6 +701,19 @@ Delivered and verified offline on `milestone-ux`; plan and card ledger in
   profile was saved when leaving the step even after **Skip skills** (outside that card's
   allowlist). Product live calls and spend were zero.
 
+## Journey prompt variants (I5-02/E0, US-18, LIVE.07)
+
+Candidate analyst v4, planner v3 and v4, and lesson materialiser v3 are available for evaluation.
+Candidate analyst v4 reuses the validated synthetic `backend-01` scripted response. The planner
+and lesson variants were evaluated live and carry no scripted recordings. Runtime prompt pins
+remain on their earlier versions pending the held-out comparison required by ADR-013.
+
+The isolated ten-pair evaluation (`abaza121/journey-eval`, `dc32490`) recorded 0/10 full passes.
+Seven cases reached all 17 stages in the final pass with limited source packs and lessons. Three
+stopped at job analysis with invalid output. The baseline, findings and receipts remain on that
+branch. On `milestone-ux`, the focused prompt and golden journey suite passed all 74 tests, and
+the fixture check was clean for all three scenarios.
+
 ## Change log
 
 | Date | Change | Commits | Evidence |
