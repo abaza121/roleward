@@ -680,9 +680,7 @@ def calibrate_timing(
         )
     # A group with no finished observation is still reported: it exists in the traffic, and its
     # rejection is the honest answer rather than an omission.
-    fingerprints = sorted(
-        set(finished) | set(unfinished), key=TimingFingerprint.sort_key
-    )
+    fingerprints = sorted(set(finished) | set(unfinished), key=TimingFingerprint.sort_key)
     groups = tuple(
         _group_report(
             fingerprint,
@@ -752,9 +750,7 @@ def receipt_document(report: TimingCalibrationReport) -> Mapping[str, object]:
         "observations": {
             "unfinished": report.unfinished_count,
             "malformed": report.malformed_count,
-            "malformed_by_reason": {
-                count.reason.value: count.count for count in report.malformed
-            },
+            "malformed_by_reason": {count.reason.value: count.count for count in report.malformed},
         },
         "groups": [_group_document(group) for group in report.groups],
         "selection_bias": [bias.value for bias in report.selection_bias],

@@ -95,6 +95,19 @@ const WEEKLY_HOURS = "10";
 /** Total study cap in hours, matching the frozen scenario's `4800` minutes. */
 const TOTAL_CAP_HOURS = "80";
 
+/**
+ * Sentences the review's progress region announces while the durable operation is still working.
+ *
+ * The region names the operation itself before the server publishes a stage and the stage it is at
+ * afterwards, so an announcement of either kind is accepted. The first alternative still covers the
+ * serial chain's own sentence, which a build without the operation route falls back to. What is
+ * deliberately absent is the finished sentence: this assertion proves progress is announced before
+ * the run ends, not only once it has. A pattern naming one of these sentences alone would be a race,
+ * because the region can jump from the operation's sentence straight to a stage's between two polls.
+ */
+const IN_PROGRESS_ANNOUNCEMENT =
+  /Starting the .* analysis|^The review is (queued|running)\.$|^(The advert|Your experience|The gap analysis) (is|are) (queued|running|loading its pinned inputs|waiting for the model|checking the answer|recording the result)\.$/u;
+
 /** One route the accessibility gate audits, with the heading its page states. */
 type AuditedRoute = {
   /** Address the page is served at. */
@@ -1020,7 +1033,7 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   await expect(
     progress.getByRole("status"),
     "the page announces a running or polling stage",
-  ).toContainText(/Starting the .* analysis|Reading the saved status of the .* analysis/);
+  ).toContainText(IN_PROGRESS_ANNOUNCEMENT);
   await expect(
     progress.getByRole("status"),
     "the analyses finish in the page's own words",
