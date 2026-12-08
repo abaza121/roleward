@@ -12,6 +12,10 @@ the split). The tests therefore prove three shape properties the later policy de
 3. Assistance, claim direction and method are separate mandatory fields, so assisted or
    contradicting evidence is structurally distinguishable from independent demonstration (IDD §5.1,
    §5.2; PRD §5).
+4. `assisted_validated` is the one labelled exception ADR-017 decision 3 adds to rule 2: a hints
+   record that declares the tier may demonstrate, the same record without it may not, and the tier
+   is legal only on a supporting hints record from a judged method. Acceptance changes eligibility
+   and never the record's scope.
 """
 
 from __future__ import annotations
@@ -23,11 +27,13 @@ from pydantic import ValidationError
 
 from roleward.engine.contracts.enums import SkillState
 from roleward.engine.contracts.evidence import (
+    ASSISTED_TIER_ASSISTANCE,
     DEMONSTRATION_METHODS,
     EVIDENCE_POLICY_VERSION,
     EVIDENCE_STATE_TRANSITIONS,
     INDEPENDENT_ASSISTANCE_LEVELS,
     AssistanceLevel,
+    DemonstrationTier,
     Evidence,
     EvidenceClaimDirection,
     EvidenceEvent,
@@ -50,6 +56,7 @@ def _evidence(
     *,
     assistance_level: AssistanceLevel = AssistanceLevel.UNASSISTED,
     claim_direction: EvidenceClaimDirection = EvidenceClaimDirection.SUPPORTS,
+    demonstration_tier: DemonstrationTier = DemonstrationTier.INDEPENDENT,
     attempt_id: str | None = None,
     rubric_version: str | None = None,
 ) -> Evidence:
@@ -59,6 +66,7 @@ def _evidence(
         method: How the evidence was obtained.
         assistance_level: How much help the learner had.
         claim_direction: Whether the record supports or contradicts the claim.
+        demonstration_tier: Which demonstration claim the record carries.
         attempt_id: Attempt the record came from, when it came from one.
         rubric_version: Rubric the work was judged against, when it was judged.
 
@@ -73,6 +81,7 @@ def _evidence(
         method=method,
         claim_direction=claim_direction,
         assistance_level=assistance_level,
+        demonstration_tier=demonstration_tier,
         source_ids=(SOURCE_ID,),
         attempt_id=attempt_id,
         rubric_version=rubric_version,
@@ -278,3 +287,154 @@ def test_evidence_from_an_attempt_records_the_rubric_version() -> None:
         _evidence(EvidenceMethod.OBJECTIVE_TEST_OR_HUMAN_REVIEW, attempt_id=ATTEMPT_ID)
 
     assert "must record the rubric version" in str(failure.value)
+
+
+def test_a_stored_evidence_payload_without_a_tier_still_decodes() -> None:
+    """ADR-017 decision 3 defaults the tier, so no existing record or fixture is rewritten."""
+    stored = {
+        "id": EVIDENCE_ID,
+        "skill_id": "skill:api-idempotency",
+        "objective_id": "objective:api-idempotency",
+        "scope": "Retry handling in one HTTP handler",
+        "method": "written_explanation",
+        "claim_direction": "supports",
+        "assistance_level": "unassisted",
+        "source_ids": [SOURCE_ID],
+        "resource_ids": [],
+        "attempt_id": None,
+        "rubric_version": None,
+        "observed_at": OBSERVED_AT.isoformat(),
+        "schema_version": 1,
+    }
+
+    record = Evidence.model_validate(stored)
+
+    assert record.demonstration_tier is DemonstrationTier.INDEPENDENT
+    assert set(stored) == set(record.model_dump()) - {"demonstration_tier"}
+    assert can_support_demonstration(record) is True
+
+
+def test_the_demonstration_tier_vocabulary_is_the_two_recorded_members() -> None:
+    """ADR-017 decision 3 adds exactly one tier beside independence."""
+    assert [member.value for member in DemonstrationTier] == [
+        "independent",
+        "assisted_validated",
+    ]
+    assert ASSISTED_TIER_ASSISTANCE is AssistanceLevel.HINTS
+
+
+def test_a_hints_record_labelled_assisted_validated_may_demonstrate() -> None:
+    """ADR-017 decision 3: a hints pass whose criteria were met may support `demonstrated`."""
+    record = _evidence(
+        EvidenceMethod.OBJECTIVE_TEST_OR_HUMAN_REVIEW,
+        assistance_level=AssistanceLevel.HINTS,
+        demonstration_tier=DemonstrationTier.ASSISTED_VALIDATED,
+        attempt_id=ATTEMPT_ID,
+        rubric_version="di-lifetimes:v1",
+    )
+
+    assert can_support_demonstration(record) is True
+    # The relaxation is the label, not the assistance level: the independent set is untouched.
+    assert record.assistance_level not in INDEPENDENT_ASSISTANCE_LEVELS
+    assert INDEPENDENT_ASSISTANCE_LEVELS == frozenset({AssistanceLevel.UNASSISTED})
+
+
+def test_the_same_hints_record_without_the_tier_cannot_demonstrate() -> None:
+    """The unlabelled hints record keeps the pre-ADR-017 answer, so nothing widened silently."""
+    unlabelled = _evidence(
+        EvidenceMethod.OBJECTIVE_TEST_OR_HUMAN_REVIEW,
+        assistance_level=AssistanceLevel.HINTS,
+        attempt_id=ATTEMPT_ID,
+        rubric_version="di-lifetimes:v1",
+    )
+    labelled = _evidence(
+        EvidenceMethod.OBJECTIVE_TEST_OR_HUMAN_REVIEW,
+        assistance_level=AssistanceLevel.HINTS,
+        demonstration_tier=DemonstrationTier.ASSISTED_VALIDATED,
+        attempt_id=ATTEMPT_ID,
+        rubric_version="di-lifetimes:v1",
+    )
+
+    assert unlabelled.demonstration_tier is DemonstrationTier.INDEPENDENT
+    assert can_support_demonstration(unlabelled) is False
+    # Only the label differs between the two records.
+    assert can_support_demonstration(labelled) is True
+
+
+@pytest.mark.parametrize(
+    "assistance_level",
+    [
+        AssistanceLevel.DIRECT_SOLUTION,
+        AssistanceLevel.UNASSISTED,
+        AssistanceLevel.UNKNOWN,
+    ],
+    ids=["direct_solution", "unassisted", "unknown"],
+)
+def test_the_assisted_tier_is_refused_for_any_other_assistance(
+    assistance_level: AssistanceLevel,
+) -> None:
+    """ADR-017 decision 3 refuses a direct solution outright and admits only hints."""
+    with pytest.raises(ValidationError) as failure:
+        _evidence(
+            EvidenceMethod.OBJECTIVE_TEST_OR_HUMAN_REVIEW,
+            assistance_level=assistance_level,
+            demonstration_tier=DemonstrationTier.ASSISTED_VALIDATED,
+            attempt_id=ATTEMPT_ID,
+            rubric_version="di-lifetimes:v1",
+        )
+
+    assert "demonstration_tier" in str(failure.value)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        EvidenceMethod.CV_LINKEDIN_EXPORT,
+        EvidenceMethod.CANDIDATE_CORRECTION,
+        EvidenceMethod.READING_OR_LESSON_COMPLETION,
+        EvidenceMethod.EXTERNAL_ARTEFACT_LINK,
+    ],
+    ids=["cv_export", "self_report", "completion", "unassessed_link"],
+)
+def test_the_assisted_tier_is_refused_for_a_method_no_rubric_judges(
+    method: EvidenceMethod,
+) -> None:
+    """A CV, a self-report or a completion never reaches `demonstrated`, labelled or not."""
+    with pytest.raises(ValidationError) as failure:
+        _evidence(
+            method,
+            assistance_level=AssistanceLevel.HINTS,
+            demonstration_tier=DemonstrationTier.ASSISTED_VALIDATED,
+        )
+
+    assert "demonstration_tier" in str(failure.value)
+    assert method not in DEMONSTRATION_METHODS
+
+
+def test_the_assisted_tier_is_refused_for_contradicting_evidence() -> None:
+    """A contradiction argues against the claim, so there is no demonstration to label."""
+    with pytest.raises(ValidationError) as failure:
+        _evidence(
+            EvidenceMethod.WRITTEN_EXPLANATION,
+            assistance_level=AssistanceLevel.HINTS,
+            claim_direction=EvidenceClaimDirection.CONTRADICTS,
+            demonstration_tier=DemonstrationTier.ASSISTED_VALIDATED,
+        )
+
+    assert "demonstration_tier" in str(failure.value)
+
+
+def test_accepting_the_assisted_tier_leaves_the_recorded_scope_unchanged() -> None:
+    """ADR-017 decision 3: the assisted tier never widens the scope it was recorded at."""
+    record = _evidence(
+        EvidenceMethod.OBJECTIVE_TEST_OR_HUMAN_REVIEW,
+        assistance_level=AssistanceLevel.HINTS,
+        demonstration_tier=DemonstrationTier.ASSISTED_VALIDATED,
+        attempt_id=ATTEMPT_ID,
+        rubric_version="di-lifetimes:v1",
+    )
+
+    assert can_support_demonstration(record) is True
+    assert record.scope == "Retry handling in one HTTP handler"
+    # The tier is a separate field: acceptance reads it and rewrites nothing beside it.
+    assert record.model_dump()["scope"] == record.scope

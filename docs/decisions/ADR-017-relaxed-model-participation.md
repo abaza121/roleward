@@ -162,9 +162,25 @@ and `self_reported` still cannot reach it; and `GAP_ANALYSIS_SCHEMA_VERSION` mov
 `schema/v5/GapAnalysis.json`. The two documents that embed the five-member vocabulary,
 `schema/v1/GapRecord.json` and `schema/v2/GapAnalysis.json`, are frozen at their published bytes
 rather than re-rendered, and the version-1 record model refuses the sixth class so the frozen
-document and the live code still agree. Decisions 1, 3 and 4 remain unimplemented, and the
-analysis prompt still offers the model the five classes: `suspected` is reachable through the
-contract before any prompt or client offers it.
+document and the live code still agree.
+
+**Decision 3 is implemented on `milestone-relax-restrictions`.** The evidence record gains a closed
+`DemonstrationTier` with `independent` and `assisted_validated`, defaulting to `independent`, and a
+model validator refuses the assisted tier on any record whose assistance is not `hints`, whose
+direction is not `supports`, or whose method is not already in `DEMONSTRATION_METHODS`. A direct
+solution, a self-report, a CV export and a completion therefore cannot carry it;
+`INDEPENDENT_ASSISTANCE_LEVELS` is unchanged, so an unlabelled hints record still cannot
+demonstrate. `can_support_demonstration` is the only place that decides eligibility and
+`goal_gap._demonstrates` reads it rather than restating an assistance rule, so the gap follows the
+same answer. Acceptance changes no field: the record keeps the scope the assessor stated, which the
+assisted tier never widens. The relaxation is structural only — the record's published bytes change
+in `schema/v1/Evidence.json`, which is the recorded contract decision the two frozen v1 digests were
+revised for, and nothing scores a rubric, versions the policy or projects a state differently.
+`openapi.json` and the generated client are byte-identical because no API document carries the
+record.
+
+Decisions 1 and 4 remain unimplemented, and the analysis prompt still offers the model the five
+classes: `suspected` is reachable through the contract before any prompt or client offers it.
 
 ## Revisit trigger
 

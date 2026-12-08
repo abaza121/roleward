@@ -65,11 +65,13 @@ FRESH_SCHEMAS: dict[str, dict[str, str]] = {
 _REGENERATE_HINT = "run `uv run python -m roleward.dev export-schemas` and commit the result"
 
 #: SHA-256 over the 48 committed `schema/v1/*.json` file names and LF-normalised bytes. I1.10
-#: recorded it when it published v2; it was then revised once, because the reviewed S1 work merged
-#: from main added journey/planning fields to five v1 schemas by an approved main commit, not by the
-#: v2 publication. Publishing an additive contract must not change one v1 byte, so this value
-#: changes only with a recorded contract-version decision, never to make a regenerated v1 file pass.
-V1_COMMITTED_DIGEST: Final[str] = "8c6b2c101de5e2ea4715734d74a3f55d221f5e4b76222b4a3d3879d6668ec609"
+#: recorded it when it published v2, and the reviewed S1 work merged from main revised it once
+#: because an approved main commit added journey and planning fields to five v1 schemas. ADR-017
+#: decision 3 revised it a second time: the evidence record gained `demonstration_tier`, which is
+#: one field in its own document and no other v1 byte. Publishing an additive contract must not
+#: change one v1 byte, so this value changes only with a recorded contract-version decision, never
+#: to make a regenerated v1 file pass.
+V1_COMMITTED_DIGEST: Final[str] = "5d6a6fcb78308b80393bfd5062a95226114a8e7eaeac96c7d7964717d0766b00"
 
 #: A v2-only claim identifier the frozen v1 grammar must keep refusing.
 CLAIM_INSTANCE_ID: Final[str] = "claim:0190f3a0-0000-7000-8000-0000000000c1"

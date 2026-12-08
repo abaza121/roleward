@@ -11,6 +11,15 @@
       "title": "AssistanceLevel",
       "type": "string"
     },
+    "DemonstrationTier": {
+      "description": "Which demonstration claim one evidence record may support (ADR-017 decision 3).\n\nIndependence stays the stronger claim. The assisted tier is the one relaxation the record\nallows, and it is a tier of `demonstrated` rather than a sixth skill state: the projection\nvocabulary is unchanged, and a consumer reads the label to know that assistance was involved.\nThe tier never changes the record's `scope`, which stays the scope the assessor stated because\n`scope` is mandatory and immutable; a narrower claim is expressed by recording a narrower scope,\nnever by computing one from the tier.\n\nAttributes:\n    INDEPENDENT: The learner met the criteria without assistance, so the full recorded scope is\n        claimed. This is the default, so an existing record keeps the claim it always had.\n    ASSISTED_VALIDATED: The learner met every required criterion of an attempt they worked\n        through with hints. Legal only with `AssistanceLevel.HINTS`, a `SUPPORTS` direction and\n        a method in `DEMONSTRATION_METHODS`.",
+      "enum": [
+        "independent",
+        "assisted_validated"
+      ],
+      "title": "DemonstrationTier",
+      "type": "string"
+    },
     "EvidenceClaimDirection": {
       "description": "Whether one evidence record argues for or against a claim (IDD §3.3).\n\nAttributes:\n    SUPPORTS: Evidence for a claim (IDD §3.3 `SUPPORTS`).\n    CONTRADICTS: Evidence against a claim (IDD §3.3 `CONTRADICTS`).",
       "enum": [
@@ -37,7 +46,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "One supporting or contradicting observation about a skill, with its provenance.\n\nIDD §5.1 lists the fields an evidence record carries; this model keeps every one that is not\nruntime-owned (see the module docstring for `owner_id`, `journey_id` and `status`) and adds the\nscope IDD §5.2 requires. The record is immutable provenance: nothing here can promote a skill,\nand the decision about what the evidence is worth is I4's.\n\nAttributes:\n    id: `evidence:<uuid7>` instance identifier (D-04).\n    skill_id: Canonical skill the evidence is about (IDD §5.1 `skill_id`).\n    objective_id: Objective the evidence was gathered for, when it was gathered for one.\n    scope: Stated scope of the claim, for example a target depth; IDD §5.2 allows demonstrated\n        status only at a stated scope.\n    method: How the evidence was obtained (IDD §5.1).\n    claim_direction: Whether it supports or contradicts the claim (IDD §3.3).\n    assistance_level: How much help the learner had (Engine Spec §5.3).\n    source_ids: Sources the evidence rests on, for example the CV snapshot (IDD §5.1\n        `source_ref`).\n    resource_ids: Canonical resources involved, for example the lesson a completion refers to.\n    attempt_id: Immutable attempt the evidence came from, when it came from one (IDD §5.1).\n    rubric_version: Rubric the work was judged against, when it was judged (IDD §5.1).\n    observed_at: When the observation was made; must carry a timezone.",
+  "description": "One supporting or contradicting observation about a skill, with its provenance.\n\nIDD §5.1 lists the fields an evidence record carries; this model keeps every one that is not\nruntime-owned (see the module docstring for `owner_id`, `journey_id` and `status`) and adds the\nscope IDD §5.2 requires. The record is immutable provenance: nothing here can promote a skill,\nand the decision about what the evidence is worth is I4's.\n\nAttributes:\n    id: `evidence:<uuid7>` instance identifier (D-04).\n    skill_id: Canonical skill the evidence is about (IDD §5.1 `skill_id`).\n    objective_id: Objective the evidence was gathered for, when it was gathered for one.\n    scope: Stated scope of the claim, for example a target depth; IDD §5.2 allows demonstrated\n        status only at a stated scope. It is recorded at the scope the assessor stated, which\n        the assisted tier never widens.\n    method: How the evidence was obtained (IDD §5.1).\n    claim_direction: Whether it supports or contradicts the claim (IDD §3.3).\n    assistance_level: How much help the learner had (Engine Spec §5.3).\n    demonstration_tier: Which demonstration claim the record carries (ADR-017 decision 3).\n        `independent` by default, so a record that does not say which tier it is belongs to the\n        unassisted one and gains nothing from the relaxation.\n    source_ids: Sources the evidence rests on, for example the CV snapshot (IDD §5.1\n        `source_ref`).\n    resource_ids: Canonical resources involved, for example the lesson a completion refers to.\n    attempt_id: Immutable attempt the evidence came from, when it came from one (IDD §5.1).\n    rubric_version: Rubric the work was judged against, when it was judged (IDD §5.1).\n    observed_at: When the observation was made; must carry a timezone.",
   "properties": {
     "assistance_level": {
       "$ref": "#/$defs/AssistanceLevel"
@@ -57,6 +66,10 @@
     },
     "claim_direction": {
       "$ref": "#/$defs/EvidenceClaimDirection"
+    },
+    "demonstration_tier": {
+      "$ref": "#/$defs/DemonstrationTier",
+      "default": "independent"
     },
     "id": {
       "pattern": "^evidence:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",

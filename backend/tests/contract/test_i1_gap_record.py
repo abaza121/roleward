@@ -114,9 +114,12 @@ SOURCE_VERSION = 3
 OBSERVED_AT = datetime(2026, 1, 5, 9, 30, tzinfo=UTC)
 
 #: SHA-256 over the committed `schema/v1` file names and LF-normalised bytes, recorded when I1.10
-#: published v2. Publishing the analysis record must leave this value unchanged: a change means a
-#: committed v1 schema moved, which is a contract-version decision rather than a new document.
-V1_FROZEN_DIGEST = "8c6b2c101de5e2ea4715734d74a3f55d221f5e4b76222b4a3d3879d6668ec609"
+#: published v2 and revised once when the approved S1 main merge added journey and planning fields.
+#: Publishing the analysis record must leave this value unchanged: a change means a committed v1
+#: schema moved, which is a contract-version decision rather than a new document. ADR-017
+#: decision 3 is the one such decision since: the evidence record gained `demonstration_tier`, so
+#: exactly one v1 document's bytes moved and the gap record's own fields and bytes did not.
+V1_FROZEN_DIGEST = "5d6a6fcb78308b80393bfd5062a95226114a8e7eaeac96c7d7964717d0766b00"
 
 #: The owner every store fixture is scoped to.
 OWNER_ID = "owner-gap-fixture"

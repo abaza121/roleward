@@ -55,7 +55,10 @@ I5.04 adds the gap clauses, in the `TestDerivedGap` group whose name is what `-k
   `met` judgement whose objective's depth covers the target's marks a skill `evidenced`; narrow,
   partial or assisted work leaves it `missing`; a broader target needs every required objective;
   the compound reviewed depth `"explain and apply"` covers `"explain"` and `"apply"` and nothing
-  else.
+  else. ADR-017 decision 3 adds one exception and this suite pins it: the gap asks
+  `can_support_demonstration`, so a hints record labelled `assisted_validated` now covers the
+  target while the identical unlabelled record still does not. The gap keeps no assistance rule of
+  its own, which is why only the label separates the two derivations.
 * **A self-report is its own state.** A skill the saved profile claims is `self_reported` and never
   `evidenced`, and a skill nothing names at all is `unknown` rather than a confirmed gap.
 * **The report pins what it read.** Goal version, graph version, profile version, policy version
@@ -120,6 +123,7 @@ from roleward.engine.contracts.enums import ErrorCode, RubricOutcome
 from roleward.engine.contracts.evidence import (
     EVIDENCE_POLICY_VERSION,
     AssistanceLevel,
+    DemonstrationTier,
     Evidence,
     EvidenceClaimDirection,
     EvidenceMethod,
@@ -1749,6 +1753,7 @@ def _seed_judgement(
     aggregate: RubricOutcome = RubricOutcome.MET,
     method: EvidenceMethod = EvidenceMethod.OBJECTIVE_TEST_OR_HUMAN_REVIEW,
     assistance: AssistanceLevel = AssistanceLevel.UNASSISTED,
+    demonstration_tier: DemonstrationTier = DemonstrationTier.INDEPENDENT,
     serial: int = 1,
 ) -> None:
     """Store one evaluated attempt's judgement and the evidence record it minted.
@@ -1766,6 +1771,8 @@ def _seed_judgement(
         aggregate: Verdict the evaluation published.
         method: How the evidence was obtained.
         assistance: Assistance the learner had while producing it.
+        demonstration_tier: Which demonstration claim the record carries, so a test can seed the
+            labelled assisted tier beside the unlabelled record it relaxes.
         serial: Trailing counter of the attempt and evaluation identifiers, so a second judgement in
             one test is a distinct row rather than a superseding version of the first.
     """
@@ -1808,6 +1815,7 @@ def _seed_judgement(
             method=method,
             claim_direction=EvidenceClaimDirection.SUPPORTS,
             assistance_level=assistance,
+            demonstration_tier=demonstration_tier,
             attempt_id=evaluation.attempt_id,
             rubric_version=GAP_RUBRIC_VERSION,
             observed_at=GAP_OBSERVED_AT,
@@ -2068,6 +2076,49 @@ class TestDerivedGap:
         assert items[_SHARED[1]].state is GoalGapState.MISSING
         # Neither item names the record that fell short: a `missing` item claims no coverage.
         assert items[_SHARED[0]].evidence_ids == ()
+        assert items[_SHARED[1]].evidence_ids == ()
+
+    def test_only_the_assisted_label_separates_a_hinted_pass_from_the_gap(
+        self, engine: Engine
+    ) -> None:
+        """ADR-017 decision 3: the labelled tier covers the target, the unlabelled one does not."""
+        _seed_profile(engine)
+        _seed_goal(
+            engine,
+            _gap_goal(
+                _learner_target(_SHARED[0], depth="apply"),
+                _learner_target(_SHARED[1], depth="apply"),
+            ),
+        )
+        # The same hints-assisted judgement twice: one record declares the assisted tier and the
+        # other leaves the default, unassisted-claiming tier in place.
+        _seed_objective(engine, OBJECTIVE_APPLY, _SHARED[0], depth="apply")
+        _seed_judgement(
+            engine,
+            evidence_id="evidence:0200a000-0000-7000-8000-000000000028",
+            skill_id=_SHARED[0],
+            objective_id=OBJECTIVE_APPLY,
+            assistance=AssistanceLevel.HINTS,
+            demonstration_tier=DemonstrationTier.ASSISTED_VALIDATED,
+        )
+        _seed_objective(engine, OBJECTIVE_SECOND, _SHARED[1], depth="apply")
+        _seed_judgement(
+            engine,
+            evidence_id="evidence:0200a000-0000-7000-8000-000000000029",
+            skill_id=_SHARED[1],
+            objective_id=OBJECTIVE_SECOND,
+            assistance=AssistanceLevel.HINTS,
+            serial=2,
+        )
+
+        gap = _gap_service(engine, FIRST_INSTANT).derive(_scope(), _gap_payload())
+
+        items = _items(gap)
+        assert items[_SHARED[0]].state is GoalGapState.EVIDENCED
+        assert items[_SHARED[0]].evidence_ids == ("evidence:0200a000-0000-7000-8000-000000000028",)
+        # The unlabelled hints record keeps the answer it always had, so the relaxation is the tier
+        # and never the assistance level.
+        assert items[_SHARED[1]].state is GoalGapState.MISSING
         assert items[_SHARED[1]].evidence_ids == ()
 
     def test_a_broader_target_needs_every_required_objective_demonstrated(

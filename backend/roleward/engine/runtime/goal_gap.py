@@ -21,11 +21,14 @@ What the derivation decides, and where each rule lives
   label — it keeps its own basis, because relabelling a learner-added target as an employer
   requirement would fabricate provenance (D-27).
 * **Coverage reuses the evidence policy rather than restating it.** A record demonstrates a skill
-  only when `can_support_demonstration` accepts it (supporting direction, judged method,
-  unassisted), the evaluation that minted it published `met`, and its objective's depth covers the
-  target's. A `partially_met` verdict, a hinted answer and a reading completion therefore never
-  reach `evidenced`. Records a retired review withdrew are removed through `retracted_evidence`, the
-  same helper the I4.03 fold uses, so the two folds cannot disagree about which records are live.
+  only when `can_support_demonstration` accepts it (supporting direction, a judged method, and
+  either an unassisted pass or the labelled assisted tier ADR-017 decision 3 admits), the
+  evaluation that minted it published `met`, and its objective's depth covers the target's. A
+  `partially_met` verdict, an unlabelled hinted answer and a reading completion therefore never
+  reach `evidenced`. This module adds no assistance rule of its own: the contract is the one place
+  that decides which assistance may demonstrate, so the gap cannot drift from the projection.
+  Records a retired review withdrew are removed through `retracted_evidence`, the same helper the
+  I4.03 fold uses, so the two folds cannot disagree about which records are live.
 * **Depth is one documented rule of data.** `depth_covers` answers exact equality, plus the single
   compound reviewed depth `"explain and apply"` covering `"explain"` and `"apply"`. Nothing else is
   inferred; an unknown pair is "does not cover", because a semantic ordering over free-text depths
@@ -914,8 +917,8 @@ def _coverage(
                 evidence_ids=tuple(sorted(set(proven))),
                 objective_ids=objective_ids,
                 reason=(
-                    "accepted independent evidence demonstrates every required objective of this "
-                    f"skill at the depth the goal asks for ({_rendered(objective_ids)})."
+                    "accepted evidence demonstrates every required objective of this skill at the "
+                    f"depth the goal asks for ({_rendered(objective_ids)})."
                 ),
             )
         if related:
@@ -935,7 +938,7 @@ def _coverage(
             evidence_ids=tuple(sorted({accepted.evidence.id for accepted in demonstrating})),
             objective_ids=objective_ids,
             reason=(
-                "accepted independent evidence demonstrates this skill, and no objective record "
+                "accepted evidence demonstrates this skill, and no objective record "
                 "narrows what it must show."
             ),
         )
@@ -978,10 +981,12 @@ def _demonstrates(
 ) -> bool:
     """Report whether one accepted record demonstrates the skill at the target's depth.
 
-    The gate is the evidence policy's own: the record must support the claim, its method must be
-    one that can be judged, it must have been produced unassisted, and the evaluation that minted it
-    must have published `met`. Only then does the depth comparison run, because a record that
-    demonstrates nothing establishes no depth at all.
+    The gate is the evidence policy's own and this module restates none of it: the record must
+    support the claim, its method must be one that can be judged, its assistance must be the kind
+    the policy admits for `demonstrated` — unassisted, or hints on a record labelled
+    `assisted_validated` (ADR-017 decision 3) — and the evaluation that minted it must have
+    published `met`. Only then does the depth comparison run, because a record that demonstrates
+    nothing establishes no depth at all.
 
     Args:
         accepted: The record with the aggregate of the evaluation that minted it.
