@@ -55,7 +55,7 @@ from datetime import datetime
 from typing import Final, cast
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import ColumnElement, Connection, Engine, RowMapping, insert, select
+from sqlalchemy import ColumnElement, Connection, Engine, RowMapping, and_, func, insert, select
 from sqlalchemy.exc import IntegrityError
 
 from roleward.adapters.persistence.sqlite.metadata import LESSONS, PASSAGES
@@ -202,6 +202,47 @@ class SqliteLessonStore:
         with read_transaction(self._engine) as connection:
             row = connection.execute(statement).mappings().one_or_none()
         return None if row is None else _stored_lesson(row)
+
+    def journey_lessons(self, scope: Scope) -> tuple[StoredLesson, ...]:
+        """Read the newest stored lesson of every activity in the caller's journey.
+
+        Plan generation reads this to tell the planner which objectives a materialised lesson
+        already covered, so a regenerated plan proposes revision rather than a first pass. The read
+        is scope-filtered inside the statement and returns lessons only: a taught objective is
+        planning context, never evidence, a projection or a skill state (ADR-017).
+
+        Args:
+            scope: Owner and journey-scoped authorisation the caller holds.
+
+        Returns:
+            One row per activity that holds a lesson, newest commit first with the activity
+            identifier breaking a tie, so two reads of one stored state answer the same tuple. A
+            journey with no lesson, and a journey outside the scope, both answer an empty tuple.
+
+        Raises:
+            InvalidDocumentFailure: If a stored row does not decode or its content hash does not
+                describe its stored content.
+        """
+        newest = (
+            select(LESSONS.c.activity_id, func.max(LESSONS.c.version).label("version"))
+            .where(*_lesson_scope(scope))
+            .group_by(LESSONS.c.activity_id)
+            .subquery()
+        )
+        statement = (
+            _LESSON_SELECT.join(
+                newest,
+                and_(
+                    LESSONS.c.activity_id == newest.c.activity_id,
+                    LESSONS.c.version == newest.c.version,
+                ),
+            )
+            .where(*_lesson_scope(scope))
+            .order_by(LESSONS.c.created_at.desc(), LESSONS.c.activity_id)
+        )
+        with read_transaction(self._engine) as connection:
+            rows = connection.execute(statement).mappings().all()
+        return tuple(_stored_lesson(row) for row in rows)
 
     def stored_lesson(self, scope: Scope, activity_id: ActivityId, version: int) -> StoredLesson:
         """Read one exact lesson version inside the caller's scope.

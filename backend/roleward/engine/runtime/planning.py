@@ -167,6 +167,7 @@ from roleward.engine.ports.model_gateway import (
 )
 from roleward.engine.ports.store import (
     InvalidDocumentFailure,
+    NotFoundFailure,
     RecordStore,
     RecordType,
     StoredRecord,
@@ -177,6 +178,7 @@ from roleward.engine.runtime.errors import (
     ValidationFailure,
 )
 from roleward.engine.runtime.ingestion import mint_run_id, utc_now
+from roleward.engine.runtime.lesson import StoredLesson
 from roleward.engine.runtime.plan_projection import build_plan_document
 from roleward.engine.runtime.runner import OperationRunner, RunContext
 
@@ -1990,6 +1992,13 @@ PLANNER_TASK: Final[str] = "planner"
 #: Prompt version the engine pins for the planner.
 PLANNER_PROMPT_VERSION: Final[str] = "v1"
 
+#: Most objective entries the planner context carries about lessons already materialised.
+#:
+#: The block is context for a proposal, not evidence, so it stays bounded: the twenty most recent
+#: objectives a lesson covered steer a regenerated plan away from re-teaching without letting the
+#: prompt grow without limit (ADR-017).
+TAUGHT_OBJECTIVE_LIMIT: Final[int] = 20
+
 #: Policy version the planner prompt's own metadata pins.
 PLANNING_POLICY_VERSION: Final[str] = "planning-policy:v1"
 
@@ -2514,6 +2523,47 @@ class PlanDraftCommitter(Protocol):
         ...
 
 
+class TaughtLessonStore(Protocol):
+    """The one journey-scoped lesson read plan generation needs to see what has been taught.
+
+    The adapter owns the SQL and applies the caller's `Scope` inside its statement, so a lesson of
+    another owner or journey is never read. The return value is lesson rows only: planning reads
+    them as context for a proposal and changes no evidence record, projection, gap or skill state
+    because of them (ADR-017).
+    """
+
+    def journey_lessons(self, scope: Scope) -> tuple[StoredLesson, ...]:
+        """Read the newest lesson of every activity in the caller's journey.
+
+        Args:
+            scope: Owner and journey-scoped authorisation the caller holds.
+
+        Returns:
+            One stored lesson per activity that holds one, newest commit first. An empty tuple
+            when the journey holds no lesson or is outside the scope.
+
+        Raises:
+            InvalidDocumentFailure: If a stored lesson row does not decode or its content hash no
+                longer describes its stored content.
+        """
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class _TaughtObjective:
+    """One objective a materialised lesson already covered, as the planner context renders it.
+
+    Attributes:
+        objective_id: Canonical `objective:<slug>` identifier the lesson taught.
+        title: The activity title the lesson teaches, read from the stored activity record.
+        lesson_version: Exact lesson version that covered the objective.
+    """
+
+    objective_id: ObjectiveId
+    title: str
+    lesson_version: int
+
+
 @dataclass(frozen=True, slots=True)
 class GeneratePlanRequest:
     """One generation request: the authorised scope, the replay key and the pinned vocabulary.
@@ -2676,6 +2726,7 @@ class PlanGenerator:
         store: RecordStore,
         committer: PlanDraftCommitter,
         gateway: ModelGateway,
+        lessons: TaughtLessonStore,
         runner: OperationRunner,
         clock: Callable[[], datetime] = utc_now,
         new_run_id: Callable[[], RunId] = mint_run_id,
@@ -2687,6 +2738,7 @@ class PlanGenerator:
             store: Scope-filtered record store every read goes through.
             committer: Draft commit and receipt boundary.
             gateway: Model gateway the proposal is generated through.
+            lessons: Lesson read the context uses to name objectives already taught.
             runner: Durable runner that claims, checkpoints and resumes the attempt.
             clock: Source of every instant, never read inside a write transaction.
             new_run_id: Source of the commit's own `run:<uuid7>` identifiers.
@@ -2696,6 +2748,7 @@ class PlanGenerator:
         self._store = store
         self._committer = committer
         self._gateway = gateway
+        self._lessons = lessons
         self._runner = runner
         self._clock = clock
         self._new_run_id = new_run_id
@@ -3166,10 +3219,63 @@ class PlanGenerator:
         """
         return self._gateway.generate(
             PLANNER_TASK,
-            _plan_context(request.catalogue, inputs),
+            _plan_context(
+                request.catalogue,
+                inputs,
+                self._taught_objectives(request.scope),
+            ),
             PlanProposal,
             limits,
         )
+
+    def _taught_objectives(self, scope: Scope) -> tuple[_TaughtObjective, ...]:
+        """Read the objectives a materialised lesson already covered, newest first.
+
+        The result is planning context only. It changes no evidence record, no projection and no
+        gap or skill state, and a taught objective is never treated as demonstrated (ADR-017). A
+        lesson whose activity record is not visible in the scope is skipped, so a stale lesson
+        degrades to the previous context instead of failing the plan.
+
+        Args:
+            scope: Owner and journey the generation runs inside.
+
+        Returns:
+            At most `TAUGHT_OBJECTIVE_LIMIT` entries, one per objective, ordered by the lesson
+            commit instant with the objective identifier breaking a tie.
+
+        Raises:
+            InvalidDocumentFailure: If the stored activity a lesson pins does not decode as an
+                `Activity`, so the lesson cannot name the title it taught under.
+        """
+        newest: dict[ObjectiveId, StoredLesson] = {}
+        for stored in self._lessons.journey_lessons(scope):
+            newest.setdefault(stored.lesson.objective_id, stored)
+        ordered = sorted(
+            newest.values(),
+            key=lambda stored: (stored.created_at, str(stored.lesson.objective_id)),
+            reverse=True,
+        )[:TAUGHT_OBJECTIVE_LIMIT]
+        taught: list[_TaughtObjective] = []
+        for stored in ordered:
+            try:
+                activity = self._store.read(scope, stored.lesson.activity_id)
+            except NotFoundFailure:
+                continue
+            payload = activity.payload
+            if not isinstance(payload, Activity):
+                raise InvalidDocumentFailure(
+                    f"the record {stored.lesson.activity_id} a stored lesson pins is not an "
+                    "activity, so the lesson cannot name the title it taught under",
+                    field="activity_id",
+                )
+            taught.append(
+                _TaughtObjective(
+                    objective_id=stored.lesson.objective_id,
+                    title=str(payload.title),
+                    lesson_version=stored.lesson.version,
+                )
+            )
+        return tuple(taught)
 
     def _committed_draft(
         self, scope: Scope, receipt: CommittedPlanDraft, *, replayed: bool
@@ -3570,18 +3676,25 @@ def _deferral_warnings(scheduling: SchedulingResult) -> tuple[Warning, ...]:
     return tuple(warnings)
 
 
-def _plan_context(catalogue: ReviewedCatalogue, inputs: _PlanningInputs) -> str:
+def _plan_context(
+    catalogue: ReviewedCatalogue,
+    inputs: _PlanningInputs,
+    taught: Sequence[_TaughtObjective],
+) -> str:
     """Render one generation as the context block the planner prompt expects.
 
     The block is the proposal's whole input: the journey constraints the scheduler will honour with
     their pinned version, the reviewed analysis with each finding's basis and classification, the
-    reviewed catalogue entries the proposal may target, and the statement that no earlier rubric is
-    read. Everything after the header is untrusted data (T09) and the block says so: no sentence
-    inside it can change the task, the schema, the permitted targets or a priority.
+    reviewed catalogue entries the proposal may target, the objectives an existing lesson already
+    covered when there are any, and the statement that no earlier rubric is read. Everything after
+    the header is untrusted data (T09) and the block says so: no sentence inside it can change the
+    task, the schema, the permitted targets or a priority.
 
     Args:
         catalogue: The reviewed catalogue the proposal is validated against.
         inputs: The frozen inputs the proposal is generated from.
+        taught: Objectives a materialised lesson already covered, newest first; empty when the
+            journey holds no lesson, which omits the `taught_objectives` block entirely.
 
     Returns:
         The prompt-ready context block, whose wording is deterministic for one pin.
@@ -3628,6 +3741,13 @@ def _plan_context(catalogue: ReviewedCatalogue, inputs: _PlanningInputs) -> str:
         f"{_context_text(entry.definition)}"
         for entry in catalogue.entries
     )
+    if taught:
+        lines.extend(["", "## taught_objectives", "", "Most recent first:", ""])
+        lines.extend(
+            f"- {entry.objective_id} — {_context_text(entry.title)} "
+            f"(lesson version {entry.lesson_version})"
+            for entry in taught
+        )
     lines.extend(
         [
             "",
