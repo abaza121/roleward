@@ -597,25 +597,19 @@ test("test_the_rail_is_usable_by_keyboard_at_375_px_and_survives_a_reload", asyn
   await continueButton.focus();
   await page.keyboard.press("Enter");
 
-  // Assert: the rail moved to its goal step and announced the new step in words, which is how a
-  // screen-reader user learns where the rail went, and the one panel in the document is the
-  // destination's — the step left behind keeps no tab stop and no stale field.
+  // Assert: the rail moved to its goal step, focused the destination heading once, announced the new
+  // step in words — which is how a screen-reader user learns where the rail went — and left exactly
+  // one panel in the document, so the step behind keeps no tab stop and no stale field. This leg
+  // takes the `view` path, because this Chromium offers the View Transitions API; it was that path
+  // that used to discard the answers and the focus (UX-08R repaired it, and
+  // `docs/evidence/ux/onboarding-browser.md` records the before and after).
   const goalStepHeading = page.getByRole("heading", { level: 2, name: "Goal" });
   await expect(goalStepHeading).toBeVisible();
+  await expect(goalStepHeading).toBeFocused();
   await expect(page.getByText("Step 2 of 5: Goal.")).toBeVisible();
   await expect(stepsNavigation.locator("[aria-current='step']")).toContainText("Goal");
   await expect(page.locator("[data-step-key]")).toHaveCount(1);
   await expect(page.locator("[data-step-key='goal']")).toBeVisible();
-  // The destination heading is this rail's focus target. Chromium offers the View Transitions API,
-  // so this leg takes the `view` path and the move is recorded here rather than asserted as
-  // correct: the heading it focuses is the held panel's, which leaves the document on the swap, and
-  // focus ends on `body`. The focus contract itself is asserted on the reduced-motion path below and
-  // in `a touch phone at 375 px`; the browser finding is written up in
-  // `docs/evidence/ux/onboarding-browser.md` as limitation L-1.
-  test.info().annotations.push({
-    type: "focus-after-step-change",
-    description: await page.evaluate(() => document.activeElement?.tagName ?? "none"),
-  });
 
   // Act: choose the goal kind and type both answers with the keyboard only. The text area's
   // unmodified Enter is a newline the answer keeps, so the rail must not move on it.
@@ -667,9 +661,10 @@ test("test_the_rail_is_usable_by_keyboard_at_375_px_and_survives_a_reload", asyn
   const backToGoal = stepsNavigation.getByRole("button", { name: "Edit Goal" });
   await expect(backToGoal).toBeVisible();
 
-  // Act and assert: Back returns to the answered step, with every answer still there.
+  // Act and assert: Back returns to the answered step, with every answer still there, and the
+  // heading of that step is where focus lands — the same contract in the other direction.
   await backToGoal.click();
-  await expect(page.getByRole("heading", { level: 2, name: "Goal" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Goal" })).toBeFocused();
   await expect(page.getByText("Step 2 of 5: Goal.")).toBeVisible();
   await expect(page.getByRole("textbox", { name: "What reaching it looks like" })).toHaveValue(
     typedOutcome,
@@ -680,10 +675,10 @@ test("test_the_rail_is_usable_by_keyboard_at_375_px_and_survives_a_reload", asyn
   await page.getByRole("button", { name: "Edit Account" }).click();
   await expect(
     page.getByRole("heading", { level: 2, name: "Account", exact: true }),
-  ).toBeVisible();
+  ).toBeFocused();
   await expect(page.getByText("Step 1 of 5: Account.")).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).first().click();
-  await expect(page.getByRole("heading", { level: 2, name: "Goal" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Goal" })).toBeFocused();
   await expect(page.getByRole("textbox", { name: "What reaching it looks like" })).toHaveValue(
     typedOutcome,
   );

@@ -407,10 +407,12 @@ test("test_a_learner_sets_up_with_the_rail_keyboard_only_and_keeps_the_draft_acr
   // The rail above this step groups "Site and account", whose `h2` also contains the word, so the
   // step heading is named exactly rather than by Playwright's default substring match.
   await expect(page.getByRole("heading", { level: 2, name: "Account", exact: true })).toBeVisible();
-  // A signed-in learner continues without re-authenticating, from the keyboard.
+  // A signed-in learner continues without re-authenticating, from the keyboard, and the move puts
+  // focus on the destination heading instead of leaving it on a control that has left the document.
   await tabTo(page, page.getByRole("button", { name: "Continue" }));
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { level: 2, name: "Goal" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Goal" })).toBeFocused();
 
   // Act: the goal step is answered with the keyboard only. A radio group is one tab stop, so the
   // arrow key moves inside it rather than asking this walk for the second member directly, and a
@@ -484,6 +486,7 @@ test("test_a_learner_sets_up_with_the_rail_keyboard_only_and_keeps_the_draft_acr
   // committed answers validate, so the rail moves on by itself.
   await page.getByLabel("Study hours each week").press("Enter");
   await expect(page.getByRole("heading", { level: 2, name: "Review" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Review" })).toBeFocused();
   await expect(page.getByText("Step 5 of 5: Review.")).toBeVisible();
   await expect(page.getByText(new RegExp(`Signed in as ${EMAIL}`, "u"))).toHaveCount(2);
   await audit(page, "the onboarding review step at 1280 px");
@@ -492,6 +495,7 @@ test("test_a_learner_sets_up_with_the_rail_keyboard_only_and_keeps_the_draft_acr
   // replays the same commits, so a learner can correct one number without retyping the rest.
   await page.getByRole("button", { name: "Edit Availability" }).click();
   await expect(page.getByRole("heading", { level: 2, name: "Availability" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Availability" })).toBeFocused();
   await expect(page.getByText("Step 4 of 5: Availability.")).toBeVisible();
   await expect(page.getByLabel("Study weeks")).toHaveValue("12");
   await expect(page.getByLabel("Study hours each week")).toHaveValue("12");
