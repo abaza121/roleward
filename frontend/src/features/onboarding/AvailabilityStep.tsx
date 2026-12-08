@@ -1,6 +1,8 @@
-import type { JSX, RefObject } from "react";
+import type { JSX, KeyboardEvent, RefObject } from "react";
 import { StepErrorSummary } from "./StepErrorSummary";
 import type { DraftAvailability } from "./onboardingDraft";
+import type { AnswerCommitIntent } from "./onboardingAnswerCommit";
+import { commitIntentFromKey } from "./onboardingAnswerCommit";
 import { createFieldAccess } from "./onboardingFields";
 import { JOURNEY_MODES, MODE_LABELS } from "./onboardingLabels";
 import {
@@ -26,6 +28,13 @@ export type AvailabilityStepProps = {
   summaryRef: RefObject<HTMLDivElement | null>;
   /** Applies one change to the availability answers. */
   onChange(availability: DraftAvailability): void;
+  /**
+   * Commits the answers a deliberate signal has finished with.
+   *
+   * The step reports the signal rather than deciding the outcome: the rail holds the step order and
+   * the rule that a pending write finishes before it moves on.
+   */
+  onCommit(availability: DraftAvailability, intent: AnswerCommitIntent): void;
 };
 
 /**
@@ -53,7 +62,13 @@ function readableTotal(availability: DraftAvailability): number | null {
  * The total is shown as soon as the answers are complete, in both units that matter: the hours the
  * learner answered, and the per-week minutes the journey route derives from them. Reading it back is
  * how the learner checks the amount of work the numbers describe.
- * @param props The availability answers, the step's messages and the change handler.
+ *
+ * **The answers commit themselves.** Choosing a preparation mode, pressing Enter in a number and
+ * leaving a field each commit what is on the screen; nothing is rounded, truncated or committed per
+ * keystroke, so a two-digit entry such as `12` reaches the draft as the learner typed it. The rail
+ * decides whether the committed answers validate, which is why this step never advances itself.
+ * @param props The availability answers, the step's messages, the change handler and the commit
+ *   handler.
  * @returns The availability step.
  */
 export function AvailabilityStep({
@@ -62,6 +77,7 @@ export function AvailabilityStep({
   showErrors,
   summaryRef,
   onChange,
+  onCommit,
 }: AvailabilityStepProps): JSX.Element {
   const errors = showErrors ? validateAvailabilityStep(availability) : [];
   const access = createFieldAccess(prefix, errors);
@@ -74,6 +90,22 @@ export function AvailabilityStep({
    */
   const change = (update: Partial<DraftAvailability>): void => {
     onChange({ ...availability, ...update });
+  };
+
+  /**
+   * Commits the answers on the screen after one deliberate key press.
+   *
+   * Only Enter is read here: these controls keep no newlines, so a modified or unmodified Enter is a
+   * statement about the answer, and a key pressed inside an input method composition is not.
+   * @param event Key event from the field.
+   */
+  const commitOnKey = (event: KeyboardEvent<HTMLInputElement>): void => {
+    const intent = commitIntentFromKey(event, { multiline: false });
+    if (intent === null) {
+      return;
+    }
+    event.preventDefault();
+    onCommit(availability, intent);
   };
 
   return (
@@ -100,10 +132,12 @@ export function AvailabilityStep({
             className={styles.select}
             id={modeId}
             name="mode"
+            // A chosen mode is a deliberate activation, like a radio: it commits the answers and
+            // lets the rail move on once the numbers beside it validate.
             onChange={(event) => {
               const chosen = JOURNEY_MODES.find((mode) => mode === event.target.value);
               if (chosen !== undefined) {
-                change({ mode: chosen });
+                onCommit({ ...availability, mode: chosen }, "activate");
               }
             }}
             value={availability.mode}
@@ -131,9 +165,13 @@ export function AvailabilityStep({
             id={access.id("availability.durationWeeks")}
             inputMode="numeric"
             name="duration-weeks"
+            onBlur={() => {
+              onCommit(availability, "leave");
+            }}
             onChange={(event) => {
               change({ durationWeeks: event.target.value });
             }}
+            onKeyDown={commitOnKey}
             type="number"
             value={availability.durationWeeks}
           />
@@ -159,9 +197,13 @@ export function AvailabilityStep({
             id={access.id("availability.hoursPerWeek")}
             inputMode="numeric"
             name="hours-per-week"
+            onBlur={() => {
+              onCommit(availability, "leave");
+            }}
             onChange={(event) => {
               change({ hoursPerWeek: event.target.value });
             }}
+            onKeyDown={commitOnKey}
             type="number"
             value={availability.hoursPerWeek}
           />
@@ -188,9 +230,13 @@ export function AvailabilityStep({
             id={access.id("availability.totalCapHours")}
             inputMode="numeric"
             name="total-cap-hours"
+            onBlur={() => {
+              onCommit(availability, "leave");
+            }}
             onChange={(event) => {
               change({ totalCapHours: event.target.value });
             }}
+            onKeyDown={commitOnKey}
             type="number"
             value={availability.totalCapHours}
           />

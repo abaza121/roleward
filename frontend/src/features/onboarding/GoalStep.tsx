@@ -1,6 +1,14 @@
 import type { JSX, RefObject } from "react";
+import { useRef } from "react";
+import type { GoalType } from "../../api/goal";
 import { StepErrorSummary } from "./StepErrorSummary";
 import type { DraftGoal } from "./onboardingDraft";
+import type { AnswerCommitIntent } from "./onboardingAnswerCommit";
+import {
+  commitIntentFromKey,
+  isChoiceActivationKey,
+  isChoiceTraversalKey,
+} from "./onboardingAnswerCommit";
 import { createFieldAccess } from "./onboardingFields";
 import { GOAL_TYPES, GOAL_TYPE_LABELS } from "./onboardingLabels";
 import { GOAL_OUTCOME_MAX, GOAL_TITLE_MAX, validateGoalStep } from "./onboardingValidation";
@@ -18,6 +26,13 @@ export type GoalStepProps = {
   summaryRef: RefObject<HTMLDivElement | null>;
   /** Applies one change to the goal answers. */
   onChange(goal: DraftGoal): void;
+  /**
+   * Commits the answers a deliberate signal has finished with.
+   *
+   * The step reports the signal rather than deciding the outcome: the rail is the only holder of the
+   * step order and of whether the answers it does not show are complete.
+   */
+  onCommit(goal: DraftGoal, intent: AnswerCommitIntent): void;
 };
 
 /**
@@ -28,7 +43,12 @@ export type GoalStepProps = {
  * belong to: an upload here would either have nowhere to go or would create the journey early, which
  * ADR-015 §2 rules out. The step says so in plain text so the reader is not left looking for a
  * control that is missing.
- * @param props The goal answers, the step's messages and the change handler.
+ *
+ * **The answers commit themselves.** Activating a goal type, pressing Enter in the title and leaving
+ * either field are deliberate signals, and each one commits what is on the screen. The outcome is a
+ * text area, so Enter there is a newline and Ctrl or Command with Enter is the signal that the step
+ * is done. Nothing here validates or advances: the rail does, from the answers the signal carries.
+ * @param props The goal answers, the step's messages, the change handler and the commit handler.
  * @returns The goal step.
  */
 export function GoalStep({
@@ -37,11 +57,25 @@ export function GoalStep({
   showErrors,
   summaryRef,
   onChange,
+  onCommit,
 }: GoalStepProps): JSX.Element {
   const errors = showErrors ? validateGoalStep(goal) : [];
   const access = createFieldAccess(prefix, errors);
   const typeHintId = `${prefix}-goal-type-hint`;
   const advertNoteId = `${prefix}-goal-advert-note`;
+  // A browser moves the checked radio during the arrow key's default action and reports that move as
+  // a change, so the key that caused it has to be remembered until the change arrives: traversing
+  // the options states a value but is not a decision to leave the step.
+  const traversed = useRef(false);
+
+  /**
+   * Commits one goal kind as the answer to the type question.
+   * @param type The goal kind the learner activated or traversed to.
+   * @param intent What the signal asks for; a traversal commits the value and nothing more.
+   */
+  const commitType = (type: GoalType, intent: AnswerCommitIntent): void => {
+    onCommit({ ...goal, type }, intent);
+  };
 
   return (
     <>
@@ -73,8 +107,35 @@ export function GoalStep({
                 // `goal.type` resolves to a control the reader can answer.
                 id={index === 0 ? access.id("goal.type") : `${access.id("goal.type")}-${type}`}
                 name="goal-type"
+                // Two signals can commit a choice and they are never both a new answer: a click that
+                // changes the choice arrives as a change event, and a click that repeats the choice
+                // it already has arrives as a click. Reading each for its own case keeps one
+                // activation to one write, which is what the rail's commit ledger then enforces for
+                // the Enter and blur that can follow.
+                onClick={() => {
+                  if (goal.type === type) {
+                    commitType(type, "activate");
+                  }
+                }}
                 onChange={() => {
-                  onChange({ ...goal, type });
+                  // The arrow key that moved the selection has already been recorded, so the change
+                  // it causes states the new value without leaving the step.
+                  const traversing = traversed.current;
+                  traversed.current = false;
+                  commitType(type, traversing ? "traverse" : "activate");
+                }}
+                onKeyDown={(event) => {
+                  if (isChoiceTraversalKey(event)) {
+                    traversed.current = true;
+                    return;
+                  }
+                  if (!isChoiceActivationKey(event)) {
+                    return;
+                  }
+                  // Space activates a native radio by itself; handling both keys here keeps the
+                  // activation rule in one place and stops the native click following this one.
+                  event.preventDefault();
+                  commitType(type, "activate");
                 }}
                 type="radio"
                 value={type}
@@ -103,8 +164,19 @@ export function GoalStep({
             id={access.id("goal.title")}
             maxLength={GOAL_TITLE_MAX}
             name="goal-title"
+            onBlur={() => {
+              onCommit(goal, "leave");
+            }}
             onChange={(event) => {
               onChange({ ...goal, title: event.target.value });
+            }}
+            onKeyDown={(event) => {
+              const intent = commitIntentFromKey(event, { multiline: false });
+              if (intent === null) {
+                return;
+              }
+              event.preventDefault();
+              onCommit(goal, intent);
             }}
             type="text"
             value={goal.title}
@@ -126,8 +198,21 @@ export function GoalStep({
             id={access.id("goal.outcome")}
             maxLength={GOAL_OUTCOME_MAX}
             name="goal-outcome"
+            onBlur={() => {
+              onCommit(goal, "leave");
+            }}
             onChange={(event) => {
               onChange({ ...goal, outcome: event.target.value });
+            }}
+            onKeyDown={(event) => {
+              // An unmodified Enter stays a newline in this answer; only the explicit finish
+              // signal leaves the field, so the outcome keeps the line breaks the learner typed.
+              const intent = commitIntentFromKey(event, { multiline: true });
+              if (intent === null) {
+                return;
+              }
+              event.preventDefault();
+              onCommit(goal, intent);
             }}
             rows={4}
             value={goal.outcome}

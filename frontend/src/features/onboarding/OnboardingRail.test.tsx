@@ -202,6 +202,8 @@ type RailServer = {
   profileWrite: ((request: StubbedRequest) => Response) | null;
   /** Overrides the profile read's answer. */
   profileRead: (() => Response) | null;
+  /** Holds a successful profile write so a test can observe an in-flight commit. */
+  profileGate: Promise<void> | null;
   /** Overrides the create answer. */
   create: ((request: StubbedRequest) => Response) | null;
   /** Holds a successful create response so a test can observe an in-flight request. */
@@ -221,6 +223,7 @@ function railServer(): RailServer {
     requests: [],
     profileWrite: null,
     profileRead: null,
+    profileGate: null,
     create: null,
     createGate: null,
     created: null,
@@ -272,11 +275,12 @@ function railStubs(server: RailServer): RailStub[] {
     {
       path: PROFILE_PATH,
       method: "PUT",
-      respond: (request) => {
+      respond: async (request) => {
         server.requests.push(request);
         if (server.profileWrite !== null) {
           return server.profileWrite(request);
         }
+        await server.profileGate;
         return jsonResponse(
           200,
           successBody({ ...PROFILE_VERSION, version: PROFILE_VERSION.version + 1 }),
@@ -472,6 +476,48 @@ function headingLevels(): number[] {
 }
 
 /**
+ * Counts the writes the rail makes to its one device draft.
+ *
+ * The rail persists the answers once per change of the draft, so the number of `setItem` calls for
+ * that one key is what "one write per intent" is measured on. Only that key is counted: the session
+ * guard and everything else on the page may write storage of their own.
+ * @returns A reader for the count recorded so far, and the restore that stops recording.
+ */
+function countDraftWrites(): { count(): number; stop(): void } {
+  const spy = vi.spyOn(Storage.prototype, "setItem");
+  return {
+    count: () => spy.mock.calls.filter(([key]) => key === ONBOARDING_DRAFT_KEY).length,
+    stop: () => {
+      spy.mockRestore();
+    },
+  };
+}
+
+/** One step's position in the rail, as the step list states it. */
+type StepPosition = "Account" | "Goal" | "Skills and experience" | "Availability" | "Review";
+
+/**
+ * Reads the step the rail currently marks as current, in words.
+ * @returns The current step's label as the step list renders it.
+ */
+function currentStep(): string {
+  return (
+    screen
+      .getByRole("navigation", { name: "Onboarding steps" })
+      .querySelector("[aria-current='step']")?.textContent ?? ""
+  );
+}
+
+/**
+ * Asserts the rail is still on one step and has not moved on by itself.
+ * @param step The step expected to be current.
+ */
+function expectStillOn(step: StepPosition): void {
+  expect(screen.getByRole("heading", { level: 2, name: step })).toBeDefined();
+  expect(currentStep()).toContain(step);
+}
+
+/**
  * Finds every request the server recorded for one path and method.
  * @param server Server whose requests are read.
  * @param path Path to match, without the API base.
@@ -488,6 +534,7 @@ function calls(
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   window.localStorage.clear();
   window.sessionStorage.clear();
 });
@@ -1227,6 +1274,314 @@ describe("OnboardingRail", () => {
     expect(router.state.location.pathname).toBe("/app/onboarding");
     expect(heading).toBeDefined();
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+  });
+
+  it("test_activating_a_goal_type_commits_it_and_advances_only_once_the_step_validates", async () => {
+    // Arrange
+    const { server } = mountRail();
+    await waitForAccountStep();
+    await signIn();
+
+    // Act: activate a kind before anything else on the step is answered.
+    fireEvent.click(screen.getByRole("radio", { name: "A project I want to build" }));
+
+    // Assert: the choice is committed and on the screen, and the rail stayed because the step is
+    // not complete. A commit is not a refusal, so no summary is shown either.
+    expect(
+      (screen.getByRole("radio", { name: "A project I want to build" }) as HTMLInputElement)
+        .checked,
+    ).toBe(true);
+    expectStillOn("Goal");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    typeInto("Short title", GOAL_ANSWERS.title);
+    typeInto("What reaching it looks like", GOAL_ANSWERS.outcome);
+
+    // Act: activate the same kind again, which changes no value at all — a deliberate statement
+    // rather than an edit.
+    fireEvent.click(screen.getByRole("radio", { name: "A project I want to build" }));
+
+    // Assert: the step advanced on the commit alone, and neither durable object was written on the
+    // way: nothing at this step is a server operation.
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Skills and experience" }, STEP_WAIT),
+    ).toBeDefined();
+    expect(calls(server, PROFILE_PATH, "PUT")).toHaveLength(0);
+    expect(calls(server, JOURNEYS_PATH, "POST")).toHaveLength(0);
+  });
+
+  it("test_enter_in_a_one_line_answer_commits_only_once_the_step_validates", async () => {
+    // Arrange
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+    fireEvent.click(screen.getByRole("radio", { name: "A role I am preparing for" }));
+    typeInto("Short title", GOAL_ANSWERS.title);
+
+    // Act: Enter in the title while the outcome is still empty.
+    fireEvent.keyDown(input("Short title"), { key: "Enter" });
+
+    // Assert: the answer stays, the rail stays, and no summary is raised at a learner still typing.
+    expectStillOn("Goal");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(input("Short title").value).toBe(GOAL_ANSWERS.title);
+
+    // Act: answer the outcome, then press Enter in the title again.
+    typeInto("What reaching it looks like", GOAL_ANSWERS.outcome);
+    fireEvent.keyDown(input("Short title"), { key: "Enter" });
+
+    // Assert
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Skills and experience" }, STEP_WAIT),
+    ).toBeDefined();
+  });
+
+  it("test_the_outcome_keeps_its_newlines_and_commits_on_command_enter", async () => {
+    // Arrange
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+    fireEvent.click(screen.getByRole("radio", { name: "A role I am preparing for" }));
+    typeInto("Short title", GOAL_ANSWERS.title);
+    const multiline = "First line\nSecond line";
+    typeInto("What reaching it looks like", multiline);
+    const outcome = input("What reaching it looks like");
+
+    // Act: an unmodified Enter in the text area is a newline rather than a commit.
+    fireEvent.keyDown(outcome, { key: "Enter" });
+
+    // Assert: the line break is untouched, nothing was stripped and the rail did not move.
+    expect(outcome.value).toBe(multiline);
+    expectStillOn("Goal");
+
+    // Act: the explicit finish signal a text area offers.
+    fireEvent.keyDown(outcome, { key: "Enter", ctrlKey: true });
+
+    // Assert: the step advanced and the answer reached the draft exactly as typed.
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Skills and experience" }, STEP_WAIT),
+    ).toBeDefined();
+    expect(readOnboardingDraft()?.goal.outcome).toBe(multiline);
+  });
+
+  it("test_an_explicit_finish_on_an_incomplete_step_refuses_it_in_words", async () => {
+    // Arrange
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+    typeInto("Short title", GOAL_ANSWERS.title);
+
+    // Act: the finish signal with the outcome still empty.
+    fireEvent.keyDown(input("What reaching it looks like"), { key: "Enter", metaKey: true });
+
+    // Assert: the step refused, moved focus to its summary, kept the answer and did not advance.
+    expect(document.activeElement).toBe(screen.getByRole("alert"));
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Say what reaching this goal looks like.",
+    );
+    expect(input("Short title").value).toBe(GOAL_ANSWERS.title);
+    expectStillOn("Goal");
+  });
+
+  it("test_an_arrow_key_traversal_states_a_value_without_advancing", async () => {
+    // Arrange: every answer but the kind is already valid, so an ordinary activation would advance.
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+    fireEvent.click(screen.getByRole("radio", { name: "A role I am preparing for" }));
+    typeInto("Short title", GOAL_ANSWERS.title);
+    typeInto("What reaching it looks like", GOAL_ANSWERS.outcome);
+    const role = screen.getByRole("radio", { name: "A role I am preparing for" });
+
+    // Act: an arrow key, and the change a browser reports as its default action.
+    fireEvent.keyDown(role, { key: "ArrowDown" });
+    fireEvent.click(screen.getByRole("radio", { name: "A project I want to build" }));
+
+    // Assert: the traversed value is on the screen as the answer and the rail did not move, because
+    // passing over the options to read them is not a decision to leave the step.
+    expect(
+      (screen.getByRole("radio", { name: "A project I want to build" }) as HTMLInputElement)
+        .checked,
+    ).toBe(true);
+    expectStillOn("Goal");
+    expect(readOnboardingDraft()?.goal.type).toBe("project");
+
+    // Act: activating the traversed value is the decision the traversal was not.
+    fireEvent.click(screen.getByRole("radio", { name: "A project I want to build" }));
+
+    // Assert
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Skills and experience" }, STEP_WAIT),
+    ).toBeDefined();
+  });
+
+  it("test_hydrating_focus_and_a_remount_never_advance", async () => {
+    // Arrange: a stored draft that resumes on the goal step with every answer already valid.
+    const first = mountRail();
+    await waitForAccountStep();
+    await signIn();
+    fireEvent.click(screen.getByRole("radio", { name: "A role I am preparing for" }));
+    typeInto("Short title", GOAL_ANSWERS.title);
+    typeInto("What reaching it looks like", GOAL_ANSWERS.outcome);
+    first.unmount();
+
+    // Act: mount the rail again, which restores the valid answers.
+    const second = mountRail();
+    const goalHeading = await screen.findByRole("heading", { level: 2, name: "Goal" }, STEP_WAIT);
+    goalHeading.focus();
+
+    // Assert: the answers are back, the step is the one the draft resumed, and a focus move is not
+    // a decision: hydration and focus alone never advance, and nothing durable was written.
+    expect(input("Short title").value).toBe(GOAL_ANSWERS.title);
+    expect(input("What reaching it looks like").value).toBe(GOAL_ANSWERS.outcome);
+    expectStillOn("Goal");
+    expect(document.activeElement).toBe(goalHeading);
+    expect(calls(second.server, PROFILE_PATH, "PUT")).toHaveLength(0);
+    expect(calls(second.server, JOURNEYS_PATH, "POST")).toHaveLength(0);
+    // Unmounting here lets the session read this mount started finish, so the draft it wrote on
+    // mount cannot land in the next test's storage after that test begins.
+    second.unmount();
+  });
+
+  it("test_a_blur_and_an_enter_for_one_answer_are_one_write", async () => {
+    // Arrange: an incomplete step, so neither signal can move the rail and every write is the
+    // commit's own.
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+    fireEvent.click(screen.getByRole("radio", { name: "A role I am preparing for" }));
+    typeInto("Short title", GOAL_ANSWERS.title);
+    const title = input("Short title");
+    const writes = countDraftWrites();
+
+    // Act: the Enter that states the answer, then the blur of a field the learner left without
+    // moving focus to another control of the step.
+    fireEvent.keyDown(title, { key: "Enter" });
+    const afterEnter = writes.count();
+    fireEvent.blur(title);
+
+    // Assert: one write for the pair, and no second write for the repeated answer.
+    expect(afterEnter).toBe(1);
+    expect(writes.count()).toBe(afterEnter);
+    writes.stop();
+    expectStillOn("Goal");
+
+    // Act: a real new intent is still recognisable after the coalesced pair.
+    typeInto("What reaching it looks like", GOAL_ANSWERS.outcome);
+    fireEvent.keyDown(title, { key: "Enter" });
+
+    // Assert
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Skills and experience" }, STEP_WAIT),
+    ).toBeDefined();
+  });
+
+  it("test_leaving_a_field_commits_without_advancing_while_focus_stays_in_the_step", async () => {
+    // Arrange: a complete goal step, with focus about to leave the last field.
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+    fireEvent.click(screen.getByRole("radio", { name: "A role I am preparing for" }));
+    typeInto("Short title", GOAL_ANSWERS.title);
+    typeInto("What reaching it looks like", GOAL_ANSWERS.outcome);
+    const outcome = input("What reaching it looks like");
+
+    // Act: focus moves from the field to the rail's own Continue, inside the same step.
+    screen.getByRole("button", { name: "Continue" }).focus();
+    fireEvent.blur(outcome);
+
+    // Assert: the answer is kept and the rail stayed, so tabbing between fields cannot skip a step.
+    expectStillOn("Goal");
+    expect(input("What reaching it looks like").value).toBe(GOAL_ANSWERS.outcome);
+
+    // Act: focus leaves the step altogether, which is the decision the first blur was not.
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.blur(input("What reaching it looks like"));
+
+    // Assert
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Skills and experience" }, STEP_WAIT),
+    ).toBeDefined();
+  });
+
+  it("test_a_two_digit_hours_answer_survives_and_advances_on_its_own_commit", async () => {
+    // Arrange: the availability step reached with the goal and skills steps committed.
+    mountRail();
+    await waitForAccountStep();
+    await signIn();
+    await completeGoalStep();
+    await completeSkillsStep();
+    typeInto("Study weeks", "6");
+
+    // Act: the first digit of a two-digit weekly budget.
+    typeInto("Study hours each week", "1");
+
+    // Assert: partial input is kept as typed and is not treated as an answer to move on with.
+    expect(input("Study hours each week").value).toBe("1");
+    expectStillOn("Availability");
+
+    // Act: the second digit, then Enter in the field.
+    typeInto("Study hours each week", "12");
+    const hours = input("Study hours each week");
+    expect(hours.value).toBe("12");
+    fireEvent.keyDown(hours, { key: "Enter" });
+
+    // Assert: the step advanced on the commit and the two-digit answer reached the draft unrounded.
+    expect(await screen.findByRole("heading", { level: 2, name: "Review" }, STEP_WAIT)).toBeDefined();
+    expect(readOnboardingDraft()?.availability.hoursPerWeek).toBe("12");
+  });
+
+  it("test_a_pending_profile_write_finishes_before_the_rail_advances", async () => {
+    // Arrange: a profile write the server holds open.
+    const server = railServer();
+    let release = (): void => undefined;
+    server.profileGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mountRail(server);
+    await waitForAccountStep();
+    await signIn();
+    await completeGoalStep();
+    await addSkill("TypeScript");
+    fireEvent.click(screen.getByRole("radio", { name: "Self-reported: used it in a project" }));
+
+    // Act: two commits in the same frame, the second while the first write is still open.
+    const continueButton = screen.getByRole("button", { name: "Continue" });
+    fireEvent.click(continueButton);
+    fireEvent.click(continueButton);
+
+    // Assert: the rail is still on the skills step and exactly one write was sent.
+    expectStillOn("Skills and experience");
+    expect(calls(server, PROFILE_PATH, "PUT")).toHaveLength(1);
+
+    // Act
+    release();
+
+    // Assert: the step advanced once the write finished, and no second profile was written.
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Availability" }, STEP_WAIT),
+    ).toBeDefined();
+    expect(calls(server, PROFILE_PATH, "PUT")).toHaveLength(1);
+  });
+
+  it("test_back_keeps_the_answers_and_a_revisited_step_commits_again", async () => {
+    // Arrange
+    mountRail();
+    await walkToReview();
+
+    // Act: Back to the availability step.
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByRole("heading", { level: 2, name: "Availability" }, STEP_WAIT);
+
+    // Assert: both answers came back exactly as they were answered.
+    expect(input("Study weeks").value).toBe("6");
+    expect(input("Study hours each week").value).toBe("4");
+
+    // Act: commit the same answers again, deliberately.
+    fireEvent.keyDown(input("Study hours each week"), { key: "Enter" });
+
+    // Assert: the revisit is a new intent, so the rail moved on again rather than swallowing it.
+    expect(await screen.findByRole("heading", { level: 2, name: "Review" }, STEP_WAIT)).toBeDefined();
   });
 });
 
