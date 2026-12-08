@@ -5,10 +5,11 @@
  * 7:1 contrast on white. No state is carried by colour alone — every completed, current and failed
  * step also has its own words, and every invalid control carries a 2px border as well as the hue.
  *
- * The layout is one column at phone width and never scrolls sideways: the step list is a vertical
- * list until there is room for it to sit beside the form, and every flex row wraps. Below the
- * breakpoint the rail states the step count first and keeps the same list behind one disclosure, so
- * the current form is not pushed below four future steps.
+ * The layout is one column at every width and never scrolls sideways: the shared step rail sits above
+ * the panel it describes — a column of steps on a phone and a wrapping row above 48rem, which the
+ * shared component's own stylesheet decides — and the panel below it stays one readable column. Every
+ * flex row wraps. This file keeps only what is specific to the onboarding rail; the step list's own
+ * appearance, states and focus ring live in the shared `StepRail` module.
  */
 .rail {
   --roleward-danger: #a40e26;
@@ -38,101 +39,11 @@
   min-width: 0;
 }
 
-/*
- * The narrow rail: the step count and the current task first, then one disclosure holding the whole
- * list. It is rendered instead of the wide list, never beside a hidden copy of it.
- */
-.compactRail {
-  min-width: 0;
-}
-
-.compactStatus {
-  margin: 0 0 0.5rem;
-  font-weight: 600;
-  /* A long step label wraps rather than widening the page at 375 px. */
-  overflow-wrap: break-word;
-}
-
-.disclosure {
-  min-width: 0;
-  border: 1px solid var(--roleward-border);
-  border-radius: var(--roleward-radius);
-  background-color: var(--roleward-surface);
-}
-
-/*
- * The summary carries the whole 44 px target and the same focus ring as every other control in the
- * rail, so it is reachable on a phone and by a keyboard without aiming at the marker.
- */
-.disclosureSummary {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  box-sizing: border-box;
-  min-block-size: var(--roleward-target-min);
-  padding: 0.5rem 0.75rem;
-  font-weight: 600;
-  cursor: pointer;
-  overflow-wrap: break-word;
-}
-
-.disclosureSummary:focus-visible {
-  outline: 2px solid var(--roleward-focus);
-  outline-offset: 2px;
-}
-
-/* The list keeps its own spacing inside the disclosure instead of touching the summary. */
-.disclosure .stepList {
-  margin: 0;
-  padding: 0 0.75rem 0.75rem;
-}
-
-/*
- * The step list. It stays a plain ordered list so the position of every step is announced from the
- * markup itself, and the current step is marked with `aria-current` rather than with a style alone.
- */
-.stepList {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  min-width: 0;
-}
-
-.stepItem {
-  min-width: 0;
-  /* A long step label wraps instead of pushing the page sideways at 375 px. */
-  overflow-wrap: break-word;
-  margin-block-end: 0.5rem;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--roleward-border);
-  border-radius: var(--roleward-radius);
-  background-color: var(--roleward-surface);
-  line-height: 1.5;
-}
-
-.stepCurrent {
-  /* A thicker border as well as a heavier weight: the current step is not marked by hue alone. */
-  border: 2px solid var(--roleward-text);
-  font-weight: 700;
-}
-
-.stepDone {
-  background-color: var(--roleward-surface-muted);
-}
-
-.stepLabel {
-  display: block;
-}
-
+/* A step's own status line, which the panels use for progress and totals. */
 .stepState {
   display: block;
   font-size: 0.875rem;
   color: var(--roleward-text-muted);
-}
-
-.stepCurrent .stepState {
-  color: var(--roleward-text);
-  font-weight: 600;
 }
 
 .panel {
@@ -469,17 +380,6 @@
 
 @media (min-width: 48rem) {
   .layout {
-    flex-direction: row;
-    align-items: flex-start;
     gap: 2rem;
-  }
-
-  .stepList {
-    flex: none;
-    inline-size: 14rem;
-  }
-
-  .panel {
-    flex: 1 1 auto;
   }
 }
