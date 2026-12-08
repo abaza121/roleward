@@ -80,6 +80,14 @@
  * start can name a source the server does not hold. The order is the pure derivation in
  * `reviewInputSteps.ts`, which the page renders rather than restating.
  *
+ * **The default selection is committable without a pointer.** Every saved option carries its own
+ * visible commit control — "Use this advert" or "Use this experience" — and the option's own radio
+ * commits on Space or Enter. Both exist because the selected option is the one a browser reports no
+ * activation event for: a checked radio in a one-option group, which is exactly the default the page
+ * opens with, sends no `click`, `change` or `input` for Space, Enter or an arrow key, so without them
+ * a keyboard-only learner could read the default choice but never commit it. Neither control commits
+ * anything the learner did not activate, and neither starts an analysis.
+ *
  * **The rail states the flow; the panels stay the authority.** The page mounts the shared `StepRail`
  * over Advert → Experience → Analysis → Results, and the step it reports as current is the same
  * derivation the panels render — `deriveReviewRail` in `reviewInputSteps.ts` — so no second count or
@@ -142,12 +150,18 @@ import type { CandidateMappingEntry } from "./GapMappings";
 import { RequirementsPanel } from "./RequirementsPanel";
 import type { ReviewableRequirement } from "./RequirementsPanel";
 import {
+  REVIEW_INPUT_COMMIT_LABELS,
   deriveReviewInputSteps,
   deriveReviewRail,
   deriveReviewResult,
   reviewFlowStepSentence,
+  reviewInputCommitName,
 } from "./reviewInputSteps";
-import type { ReviewInputPair, ReviewTerminalStatus } from "./reviewInputSteps";
+import type {
+  ReviewInputPair,
+  ReviewInputChoiceStepId,
+  ReviewTerminalStatus,
+} from "./reviewInputSteps";
 import type { ReviewInputStepId } from "./reviewInputSteps";
 import { useReviewProgress } from "./useReviewProgress";
 import type { ReviewProgressState } from "./useReviewProgress";
@@ -2304,11 +2318,21 @@ export function AnalysisReviewPage(): JSX.Element {
   };
 
   /**
-   * Renders one group of saved inputs as a labelled radio group.
-   * @param props Group key, legend, the empty-state noun, entries, the chosen one and the setter.
+   * Renders one group of saved inputs as a labelled radio group with an explicit commit per option.
+   *
+   * Each option is a real radio with its own label, which is what a pointer and a touch already
+   * activate, and each carries its own visible commit control. The commit control exists because the
+   * saved input the page defaults to is already selected: a checked radio in a one-option group
+   * reports no `click`, `change` or `input` event for Space, Enter or an arrow key, so without it a
+   * keyboard learner would have no control that commits the choice the page is showing. The control
+   * is a native `button`, so Enter and Space activate it in every browser, and a re-activated option
+   * commits again rather than being ignored.
+   * @param props Group key, legend, the empty-state noun, entries, the chosen one, the step the panel
+   * belongs to and the setter.
    * @returns The fieldset of choices, or the explanation that none is saved.
    */
   const inputChoice = (props: {
+    readonly step: ReviewInputChoiceStepId;
     readonly group: string;
     readonly legend: string;
     readonly noun: string;
@@ -2335,11 +2359,34 @@ export function AnalysisReviewPage(): JSX.Element {
                 // is already checked is activated again after the learner reopened the step.
                 onChange={() => props.onChoose(input.input_id)}
                 onClick={() => props.onChoose(input.input_id)}
+                // A checked radio whose checkedness does not change reports no activation event at
+                // all, which is every option in a one-option group. The commit key is read here so
+                // Space and Enter on the option the page is already showing commit it; an unchecked
+                // option is left to the browser, so one key press still commits exactly once.
+                onKeyDown={(event) => {
+                  if (!event.currentTarget.checked) {
+                    return;
+                  }
+                  if (event.key !== " " && event.key !== "Enter") {
+                    return;
+                  }
+                  event.preventDefault();
+                  props.onChoose(input.input_id);
+                }}
                 type="radio"
               />
               <label htmlFor={`${prefix}-${props.group}-${input.input_id}`}>
                 {input.title} (version {input.version}, saved {input.created_at})
               </label>
+              <button
+                aria-label={reviewInputCommitName(props.step, input.title)}
+                className={fieldStyles.secondaryButton}
+                disabled={busy}
+                onClick={() => props.onChoose(input.input_id)}
+                type="button"
+              >
+                {REVIEW_INPUT_COMMIT_LABELS[props.step]}
+              </button>
             </li>
           ))}
         </ul>
@@ -2500,15 +2547,17 @@ export function AnalysisReviewPage(): JSX.Element {
           </h2>
           <p className={fieldStyles.lede}>
             The analysis reads saved inputs only and never the text on this page. Choose the saved
-            job advert first, then the saved experience text it should read; both choices stay
-            selected if an analysis needs to be tried again, and nothing is analysed until you
-            activate the start control.
+            job advert first, then the saved experience text it should read; each saved input has
+            its own <em>Use this…</em> control, which commits that choice even when it is the one
+            already selected. Both choices stay selected if an analysis needs to be tried again,
+            and nothing is analysed until you activate the start control.
           </p>
           <p className={fieldStyles.status} role="status">
             {reviewFlowStepSentence(rail)}
           </p>
           {inputSteps.current === "advert"
             ? inputChoice({
+                step: "advert",
                 group: "job",
                 legend: "Job advert",
                 noun: "job advert",
@@ -2527,6 +2576,7 @@ export function AnalysisReviewPage(): JSX.Element {
           {inputSteps.advertCommitted
             ? inputSteps.current === "experience"
               ? inputChoice({
+                  step: "experience",
                   group: "candidate",
                   legend: "Experience",
                   noun: "experience text",

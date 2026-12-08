@@ -2275,6 +2275,88 @@ describe("AnalysisReviewPage", () => {
     expect(recorder.starts.map(kindOf)).toEqual(["job", "candidate", "gaps"]);
   });
 
+  it("commits the saved option it already shows when a keyboard activation asks for it", async () => {
+    // Arrange: the page defaults to the newest saved advert, so the one option its first step offers
+    // is rendered checked before the learner has activated anything.
+    const recorder = serve();
+    renderRoute("/app/journey/review");
+    const advert = await screen.findByRole<HTMLInputElement>("radio", { name: /Pasted job advert/u });
+
+    // Assert: the selection is the page's default and not a commit, and the keyboard learner is
+    // offered a control that can commit it.
+    expect(advert.checked).toBe(true);
+    expect(screen.getByRole("button", { name: /Use this advert: Pasted job advert/u })).toBeDefined();
+    expect(screen.queryByRole("radio", { name: /Pasted experience/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
+    expect(recorder.starts).toHaveLength(0);
+
+    // Act: Space on the option that is already checked. This is the key a keyboard learner presses on
+    // a radio, and the one a browser reports no click, change or input event for when the checkedness
+    // does not change, which is every option in a one-option group.
+    fireEvent.keyDown(advert, { code: "Space", key: " " });
+
+    // Assert: the activation committed the advert and opened Experience, and dispatched nothing.
+    const experience = await screen.findByRole<HTMLInputElement>("radio", {
+      name: /Pasted experience/u,
+    });
+    expect(experience.checked).toBe(true);
+    expect(screen.getByText(/Job advert: Pasted job advert \(version 1/u)).toBeDefined();
+    expect(screen.getByText(/Step 2 of 4/u)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
+    expect(recorder.starts).toHaveLength(0);
+
+    // Act: Enter on the saved experience, which is selected for the same reason as the advert was.
+    fireEvent.keyDown(experience, { code: "Enter", key: "Enter" });
+
+    // Assert: both choices are committed, the start action is offered and nothing was dispatched.
+    expect(await screen.findByRole("button", { name: "Start the analyses" })).toBeDefined();
+    expect(screen.getByText(/Step 3 of 4/u)).toBeDefined();
+    expect(recorder.starts).toHaveLength(0);
+    expect(recorder.operations.filter((request) => request.method === "POST")).toHaveLength(0);
+  });
+
+  it("names each per-input commit for its own snapshot and leaves an unchecked option to the browser", async () => {
+    // Arrange: two saved adverts, so the newer one the page defaults to is checked and the older one
+    // is not.
+    const recorder = serve({
+      inputs: () =>
+        jsonResponse(
+          200,
+          successBody({
+            schema_version: 1,
+            inputs: [olderJobInput(), jobInput(), candidateInput()],
+          }),
+        ),
+    });
+    renderRoute("/app/journey/review");
+
+    // Assert: every option carries its own commit control, named for the snapshot it commits and
+    // rendered as the native button Enter and Space activate.
+    const useOlder = await screen.findByRole("button", {
+      name: /Use this advert: Older pasted job advert/u,
+    });
+    expect(useOlder.tagName).toBe("BUTTON");
+    const older = screen.getByRole<HTMLInputElement>("radio", {
+      name: /Older pasted job advert/u,
+    });
+    expect(older.checked).toBe(false);
+
+    // Act: Enter on the unchecked option, whose activation belongs to the browser's own radio group.
+    fireEvent.keyDown(older, { code: "Enter", key: "Enter" });
+
+    // Assert: the page committed nothing on a key it does not own, so no step advanced.
+    expect(screen.queryByRole("radio", { name: /Pasted experience/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
+
+    // Act: the commit control of the option that is not the page's default.
+    fireEvent.click(useOlder);
+
+    // Assert: it committed the older snapshot it names, not the newest one the page defaulted to.
+    expect(await screen.findByRole("radio", { name: /Pasted experience/u })).toBeDefined();
+    expect(screen.getByText(/Job advert: Older pasted job advert \(version 3/u)).toBeDefined();
+    expect(recorder.starts).toHaveLength(0);
+  });
+
   it("keeps each saved choice when its step is reopened and offers the next action again", async () => {
     // Arrange: both saved inputs are activated, which opens the analysis step without starting it.
     const recorder = serve();

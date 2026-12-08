@@ -12,7 +12,9 @@
  *
  * 1. **Only an activation commits.** The identifiers the learner activated are the whole input to the
  *    derivation. The newest saved input, a hydrated value, focus, Back and a re-render are all absent
- *    from it, so none of them can open a later step or reveal the start action.
+ *    from it, so none of them can open a later step or reveal the start action. The wording of the
+ *    control that supplies that activation lives here too, so the page cannot offer a commit whose
+ *    name leaves out which saved input it commits.
  * 2. **The server's list decides validity.** An activated identifier counts only while the journey
  *    still lists that saved input. A blank, stale or restored value therefore commits nothing and can
  *    never reach the analysis step, which is what keeps a start from naming a source the server no
@@ -37,6 +39,29 @@ export const REVIEW_INPUT_STEP_LABELS: Readonly<Record<ReviewInputStepId, string
   experience: "Experience",
   analysis: "Analysis",
 };
+
+/** One step that commits a saved input, which is the pair the commit control is worded for. */
+export type ReviewInputChoiceStepId = Exclude<ReviewInputStepId, "analysis">;
+
+/** Visible wording of the control that commits the saved input the open step shows. */
+export const REVIEW_INPUT_COMMIT_LABELS: Readonly<Record<ReviewInputChoiceStepId, string>> = {
+  advert: "Use this advert",
+  experience: "Use this experience",
+};
+
+/**
+ * Writes the accessible name of one saved input's commit control.
+ *
+ * The visible wording stays the prefix of the whole name and the saved input's own title follows it, so
+ * a journey that lists more than one advert or experience still gives every commit control a name
+ * that says which snapshot activating it commits.
+ * @param stepId Step whose panel renders the control.
+ * @param title Title the saved-input list published for that input.
+ * @returns The control's accessible name.
+ */
+export function reviewInputCommitName(stepId: ReviewInputChoiceStepId, title: string): string {
+  return `${REVIEW_INPUT_COMMIT_LABELS[stepId]}: ${title}`;
+}
 
 /** What the learner has done so far, as the page can state it without asking the server. */
 export type ReviewInputSelection = {

@@ -2074,6 +2074,16 @@ test("completes the journey with the keyboard alone and moves focus to the error
   await expect(
     page.getByRole("heading", { level: 1, name: "Review the analysis" }),
   ).toBeVisible();
+
+  // Act: the two saved inputs the page defaults to are committed from the keyboard alone. The page
+  // renders each option already selected, and a checked radio reports no activation event, so the
+  // commit is the option's own button: Tab reaches it and Enter is the activation every browser
+  // dispatches for a native button. Pressing it commits that saved snapshot and opens the next step.
+  await tabTo(page, page.getByRole("button", { name: /Use this advert/u }));
+  await page.keyboard.press("Enter");
+  await tabTo(page, page.getByRole("button", { name: /Use this experience/u }));
+  await page.keyboard.press("Enter");
+
   await tabTo(page, page.getByRole("button", { name: "Start the analyses" }));
   await page.keyboard.press("Enter");
   await expect(page.getByRole("region", { name: "Candidate mappings" })).toBeVisible();
