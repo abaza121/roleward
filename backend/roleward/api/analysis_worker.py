@@ -1886,7 +1886,7 @@ def _charge_record(run: StoredAnalysisRun, *, now: datetime) -> SpendRecord:
             input_tokens=usage.input_tokens,
             output_tokens=usage.output_tokens,
             cost_micro_usd=price_micro_usd(
-                input_tokens=usage.input_tokens, output_tokens=usage.output_tokens
+                input_tokens=usage.input_tokens, output_tokens=usage.output_tokens, model=model
             ),
             recorded_at=now,
         )

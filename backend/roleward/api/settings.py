@@ -120,6 +120,11 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from roleward.engine.runtime.llm_pricing import (
+    DEPLOY_DEEPSEEK_ALIASES,
+    DEPLOY_DEEPSEEK_MODEL,
+    is_deploy_endpoint,
+)
 from roleward.engine.runtime.runner import (
     DEFAULT_OWNER_OPERATION_WINDOW_SECONDS,
     OwnerOperationCeilings,
@@ -295,8 +300,11 @@ MAX_LIVE_BUDGET_USD: Final[Decimal] = Decimal("30")
 #: fixture deployment can never contact a provider because a default pointed at one.
 DEPLOY_BASE_URL: Final[str] = "https://api-cdn.deploy.com/api/v1"
 
-#: The Deploy model the owner authorised (D-19): the cheapest published GLM 5.3 Flash alias.
-DEPLOY_MODEL: Final[str] = "zai-org/glm-5.3-flash"
+#: The default model for live requests to an official Deploy endpoint (D-19).
+DEPLOY_MODEL: Final[str] = DEPLOY_DEEPSEEK_MODEL
+
+#: DeepSeek reasoning exceeded the generic timeout in the measured synthetic journey.
+DEPLOY_DEEPSEEK_TIMEOUT_SECONDS: Final[int] = 300
 
 #: Default per-fetch search timeout, in whole seconds (D-24 "30 s/fetch").
 DEFAULT_SEARCH_TIMEOUT_SECONDS: Final[int] = 30
@@ -478,7 +486,7 @@ class Settings(BaseSettings):
         llm_api_key: Provider credential held as `SecretStr`. It is optional because a local
             no-key endpoint is explicitly configurable (Technical Design section 5), and it is
             masked by every rendering this model offers.
-        llm_model: Provider model identifier; required in live mode.
+        llm_model: Provider model identifier. Deploy live mode has a documented default.
         llm_timeout_seconds: Per-call provider timeout in whole seconds; bounded to keep a typo
             from pinning a request.
         llm_max_retries: Provider retries for a transient failure; bounded against silent spend.
@@ -703,6 +711,15 @@ class Settings(BaseSettings):
         """
         if self.llm_mode is not LlmMode.LIVE:
             return self
+        if is_deploy_endpoint(self.llm_base_url):
+            # Resolve defaults during validation so consumers of the frozen settings agree.
+            if not self.llm_model:
+                object.__setattr__(self, "llm_model", DEPLOY_MODEL)
+            if (
+                self.llm_model in DEPLOY_DEEPSEEK_ALIASES
+                and "llm_timeout_seconds" not in self.model_fields_set
+            ):
+                object.__setattr__(self, "llm_timeout_seconds", DEPLOY_DEEPSEEK_TIMEOUT_SECONDS)
         missing = [
             name
             for name, value in (

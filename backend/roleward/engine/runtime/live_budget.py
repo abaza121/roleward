@@ -61,7 +61,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from threading import Lock
@@ -558,7 +558,7 @@ class LiveBudgetGuard:
         self._scope = scope
         self._model = model.strip()
         self._cap_micro_usd = cap_micro_usd
-        self._ceiling = ceiling
+        self._ceiling = replace(ceiling, model=self._model)
         self._opening = opening
         self._clock = clock
         self._lock = Lock()
@@ -853,6 +853,7 @@ class LiveBudgetGuard:
                     input_tokens=input_tokens,
                     output_tokens=output_tokens,
                     cached_input_tokens=0 if cached_input_tokens is None else cached_input_tokens,
+                    model=self._model,
                 ),
                 recorded_at=recorded_at,
             )

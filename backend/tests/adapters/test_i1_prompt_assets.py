@@ -563,7 +563,7 @@ def test_the_registered_candidate_response_commits_a_reviewable_analysis() -> No
         (JOB_TASK, candidate_analysis.CandidateAnalystProposal, PROMPT_VERSION),
         (CANDIDATE_TASK, job_analysis.JobAnalystProposal, PROMPT_VERSION),
         (JOB_TASK, job_analysis.JobAnalystProposal, "v4"),
-        (CANDIDATE_TASK, candidate_analysis.CandidateAnalystProposal, "v4"),
+        (CANDIDATE_TASK, candidate_analysis.CandidateAnalystProposal, "v5"),
     ],
 )
 def test_an_unregistered_key_raises_the_explicit_missing_fixture_error(

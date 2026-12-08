@@ -88,6 +88,25 @@ def test_the_call_ceiling_worked_example_is_the_same_as_before_the_move() -> Non
     assert ceiling.estimate_micro_usd == 2 * (103 + 88)
 
 
+def test_deepseek_receipts_and_reservations_use_its_published_rates() -> None:
+    """Price DeepSeek's reported usage and reserve its uncached upper bound."""
+    model = "deepseek-ai/deepseek-v4.1-flash-1017"
+
+    assert (
+        price_micro_usd(
+            input_tokens=1_000_000,
+            output_tokens=1_000_000,
+            cached_input_tokens=500_000,
+            model=model,
+        )
+        == 401_500
+    )
+    assert (
+        CallCeiling(context_tokens=1_000_000, output_tokens=65_536, model=model).per_call_micro_usd
+        == 122_938
+    )
+
+
 def test_the_pricing_module_imports_no_ledger_policy_adapter_or_transport() -> None:
     """`llm_pricing` is pure arithmetic, so no offline import of it can reach the live policy."""
     module = Path(llm_pricing.__file__)

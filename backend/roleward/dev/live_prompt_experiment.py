@@ -71,7 +71,7 @@ from roleward.adapters.llm.live import LiveFailureKind, LiveGateway, LiveProvide
 from roleward.adapters.llm.scripted import PROMPT_VERSION_PATTERN
 from roleward.adapters.persistence.spend import SqliteSpendLedger, ensure_ledger_run
 from roleward.adapters.persistence.sqlite.engine import create_sqlite_engine
-from roleward.api.settings import DEPLOY_BASE_URL, DEPLOY_MODEL
+from roleward.api.settings import DEPLOY_BASE_URL
 from roleward.dev.live import (
     UNBILLED_FAILURE_KINDS,
     UNBILLED_STATUSES,
@@ -1405,7 +1405,8 @@ def _live_config_from_environment(credential: SecretStr) -> LiveSmokeConfig:
         ExperimentRefusal: If the optional timeout override is not a whole number of seconds in
             1..600. The message names the variable and never the value.
     """
-    model = os.environ.get(MODEL_ENV, "").strip() or DEPLOY_MODEL
+    # This specific experiment reproduces the approved historical GLM comparison.
+    model = os.environ.get(MODEL_ENV, "").strip() or "zai-org/glm-5.3-flash"
     base_url = os.environ.get(BASE_URL_ENV, "").strip() or DEPLOY_BASE_URL
     timeout_text = os.environ.get(TIMEOUT_ENV, "").strip()
     if timeout_text:

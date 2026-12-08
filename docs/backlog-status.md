@@ -701,6 +701,39 @@ Delivered and verified offline on `milestone-ux`; plan and card ledger in
   profile was saved when leaving the step even after **Skip skills** (outside that card's
   allowlist). Product live calls and spend were zero.
 
+## Journey prompt variants (I5-02/E0, US-18, LIVE.07)
+
+Candidate analyst v4, planner v3 and v4, and lesson materialiser v3 are available for evaluation.
+Candidate analyst v4 reuses the validated synthetic `backend-01` scripted response. The planner
+and lesson variants were evaluated live and carry no scripted recordings. Runtime prompt pins
+remain on their earlier versions pending the held-out comparison required by ADR-013.
+
+The isolated ten-pair evaluation (`abaza121/journey-eval`, `dc32490`) recorded 0/10 full passes.
+Seven cases reached all 17 stages in the final pass with limited source packs and lessons. Three
+stopped at job analysis with invalid output. The baseline, findings and receipts remain on that
+branch. On `milestone-ux`, the focused prompt and golden journey suite passed all 74 tests, and
+the fixture check was clean for all three scenarios.
+
+## DeepSeek V4.1 Flash as the live default (ADR-013 amendment, D-19)
+
+Live mode on an official Deploy endpoint now defaults to `deepseek-ai/deepseek-v4.1-flash-1017` with
+a 300-second request timeout, and prices that model at Deploy's published $0.10 input, $0.35 output
+and $0.003 cache-read rates per million tokens. Fixture mode stays the application default; another
+endpoint or model still needs an explicit `ROLEWARD_LLM_MODEL`, and an explicit model or timeout
+always wins over the default.
+
+The measured basis is recorded in ADR-013: one synthetic `j02` job analysis passed, a resumed journey
+committed every stage through `export` on the current prompts, and two of four held-out downstream
+cases passed. The two failures (a lesson schema violation and an infeasible planner schedule) are
+prompt work the optimization loop owns, and they are reported as failures rather than absorbed. The
+GLM receipts and the 8-of-9 labelled baseline keep their recorded prices and stay historical.
+
+DeepSeek refuses the native JSON-format request with HTTP 500 on Deploy and does not document the
+`developer` message role, so the capability probe skips those two measurements for these aliases and
+keeps measuring plain completion, `reasoning_effort` and streaming. Generated JSON still passes the
+strict schema, business validation and the single bounded repair. The dev provider diagnostic now
+measures the same route instead of a retired one.
+
 ## Change log
 
 | Date | Change | Commits | Evidence |

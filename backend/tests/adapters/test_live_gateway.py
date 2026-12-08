@@ -525,6 +525,45 @@ def test_probe_records_every_measured_compatibility_fact(tmp_path: Path) -> None
     assert len(double.requests) == 5
 
 
+def test_deploy_deepseek_avoids_native_json_mode_and_validates_its_reply(tmp_path: Path) -> None:
+    """A native JSON probe would abort the Deploy DeepSeek path with HTTP 500."""
+    model = "deepseek-ai/deepseek-v4.1-flash-1017"
+    _write_prompt(tmp_path, "contract-probe")
+    double = DeployDouble(
+        model=model,
+        generation=[
+            _completion_response('{"headline": "synthetic", "items": ["json-object"]}', model=model)
+        ],
+    )
+
+    def fail_unsupported_features(request: httpx.Request) -> httpx.Response:
+        """Reproduce the 500 for the optional native format and reject the developer role."""
+        body = _request_document(request)
+        if "response_format" in body:
+            return httpx.Response(500)
+        return double.handler(request)
+
+    gateway = LiveGateway(
+        base_url="https://api-cdn.deploy.com/api/v1",
+        model=model,
+        api_key=SecretStr(SYNTHETIC_CREDENTIAL),
+        timeout_seconds=5,
+        max_retries=0,
+        transport=httpx.MockTransport(fail_unsupported_features),
+        prompts_root=tmp_path,
+    )
+
+    measurement = gateway.probe()
+    result = gateway.generate("contract-probe", SYNTHETIC_CONTEXT, LiveProbeProposal, LIMITS)
+
+    assert result.output.items == ("json-object",)
+    assert result.repairs == 0
+    assert measurement.supports_max_tokens
+    assert not measurement.supports_json_mode
+    assert not measurement.supports_developer_role
+    assert all("response_format" not in _request_document(request) for request in double.requests)
+
+
 def test_stream_options_refusal_still_measures_streaming_and_keeps_usage_unknown(
     tmp_path: Path,
 ) -> None:

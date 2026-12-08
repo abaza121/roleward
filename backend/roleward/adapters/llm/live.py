@@ -1,8 +1,8 @@
 """The Deploy live model gateway: OpenAI-compatible Chat Completions behind the port.
 
-ADR-013 and D-19 authorise one live path for Roleward: the owner's Deploy endpoint, the cheapest
-published GLM 5.3 Flash model and a credential supplied by the server environment. This module is
-that path and nothing wider. `LiveGateway` implements `roleward.engine.ports.model_gateway` over the
+ADR-013 and D-19 authorise one live path for Roleward: the owner's Deploy endpoint, the approved
+DeepSeek V4.1 Flash model and a credential supplied by the server environment. This module is that
+path and nothing wider. `LiveGateway` implements `roleward.engine.ports.model_gateway` over the
 already-pinned `httpx`, so the engine, the offline scripted adapter and this one share one contract
 and the engine stays free of a transport dependency.
 
@@ -84,6 +84,11 @@ from roleward.engine.ports.model_gateway import (
     TutorTextDelta,
 )
 from roleward.engine.runtime.errors import ErrorDetails, ProviderFailure
+from roleward.engine.runtime.llm_pricing import (
+    DEPLOY_DEEPSEEK_ALIASES,
+    DEPLOY_DEEPSEEK_MODEL,
+    is_deploy_endpoint,
+)
 
 from .capabilities import (
     DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS,
@@ -103,7 +108,7 @@ PROMPT_FILENAME: Final[str] = "prompt.md"
 #: Hard ceiling on transport retries: the card allows at most one.
 MAX_LIVE_RETRIES: Final[int] = 1
 
-#: Completion budget of one probe call. Deploy's GLM 5.3 Flash spends part of that budget on its
+#: Completion budget of one probe call. A reasoning model spends part of that budget on its
 #: reasoning channel before it writes the answer, so a tiny ceiling can leave the visible content
 #: empty; 512 tokens still costs a fraction of a cent and leaves room for the synthetic JSON answer.
 PROBE_MAX_OUTPUT_TOKENS: Final[int] = 512
@@ -1439,7 +1444,8 @@ class LiveGateway:
         Args:
             base_url: Absolute OpenAI-compatible version base URL, for example the Deploy
                 `/api/v1` endpoint. It must not embed credentials.
-            model: Provider model identifier, for example `zai-org/glm-5.3-flash`.
+            model: Provider model identifier, for example
+                `deepseek-ai/deepseek-v4.1-flash-1017`.
             api_key: Credential held as `SecretStr`. An empty value is accepted for a local
                 endpoint that needs no key; the header is then omitted.
             timeout_seconds: Whole-second timeout for every phase of one request.
@@ -1482,6 +1488,9 @@ class LiveGateway:
             )
         self._endpoint = f"{base_url.strip().rstrip('/')}{CHAT_COMPLETIONS_PATH}"
         self._model = model.strip()
+        self._deploy_deepseek = (
+            is_deploy_endpoint(base_url) and self._model in DEPLOY_DEEPSEEK_ALIASES
+        )
         self._api_key = api_key
         self._max_retries = max_retries
         self._prompts_root = prompts_root.resolve()
@@ -1781,7 +1790,11 @@ class LiveGateway:
                 _failure_message(LiveFailureKind.MALFORMED_RESPONSE, None),
                 kind=LiveFailureKind.MALFORMED_RESPONSE,
             )
-        if baseline.reported_model is not None and baseline.reported_model != self._model:
+        expected_model = DEPLOY_DEEPSEEK_MODEL if self._deploy_deepseek else self._model
+        if baseline.reported_model is not None and baseline.reported_model not in {
+            self._model,
+            expected_model,
+        }:
             raise LiveProviderError(
                 ErrorCode.PROVIDER_UNAVAILABLE,
                 f"the live provider answered for model {baseline.reported_model!r} instead of the "
@@ -1789,25 +1802,30 @@ class LiveGateway:
                 kind=LiveFailureKind.MODEL_MISMATCH,
             )
         reported: list[ProviderUsage] = [baseline.usage]
-        json_completion = self._completion(
-            {**baseline_body, "response_format": {"type": "json_object"}},
-            allow_rejection=True,
-        )
-        json_mode = json_completion is not None and _is_json_object(json_completion.content)
-        if json_completion is not None:
-            reported.append(json_completion.usage)
-        developer_completion = self._completion(
-            {
-                **baseline_body,
-                "messages": [
-                    {"role": "developer", "content": PROBE_SYSTEM_PROMPT},
-                    {"role": "user", "content": PROBE_USER_PROMPT},
-                ],
-            },
-            allow_rejection=True,
-        )
-        if developer_completion is not None:
-            reported.append(developer_completion.usage)
+        json_mode = False
+        developer_completion = None
+        # Deploy DeepSeek returns HTTP 500 for native JSON mode and does not advertise the
+        # developer role. Prompted JSON still goes through the existing strict schema and repair.
+        if not self._deploy_deepseek:
+            json_completion = self._completion(
+                {**baseline_body, "response_format": {"type": "json_object"}},
+                allow_rejection=True,
+            )
+            json_mode = json_completion is not None and _is_json_object(json_completion.content)
+            if json_completion is not None:
+                reported.append(json_completion.usage)
+            developer_completion = self._completion(
+                {
+                    **baseline_body,
+                    "messages": [
+                        {"role": "developer", "content": PROBE_SYSTEM_PROMPT},
+                        {"role": "user", "content": PROBE_USER_PROMPT},
+                    ],
+                },
+                allow_rejection=True,
+            )
+            if developer_completion is not None:
+                reported.append(developer_completion.usage)
         reasoning_completion = self._completion(
             {**baseline_body, REASONING_EFFORT_MEMBER: LOW_REASONING_EFFORT},
             allow_rejection=True,

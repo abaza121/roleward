@@ -114,7 +114,13 @@ ROLEWARD_STORAGE_PATH=./data/private
 ROLEWARD_SEARCH_MODE=fixture
 ```
 
-For live mode require valid base URL and model; credential if the endpoint requires it. Base URL is operator configuration, never a model tool or browser-provided arbitrary destination. Check endpoint capabilities with a controlled smoke test before enabling live mode. Never expose keys through frontend environment variables, SSE, logs, prompt content or exported files. A local no-key endpoint must be explicitly configured. TLS and egress policy are required for hosted real-user use.
+Live mode requires a valid base URL and any credential the endpoint requires. Official Deploy
+endpoints default to DeepSeek V4.1 Flash 1017 and a 300-second request timeout. An explicit model or
+timeout overrides those defaults. Other endpoints require an explicit model. Base URL is operator
+configuration, never a model tool or browser-provided arbitrary destination. Check endpoint
+capabilities with a controlled smoke test before enabling live mode. Never expose keys through
+frontend environment variables, SSE, logs, prompt content or exported files. A local no-key endpoint
+must be explicitly configured. TLS and egress policy are required for hosted real-user use.
 
 ### Required gateway operations
 

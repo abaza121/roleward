@@ -120,3 +120,42 @@ non-terminating prompt.
 Spec §4.4 deviation stands as recorded below, and the specification is still not edited. The reasoning
 mode is unchanged; the labelled comparison stands as measured at 32,768 because every labelled case
 answers well below the ceiling.
+
+## Amendment — 2026-12-08: default model for Deploy live mode
+
+The owner approved DeepSeek V4.1 Flash 1017 as the default for live mode on official Deploy
+endpoints. Use `deepseek-ai/deepseek-v4.1-flash-1017` for stable model provenance and a 300-second
+request timeout when none is configured. An explicit model or timeout has priority. Fixture mode
+remains the application's default mode, and other live endpoints require an explicit model.
+
+On Deploy, DeepSeek returned HTTP 500 for the native JSON format probe under both model aliases.
+The adapter omits that request and the undocumented developer role for those aliases on Deploy.
+Plain completion, the reasoning option and streaming are still probed. Generated JSON goes through
+the existing schema checks, business validation and bounded repair. A different provider or model
+uses its existing capability checks. [DeepSeek API reference](https://deployai.readme.io/docs/deepseek)
+
+Price DeepSeek input, output and cache reads at $0.10, $0.35 and $0.003 per million tokens. This
+applies to live guards, queued dispatch admission and settlement. The historical GLM receipts keep
+their recorded prices and the existing product budget cap stays $30. [Deploy pricing](https://deploy.com/pricing)
+
+### What was measured, and what was not
+
+Four synthetic cases ran against Deploy DeepSeek: one `j02` job analysis, then one full journey to
+`export` and a resumed journey on the current prompts, then four held-out cases of the planner,
+lesson, tutor and assessor. Every charge reproduces exactly from the rates above.
+
+| Receipt | Result |
+|---|---|
+| `j02` job analysis, `analyse-job` v3, one request | Passed: schema valid, spans verified, committed. 7,206 micro-USD, 141 s |
+| Full journey, prompts v3/v3/v1/v2/v2/v2, first attempt | Stopped at `analyse_candidate` with `INVALID_MODEL_OUTPUT`; `analyse-job` differed from the passing receipt |
+| Resumed journey, prompts v3/v4/v1/v4/v3/v2/v1/v1 | Every stage through `export` committed or explicitly `limited`; candidate v4 and planner v4 passed |
+| Held-out downstream cases | Tutor citations and assessor criteria passed; `lesson-references` failed schema validation and `planner-schedule` was infeasible at the sampled seed |
+
+So the default rests on a model that completes Roleward's real pipeline with its current prompts and
+prices correctly, not on a claim that every prompt variant is stable. Two held-out cases still fail,
+which is a prompt and scoring finding for the optimization loop, not a reason to stay on GLM: the
+GLM baseline passed 8 of 9 labelled cases on the same assets, so neither model is a clean 9/9.
+
+The evidence files are local trial receipts, not repository content, because they are generated
+data (`backend/data/` is gitignored). Reproduce one with `roleward.dev`'s journey harness and a
+fresh migrated ledger; every receipt names the model, the prompt versions and the per-stage cost.
