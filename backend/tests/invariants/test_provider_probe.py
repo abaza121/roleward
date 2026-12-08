@@ -6,6 +6,7 @@ from decimal import Decimal
 import pytest
 
 from roleward.dev.provider_probe import ProbeCase, build_matrix, render_request, render_response
+from roleward.engine.runtime.llm_pricing import DEPLOY_DEEPSEEK_ALIASES, DEPLOY_DEEPSEEK_MODEL
 
 
 def test_matrix_pairs_one_format_trial_with_the_largest_plain_call() -> None:
@@ -93,12 +94,20 @@ def test_request_renderer_exposes_only_roles_and_lengths() -> None:
     result = render_request(case, (("system", "RULE-MARKER"), ("user", "é")))
 
     assert result == {
-        "model": "zai-org/glm-5.3-flash",
+        "model": DEPLOY_DEEPSEEK_MODEL,
         "messages": [{"role": "system", "characters": 11}, {"role": "user", "characters": 1}],
         "max_tokens": 16_384,
         "response_format_requested": True,
     }
     assert "RULE-MARKER" not in json.dumps(result)
+
+
+def test_the_request_renderer_measures_the_model_live_mode_defaults_to() -> None:
+    """The diagnostic asks about the route a deployment will use, not a retired one."""
+    assert render_request(ProbeCase("ordinary", 512), (("system", "x"),))["model"] == (
+        DEPLOY_DEEPSEEK_MODEL
+    )
+    assert DEPLOY_DEEPSEEK_MODEL in DEPLOY_DEEPSEEK_ALIASES
 
 
 @pytest.mark.parametrize(

@@ -191,6 +191,27 @@ def test_live_mode_without_a_model_names_the_missing_model_only() -> None:
     assert SECRET not in message
 
 
+def test_deploy_live_mode_defaults_to_the_verified_deepseek_model() -> None:
+    """Use the measured model and timeout only when Deploy live mode is selected."""
+    settings = _settings(llm_mode="live", llm_base_url="https://api-cdn.deploy.com/api/v1")
+
+    assert settings.llm_model == "deepseek-ai/deepseek-v4.1-flash-1017"
+    assert settings.llm_timeout_seconds == 300
+
+
+def test_explicit_live_model_and_timeout_override_deploy_defaults() -> None:
+    """Keep the operator's explicit model and timeout on the Deploy endpoint."""
+    settings = _settings(
+        llm_mode="live",
+        llm_base_url="https://api-va1.deploy.com/api/v1",
+        llm_model="zai-org/glm-5.3-flash",
+        llm_timeout_seconds=90,
+    )
+
+    assert settings.llm_model == "zai-org/glm-5.3-flash"
+    assert settings.llm_timeout_seconds == 90
+
+
 def test_live_mode_with_a_base_url_and_model_is_accepted() -> None:
     """A complete live configuration validates and keeps the closed mode value."""
     settings = _settings(

@@ -987,9 +987,13 @@ def _dispatch_budget(engine: Engine, settings: Settings) -> DispatchBudget:
         reservations=SqliteSpendReservations(
             engine,
             cap_micro_usd=settings.live_budget_micro_usd,
-            per_call_ceiling_micro_usd=_ANALYSIS_CALL_CEILING.per_call_micro_usd,
+            per_call_ceiling_micro_usd=replace(
+                _ANALYSIS_CALL_CEILING, model=settings.llm_model
+            ).per_call_micro_usd,
         ),
-        max_cost_micros=_ANALYSIS_DISPATCH_CEILING.estimate_micro_usd,
+        max_cost_micros=replace(
+            _ANALYSIS_DISPATCH_CEILING, model=settings.llm_model
+        ).estimate_micro_usd,
         ledger=sqlite_spend_ledger(engine),
     )
 

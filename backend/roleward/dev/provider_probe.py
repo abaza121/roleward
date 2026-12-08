@@ -33,9 +33,14 @@ from roleward.engine.runtime.live_budget import (
     reported_cost_micro_usd,
     utc_now,
 )
+from roleward.engine.runtime.llm_pricing import DEPLOY_DEEPSEEK_ALIASES, DEPLOY_DEEPSEEK_MODEL
 
 PROBE_CAP_MICRO_USD: Final[int] = 1_000_000
-MODEL: Final[str] = "zai-org/glm-5.3-flash"
+
+#: Model the diagnostic measures: the same versioned route live mode defaults to, so the probe
+#: answers the question a deployment will actually ask. Deploy renames the unversioned alias to
+#: this identity on every reply, so a reply is accepted under either route.
+MODEL: Final[str] = DEPLOY_DEEPSEEK_MODEL
 BASE_URL: Final[str] = "https://api-cdn.deploy.com/api/v1"
 CEILINGS: Final[tuple[int, ...]] = (512, 2_048, 8_192, DOCUMENTED_DEPLOY_MAX_OUTPUT_TOKENS)
 USAGE_FIELDS: Final[frozenset[str]] = frozenset(
@@ -304,7 +309,10 @@ def _record(
             "usage_unverified",
         )
     expected = price_micro_usd(
-        input_tokens=input_tokens, output_tokens=output_tokens, cached_input_tokens=cached or 0
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_input_tokens=cached or 0,
+        model=MODEL,
     )
     # Allow one micro-dollar for different rounding conventions at the same rates.
     reason = None
@@ -314,7 +322,7 @@ def _record(
         reason = "unexpected_price"
     elif input_tokens > guard.ceiling.context_tokens or output_tokens > case.max_tokens:
         reason = "token_limit_exceeded"
-    elif response["model"] not in (None, MODEL):
+    elif response["model"] not in (None, *DEPLOY_DEEPSEEK_ALIASES):
         reason = "model_mismatch"
     return expected if charge is None else charge, record.basis.value, reason
 
@@ -438,7 +446,7 @@ def probe_provider(database: Path) -> int:
             reason = "no_credential"
         elif (
             settings.llm_mode is not LlmMode.LIVE
-            or settings.llm_model != MODEL
+            or settings.llm_model not in DEPLOY_DEEPSEEK_ALIASES
             or settings.llm_base_url.rstrip("/") != BASE_URL
         ):
             reason = "configuration_mismatch"

@@ -1,9 +1,8 @@
 """Deploy's published token prices and the conservative call envelope priced from them.
 
-ADR-013/D-20 fix the live-model cap at $30 and the published prices at $0.05 per million input
-tokens, $0.17 per million output tokens and $0.01 per million cached input tokens. Turning a token
-count into integer micro-USD, and turning a caller's `GenerationLimits` into the worst-case cost of
-one call, is pure arithmetic; it belongs to no policy, no storage and no transport.
+ADR-013 records the published rates for the Deploy models and fixes the live-model cap at $30.
+Pricing a token count or a caller's `GenerationLimits` uses integer micro-USD arithmetic.
+The calculation is independent of the storage and transport adapters.
 
 This module is exactly that arithmetic, and it is separate from
 `roleward.engine.runtime.live_budget` so the offline composition can size a reservation without
@@ -29,6 +28,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Final
+from urllib.parse import urlsplit
 
 from roleward.engine.contracts.live import micro_usd_for_tokens
 from roleward.engine.ports.model_gateway import GenerationLimits
@@ -43,7 +43,50 @@ OUTPUT_PRICE_MICRO_USD_PER_MTOKENS: Final[int] = 170_000
 CACHED_INPUT_PRICE_MICRO_USD_PER_MTOKENS: Final[int] = 10_000
 
 
-def price_micro_usd(*, input_tokens: int, output_tokens: int, cached_input_tokens: int = 0) -> int:
+#: Versioned Deploy route used by the live default and its compatibility profile.
+DEPLOY_DEEPSEEK_MODEL: Final[str] = "deepseek-ai/deepseek-v4.1-flash-1017"
+
+#: Deploy accepts the unversioned route and returns the pinned model identity.
+DEPLOY_DEEPSEEK_ALIASES: Final[frozenset[str]] = frozenset(
+    {
+        DEPLOY_DEEPSEEK_MODEL,
+        "deepseek-ai/deepseek-v4.1-flash",
+    }
+)
+
+#: Official OpenAI-compatible Deploy API hosts documented for the three routing options.
+_DEPLOY_HOSTS: Final[frozenset[str]] = frozenset(
+    {
+        "api.deploy.com",
+        "api-cdn.deploy.com",
+        "api-sf1.deploy.com",
+        "api-sf1-cdn.deploy.com",
+        "api-va1.deploy.com",
+        "api-va1-cdn.deploy.com",
+    }
+)
+
+
+def is_deploy_endpoint(url: str) -> bool:
+    """Return whether a configured URL uses an official Deploy HTTPS API host.
+
+    Args:
+        url: Configured API base URL, or an already joined request URL.
+
+    Returns:
+        Whether Deploy-specific defaults and capability policy apply.
+    """
+    parts = urlsplit(url)
+    return parts.scheme == "https" and parts.hostname in _DEPLOY_HOSTS
+
+
+def price_micro_usd(
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    cached_input_tokens: int = 0,
+    model: str | None = None,
+) -> int:
     """Price one call's token counts at Deploy's published prices, in integer micro-USD.
 
     Each component is priced separately and rounded up, so the total can never be smaller than the
@@ -57,6 +100,7 @@ def price_micro_usd(*, input_tokens: int, output_tokens: int, cached_input_token
         input_tokens: Prompt tokens the provider reported, or the context ceiling of an estimate.
         output_tokens: Completion tokens reported, or the completion ceiling of an estimate.
         cached_input_tokens: Cached prompt tokens, a subset of `input_tokens` when reported.
+        model: Model whose published rates apply. Historical estimates use the GLM rates.
 
     Returns:
         The cost in whole micro-USD, rounded up, and exactly zero for a call with no tokens.
@@ -69,23 +113,33 @@ def price_micro_usd(*, input_tokens: int, output_tokens: int, cached_input_token
         raise ValueError(
             "token counts cannot be negative; a negative count would credit the ledger"
         )
+    # Deploy quotes DeepSeek input/output/cache prices of $0.10/$0.35/$0.003 per million.
+    input_price, output_price, cache_price = (
+        (100_000, 350_000, 3_000)
+        if model in DEPLOY_DEEPSEEK_ALIASES
+        else (
+            INPUT_PRICE_MICRO_USD_PER_MTOKENS,
+            OUTPUT_PRICE_MICRO_USD_PER_MTOKENS,
+            CACHED_INPUT_PRICE_MICRO_USD_PER_MTOKENS,
+        )
+    )
     output = micro_usd_for_tokens(
-        tokens=output_tokens, price_micro_usd_per_million_tokens=OUTPUT_PRICE_MICRO_USD_PER_MTOKENS
+        tokens=output_tokens, price_micro_usd_per_million_tokens=output_price
     )
     if cached_input_tokens > input_tokens:
         # Contradictory figures: claim no cache discount rather than price the prompt below input.
         prompt = micro_usd_for_tokens(
             tokens=input_tokens,
-            price_micro_usd_per_million_tokens=INPUT_PRICE_MICRO_USD_PER_MTOKENS,
+            price_micro_usd_per_million_tokens=input_price,
         )
         return prompt + output
     cached = micro_usd_for_tokens(
         tokens=cached_input_tokens,
-        price_micro_usd_per_million_tokens=CACHED_INPUT_PRICE_MICRO_USD_PER_MTOKENS,
+        price_micro_usd_per_million_tokens=cache_price,
     )
     billable = micro_usd_for_tokens(
         tokens=input_tokens - cached_input_tokens,
-        price_micro_usd_per_million_tokens=INPUT_PRICE_MICRO_USD_PER_MTOKENS,
+        price_micro_usd_per_million_tokens=input_price,
     )
     return billable + cached + output
 
@@ -103,11 +157,13 @@ class CallCeiling:
         context_tokens: Prompt-token ceiling of one call.
         output_tokens: Completion-token ceiling of one call.
         calls: Calls the envelope covers, at least one.
+        model: Model whose rates bound each call.
     """
 
     context_tokens: int
     output_tokens: int
     calls: int = 1
+    model: str | None = None
 
     def __post_init__(self) -> None:
         """Reject an envelope no call can be priced from.
@@ -151,6 +207,7 @@ class CallCeiling:
             input_tokens=self.context_tokens,
             output_tokens=self.output_tokens,
             cached_input_tokens=0,
+            model=self.model,
         )
 
     @property
