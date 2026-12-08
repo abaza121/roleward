@@ -150,6 +150,7 @@ from roleward.adapters.persistence.sqlite.analysis_runs import (
     SqliteAnalysisRuns,
     StoredAnalysisRun,
 )
+from roleward.adapters.persistence.sqlite.commit import AnalysisInputPin
 from roleward.adapters.topic_fixtures import FixtureTopicAcquisition
 from roleward.api.intake import IdempotencyKey
 from roleward.engine.contracts.base import StrictModel
@@ -217,6 +218,7 @@ from roleward.engine.ports.topic_research import (
     TopicDomain,
 )
 from roleward.engine.runtime import candidate_analysis, gap_analysis, job_analysis
+from roleward.engine.runtime.analysis_reuse import CompatibilityPins
 from roleward.engine.runtime.candidate_analysis import (
     ANALYSE_CANDIDATE,
     ANALYSIS_POLICY_VERSION,
@@ -351,6 +353,50 @@ NO_RESULT_MESSAGE: Final[str] = (
     "read is only possible once the stage is result_ready."
 )
 
+#: Safe text a pinned execution whose handed-in inputs are not the run's own pins carries.
+PINNED_INPUTS_MESSAGE: Final[str] = (
+    "A pinned analysis attempt runs from the exact input versions its admission recorded; a caller "
+    "naming different versions would make the attempt read text the queue never reserved."
+)
+
+#: Safe text a pinned attempt whose stored snapshot no longer holds the pinned version carries.
+PINNED_SOURCE_MOVED_MESSAGE: Final[str] = (
+    "The stored snapshot no longer holds the version the queue pinned before dispatch, so the "
+    "attempt is refused rather than analysing text the learner did not reserve."
+)
+
+#: Phase boundaries the pinned execution path reports to its executor.
+#:
+#: The vocabulary is the queue's own `WorkItemPhase` names, narrowed to the three boundaries this
+#: composition actually crosses: the request boundary, the check of the accepted analysis against
+#: the records it mints, and the commit. Naming them here keeps the service's callback typed without
+#: importing the registry's enum into it.
+type PinnedPhase = Literal["requesting_model", "validating", "committing"]
+
+#: Operation names a queued job run may carry when the executor executes it.
+#:
+#: `analyse_job` is the synchronous operation's name, and `analysis_operation:job` is the name
+#: admission records for the same work (see `analysis_operations.operation_name`); the literal is
+#: repeated here rather than imported because that module imports this one. A test compares it with
+#: the admitted row so the two cannot drift apart silently. `analysis_operation:retry` is the name
+#: an explicit retry reserves: it executes exactly the same pinned job over the same pins, and only
+#: the way the run was admitted differs, so refusing it here would queue work no worker could claim.
+_PINNED_JOB_OPERATIONS: Final[frozenset[str]] = frozenset(
+    {ANALYSE_JOB, "analysis_operation:job", "analysis_operation:retry"}
+)
+
+#: Operation names a review parent's run may carry when its children are judged against it.
+#:
+#: `analysis_operation:review` is the name admission records for a review start, and
+#: `analysis_operation:retry` is the name an explicit retry reserves: a retried review runs the same
+#: three children over the same pins, and only the way the parent was admitted differs, so refusing
+#: it here would leave admitted work nobody could run. The literals are repeated rather than
+#: imported because `analysis_operations` imports this module; a test compares them with the
+#: admitted rows so the two cannot drift apart silently.
+_PINNED_REVIEW_OPERATIONS: Final[frozenset[str]] = frozenset(
+    {"analysis_operation:review", "analysis_operation:retry"}
+)
+
 #: Safe text an extraction read from a research run whose pinned passages changed carries.
 RESEARCH_DIVERGED_MESSAGE: Final[str] = (
     "The pinned research result no longer reproduces from the reviewed catalog and fixture corpus; "
@@ -416,9 +462,10 @@ MAX_FIXTURE_TOPICS: Final[int] = 3
 #: Prompt version the two analyst tasks resolve their prompt tree and scripted response with. The
 #: analysts are the only tasks this service calls, so the version is pinned here once and travels
 #: with the run pin, the gateway and the result; `contract-probe` and every other task stay on `v1`
-#: because no other gateway is constructed here. A missing `v2` entry raises the gateway's
-#: `MissingFixtureError`; there is no fallback to an earlier version.
-ANALYST_PROMPT_VERSION: Final[str] = "v2"
+#: because no other gateway is constructed here. A missing `v3` entry raises the gateway's
+#: `MissingFixtureError`; there is no fallback to an earlier version, and a stored result keeps the
+#: version it recorded so an earlier completed analysis stays readable.
+ANALYST_PROMPT_VERSION: Final[str] = "v3"
 
 #: Prompt version the Gap Analyst task resolves its prompt tree and scripted response with. The gap
 #: analysis is its own task with its own output document, so it pins its own version: a later gap
@@ -1389,6 +1436,32 @@ class ServedResult[DocumentT: StrictModel]:
     document: DocumentT
 
 
+@dataclass(frozen=True, slots=True)
+class ReviewSignature:
+    """The pins one admitted review's child stages are judged against, and what it may still read.
+
+    The value is what a review executor reads before it runs a single child: the same pins both
+    extractions share, the two saved inputs each child reads, and the authoritative statement that
+    a pinned input may no longer be used. It carries identifiers, versions and hashes only, so it
+    can be compared, logged and stored beside a run without reproducing the material it describes.
+
+    Attributes:
+        pins: Compatibility signature of the review: owner, journey, kind, the exact pinned source
+            versions and the catalog version they were mapped against. A child committed under any
+            other signature is refused by `assess_reuse` rather than adopted.
+        job_source_id: Snapshot the advert child reads, exactly as the review's admission pinned it.
+        candidate_source_id: Snapshot the candidate child reads, exactly as the admission pinned it.
+        revoked_source_ids: Pinned sources whose authoritative access state is no longer available,
+            in pin order. A child that read or excluded one of them is not reusable, so the work is
+            redone under whatever the caller may read now.
+    """
+
+    pins: CompatibilityPins
+    job_source_id: SourceId
+    candidate_source_id: SourceId
+    revoked_source_ids: tuple[str, ...] = ()
+
+
 class _CommittedGateway:
     """Replays one committed analysis proposal as a model result, without contacting a provider.
 
@@ -2082,7 +2155,7 @@ class AnalysisService:
             raise ValidationFailure(
                 ErrorCode.INVALID_DOCUMENT, GAP_INPUT_RUN_MESSAGE, details={"field": field}
             )
-        return _stored_result(run, operation, model, replayed=True)
+        return _stored_result(run, frozenset({operation}), model, replayed=True)
 
     def _pinned_snapshot(
         self, scope: Scope, source_id: SourceId, version: int, *, kind: str, field: str
@@ -2133,12 +2206,7 @@ class AnalysisService:
             InvalidDocumentFailure: If the stored document is not a captured source, or its text no
                 longer matches the recorded hash.
         """
-        stored = self._store.read(scope, source_id)
-        record = stored.payload
-        if not isinstance(record, CapturedSourceRecord):
-            raise InvalidDocumentFailure(RECORD_MISMATCH_MESSAGE, field="payload")
-        text = verify_text_hash(text=record.text, content_hash=record.snapshot.content_hash)
-        return record, text
+        return read_captured_source(self._store, scope, source_id)
 
     def run_status(self, scope: Scope, run_id: RunId) -> AnalysisRunStatusDocument:
         """Read one durable run's status, progress and result availability.
@@ -2162,6 +2230,11 @@ class AnalysisService:
     def job_result(self, scope: Scope, run_id: RunId) -> AnalyseJobResult:
         """Read the stored result document of one completed job analysis.
 
+        The read accepts the synchronous operation name and the queued names admission records for
+        a job analysis, including a review parent because a review's job child is still a job
+        analysis. The typed stored document is what proves the kind: a run of another analysis is
+        refused even when its operation name is accepted.
+
         Args:
             scope: Authenticated owner and journey.
             run_id: Run to read the result of.
@@ -2171,14 +2244,23 @@ class AnalysisService:
 
         Raises:
             NotFoundFailure: If the run is not visible in this scope.
-            ValidationFailure: `INVALID_DOCUMENT` when the run is not a completed job analysis.
+            ValidationFailure: `INVALID_DOCUMENT` when the run is not a completed job analysis or
+                its stored document is not a job analysis document.
         """
         return _stored_result(
-            self._runs.stored_run(scope, run_id), ANALYSE_JOB, AnalyseJobResult, replayed=True
+            self._runs.stored_run(scope, run_id),
+            _accepted_result_operations(ANALYSE_JOB),
+            AnalyseJobResult,
+            replayed=True,
         )
 
     def candidate_result(self, scope: Scope, run_id: RunId) -> AnalyseCandidateResult:
         """Read the stored result document of one completed candidate analysis.
+
+        The read accepts the synchronous operation name and the queued names admission records for
+        a candidate analysis, including a review parent because a review's candidate child is still
+        a candidate analysis. The typed stored document is what proves the kind: a run of another
+        analysis is refused even when its operation name is accepted.
 
         Args:
             scope: Authenticated owner and journey.
@@ -2190,11 +2272,11 @@ class AnalysisService:
         Raises:
             NotFoundFailure: If the run is not visible in this scope.
             ValidationFailure: `INVALID_DOCUMENT` when the run is not a completed candidate
-                analysis.
+                analysis or its stored document is not a candidate analysis document.
         """
         return _stored_result(
             self._runs.stored_run(scope, run_id),
-            ANALYSE_CANDIDATE,
+            _accepted_result_operations(ANALYSE_CANDIDATE),
             AnalyseCandidateResult,
             replayed=True,
         )
@@ -2215,7 +2297,7 @@ class AnalysisService:
         """
         return _stored_result(
             self._runs.stored_run(scope, run_id),
-            RESEARCH_TOPIC,
+            frozenset({RESEARCH_TOPIC}),
             ResearchTopicResult,
             replayed=True,
         )
@@ -2244,7 +2326,7 @@ class AnalysisService:
         """
         return _stored_result(
             self._runs.stored_run(scope, run_id),
-            ANALYSE_GAPS,
+            frozenset({ANALYSE_GAPS}),
             AnalyseGapsResult,
             replayed=True,
         )
@@ -2314,42 +2396,256 @@ class AnalysisService:
             ),
         )
         if opened.phase is AnalysisRunPhase.REPLAY:
-            return _stored_result(opened.run, ANALYSE_JOB, AnalyseJobResult, replayed=True)
+            return _stored_result(
+                opened.run, frozenset({ANALYSE_JOB}), AnalyseJobResult, replayed=True
+            )
+        return self._job_attempt(
+            request.scope,
+            opened.run,
+            captured=captured,
+            catalog_version=catalog_version,
+            idempotency_key=(
+                opened.run.idempotency_key
+                if opened.phase is AnalysisRunPhase.RENDER
+                else payload.idempotency_key
+            ),
+            replay=opened.phase is AnalysisRunPhase.RENDER,
+        )
+
+    def review_signature(self, scope: Scope, *, run_id: RunId) -> ReviewSignature:
+        """Read the compatibility signature one admitted review's children are judged against.
+
+        This is the review executor's one pinned entry point: it states, from the parent run's own
+        admission document, which two saved inputs the review pinned at which exact version, the
+        catalog version it was mapped against, and whether an authoritative read still finds those
+        sources available. Nothing here resolves a current version, mints an identifier or calls a
+        provider, so a signature read can never start work; and nothing here is source text, so the
+        value can be compared and logged without a redaction pass.
+
+        The signature is the one `compatibility_pins` builds, so a child committed by this review is
+        reusable exactly when it shares these pins, and one committed under another source version,
+        another content hash or another catalog version is refused rather than adopted.
+
+        Args:
+            scope: Authenticated owner and journey the parent run is scoped to.
+            run_id: Reserved `run:<uuid7>` identifier of the review parent's admission.
+
+        Returns:
+            The review's pins, the two saved inputs its children read, and the pinned sources an
+            authoritative read reports as no longer available.
+
+        Raises:
+            NotFoundFailure: If the run, its journey or a pinned snapshot is not visible in this
+                scope, or the run was deleted in flight.
+            ValidationFailure: `INVALID_DOCUMENT` when the run is not an admitted review, or its
+                pins are not one advert and one candidate.
+            InvalidDocumentFailure: If the run recorded no pins, a stored snapshot no longer holds
+                the pinned version, or a stored document cannot be decoded.
+        """
+        self._require_journey(scope)
+        run = self._runs.stored_run(scope, run_id)
+        if run.operation not in _PINNED_REVIEW_OPERATIONS:
+            raise ValidationFailure(ErrorCode.INVALID_DOCUMENT, WRONG_OPERATION_MESSAGE)
+        if len(run.inputs) != 2:
+            raise ValidationFailure(
+                ErrorCode.INVALID_DOCUMENT, PINNED_INPUTS_MESSAGE, details={"field": "inputs"}
+            )
+        resolved = tuple(self._review_pin(scope, pin) for pin in run.inputs)
+        # The run records its pins keyed by snapshot, so a reader identifies the advert and the
+        # candidate by the document kind each one carries rather than by the order the row stored.
+        by_kind = {pin.kind: pin for pin in resolved}
+        job = by_kind.get(JOB_TEXT_KIND)
+        candidate = by_kind.get(CANDIDATE_TEXT_KIND)
+        if len(resolved) != 2 or job is None or candidate is None:
+            raise ValidationFailure(
+                ErrorCode.INVALID_DOCUMENT, PINNED_INPUTS_MESSAGE, details={"field": "inputs"}
+            )
+        pins = (job, candidate)
+        revoked = tuple(
+            pin.source_id
+            for pin in pins
+            if self._captured_source(scope, pin.source_id)[0].snapshot.access_state
+            is not SourceAccessState.AVAILABLE
+        )
+        return ReviewSignature(
+            pins=_pinned_signature(scope, pins, catalog_version=self._pinned_catalog_version()),
+            job_source_id=job.source_id,
+            candidate_source_id=candidate.source_id,
+            revoked_source_ids=revoked,
+        )
+
+    def _review_pin(self, scope: Scope, pin: InputPin) -> AnalysisInputPin:
+        """Re-read one pinned review input and state its exact identity as a pin.
+
+        The snapshot is read through the same scope-filtered captured-source path the attempt uses,
+        so a withdrawn, foreign or deleted input is discovered before a child is dispatched, and a
+        snapshot that no longer holds the version the review reserved is refused rather than
+        analysed at whatever it holds now.
+
+        Args:
+            scope: Authenticated owner and journey the read filters on.
+            pin: Input version the parent run's admission recorded.
+
+        Returns:
+            The pin with the document kind the snapshot carries and the text hash the stored text
+            really has.
+
+        Raises:
+            NotFoundFailure: If the snapshot is not visible in this scope.
+            InvalidDocumentFailure: If the snapshot no longer holds the pinned version, or the
+                stored document cannot be decoded.
+        """
+        captured = self._pinned_source(scope, pin.source_id)
+        if captured.version != pin.version:
+            raise InvalidDocumentFailure(PINNED_SOURCE_MOVED_MESSAGE, field="source_id")
+        return AnalysisInputPin(
+            kind=self._captured_source(scope, pin.source_id)[0].snapshot.kind,
+            source_id=captured.source_id,
+            version=captured.version,
+            content_hash=captured.content_hash,
+        )
+
+    def run_pinned_job(
+        self,
+        scope: Scope,
+        *,
+        run_id: RunId,
+        inputs: tuple[InputPin, ...],
+        on_phase: Callable[[PinnedPhase], None] | None = None,
+    ) -> AnalyseJobResult:
+        """Execute, or re-render, the job analysis one admission already pinned.
+
+        This is the entry point a queue executor calls instead of starting an operation: the
+        reserved run already holds its exact input versions, so nothing here resolves a version,
+        mints an identifier or applies a rule the synchronous handler does not apply. The attempt is
+        the same composition — the recorded pins are re-read through the scope-filtered
+        captured-source path, the reviewed catalog version is read once for the attempt, the
+        operation's own extraction runs under the run identifier the admission reserved, and the
+        analysis, its derived records and its rendered result are committed by that same typed path.
+
+        Two states are distinguished by the run itself. A run that already holds its
+        `analysis_committed` checkpoint is re-rendered from the stored proposal through the replay
+        gateway, which calls no provider. A run that holds no analysis is dispatched through the
+        real gateway. Either way the projection, the derived records and the result document are
+        produced by the same handler code the synchronous route uses, so a queued attempt and a
+        request-time attempt cannot drift apart.
+
+        Args:
+            scope: Authenticated owner and journey the queue row named; never a request payload.
+            run_id: Reserved `run:<uuid7>` identifier the admission answered with.
+            inputs: Exact pinned input versions the caller read from the same run. They are compared
+                with the stored pins before anything runs, so an attempt can never read text the
+                queue did not reserve.
+            on_phase: Optional observer the executor uses to publish the phase boundaries this
+                composition crosses: the request boundary, the check of the accepted analysis
+                against the records it mints, and the commit. An observer that raises stops the
+                attempt, which is what fences a claimant that lost its lease.
+
+        Returns:
+            The committed job result document, or the re-rendered one for an already committed
+            analysis.
+
+        Raises:
+            NotFoundFailure: If the run, its journey or its pinned snapshot is not visible in this
+                scope, or the run was deleted in flight.
+            ValidationFailure: `INVALID_DOCUMENT` when the run is not a job analysis, or the pins
+                handed in are not the run's own.
+            InvalidDocumentFailure: If a stored run, snapshot or proposal cannot be decoded, or the
+                snapshot no longer holds the pinned version.
+            RolewardError: Any typed failure the extraction path raises, after the run recorded it.
+        """
+        run = self._runs.stored_run(scope, run_id)
+        if run.operation not in _PINNED_JOB_OPERATIONS:
+            raise ValidationFailure(ErrorCode.INVALID_DOCUMENT, WRONG_OPERATION_MESSAGE)
+        if run.inputs != inputs:
+            raise ValidationFailure(
+                ErrorCode.INVALID_DOCUMENT, PINNED_INPUTS_MESSAGE, details={"field": "inputs"}
+            )
+        pin = _single_pin(run)
+        captured = self._pinned_source(scope, pin.source_id)
+        if captured.version != pin.version:
+            raise InvalidDocumentFailure(PINNED_SOURCE_MOVED_MESSAGE, field="source_id")
+        catalog_version = self._pinned_catalog_version()
+        return self._job_attempt(
+            scope,
+            run,
+            captured=captured,
+            catalog_version=catalog_version,
+            idempotency_key=run.idempotency_key,
+            replay=run.checkpoint_at(AnalysisRunStage.ANALYSIS_COMMITTED) is not None,
+            on_phase=on_phase,
+        )
+
+    def _job_attempt(
+        self,
+        scope: Scope,
+        run: StoredAnalysisRun,
+        *,
+        captured: CapturedSource,
+        catalog_version: int,
+        idempotency_key: str,
+        replay: bool,
+        on_phase: Callable[[PinnedPhase], None] | None = None,
+    ) -> AnalyseJobResult:
+        """Run one job attempt — real or replayed — and commit it under `run.run_id`.
+
+        The composition is the one the handler always had: extract through the operation's own task
+        contract, commit the records the projection derives together with the analysis checkpoint,
+        then store the rendered result document. Extracting, projecting, validating and committing
+        stay where they were, so the observer only marks the boundaries this composition crosses and
+        never decides anything.
+
+        Args:
+            scope: Authenticated owner and journey the attempt is authorised for.
+            run: Stored run the attempt commits through; its identifier is what every write names.
+            captured: The pinned captured snapshot, already re-read and re-verified in this scope.
+            catalog_version: Reviewed catalog version read once for this attempt.
+            idempotency_key: Replay key the attempt records.
+            replay: True to re-render the committed proposal without calling a provider.
+            on_phase: Observer of the phase boundaries, or `None` for the request-time path.
+
+        Returns:
+            The result document, now stored at `result_ready`.
+
+        Raises:
+            RolewardError: Any typed failure the extraction path raises. A dispatched attempt's
+                failure is recorded on the run before the failure propagates.
+            InvalidDocumentFailure: If the committed run is missing provenance a result needs.
+        """
         committer = AnalysisRecordCommitter(self._runs)
-        if opened.phase is AnalysisRunPhase.RENDER:
+        if replay:
             analysis = job_analysis.analyse_job(
-                self._replay_runner(opened.run, committer),
-                request.scope,
+                self._replay_runner(run, committer),
+                scope,
                 job=captured,
                 catalog_version=catalog_version,
-                idempotency_key=opened.run.idempotency_key,
+                idempotency_key=idempotency_key,
                 limits=self._limits,
             )
         else:
+            _report_phase(on_phase, "requesting_model")
             try:
                 analysis = job_analysis.analyse_job(
-                    self._runner(run_id=opened.run.run_id, committer=committer),
-                    request.scope,
+                    self._runner(run_id=run.run_id, committer=committer),
+                    scope,
                     job=captured,
                     catalog_version=catalog_version,
-                    idempotency_key=payload.idempotency_key,
+                    idempotency_key=idempotency_key,
                     limits=self._limits,
                 )
             except RolewardError as error:
                 self._runs.fail_run(
-                    request.scope,
-                    opened.run.run_id,
-                    error_code=error.code,
-                    finished_at=self._clock(),
+                    scope, run.run_id, error_code=error.code, finished_at=self._clock()
                 )
                 raise
         # The projection is the only place the stored slices and the validated slugs exist
         # together, so the records are derived from it and committed with the analysis checkpoint
         # that produced them, in one transaction rather than a second write.
-        committer.commit_derived(
-            _requirement_records(self._store, request.scope, analysis, self._new_record_id)
-        )
-        return self._store_job_result(request.scope, opened.run.run_id, analysis)
+        _report_phase(on_phase, "validating")
+        records = _requirement_records(self._store, scope, analysis, self._new_record_id)
+        _report_phase(on_phase, "committing")
+        committer.commit_derived(records)
+        return self._store_job_result(scope, run.run_id, analysis)
 
     def _handle_analyse_candidate(self, request: OperationRequest) -> AnalyseCandidateResult:
         """Handler of `analyse_candidate`: prove scope, pin the CV and catalog, then extract.
@@ -2393,7 +2689,7 @@ class AnalysisService:
         )
         if opened.phase is AnalysisRunPhase.REPLAY:
             return _stored_result(
-                opened.run, ANALYSE_CANDIDATE, AnalyseCandidateResult, replayed=True
+                opened.run, frozenset({ANALYSE_CANDIDATE}), AnalyseCandidateResult, replayed=True
             )
         committer = AnalysisRecordCommitter(self._runs)
         if opened.phase is AnalysisRunPhase.RENDER:
@@ -2549,7 +2845,9 @@ class AnalysisService:
             ),
         )
         if opened.phase is AnalysisRunPhase.REPLAY:
-            return _stored_result(opened.run, RESEARCH_TOPIC, ResearchTopicResult, replayed=True)
+            return _stored_result(
+                opened.run, frozenset({RESEARCH_TOPIC}), ResearchTopicResult, replayed=True
+            )
         try:
             report = research_topic(topics, catalog=self._catalog, acquisition=self._acquisition)
         except RolewardError as error:
@@ -2592,7 +2890,9 @@ class AnalysisService:
         payload = _payload(request, ExtractKnowledgePayload)
         self._require_journey(request.scope)
         run = self._runs.stored_run(request.scope, payload.research_run_id)
-        stored = _stored_result(run, RESEARCH_TOPIC, ResearchTopicResult, replayed=True)
+        stored = _stored_result(
+            run, frozenset({RESEARCH_TOPIC}), ResearchTopicResult, replayed=True
+        )
         pinned = _pinned_request(run)
         topics = tuple(_requested_topic(item) for item in pinned.topics)
         if pinned.catalog_version is not None:
@@ -2680,7 +2980,9 @@ class AnalysisService:
             ),
         )
         if opened.phase is AnalysisRunPhase.REPLAY:
-            return _stored_result(opened.run, ANALYSE_GAPS, AnalyseGapsResult, replayed=True)
+            return _stored_result(
+                opened.run, frozenset({ANALYSE_GAPS}), AnalyseGapsResult, replayed=True
+            )
         committer = AnalysisRecordCommitter(self._runs)
         # A re-render replays the committed proposal through the same composition, so a restart
         # between the analysis and its result document re-derives it without contacting a model.
@@ -4471,6 +4773,38 @@ def _stored_snapshot(store: RecordStore, scope: Scope, snapshot: SourceSnapshot)
     return record.snapshot
 
 
+def read_captured_source(
+    store: RecordStore, scope: Scope, source_id: SourceId
+) -> tuple[CapturedSourceRecord, NormalisedText]:
+    """Read one stored capture record and re-verify its exact text hash.
+
+    The saved advert and the saved candidate are resolved through this one read by every path that
+    consumes them: the synchronous analysis operations through `AnalysisService._captured_source`,
+    and async admission through its pin-resolution step. One read means one refusal shape, so a
+    foreign, unknown or deleted identifier answers identically wherever it is asked for (D-06).
+
+    Args:
+        store: Scope-filtered record store.
+        scope: Authenticated owner and journey; the statement filters on it.
+        source_id: Snapshot to read.
+
+    Returns:
+        The stored document and its text, which the hash has proved unchanged.
+
+    Raises:
+        NotFoundFailure: If the snapshot is not visible in this scope, identical to an unknown
+            identifier.
+        InvalidDocumentFailure: If the stored document is not a captured source, or its text no
+            longer matches the recorded hash.
+    """
+    stored = store.read(scope, source_id)
+    record = stored.payload
+    if not isinstance(record, CapturedSourceRecord):
+        raise InvalidDocumentFailure(RECORD_MISMATCH_MESSAGE, field="payload")
+    text = verify_text_hash(text=record.text, content_hash=record.snapshot.content_hash)
+    return record, text
+
+
 def _stored_evidence(store: RecordStore, scope: Scope, evidence_id: EvidenceId) -> Evidence:
     """Read one accepted evidence record inside the caller's scope.
 
@@ -4632,14 +4966,47 @@ def _verified_span(document: SpanDocument) -> VerifiedSpan:
     )
 
 
+#: Prefix every canonical analysis operation name carries, whose suffix names the work kind.
+_ANALYSIS_KIND_PREFIX: Final[str] = "analyse_"
+
+
+def _accepted_result_operations(operation: str) -> frozenset[str]:
+    """Return every operation name a reader of `operation`'s result document accepts.
+
+    A synchronous analysis records the canonical operation name (`analyse_job`,
+    `analyse_candidate`), while admission records the queue's own name: `analysis_operations`
+    composes `analysis_operation:` plus the work kind. A review parent is admitted under its own
+    kind, so its job and candidate children carry `analysis_operation:review`; accepting that name
+    is not a type check, because `_stored_result` still validates the stored document against the
+    caller's result model, so a review summary is never served as a job document.
+
+    Args:
+        operation: Canonical operation name whose result is read, for example `analyse_job`.
+
+    Returns:
+        The canonical name, the admitted name for the same kind and the admitted review-parent
+        name.
+
+    Notes:
+        `analysis_operations` imports this module, so its prefix and helper are imported here rather
+        than at module load. The call happens per result read, never inside a loop over rows.
+    """
+    from roleward.api.analysis_operations import ANALYSIS_OPERATION_PREFIX, operation_name
+
+    kind = operation.removeprefix(_ANALYSIS_KIND_PREFIX)
+    return frozenset({operation, f"{ANALYSIS_OPERATION_PREFIX}{kind}", operation_name("review")})
+
+
 def _stored_result[DocumentT: StrictModel](
-    run: StoredAnalysisRun, operation: str, model: type[DocumentT], *, replayed: bool
+    run: StoredAnalysisRun, operations: frozenset[str], model: type[DocumentT], *, replayed: bool
 ) -> DocumentT:
     """Read one completed run's stored result document into its typed model.
 
     Args:
         run: Stored run to read.
-        operation: Registered operation name the result belongs to.
+        operations: Every operation name whose stored result the caller accepts. Membership is the
+            only operation check: the stored document is still validated against `model`, so a run
+            of another analysis kind is refused even when its operation name is accepted.
         model: Result model the operation registers.
         replayed: Whether the document served is a stored receipt rather than a freshly computed
             result. The stored document itself always records the first attempt, so a replay marks
@@ -4650,9 +5017,9 @@ def _stored_result[DocumentT: StrictModel](
 
     Raises:
         ValidationFailure: `INVALID_DOCUMENT` when the run belongs to another operation or has not
-            committed a result document.
+            committed a result document of the requested type.
     """
-    if run.operation != operation:
+    if run.operation not in operations:
         raise ValidationFailure(ErrorCode.INVALID_DOCUMENT, WRONG_OPERATION_MESSAGE)
     checkpoint = run.checkpoint_at(AnalysisRunStage.RESULT_READY)
     if checkpoint is None:
@@ -4704,6 +5071,21 @@ def _translated_failure(error: ContractValidationError) -> RolewardError:
     )
 
 
+def _report_phase(on_phase: Callable[[PinnedPhase], None] | None, phase: PinnedPhase) -> None:
+    """Report one phase boundary to the executor that supplied an observer.
+
+    Args:
+        on_phase: Observer the executor passed, or `None` on the request-time path.
+        phase: Boundary this composition just reached.
+
+    Returns:
+        None. An observer that raises propagates unchanged, which is how a claimant that lost its
+        lease stops the attempt before anything is committed.
+    """
+    if on_phase is not None:
+        on_phase(phase)
+
+
 def _single_pin(run: StoredAnalysisRun) -> InputPin:
     """Return the one snapshot an analyst run is pinned to.
 
@@ -4720,6 +5102,35 @@ def _single_pin(run: StoredAnalysisRun) -> InputPin:
     if len(run.inputs) != 1:
         raise InvalidDocumentFailure(NO_RESULT_MESSAGE, field=INPUTS_KEY)
     return run.inputs[0]
+
+
+def _pinned_signature(
+    scope: Scope, pins: tuple[AnalysisInputPin, ...], *, catalog_version: int
+) -> CompatibilityPins:
+    """Build the compatibility signature a review's children are judged against.
+
+    The signature is `analysis_operations.compatibility_pins`, which is the one construction the
+    repository reconciles its minimal admission digest with INF-D03's full reuse signature. It lives
+    beside the admission that writes the minimal digest, so a review child is compared with the
+    review by the same rule a retry compares two attempts by, and no third digest exists.
+
+    Args:
+        scope: Authenticated owner and journey; the review signature is scoped to both.
+        pins: The review's pinned inputs, in the order its admission recorded them.
+        catalog_version: Reviewed catalog version the review was mapped against.
+
+    Returns:
+        The signature value `assess_reuse` hashes and compares.
+
+    Raises:
+        ValueError: If the scope names no journey. A review is journey-scoped, so that is a caller
+            defect rather than a domain outcome.
+    """
+    # `analysis_operations` imports this module, so the shared builder is imported at the call site
+    # rather than at module load; the import runs once per review, never inside a loop over rows.
+    from roleward.api.analysis_operations import compatibility_pins
+
+    return compatibility_pins(scope, kind="review", pins=pins, catalog_version=catalog_version)
 
 
 def _required_text(value: str | None, *, field: str) -> str:

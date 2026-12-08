@@ -6,7 +6,9 @@
  * step also has its own words, and every invalid control carries a 2px border as well as the hue.
  *
  * The layout is one column at phone width and never scrolls sideways: the step list is a vertical
- * list until there is room for it to sit beside the form, and every flex row wraps.
+ * list until there is room for it to sit beside the form, and every flex row wraps. Below the
+ * breakpoint the rail states the step count first and keeps the same list behind one disclosure, so
+ * the current form is not pushed below four future steps.
  */
 .rail {
   --roleward-danger: #a40e26;
@@ -34,6 +36,55 @@
   /* Every child may shrink, which is what keeps the longest identifier on a phone from widening the
      page: a flex item's default `min-width: auto` would otherwise hold its content's full width. */
   min-width: 0;
+}
+
+/*
+ * The narrow rail: the step count and the current task first, then one disclosure holding the whole
+ * list. It is rendered instead of the wide list, never beside a hidden copy of it.
+ */
+.compactRail {
+  min-width: 0;
+}
+
+.compactStatus {
+  margin: 0 0 0.5rem;
+  font-weight: 600;
+  /* A long step label wraps rather than widening the page at 375 px. */
+  overflow-wrap: break-word;
+}
+
+.disclosure {
+  min-width: 0;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
+}
+
+/*
+ * The summary carries the whole 44 px target and the same focus ring as every other control in the
+ * rail, so it is reachable on a phone and by a keyboard without aiming at the marker.
+ */
+.disclosureSummary {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
+  padding: 0.5rem 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  overflow-wrap: break-word;
+}
+
+.disclosureSummary:focus-visible {
+  outline: 2px solid var(--roleward-focus);
+  outline-offset: 2px;
+}
+
+/* The list keeps its own spacing inside the disclosure instead of touching the summary. */
+.disclosure .stepList {
+  margin: 0;
+  padding: 0 0.75rem 0.75rem;
 }
 
 /*

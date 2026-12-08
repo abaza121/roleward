@@ -156,7 +156,9 @@ const AUDITED_ROUTES: readonly AuditedRoute[] = [
     path: "/app/settings/data",
     label: "Data and privacy",
     readyText: "Delete your account",
-    firstControl: "Go to the account deletion control",
+    // The page leads with a summary of its own controls, so the link to the account deletion
+    // control is the first control after the heading, not the control's own opener.
+    firstControl: "Account deletion control",
   },
 ];
 
@@ -257,6 +259,29 @@ function isProvokedPageRefusal(message: ConsoleMessage): boolean {
 }
 
 /**
+ * Reports the analysis-operation probe the mounted application answers, which has no record yet.
+ *
+ * The goal layer probes the additive analysis-operation collection once on mount, and a journey that
+ * holds no operation of that kind earns the contract's scoped `404 NOT_FOUND`. That absence is what
+ * keeps the page on its existing analysis path, so the browser's resource log is expected; only a
+ * `404` on that exact route is named here.
+ * @param message Console message the page reported.
+ * @returns True when the message is the collection read's documented absence.
+ */
+function isMissingOperationsLog(message: ConsoleMessage): boolean {
+  const location = message.location().url;
+  return (
+    location !== "" &&
+    message.type() === "error" &&
+    message.text().startsWith(RESOURCE_FAILURE_PREFIX) &&
+    message.text().includes("404 (Not Found)") &&
+    /\/api\/v1\/journeys\/[^/]+\/analysis-operations(?:\/|$)/u.test(
+      new URL(location).pathname,
+    )
+  );
+}
+
+/**
  * Attaches the console gate before a test's page is used.
  *
  * A message is collected unless it is a refusal this suite names. The collected list is asserted
@@ -276,6 +301,7 @@ async function preparePage(
       !isPlanlessResourceLog(message) &&
       !isAnonymousSessionLog(message) &&
       !isGoalAbsentResourceLog(message) &&
+      !isMissingOperationsLog(message) &&
       !isProvokedPageRefusal(message)
     ) {
       gate.errors.push(`console: ${message.text()} (${message.location().url})`);
@@ -525,6 +551,7 @@ async function prepareSuite(browser: Browser): Promise<void> {
       !isPlanlessResourceLog(message) &&
       !isAnonymousSessionLog(message) &&
       !isGoalAbsentResourceLog(message) &&
+      !isMissingOperationsLog(message) &&
       !isProvokedPageRefusal(message)
     ) {
       errors.push(`console: ${message.text()} (${message.location().url})`);
@@ -719,12 +746,33 @@ async function readJourneyId(page: Page): Promise<string> {
  */
 async function openNotebook(page: Page): Promise<void> {
   await page.goto("/app/journey/notebook");
-  await expect(page.getByRole("heading", { level: 1, name: "Notebook and tutor" })).toBeVisible();
   await reachLesson(page);
+}
+
+/**
+ * Reports whether one locator's element comes before another in the document.
+ *
+ * The ready notebook's rubric sits above the lesson body rather than inside it, and document order is
+ * the structural fact a position measurement in one column would only approximate.
+ * @param page Page the two elements belong to.
+ * @param first Element expected earlier in document order.
+ * @param second Element expected later in document order.
+ * @returns True when the browser reports `first` preceding `second`.
+ */
+async function precedes(page: Page, first: Locator, second: Locator): Promise<boolean> {
+  return page.evaluate(
+    ([earlier, later]) =>
+      earlier !== null &&
+      later !== null &&
+      (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+    [await first.elementHandle(), await second.elementHandle()] as const,
+  );
 }
 
 /** The pack, lesson and session facts the notebook bootstrap's three commits carry. */
 type NotebookChain = {
+  /** Title of the activity the session started on, which the ready page's heading must name. */
+  readonly activityTitle: string;
   /** Identifier of the pack the prepare response carried. */
   readonly packId: string;
   /** Version of that pack, which a reuse answers unchanged. */
@@ -797,6 +845,11 @@ async function readNotebookChain(
     throw new Error("The lesson response published no replay flag");
   }
   const startedBody = resultOf((await started.json()) as unknown);
+  const activity = startedBody["activity"];
+  const activityTitle = isRecord(activity) ? activity["title"] : undefined;
+  if (typeof activityTitle !== "string") {
+    throw new Error("The session start published no activity title");
+  }
   const sessionBody = startedBody["session"];
   if (!isRecord(sessionBody) || typeof sessionBody["id"] !== "string") {
     throw new Error("The session start published no session identifier");
@@ -809,6 +862,7 @@ async function readNotebookChain(
   const lastTurnIndex =
     isRecord(lastTurn) && typeof lastTurn["index"] === "number" ? lastTurn["index"] : null;
   return {
+    activityTitle,
     packId: pack["id"],
     packVersion: pack["version"],
     reused,
@@ -965,8 +1019,12 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   await expect(
     progress.getByRole("status"),
     "the analyses finish in the page's own words",
-  ).toContainText("All three analyses finished. The results are below.", { timeout: 120_000 });
-  await expect(progress.getByText("The analysis finished.")).toHaveCount(3);
+  ).toContainText("The review has finished.", { timeout: 120_000 });
+  // The durable review publishes one row per stage, in its fixed order, and a completed operation
+  // states each one finished rather than a fraction of the work.
+  const steps = progress.getByRole("listitem");
+  await expect(steps).toHaveCount(3);
+  await expect(steps.filter({ hasText: "has finished" })).toHaveCount(3);
 
   // Step 3: read the gap the analysis published, state the acceptance and commit it.
   const decisions = page.getByRole("region", { name: "Review decisions" });
@@ -1123,6 +1181,11 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   const firstChain = await readNotebookChain(page, async () => {
     await openNotebook(page);
   });
+  // The ready page's one top-level heading names the activity the session started on, so it is
+  // proved against the title the session start published rather than a title this file invented.
+  await expect(
+    page.getByRole("heading", { level: 1, name: firstChain.activityTitle, exact: true }),
+  ).toBeVisible();
   expect(firstChain.reused, "the first prepare researches a new pack").toBe(false);
   expect(firstChain.lessonReplayed, "the first lesson materialises a new version").toBe(false);
   expect(firstChain.resumed, "the first load starts a new session").toBe(false);
@@ -1156,8 +1219,16 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   await expect(activityDrawer).toHaveCount(0);
   await expect(lesson.getByRole("region", { name: "Reading" })).toBeVisible();
   await expect(lesson.getByRole("region", { name: "Exercise" })).toBeVisible();
-  await expect(lesson.getByRole("region", { name: "How the work will be judged" })).toBeVisible();
-  await expect(lesson.getByRole("heading", { name: /Criterion 1:/ })).toBeVisible();
+  // The rubric is the page header's since LR-10: it is listed above the lesson body, not inside it.
+  const notebookRubric = page.getByRole("region", {
+    name: "The rubric your answer is judged against",
+  });
+  await expect(notebookRubric).toBeVisible();
+  await expect(notebookRubric.getByRole("heading", { name: /Criterion 1:/ })).toBeVisible();
+  await expect(
+    lesson.getByRole("region", { name: "The rubric your answer is judged against" }),
+  ).toHaveCount(0);
+  expect(await precedes(page, notebookRubric, lesson)).toBe(true);
   await expect(page.getByRole("region", { name: "Tutor conversation" })).toBeVisible();
 
   // Step 7: open a citation marker and read the stored passage it quotes.
@@ -1322,6 +1393,9 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   const reloadedChain = await readNotebookChain(page, async () => {
     await openNotebook(page);
   });
+  await expect(
+    page.getByRole("heading", { level: 1, name: reloadedChain.activityTitle, exact: true }),
+  ).toBeVisible();
   expect(reloadedChain.packId, "the reload prepares the same pack").toBe(firstChain.packId);
   expect(reloadedChain.packVersion, "the reload answers the same pack version").toBe(
     firstChain.packVersion,
@@ -1337,16 +1411,17 @@ test("the journey registers, analyses, plans, studies, is assessed and exports",
   expect(reloadedChain.sessionId, "the same session resumes").toBe(firstChain.sessionId);
   expect(reloadedChain.resumed, "the session start reports a resumed session").toBe(true);
   expect(reloadedChain.lastTurnIndex, "the resumed session carries its last turn").not.toBeNull();
-  // The page states the versions the responses carried, and renders the restored exchange.
-  // The card now sits in the chat column rather than beside it, so its context line is read from
-  // inside that column while it still names the same two published pins.
+  // The page states the versions the responses carried, and renders the restored exchange. LR-10
+  // moved the pins and every identifier into the page's one `Lesson details` disclosure, so the two
+  // facts are read from the disclosure the learner opens rather than from inside the lesson card.
   const reloadedChat = page.getByRole("region", { name: "Tutor chat" });
   await expect(reloadedChat.getByRole("region", { name: "Lesson" })).toBeVisible();
-  const reloadedLesson = reloadedChat.getByRole("region", { name: "Lesson" });
-  expect(await factOf(reloadedLesson, "Lesson version")).toBe(
-    String(firstChain.lessonVersion),
-  );
-  expect(await factOf(reloadedLesson, "Pack")).toContain(String(firstChain.packVersion));
+  const lessonDetails = page.getByText("Lesson details", { exact: true });
+  await expect(lessonDetails).toBeVisible();
+  const disclosure = page.locator("details", { has: lessonDetails });
+  await lessonDetails.click();
+  expect(await factOf(disclosure, "Lesson version")).toBe(String(firstChain.lessonVersion));
+  expect(await factOf(disclosure, "Pack")).toContain(String(firstChain.packVersion));
   await expect(page.getByText(/restored from your session/u).first()).toBeVisible({
     timeout: 180_000,
   });

@@ -1,10 +1,13 @@
 /*
- * Export page: the committed note, its parts and the download action.
+ * Export page: the download action, its warnings and the committed note behind it.
  *
- * The page has two interactive elements of its own — the download control and the retry a failed
- * render offers — plus one focusable region, the preview, which scrolls inside a bounded box so a
- * long note is reachable by keyboard. Every colour and radius comes from the shell's tokens, every
- * state is also a word in the text, and no state depends on colour alone.
+ * The download region leads the page and carries the plan version and served filename beside its
+ * control; the warnings, the omissions and the artefact's own identity follow it, and the preview,
+ * the section inventory and the sources are the detail a reader scrolls into. The page has two
+ * interactive elements of its own — the download control and the retry a failed render offers — plus
+ * one focusable region, the preview, which scrolls inside a bounded box so a long note is reachable
+ * by keyboard. Every colour and radius comes from the shell's tokens, every state is also a word in
+ * the text, and no state depends on colour alone.
  */
 .page {
   --roleward-danger: #a40e26;
@@ -36,9 +39,22 @@
   line-height: 1.6;
 }
 
-/* One artefact region: the preview, the facts, the download, the sections, warnings or sources. */
+/* One artefact region: the download, the warnings, the facts, the preview, the sections or sources. */
 .panel {
   margin-block-start: var(--roleward-space-block);
+}
+
+/*
+ * The download is the page's first region and the one action a reader came for, so it is set apart
+ * from the artefact's secondary detail by a surface, a border and the block's own padding. The
+ * emphasis is spacing and surface only: the control keeps the shared action styling and its focus
+ * ring, and the heading keeps the same size as every other region's.
+ */
+.lead {
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--roleward-border);
+  border-radius: var(--roleward-radius);
+  background-color: var(--roleward-surface);
 }
 
 .panelTitle {

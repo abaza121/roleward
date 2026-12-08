@@ -107,6 +107,26 @@ const STUB_ANONYMOUS = {
   },
 };
 
+/**
+ * The failure envelope the contract publishes for a record that does not exist.
+ *
+ * Two routes in this file answer it: the journey detail route for a journey the account has not
+ * created yet, and the progress route for a journey with no approved plan version. The latter is
+ * the documented absence the journey page reads as its first-start state, not a failure, so both
+ * stubs share the one document instead of restating it.
+ */
+const STUB_NOT_FOUND = {
+  schema_version: 1,
+  status: "failed",
+  result: {
+    schema_version: 1,
+    code: "NOT_FOUND",
+    message: "The requested record is not available.",
+    details: {},
+    retryable: false,
+  },
+};
+
 /** Journey identifier every journey stub serves. */
 const STUB_JOURNEY_ID = "journey:01a24276-7600-71e9-a083-f932b7e2d623";
 
@@ -434,9 +454,14 @@ function isBlockingImpact(violation: { impact?: string | null }): boolean {
   return violation.impact === "critical" || violation.impact === "serious";
 }
 
+/** Chrome's console text prefix for one failed resource, as the console gate reads it. */
+const RESOURCE_FAILURE_PREFIX = "Failed to load resource: the server responded with a status of ";
+
 /** Chrome's console text for a 401 response; every other message still fails the gate. */
-const UNAUTHORIZED_RESOURCE_LOG =
-  "Failed to load resource: the server responded with a status of 401 (Unauthorized)";
+const UNAUTHORIZED_RESOURCE_LOG = `${RESOURCE_FAILURE_PREFIX}401 (Unauthorized)`;
+
+/** API prefix of the routes that hang off one journey. */
+const JOURNEY_API_PREFIX = "/api/v1/journeys/";
 
 /** Path of the one route whose anonymous answer is a 401 by design. */
 const SESSION_PATH = "/api/v1/auth/session";
@@ -459,6 +484,29 @@ function isExpectedAnonymousSessionLog(message: ConsoleMessage): boolean {
 }
 
 /**
+ * Reports whether one console message is the browser logging a plan-less journey's progress read.
+ *
+ * The journey page reads the journey's next action, and a journey with no approved plan version is
+ * answered `404 NOT_FOUND` by design: that is the documented absence the page renders as its
+ * first-start state rather than as a failure. Chrome logs that response as a console error, so the
+ * one line is tolerated for the progress route alone. The match is exact — the resource-failure
+ * text, the `404 (Not Found)` status and the route's own path: any other status, any other route
+ * and every page error still fails the gate.
+ * @param message Console message reported by the browser.
+ * @returns True when the message is the documented plan-less progress read's log line.
+ */
+function isPlanlessProgressResourceLog(message: ConsoleMessage): boolean {
+  if (message.type() !== "error" || !message.text().startsWith(RESOURCE_FAILURE_PREFIX)) {
+    return false;
+  }
+  if (!message.text().includes("404 (Not Found)")) {
+    return false;
+  }
+  const url = message.location().url;
+  return url.includes(JOURNEY_API_PREFIX) && url.endsWith("/progress");
+}
+
+/**
  * Attaches the console gate and the API stubs before the page is used.
  *
  * The fixture is automatic: no test may opt out of the clean-console requirement, and a failure is
@@ -473,7 +521,11 @@ async function preparePage(
   runTest: (value: ConsoleGate) => Promise<void>,
 ): Promise<void> {
   page.on("console", (message) => {
-    if (message.type() === "error" && !isExpectedAnonymousSessionLog(message)) {
+    if (
+      message.type() === "error" &&
+      !isExpectedAnonymousSessionLog(message) &&
+      !isPlanlessProgressResourceLog(message)
+    ) {
       gate.errors.push(`console: ${message.text()}`);
     }
   });
@@ -492,6 +544,15 @@ async function preparePage(
   // matches first.
   await page.route("**/api/v1/journeys/*/goal", (route) =>
     route.fulfill({ json: envelope(STUB_ROLE_GOAL) }),
+  );
+  // The journey page also reads the journey's next action, which decides between the recommendation
+  // and the first-start card. Every journey this suite saves has no approved plan version, so the
+  // read is answered with the route's documented `NOT_FOUND` and each shell test sees the
+  // first-start layout it asserts. The stub sits here rather than in one test's helper because
+  // three tests build the journey routes themselves; a test that needs a report registers its own
+  // route after this one, which Playwright matches first.
+  await page.route("**/api/v1/journeys/*/progress", (route) =>
+    route.fulfill({ status: 404, json: STUB_NOT_FOUND }),
   );
   await runTest(gate);
   expect(gate.errors, "the page reported console or page errors").toEqual([]);
@@ -576,13 +637,26 @@ test("keyboard-only navigation leaves the workspace for the public landing page"
 }) => {
   // Arrange: the workspace shell's first navigation entry is the way back to the public tree.
   await page.goto("/app/contracts");
+  const start = page.getByRole("link", { name: "Start", exact: true });
+  const skipLink = page.getByRole("link", { name: "Skip to main content" });
 
-  // Act: the skip link, then the Start entry, which is the second tab stop in the shell.
+  // Act: one Tab reaches the skip link, which stays the document's first focusable element.
   await page.keyboard.press("Tab");
+  await expect(skipLink).toBeFocused();
   await page.keyboard.press("Tab");
+
+  // Assert: the banner's build-metadata disclosure is the stop immediately after the skip link. It
+  // is keyboard operable where it sits rather than a decorative badge, so the order that places it
+  // in front of the navigation is asserted instead of being tabbed past unremarked.
+  const metadata = page.getByRole("banner").locator("summary");
+  await expect(metadata).toBeVisible();
+  await expect(metadata).toBeFocused();
+
+  // Act: the Start entry is reachable from there; the walk asserts reachability, not an index.
+  await tabTo(page, start);
 
   // Assert
-  await expect(page.getByRole("link", { name: "Start", exact: true })).toBeFocused();
+  await expect(start).toBeFocused();
 
   // Act
   await page.keyboard.press("Enter");
@@ -602,11 +676,11 @@ test("keyboard-only navigation reaches the data and privacy page", async ({ page
   await page.goto("/app/contracts");
   const dataLink = page.getByRole("link", { name: "Data and privacy" });
 
-  // Act: skip link, start, contracts preview, then the data link.
+  // Act: the walk starts at the skip link and crosses the banner's disclosure and the navigation's
+  // grouped entries. It counts no presses: reaching the control is the contract, and a fixed count
+  // would fail on the shell's structure rather than on a keyboard defect.
   await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
+  await tabTo(page, dataLink);
 
   // Assert
   await expect(dataLink).toBeFocused();
@@ -635,13 +709,16 @@ test("the data and privacy page states its disclosures and offers the account co
   // Assert
   await expect(page.getByRole("heading", { level: 1, name: "Data and privacy" })).toBeVisible();
   // Five disclosures, the account deletion region below them and the journey danger zone B5.04
-  // mounts beside it.
-  await expect(page.getByRole("heading", { level: 2 })).toHaveCount(7);
+  // mounts beside it. The count is scoped to the page's own landmark: the shell labels its
+  // navigation groups with `h2` as well, and those three labels are not sections of this page.
+  await expect(page.getByRole("main").getByRole("heading", { level: 2 })).toHaveCount(7);
   await expect(page.getByRole("link", { name: "Data and privacy" })).toHaveAttribute(
     "aria-current",
     "page",
   );
-  await expect(page.getByText(/no purge job exists yet/i)).toBeVisible();
+  await expect(
+    page.getByText(/nothing schedules it, so nothing is deleted on a timer/i),
+  ).toBeVisible();
   // The availability copy names the controls this build has; the deletion is reachable but is a
   // two-step control whose opening action is never the default focus, which is what keeps it from
   // being a dark pattern rather than merely absent.
@@ -789,20 +866,7 @@ test("a learner creates, autosaves and resumes a journey across navigation", asy
       return;
     }
     if (journey === null) {
-      await route.fulfill({
-        status: 404,
-        json: {
-          schema_version: 1,
-          status: "failed",
-          result: {
-            schema_version: 1,
-            code: "NOT_FOUND",
-            message: "The requested record is not available.",
-            details: {},
-            retryable: false,
-          },
-        },
-      });
+      await route.fulfill({ status: 404, json: STUB_NOT_FOUND });
       return;
     }
     await route.fulfill({ json: envelope(journey) });

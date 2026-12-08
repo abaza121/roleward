@@ -26,7 +26,8 @@ export type RequireSessionProps = {
  * leaves the heading in place, so the shell never looks empty. `failed` keeps the visitor where they
  * are with a retry, because a network failure proves nothing about their session and a redirect
  * would throw away the page they asked for. Only an anonymous session redirects, and it records the
- * address so a successful sign-in returns there.
+ * full address — path and query — so a successful sign-in returns to exactly the page and the launch
+ * the visitor asked for rather than to a bare path that would silently mean something else.
  * @param props Page title and the protected content.
  * @returns The protected page, or the waiting, failure or redirect element.
  */
@@ -43,7 +44,7 @@ export function RequireSession({ title, children }: RequireSessionProps): JSX.El
   }, [requestSessionCheck]);
 
   if (status === "anonymous") {
-    return <Navigate to="/signin" replace state={{ from: location.pathname }} />;
+    return <Navigate to="/signin" replace state={{ from: location.pathname + location.search }} />;
   }
 
   if (status === "authenticated") {

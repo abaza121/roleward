@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef } from "react";
-import type { JSX, MouseEvent } from "react";
+import { useCallback, useEffect, useId, useRef } from "react";
+import type { JSX, MouseEvent, ReactNode } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { getMeta } from "../api/client";
 import { useSession } from "../features/auth/sessionContext";
@@ -14,7 +14,7 @@ const CHECKING = "checking";
 /** Text a badge shows when the metadata read failed; it never implies a value the build did not report. */
 const UNKNOWN = "unknown";
 
-/** One signed-in destination the navigation lists. */
+/** One destination the navigation offers. */
 type NavDestination = {
   /** Address the entry opens. */
   readonly to: string;
@@ -23,31 +23,103 @@ type NavDestination = {
 };
 
 /**
- * Destinations the navigation offers a signed-in learner, in the order it lists them.
+ * The destinations a learner works through, in the order they are met.
+ *
+ * The journey form comes first, because every other destination reports on the journey it saves.
+ * The path that orders the work, the notebook that teaches it and the progress it reports on follow:
+ * these are the four places a learner reads and acts on their own learning, which is what separates
+ * this group from the planning and records below it.
  *
  * The label is the page's own `h1` so a reader who follows an entry is named the same thing by the
- * page they reach. The journey form comes first, because every other destination reports on the
- * journey it saves. Each page then follows the order it is worked through: the goal and gap it is
- * aimed at, the plan that schedules it, the notebook, the assessment, the path that orders the
- * work, its progress, its readiness and the export. Every address is under `/app`, which is where
- * this shell is mounted: `/` itself is the public landing page and is reachable from the "Start"
- * entry instead.
+ * page they reach. Every address is under `/app`, which is where this shell is mounted: `/` itself is
+ * the public landing page and is reachable from the "Start" entry in the site group instead.
  */
-const JOURNEY_DESTINATIONS: readonly NavDestination[] = [
+const LEARN_DESTINATIONS: readonly NavDestination[] = [
   { to: "/app/journey", label: "Journey" },
-  { to: "/app/journey/goal", label: "Goal and gap" },
-  { to: "/app/journey/plan", label: "Plan" },
   { to: "/app/journey/path", label: "Your path and progress" },
   { to: "/app/journey/notebook", label: "Notebook and tutor" },
-  { to: "/app/journey/assessment", label: "Assess your work" },
   { to: "/app/journey/progress", label: "Progress" },
+];
+
+/**
+ * The destinations that decide what is worked on and keep the record of it, in the order they are
+ * worked through: the goal and gap the work is aimed at, the plan that schedules it, the assessment
+ * that judges an attempt, the readiness it reports and the export of the committed plan.
+ *
+ * These are read between learning sessions rather than during one, which is why they are named as
+ * planning and records instead of being listed beside the four learning destinations.
+ */
+const PLAN_DESTINATIONS: readonly NavDestination[] = [
+  { to: "/app/journey/goal", label: "Goal and gap" },
+  { to: "/app/journey/plan", label: "Plan" },
+  { to: "/app/journey/assessment", label: "Assess your work" },
   { to: "/app/journey/readiness", label: "Readiness" },
   { to: "/app/journey/export", label: "Export" },
 ];
 
 /**
- * The shell around the workspace: skip link, banner, navigation, metadata badges, session controls
- * and main landmark.
+ * The destinations that belong to the site rather than to a journey, in the order the shell has
+ * always listed them: the public start page, the frozen-contract preview and the data page.
+ *
+ * They are offered to every session, signed in or not, because none of them depends on a journey;
+ * the account control that closes the group is what a session decides.
+ */
+const SITE_DESTINATIONS: readonly NavDestination[] = [
+  { to: "/", label: "Start" },
+  { to: "/app/contracts", label: "Contracts preview" },
+  { to: "/app/settings/data", label: "Data and privacy" },
+];
+
+/** Props of one labelled group inside the shell's navigation. */
+type NavigationGroupProps = {
+  /** Short name of the group; it is shown above the entries and names the group for a screen reader. */
+  readonly label: string;
+  /** Destinations the group lists, in the order the rail shows them. */
+  readonly destinations: readonly NavDestination[];
+  /** Control that follows the destinations, when the group owns one: the account control. */
+  readonly trailing?: ReactNode;
+};
+
+/**
+ * One labelled group of destinations inside the shell's navigation.
+ *
+ * The heading is visible, so a reader can tell the learning destinations from planning, records and
+ * account actions at a glance; it is also the group's accessible name, so the same distinction
+ * reaches a screen reader without being read twice. The heading is not a control and is not a tab
+ * stop, so the rail's keyboard walk still meets one entry per destination.
+ * @param props The group's name, its destinations and the control that closes it.
+ * @returns The group element holding its heading and its list of entries.
+ */
+function NavigationGroup({ label, destinations, trailing }: NavigationGroupProps): JSX.Element {
+  const headingId = `${useId()}-group`;
+
+  return (
+    <div className={styles.navGroup} role="group" aria-labelledby={headingId}>
+      <h2 className={styles.navGroupTitle} id={headingId}>
+        {label}
+      </h2>
+      <ul className={styles.navGroupList}>
+        {destinations.map((destination) => (
+          <li key={destination.to}>
+            {/* Only the start page is matched exactly; every other entry is a prefix of its subtree. */}
+            <NavLink
+              className={styles.navLink}
+              end={destination.to === "/"}
+              to={destination.to}
+            >
+              {destination.label}
+            </NavLink>
+          </li>
+        ))}
+        {trailing}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * The shell around the workspace: skip link, banner, navigation, metadata disclosure, session
+ * controls and main landmark.
  *
  * It is mounted at `/app` (ADR-016), so every address it links to is under that prefix, and the
  * public pages — the landing page, sign-in and registration — render in `PublicShell` instead and
@@ -58,16 +130,19 @@ const JOURNEY_DESTINATIONS: readonly NavDestination[] = [
  * explicitly rather than relying on the fragment, because fragment focus behaviour differs between
  * browsers; the `href` stays so the link still works without the handler.
  *
- * The badges read `/api/v1/meta` through the typed client and show the mode, the environment and
- * the build identifier. A failed read says `unknown`: the shell stays usable without the API rather
- * than pretending to know a mode, and no badge can ever print a credential because the route does
- * not publish one.
+ * The banner carries the wordmark, the "Signed in as …" identity line and one secondary disclosure
+ * named "Build metadata", which reads `/api/v1/meta` through the typed client and shows the mode, the
+ * environment and the build identifier. The disclosure is closed by default, so a build identifier
+ * is available without competing with the learner's own name, and it is a native `<details>`, so the
+ * summary is keyboard operable and announces its state without any script. A failed read says
+ * `unknown`: the shell stays usable without the API rather than pretending to know a mode, and no
+ * value can ever print a credential because the route does not publish one.
  *
- * The session controls are rendered from the in-memory session view. Anonymous visitors see one
- * "Sign in" entry; a signed-in learner sees every journey destination and a sign-out control. A
- * failed session read is shown as a retryable alert in the banner instead of being treated as a
- * sign-out, so a network failure cannot look like a lost account, and the email is the only identity
- * text the shell renders.
+ * The session controls are rendered from the in-memory session view. Anonymous visitors see the
+ * site's destinations and one "Sign in" entry; a signed-in learner sees the learning destinations,
+ * the planning and records destinations and a sign-out control. A failed session read is shown as a
+ * retryable alert in the banner instead of being treated as a sign-out, so a network failure cannot
+ * look like a lost account, and the email is the only identity text the shell renders.
  *
  * The view is read here for display only, but this shell is the one place that is mounted for every
  * workspace address, including the two that carry no session guard of their own, so it is also what
@@ -82,8 +157,8 @@ const JOURNEY_DESTINATIONS: readonly NavDestination[] = [
  * transition is animated, so the move holds under `prefers-reduced-motion` as it is.
  *
  * The destinations themselves are rendered by `PrimaryNavigation`, which keeps this landmark and its
- * list on a wide viewport and replaces the long column with one opener and a panel on a narrow one.
- * The entries are handed to it as its children, so the shell still decides what a session offers and
+ * groups on a wide viewport and replaces the long column with one opener and a panel on a narrow one.
+ * The groups are handed to it as its children, so the shell still decides what a session offers and
  * only the shape the rail takes depends on the viewport.
  * @returns The layout element with the active route inside its main landmark.
  */
@@ -166,20 +241,28 @@ export function Layout(): JSX.Element {
         {authenticated && session !== null ? (
           <p className={sessionStyles.identity}>Signed in as {session.email}</p>
         ) : null}
-        <dl className={styles.badges} aria-label="Build metadata">
-          <div className={styles.badge}>
-            <dt className={styles.badgeTerm}>Mode</dt>
-            <dd className={styles.badgeValue}>{mode}</dd>
-          </div>
-          <div className={styles.badge}>
-            <dt className={styles.badgeTerm}>Environment</dt>
-            <dd className={styles.badgeValue}>{environment}</dd>
-          </div>
-          <div className={styles.badge}>
-            <dt className={styles.badgeTerm}>Build</dt>
-            <dd className={styles.badgeValue}>{build}</dd>
-          </div>
-        </dl>
+        {/*
+         * A native disclosure, so the summary is keyboard operable, states open and closed without
+         * script and needs no `aria-expanded` of its own. It is closed on arrival: a build
+         * identifier is a deployment detail, not something a learner reads before their own name.
+         */}
+        <details className={styles.buildMetadata}>
+          <summary className={styles.buildMetadataSummary}>Build metadata</summary>
+          <dl className={styles.badges}>
+            <div className={styles.badge}>
+              <dt className={styles.badgeTerm}>Mode</dt>
+              <dd className={styles.badgeValue}>{mode}</dd>
+            </div>
+            <div className={styles.badge}>
+              <dt className={styles.badgeTerm}>Environment</dt>
+              <dd className={styles.badgeValue}>{environment}</dd>
+            </div>
+            <div className={styles.badge}>
+              <dt className={styles.badgeTerm}>Build</dt>
+              <dd className={styles.badgeValue}>{build}</dd>
+            </div>
+          </dl>
+        </details>
         {status === "failed" ? (
           <div className={sessionStyles.sessionFailure} role="alert">
             <p className={sessionStyles.sessionFailureText}>
@@ -199,44 +282,34 @@ export function Layout(): JSX.Element {
       </header>
       <div className={styles.body}>
         <PrimaryNavigation>
-          <li>
-            <NavLink className={styles.navLink} to="/" end>
-              Start
-            </NavLink>
-          </li>
-          <li>
-            <NavLink className={styles.navLink} to="/app/contracts">
-              Contracts preview
-            </NavLink>
-          </li>
-          <li>
-            <NavLink className={styles.navLink} to="/app/settings/data">
-              Data and privacy
-            </NavLink>
-          </li>
-          {authenticated
-            ? JOURNEY_DESTINATIONS.map((destination) => (
-                <li key={destination.to}>
-                  <NavLink className={styles.navLink} to={destination.to}>
-                    {destination.label}
-                  </NavLink>
-                </li>
-              ))
-            : null}
-          {status === "anonymous" ? (
-            <li>
-              <NavLink className={styles.navLink} to="/signin">
-                Sign in
-              </NavLink>
-            </li>
-          ) : null}
           {authenticated ? (
-            <li>
-              <button className={sessionStyles.navButton} onClick={handleSignOut} type="button">
-                Sign out
-              </button>
-            </li>
+            <>
+              <NavigationGroup destinations={LEARN_DESTINATIONS} label="Learn" />
+              <NavigationGroup destinations={PLAN_DESTINATIONS} label="Plan and records" />
+            </>
           ) : null}
+          <NavigationGroup
+            destinations={SITE_DESTINATIONS}
+            label="Site and account"
+            trailing={
+              <>
+                {status === "anonymous" ? (
+                  <li>
+                    <NavLink className={styles.navLink} to="/signin">
+                      Sign in
+                    </NavLink>
+                  </li>
+                ) : null}
+                {authenticated ? (
+                  <li>
+                    <button className={sessionStyles.navButton} onClick={handleSignOut} type="button">
+                      Sign out
+                    </button>
+                  </li>
+                ) : null}
+              </>
+            }
+          />
         </PrimaryNavigation>
         <main id="main-content" className={styles.main} ref={mainRef} tabIndex={-1}>
           <Outlet />

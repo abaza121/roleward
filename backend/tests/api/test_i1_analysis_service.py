@@ -1222,7 +1222,7 @@ def test_a_completed_job_analysis_reports_run_identity_policy_and_provenance(
     assert document.source_id == JOB_SOURCE_ID
     assert document.content_hash
     assert document.policy_version == "analysis-policy-v1"
-    assert document.prompt_version == ANALYST_PROMPT_VERSION == "v2"
+    assert document.prompt_version == ANALYST_PROMPT_VERSION == "v3"
     assert document.output_schema_name == OUTPUT_SCHEMA_NAME
     assert document.output_schema_version == OUTPUT_SCHEMA_VERSION
     assert document.requirements

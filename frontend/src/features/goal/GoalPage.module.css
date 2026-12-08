@@ -1,5 +1,6 @@
 /*
- * Goal and gap page: the editor, the targets the goal asks for, and the coverage report.
+ * Goal and gap page: the goal statement, the targets it asks for, the coverage report and the two
+ * blocks that edit them.
  *
  * Every colour, border, radius and spacing value comes from the shell's tokens; the one local token
  * is `--roleward-danger`, declared here for the same reason the onboarding rail declares it — the
@@ -39,6 +40,34 @@
   font-size: 1.25rem;
 }
 
+/*
+ * One labelled disclosure: native details/summary, so Enter and Space toggle it without script, a
+ * folded block leaves the tab order, and the summary is a whole 44 px target on a phone. The visible
+ * focus ring comes from the page-wide `:focus-visible` rule below, which summary inherits.
+ */
+.disclosure {
+  min-width: 0;
+}
+
+.disclosureSummary {
+  box-sizing: border-box;
+  min-block-size: var(--roleward-target-min);
+  padding-block: 0.5rem;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+/* The heading inside a summary names the region without adding a second spacing band. */
+.disclosureSummary :is(h2, h3) {
+  display: inline;
+  margin: 0;
+}
+
+.disclosureBody {
+  padding-block-start: 0.5rem;
+  min-width: 0;
+}
+
 .subheading {
   margin-block: 1rem 0.5rem;
   font-size: 1.0625rem;
@@ -59,7 +88,7 @@
 }
 
 /* Long identifiers and unbroken words wrap instead of widening the column. */
-.panel :is(p, li, dd, dt, h2, h3, h4, span) {
+.panel :is(p, li, dd, dt, h2, h3, h4, span, summary) {
   overflow-wrap: break-word;
 }
 

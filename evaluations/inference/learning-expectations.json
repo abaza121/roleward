@@ -1,0 +1,238 @@
+{
+  "document": "roleward.inference-learning-expectations",
+  "schema_version": 1,
+  "synthetic": true,
+  "created_at": "2026-12-07T00:00:00Z",
+  "notes": "One expectation per (case_id, version) of learning-manifest.json. Each entry pins the observable stage outcome, the facts a stage must reproduce and the limitations and unmeasured fields it must report. Every identifier resolves in the frozen i2-i4 corpus and its citation manifest; no passage text, URL, credential or learner datum is copied here. An outcome is a fixture pin, not a measurement: the scripted adapter in the invariant suite replays it without a model, a clock, a network or a database.",
+  "cases": [
+    {
+      "case_id": "learning-research-001",
+      "version": 1,
+      "stage": "catalog_research",
+      "outcome": "ready",
+      "facts": {
+        "objective_id": "objective:api-reliability-under-retry",
+        "objective_version": 1,
+        "pack_id": "pack:0192c0de-0000-7000-8000-000000000001",
+        "pack_version": 1,
+        "queries_spent": 3,
+        "covered_facets": [
+          "retry delay includes jitter",
+          "one absolute deadline bounds every retry",
+          "a failing dependency fails fast while the breaker is open"
+        ],
+        "conflicting_facets": [],
+        "missing_facets": [],
+        "selected_snapshot_ids": [
+          "source:0192c0de-1000-7000-8000-0000000003e9",
+          "source:0192c0de-1000-7000-8000-0000000003ea",
+          "source:0192c0de-1000-7000-8000-0000000003eb"
+        ]
+      },
+      "limitations": [],
+      "unmeasured": [
+        "live research latency, fetched bytes, query text and provider usage are unmeasured; the scripted outcome records an outcome and fixture identifiers only, and C02 and C04 own the report contract"
+      ]
+    },
+    {
+      "case_id": "learning-pack-reused-001",
+      "version": 1,
+      "stage": "source_pack",
+      "outcome": "reused",
+      "facts": {
+        "objective_id": "objective:api-reliability-under-retry",
+        "objective_version": 1,
+        "activity_id": "activity:0192c0de-3000-7000-8000-000000000bb9",
+        "pack_id": "pack:0192c0de-0000-7000-8000-000000000001",
+        "pack_version": 1,
+        "pack_status": "ready",
+        "queries_spent": 0,
+        "covered_facets": [
+          "retry delay includes jitter",
+          "one absolute deadline bounds every retry",
+          "a failing dependency fails fast while the breaker is open"
+        ],
+        "conflicting_facets": [],
+        "missing_facets": [],
+        "unresolved_facets": [],
+        "version_conflicts": [],
+        "selected_snapshot_ids": [
+          "source:0192c0de-1000-7000-8000-0000000003e9",
+          "source:0192c0de-1000-7000-8000-0000000003ea",
+          "source:0192c0de-1000-7000-8000-0000000003eb"
+        ],
+        "limited_acceptance_required": false
+      },
+      "limitations": [],
+      "unmeasured": [
+        "live preparation latency and byte spend are unmeasured; a reused pack returns the stored version, so the scripted outcome pins zero queries and zero bytes rather than a timing"
+      ]
+    },
+    {
+      "case_id": "learning-pack-limited-001",
+      "version": 1,
+      "stage": "source_pack",
+      "outcome": "limited",
+      "facts": {
+        "objective_id": "objective:request-idempotency",
+        "objective_version": 1,
+        "activity_id": "activity:0192c0de-3000-7000-8000-000000000bba",
+        "pack_id": "pack:0192c0de-0000-7000-8000-000000000002",
+        "pack_version": 1,
+        "pack_status": "limited",
+        "queries_spent": 4,
+        "covered_facets": [
+          "one request key per client intent",
+          "a duplicate request replays the stored outcome"
+        ],
+        "conflicting_facets": [
+          "request-key retention window"
+        ],
+        "missing_facets": [
+          "cross-instance coordination for one request key"
+        ],
+        "unresolved_facets": [
+          "cross-instance coordination for one request key"
+        ],
+        "version_conflicts": [
+          "request-key retention window: the current note leaves the window to the product and fixes no duration",
+          "request-key retention window: a withdrawn revision fixed a flat 24 hour expiry, which a retry after a longer client backoff would break"
+        ],
+        "selected_snapshot_ids": [
+          "source:0192c0de-1000-7000-8000-0000000003ec",
+          "source:0192c0de-1000-7000-8000-0000000003ed",
+          "source:0192c0de-1000-7000-8000-0000000003ee",
+          "source:0192c0de-1000-7000-8000-0000000003ef"
+        ],
+        "limited_acceptance_required": true
+      },
+      "limitations": [
+        "no permitted synthetic passage covers cross-instance coordination for one key",
+        "request-key retention window: the current note leaves the window to the product and fixes no duration",
+        "request-key retention window: a withdrawn revision fixed a flat 24 hour expiry, which a retry after a longer client backoff would break"
+      ],
+      "unmeasured": [
+        "live research latency, fetched source bytes and provider usage are unmeasured; the scripted outcome pins a spent query count and the corpus facts, not timings"
+      ]
+    },
+    {
+      "case_id": "learning-lesson-001",
+      "version": 1,
+      "stage": "lesson",
+      "outcome": "complete",
+      "facts": {
+        "activity_id": "activity:0192c0de-3000-7000-8000-000000000bb9",
+        "objective_id": "objective:api-reliability-under-retry",
+        "objective_version": 1,
+        "pack_id": "pack:0192c0de-0000-7000-8000-000000000001",
+        "pack_version": 1,
+        "pack_status": "ready",
+        "rubric_id": "rubric:api-reliability-retry-policy",
+        "rubric_version": "1",
+        "lesson_version": 1,
+        "limited_acceptance_required": false,
+        "citation_alternatives": [
+          {
+            "claim": "A retrying client spreads its attempts and keeps every attempt inside one deadline.",
+            "alternatives": [
+              {
+                "span_id": "span:0192c0de-2000-7000-8000-0000000007d1",
+                "snapshot_id": "source:0192c0de-1000-7000-8000-0000000003e9",
+                "start": 412,
+                "end": 880,
+                "locator": "REL-01 section 2, Guidance"
+              },
+              {
+                "span_id": "span:0192c0de-2000-7000-8000-0000000007d2",
+                "snapshot_id": "source:0192c0de-1000-7000-8000-0000000003ea",
+                "start": 429,
+                "end": 867,
+                "locator": "REL-02 section 2, Guidance"
+              }
+            ]
+          }
+        ]
+      },
+      "limitations": [],
+      "unmeasured": [
+        "live lesson generation latency and token usage are unmeasured; the scripted adapter makes no model call, so prompt version, repairs and usage stay outside this fixture"
+      ]
+    },
+    {
+      "case_id": "learning-curriculum-001",
+      "version": 1,
+      "stage": "curriculum",
+      "outcome": "complete",
+      "facts": {
+        "plan_version": 1,
+        "approved_objective_ids": [
+          "objective:api-reliability-under-retry",
+          "objective:request-idempotency",
+          "objective:dependency-injection-lifetime-safety",
+          "objective:distributed-lease-safety"
+        ],
+        "objective_versions": {
+          "objective:api-reliability-under-retry": 1,
+          "objective:request-idempotency": 1,
+          "objective:dependency-injection-lifetime-safety": 1,
+          "objective:distributed-lease-safety": 1
+        },
+        "prerequisite_edges": [
+          {
+            "before_objective_id": "objective:api-reliability-under-retry",
+            "after_objective_id": "objective:request-idempotency"
+          },
+          {
+            "before_objective_id": "objective:request-idempotency",
+            "after_objective_id": "objective:distributed-lease-safety"
+          }
+        ],
+        "prerequisite_closure": {
+          "objective:api-reliability-under-retry": [],
+          "objective:request-idempotency": [
+            "objective:api-reliability-under-retry"
+          ],
+          "objective:dependency-injection-lifetime-safety": [],
+          "objective:distributed-lease-safety": [
+            "objective:api-reliability-under-retry",
+            "objective:request-idempotency"
+          ]
+        },
+        "weekly_capacity_minutes": [
+          360,
+          360,
+          360,
+          360
+        ],
+        "total_capacity_minutes": 1440,
+        "uncovered_objectives": [
+          {
+            "objective_id": "objective:distributed-lease-safety",
+            "reason": "no activity in this draft covers the objective because its pinned pack is limited and the durability quorum facet has no permitted passage"
+          }
+        ],
+        "section_names": [
+          "preparation_strategy",
+          "weekly_roadmap",
+          "portfolio_project",
+          "certification_strategy",
+          "essential_resources",
+          "interview_preparation",
+          "progress_tracking",
+          "personalised_priorities"
+        ],
+        "appendix_names": [
+          "book_companion",
+          "master_prompt",
+          "sources_and_assumptions"
+        ]
+      },
+      "limitations": [
+        "no activity in this draft covers the objective because its pinned pack is limited and the durability quorum facet has no permitted passage"
+      ],
+      "unmeasured": [
+        "live curriculum generation latency and token usage are unmeasured, and the rendered document and its content hash are not pinned here; C04 benchmarks the draft against this case"
+      ]
+    }
+  ]
+}

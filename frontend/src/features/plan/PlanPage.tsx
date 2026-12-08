@@ -1,13 +1,19 @@
 /**
- * The plan page: the draft a journey's plan version holds, the weekly budget it committed, the
- * objectives it leaves uncovered, the prerequisite order of its work, and the approval decision.
+ * The plan page: the week a journey's plan version starts with, the weekly budget it committed, the
+ * objectives it leaves uncovered, the approval decision, the eight-section curriculum, the identity
+ * of the version being read and the version history of its lineage.
  *
  * **Everything shown is read from the server.** The page opens the account's journey, its plan
  * versions and the exact document of the version the learner is reading, and it renders those
  * documents — the summary's minutes and counts, the plan's own weekly table through the sanitised
- * Markdown pipeline, the uncovered objectives with the reason the plan recorded, the prerequisite
- * order the document wrote. It recalcs no figure, fills in no reason and never renders a plan it did
- * not read.
+ * Markdown pipeline, the uncovered objectives with the reason the plan recorded, the roadmap's own
+ * narrative and the eight sections as committed text. It recalcs no figure, fills in no reason and
+ * never renders a plan it did not read.
+ *
+ * **The decision sits above the secondary views.** The learner meets the commitment the plan
+ * declared and the objectives it does not cover before the approval, and finds the curriculum, the
+ * version's identity and the version history after it. A reorder changes where a region sits, never
+ * what it says: every region keeps its own heading, its accessible name and its own controls.
  *
  * **Each state distinct.** The journey read, the plan collection and the version read each resolve
  * to loading, failed, absent, empty or ready, and every one of them is rendered as itself: a polite
@@ -33,6 +39,8 @@ import { PlanApproval } from "./PlanApproval";
 import { PlanBudget } from "./PlanBudget";
 import { PlanGeneration } from "./PlanGeneration";
 import { PlanGenerationReceiptPanel } from "./PlanGenerationReceipt";
+import { PlanSections } from "./PlanSections";
+import { PlanWeekPanel } from "./PlanWeekPanel";
 import { defaultChoice } from "./planDocument";
 import type { PlanVersionChoice } from "./planDocument";
 import { APPROVAL_STATE_LABELS } from "./planLabels";
@@ -489,12 +497,7 @@ export function PlanPage(): JSX.Element {
     }
     return (
       <>
-        <PlanVersions
-          choice={choice}
-          onSelect={draft.selectVersion}
-          versions={draft.collection.versions}
-        />
-        <DraftIdentity summary={summary} />
+        <PlanWeekPanel read={draft.document.read} summary={summary} />
         <PlanBudget read={draft.document.read} summary={summary} />
         <UncoveredObjectives summary={summary} />
         <PlanApproval
@@ -502,6 +505,13 @@ export function PlanPage(): JSX.Element {
           enabled={csrfToken !== null && draft.journeyId !== null}
           onReload={reloadAfterRefusal}
           summary={summary}
+        />
+        <PlanSections read={draft.document.read} />
+        <DraftIdentity summary={summary} />
+        <PlanVersions
+          choice={choice}
+          onSelect={draft.selectVersion}
+          versions={draft.collection.versions}
         />
       </>
     );
@@ -514,8 +524,9 @@ export function PlanPage(): JSX.Element {
       </h1>
       <p className={styles.lede}>
         The plan the server generated from your reviewed job, experience and constraints. Read the
-        weekly budget, the objectives it does not cover and the prerequisite order it committed,
-        then approve the draft version you read.
+        week it starts with, the weekly budget and the objectives it does not cover before you
+        approve; the eight sections, the identity of this version and the versions of its lineage
+        follow the decision.
       </p>
       <div aria-atomic="true" aria-live="polite">
         {notice === null ? null : <p className={styles.status}>{notice}</p>}

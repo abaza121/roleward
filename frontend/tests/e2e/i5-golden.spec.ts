@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import {
+  ACTIVITY,
   EMAIL,
   EVALUATION,
   JOURNEY_ID,
@@ -94,12 +95,25 @@ const ANONYMOUS_SESSION = {
   path: /^\/api\/v1\/auth\/session$/u,
 } as const;
 
+/**
+ * The analysis-operation probe's documented absence.
+ *
+ * The shared stubs model a build that predates the additive analysis-operation routes, so a page's
+ * one probe is answered the contract's own scoped `404` and the page keeps its existing analysis
+ * path. Only that status on that exact path prefix is tolerated.
+ */
+const MISSING_OPERATIONS = {
+  status: "404",
+  path: /^\/api\/v1\/journeys\/[^/]+\/analysis-operations(?:\/|$)/u,
+} as const;
+
 /** Every status-and-path pair this run tolerates when the browser logs it. */
 const TOLERATED_REFUSALS = [
   PROVOKED_REFUSAL,
   ANONYMOUS_SESSION,
   MISSING_GOAL,
   MISSING_PROFILE,
+  MISSING_OPERATIONS,
 ] as const;
 
 /** Console and page error text observed during one test. */
@@ -112,7 +126,7 @@ type ConsoleGate = {
  * Reports whether one console message is an answer this run expects rather than a defect.
  * @param text Message text the browser reported.
  * @param url Location the message points at, or an empty string when it names none.
- * @returns True when the message is one of the four tolerated status-and-path pairs.
+ * @returns True when the message is one of the five tolerated status-and-path pairs.
  */
 function isToleratedRefusal(text: string, url: string): boolean {
   const match = RESOURCE_FAILURE_PATTERN.exec(text);
@@ -242,15 +256,17 @@ const OPENER_NAME = "Open the main menu";
 /**
  * One page of the journey, in the order the shell lists it and the order this run walks it.
  *
- * `heading` is the page's own `h1`, which is also the navigation entry's label, so arriving at the
- * page is proved by the same words the entry offered. `slug` names the screenshot.
+ * `heading` is the page's own `h1`, so arriving at the page is proved by the words it renders: for
+ * most pages that is the navigation entry's label, and for the ready notebook it is the activity the
+ * session started on, because LR-10 made the activity the page's top-level heading. `slug` names the
+ * screenshot.
  */
 type JourneyPage = {
   /** Short ASCII slug used in the capture file name and the manifest. */
   readonly slug: string;
   /** Address the page answers at. */
   readonly path: string;
-  /** Accessible name of the page's top-level heading, which is also its nav entry's label. */
+  /** Accessible name of the page's top-level heading, which the ready notebook takes from its activity. */
   readonly heading: string;
 };
 
@@ -269,7 +285,7 @@ const JOURNEY_PAGES: readonly JourneyPage[] = [
   { slug: "goal", path: "/app/journey/goal", heading: "Goal and gap" },
   { slug: "plan", path: "/app/journey/plan", heading: "Plan" },
   { slug: "path", path: "/app/journey/path", heading: "Your path and progress" },
-  { slug: "notebook", path: "/app/journey/notebook", heading: "Notebook and tutor" },
+  { slug: "notebook", path: "/app/journey/notebook", heading: ACTIVITY.title },
   { slug: "assessment", path: "/app/journey/assessment", heading: "Assess your work" },
   { slug: "progress", path: "/app/journey/progress", heading: "Progress" },
   { slug: "export", path: "/app/journey/export", heading: "Export" },
@@ -608,7 +624,7 @@ async function openAndEscapeDrawer(page: Page, misses: MissingIndicator[]): Prom
  */
 async function openAssessmentFromLesson(page: Page): Promise<void> {
   await page.goto("/app/journey/notebook");
-  await expect(page.getByRole("heading", { level: 1, name: "Notebook and tutor" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: ACTIVITY.title })).toBeVisible();
   await page.getByRole("link", { name: "Write an answer for this lesson" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Assess your work" })).toBeVisible();
 }
@@ -635,7 +651,9 @@ type WidthMeasurement = {
  * The measurement is deliberately the same shape `i5-journey.spec.ts` uses for the goal layer, so
  * the two runs' numbers are comparable: the document's own scroll width against its client width,
  * every visible control inside the viewport or inside its own horizontal scroll container, every
- * enabled control focusable, and every computed transition and animation duration zero.
+ * enabled control focusable, and every computed transition and animation duration zero. A control
+ * inside a closed disclosure is deliberately out of the tab order and has no box, so each closed
+ * disclosure is opened for the scan and restored afterwards rather than reported as keyboard-hidden.
  * @param page The browser page under test.
  * @returns The document width, the offending controls and every moving element.
  */
@@ -660,9 +678,16 @@ async function measureWidths(page: Page): Promise<WidthMeasurement> {
     const main = document.querySelector("main");
     const outside: string[] = [];
     const unfocusable: string[] = [];
+    const wasClosed: HTMLDetailsElement[] = [];
     if (main === null) {
       outside.push("the page rendered no main landmark");
     } else {
+      for (const disclosure of main.querySelectorAll("details")) {
+        if (!disclosure.open) {
+          disclosure.open = true;
+          wasClosed.push(disclosure);
+        }
+      }
       for (const control of main.querySelectorAll("button, a[href], input, select, textarea")) {
         if (!(control instanceof HTMLElement)) {
           continue;
@@ -705,9 +730,16 @@ async function measureWidths(page: Page): Promise<WidthMeasurement> {
         moving.push(`${element.tagName.toLowerCase()} class=${element.className.slice(0, 40)}`);
       }
     }
+    // The width is read with every disclosure open, because that is the widest state the page can
+    // render; only then is the page left the way the reader had it.
+    const scrollWidth = document.documentElement.scrollWidth;
+    const clientWidth = document.documentElement.clientWidth;
+    for (const disclosure of wasClosed) {
+      disclosure.open = false;
+    }
     return {
-      scrollWidth: document.documentElement.scrollWidth,
-      clientWidth: document.documentElement.clientWidth,
+      scrollWidth,
+      clientWidth,
       outside,
       unfocusable,
       moving: [...new Set(moving)],
@@ -932,8 +964,15 @@ test("test_the_whole_journey_is_operable_with_the_keyboard_alone", async ({ page
   // Act: the journey form's start date is walked from the keyboard, one sub-field at a time. A date
   // input is one element with four focusable sub-fields, and Chromium matches `:focus-visible` false
   // on the picker stop, so the walk is what proves the control keeps a visible indicator there.
+  // LR-09 put the form behind the availability disclosure when an approved plan exists, so the walk
+  // first reaches that disclosure from the keyboard, records it as a stop and opens it, which is now
+  // the only route to the date field.
   await page.goto("/app/journey");
   await expect(page.getByRole("heading", { level: 1, name: "Journey" })).toBeVisible();
+  const studyTime = page.getByText("Edit study time", { exact: true });
+  await tabTo(page, studyTime);
+  await recordStop(page, misses, "the journey page's Edit study time summary");
+  await page.keyboard.press("Enter");
   await traverseDateField(page, "Start date", misses);
 
   // Act: the onboarding rail is walked with the keyboard from its own address, since it is a route
@@ -1027,7 +1066,7 @@ test("test_the_whole_journey_is_operable_with_the_keyboard_alone", async ({ page
   // its frozen target exists, so the journey's own route to it is followed rather than its address
   // typed — and its whole form is then answered by keypresses.
   await page.goto("/app/journey/notebook");
-  await expect(page.getByRole("heading", { level: 1, name: "Notebook and tutor" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: ACTIVITY.title })).toBeVisible();
   const assessmentAction = page.getByRole("link", { name: "Write an answer for this lesson" });
   await expect(assessmentAction).toBeVisible();
   await tabTo(page, assessmentAction);
@@ -1192,9 +1231,9 @@ test("test_every_page_in_the_journey_has_zero_axe_violations_at_every_impact", a
       },
     },
     {
-      label: "Notebook and tutor — the worked example open",
+      label: "Notebook — the worked example open",
       path: "/app/journey/notebook",
-      heading: "Notebook and tutor",
+      heading: ACTIVITY.title,
       reveal: async (target: Page): Promise<void> => {
         const worked = target.getByRole("button", { name: "Show the worked example" });
         await worked.click();
@@ -1290,7 +1329,7 @@ test("test_the_journey_still_reaches_assessment_export_and_deletion", async ({ p
 
   // Act: the assessment is opened from the lesson and answered.
   await page.setViewportSize(DESKTOP_VIEWPORT);
-  await expect(page.getByRole("heading", { level: 1, name: "Notebook and tutor" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: ACTIVITY.title })).toBeVisible();
   await openAssessmentFromLesson(page);
   await page.getByRole("textbox", { name: "Your response" }).fill(ATTEMPT_RESPONSE);
   await page

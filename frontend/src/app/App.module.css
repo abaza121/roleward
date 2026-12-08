@@ -6,16 +6,73 @@
  * only meaning: each badge, state and link also has a text label.
  */
 :root {
-  --roleward-font-sans:
-    "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
-  --roleward-font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  --roleward-text: #1f2328;
-  --roleward-text-muted: #57606a;
-  --roleward-surface: #ffffff;
-  --roleward-surface-muted: #f6f8fa;
-  --roleward-border: #8c959f;
-  --roleward-focus: #0969da;
-  --roleward-space-block: 1.5rem;
+  /*
+   * The semantic token layer every route reads. A token names a role, not a hex value, so one edit
+   * reaches the whole app and a feature cannot fork the palette by copying a literal.
+   *
+   * The two borders are deliberately not interchangeable. `--rw-color-border-strong` clears 3:1 on
+   * the canvas (WCAG 1.4.11) and is the only value a control or panel boundary may use;
+   * `--rw-color-border` is 1.81:1 there and is reserved for decorative dividers.
+   */
+  --rw-color-canvas: #F7F1E6;
+  --rw-color-surface: #FFFCF6;
+  --rw-color-surface-muted: #EFE6D9;
+  --rw-color-ink: #331621;
+  --rw-color-ink-muted: #6B4A54;
+  --rw-color-border: #C4B3A2;
+  --rw-color-border-strong: #8B6F5E;
+  --rw-color-action: #A53529;
+  --rw-color-action-hover: #8B2B21;
+  --rw-color-action-ink: #FFF8F1;
+  --rw-color-focus: #1F4E5A;
+  --rw-color-danger: #8A1F1A;
+  --rw-color-success: #2C5A3C;
+  --rw-color-warning: #7A4A00;
+  --rw-color-action-soft: #F3DDD6;
+  --rw-color-success-soft: #DDE9DE;
+  --rw-color-warning-soft: #F3E4C2;
+  --rw-color-danger-soft: #F2D9D6;
+  /*
+   * Display serif for titles, the system sans for prose and controls, mono for identifiers. The
+   * serif is a system stack only: no webfont is downloaded, so no route waits for a font and no
+   * licence attaches to the build.
+   */
+  --rw-font-display: Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif;
+  --rw-font-body: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --rw-font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --rw-text-display: 2rem;
+  --rw-text-title: 1.5rem;
+  --rw-text-subtitle: 1.25rem;
+  --rw-text-body: 1rem;
+  --rw-text-small: 0.875rem;
+  /* A quarter-rem step to 0.75rem, then the whole and half values section rhythm uses. */
+  --rw-space-1: 0.25rem;
+  --rw-space-2: 0.5rem;
+  --rw-space-3: 0.75rem;
+  --rw-space-4: 1rem;
+  --rw-space-5: 1.5rem;
+  --rw-space-6: 2rem;
+  --rw-space-7: 3rem;
+  --rw-space-8: 4rem;
+
+  /*
+   * The compatibility names the existing modules read. Each one aliases a semantic token instead of
+   * repeating a literal, so every route follows the layer without a module changing in this commit.
+   * No name is removed: a component that reads one keeps the value it had.
+   *
+   * `--roleward-border` maps to the strong boundary because dozens of existing input and button
+   * rules use it as a control edge, and only the strong value clears 3:1 on the canvas. A new
+   * decorative rule asks for `--rw-color-border` by name instead.
+   */
+  --roleward-font-sans: var(--rw-font-body);
+  --roleward-font-mono: var(--rw-font-mono);
+  --roleward-text: var(--rw-color-ink);
+  --roleward-text-muted: var(--rw-color-ink-muted);
+  --roleward-surface: var(--rw-color-surface);
+  --roleward-surface-muted: var(--rw-color-surface-muted);
+  --roleward-border: var(--rw-color-border-strong);
+  --roleward-focus: var(--rw-color-focus);
+  --roleward-space-block: var(--rw-space-5);
   --roleward-radius: 0.5rem;
   /*
    * The smallest target a control may offer: 2.75rem is 44 CSS pixels at the root size, which is
@@ -38,7 +95,9 @@
   display: inline-flex;
   align-items: center;
   min-block-size: var(--roleward-target-min);
-  color: var(--roleward-focus);
+  color: var(--rw-color-action);
+  /* The underline is drawn at rest, so a link is never told apart from its sentence by colour alone. */
+  text-decoration: underline;
   text-underline-offset: 0.15em;
 }
 
@@ -56,7 +115,7 @@
   min-height: 100vh;
   font-family: var(--roleward-font-sans);
   color: var(--roleward-text);
-  background-color: var(--roleward-surface);
+  background-color: var(--rw-color-canvas);
 }
 
 .skipLink {
@@ -90,11 +149,12 @@
   justify-content: space-between;
   gap: 1rem;
   padding: 1rem 1.5rem;
-  border-block-end: 1px solid var(--roleward-border);
+  border-block-end: 1px solid var(--rw-color-border);
 }
 
 .wordmark {
   margin: 0;
+  font-family: var(--rw-font-display);
   font-size: 1.25rem;
   font-weight: 700;
 }

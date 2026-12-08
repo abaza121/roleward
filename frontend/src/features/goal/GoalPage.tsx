@@ -32,6 +32,13 @@
  * stays stored and becomes uncovered, while a template or learner-added target leaves none uncovered.
  * No target edit adds, changes or deletes evidence, and the revision's own sentence says so.
  *
+ * **The review comes first.** A stored goal reads in one order at both widths: the goal statement, the
+ * targets it asks for, the gap those targets produce, and only then the two blocks that edit them. Each
+ * editing block keeps its controls behind one labelled disclosure — the intake folded, the add search
+ * expanded — so a learner meets what they came to review before any form. The page offers no primary
+ * control that writes: "Save this goal" is the editor's own primary action, and a target revision is a
+ * secondary control.
+ *
  * The page takes the journey identifier as a prop and uses no router hook, so the route table decides
  * where it is mounted (W5.09b).
  */
@@ -63,6 +70,7 @@ import type { PendingEdit } from "./gapEdit";
 import { failureFacts, isStale } from "./goalFailure";
 import type { ReadFailure } from "./goalFailure";
 import { RoleIntake } from "./RoleIntake";
+import type { AdvertProgressTiming } from "./useAdvertProgress";
 import { useGoalGap, useGoalRead, useGoalTemplates } from "./useGoalState";
 import styles from "./GoalPage.module.css";
 
@@ -70,6 +78,11 @@ import styles from "./GoalPage.module.css";
 export type GoalPageProps = {
   /** Journey identifier the caller read from the account's own journey list, never from a form. */
   readonly journeyId: string;
+  /**
+   * Wait and attempt schedule injected into the durable advert analysis, so a test drives the poll
+   * without a timer. A browser leaves it unset and the hook schedules its own bounded waits.
+   */
+  readonly progressTiming?: AdvertProgressTiming;
 };
 
 /** What one save attempt is currently doing. */
@@ -333,6 +346,54 @@ function GapReport({ gap, goalTargets, prefix, titleId }: GapReportProps): JSX.E
   );
 }
 
+/** Props of the advert-and-experience disclosure. */
+type IntakeDisclosureProps = {
+  /** Identifier prefix of the page's controls, so the disclosure's heading identifier is unique. */
+  readonly prefix: string;
+  /** The journey's own intake forms, rendered unchanged inside the disclosure. */
+  readonly children: JSX.Element;
+};
+
+/**
+ * Renders the advert and experience intake as one labelled, collapsible disclosure.
+ *
+ * Both forms stay exactly as they were — same routes, same controls, same copy — but they no longer
+ * stand between the goal and its gap. The summary is the native disclosure control: Enter and Space
+ * toggle it, the folded content is out of the tab order, and opening it moves no focus. The heading
+ * inside the summary keeps this region in the document outline and in a screen reader's heading list
+ * while it is folded, so the region is named whether it is open or closed.
+ *
+ * **One duplication is recorded, not removed.** When a role goal carries no employer requirement,
+ * `RoleIntake` also lists a reviewed role template's suggested targets under "Inferred targets from a
+ * reviewed role template, without a requirement basis". Those are targets of the template, not of the
+ * goal, and the goal's own target list stays the authoritative one; the suggestion block stays inside
+ * the intake, so a reader can meet the same inferred target twice. Neither place ever calls one an
+ * employer requirement.
+ * @param props The page's identifier prefix and the intake forms the disclosure holds.
+ * @returns The labelled region holding the folded intake.
+ */
+function IntakeDisclosure({ prefix, children }: IntakeDisclosureProps): JSX.Element {
+  return (
+    <section aria-labelledby={`${prefix}-advert-title`} className={styles.panel}>
+      <details className={styles.disclosure}>
+        <summary className={styles.disclosureSummary}>
+          <h2 className={styles.panelTitle} id={`${prefix}-advert-title`}>
+            Your advert and experience
+          </h2>
+        </summary>
+        <div className={styles.disclosureBody}>
+          <p className={styles.body}>
+            The advert and your own experience text are saved through this journey's own input
+            routes. The analysis of the advert is what gives the goal employer requirements; until it
+            completes, the requirement basis is absent and nothing stands in for it.
+          </p>
+          {children}
+        </div>
+      </details>
+    </section>
+  );
+}
+
 /** Props of the goal editor panel, which the page renders in one place for both cases. */
 type EditorPanelProps = {
   /** Heading of the panel, which says whether the goal is being stated or edited. */
@@ -411,7 +472,7 @@ function EditorPanel({
  * @param props The journey whose goal this page reads and states.
  * @returns The page's editor, target list and gap report, or the state that precedes them.
  */
-export function GoalPage({ journeyId }: GoalPageProps): JSX.Element {
+export function GoalPage({ journeyId, progressTiming }: GoalPageProps): JSX.Element {
   const { expireSession, session } = useSession();
   const csrfToken = session?.csrf_token ?? null;
   const prefix = useId();
@@ -596,7 +657,9 @@ export function GoalPage({ journeyId }: GoalPageProps): JSX.Element {
           setEdited({ ...draft, jobSnapshotRef: sourceId });
         }}
         prefix={prefix}
+        progressTiming={progressTiming}
         roleTemplates={knownTemplates.filter((template) => template.type === "role")}
+        savedAdvertId={draft.jobSnapshotRef}
       />
     ) : null;
 
@@ -817,12 +880,17 @@ export function GoalPage({ journeyId }: GoalPageProps): JSX.Element {
                         <p className={styles.rowFact}>
                           {target.priority}, at the depth {target.depth}.
                         </p>
-                        {target.source_ref === null ? null : (
+                        {/*
+                          Only an employer requirement names the record behind it: a template or
+                          learner-added target is not a quoted ask, so the weakest honest sentence is
+                          the one the gap row already uses rather than an implied requirement.
+                        */}
+                        {target.basis === "job_requirement" && target.source_ref !== null ? (
                           <p className={styles.rowFact}>
                             From requirement {target.source_ref} at version{" "}
                             {String(target.source_version)}.
                           </p>
-                        )}
+                        ) : null}
                         {target.learner_action === null ? null : (
                           <p className={styles.rowFact}>{target.learner_action}</p>
                         )}
@@ -834,61 +902,12 @@ export function GoalPage({ journeyId }: GoalPageProps): JSX.Element {
             )}
           </section>
 
-          {/* The gap editor sits beside the target list, so a learner changes the goal's targets
-              without leaving the page that reports what they cost. */}
-          <GapEditor
-            csrfToken={csrfToken}
-            goal={goalRead.state.goal}
-            journeyId={journeyId}
-            onAnnounce={setAnnouncement}
-            onCommitted={(read: GoalRead, edit: PendingEdit) => {
-              // A removal of an employer target is remembered so the page can state, after the
-              // revision, which requirement the goal no longer asks for. Adding a target, or removing
-              // one that carried no employer requirement, leaves the list as it was.
-              if (edit.kind === "remove" && edit.target.basis === "job_requirement") {
-                setRemovedEmployerTargets((previous) =>
-                  previous.some((target) => target.skill_id === edit.target.skill_id)
-                    ? previous
-                    : [...previous, edit.target],
-                );
-              }
-              // The gap is keyed on the goal version, so rendering the committed version re-derives
-              // the report for it; a `not_covered` answer is rendered as its own state by the read.
-              goalRead.accept(read);
-            }}
-            onStale={() => {
-              // The gap is keyed on the goal version, so reading the goal again re-derives it for
-              // whichever version the server now holds; one read covers both documents. It is the
-              // quiet read, because unmounting the editor would discard the change the learner chose.
-              goalRead.reload();
-            }}
-            prefix={`${prefix}-gap-editor`}
-          />
-
-          {goalRead.state.goal.type === "role" ? (
-            <section aria-labelledby={`${prefix}-advert-title`} className={styles.panel}>
-              <h2 className={styles.panelTitle} id={`${prefix}-advert-title`}>
-                The advert and your experience
-              </h2>
-              <p className={styles.body}>
-                The advert and your own experience text are saved through this journey's own input
-                routes. The analysis of the advert is what gives the goal employer requirements; until
-                it completes, the requirement basis is absent and nothing stands in for it.
-              </p>
-              <RoleIntake
-                busy={busy}
-                csrfToken={csrfToken}
-                inferredTargetsVisible={!hasRequirementTargets(goalRead.state.goal)}
-                journeyId={journeyId}
-                onAdvertSaved={(sourceId: string | null) => {
-                  setEdited({ ...draft, jobSnapshotRef: sourceId });
-                }}
-                prefix={`${prefix}-advert`}
-                roleTemplates={knownTemplates.filter((template) => template.type === "role")}
-              />
-            </section>
-          ) : null}
-
+          {/*
+            The review precedes every editing block: the gap is what the learner came to read, so the
+            goal, its targets and the gap come first and the two blocks that change them follow. The
+            target revision keeps its removal list in the open and folds only its search behind one
+            labelled disclosure; the intake folds both forms behind another.
+          */}
           {gapRead.state.kind === "loading" || gapRead.state.kind === "idle" ? (
             <LoadingState label="Reading the gap for this goal" />
           ) : null}
@@ -970,6 +989,55 @@ export function GoalPage({ journeyId }: GoalPageProps): JSX.Element {
               </ul>
             </section>
           )}
+
+          {/* The gap editor follows the gap it changes, so a learner reads what a target costs before
+              they alter it; the removal list stays in the open and only the search is folded. */}
+          <GapEditor
+            csrfToken={csrfToken}
+            goal={goalRead.state.goal}
+            journeyId={journeyId}
+            onAnnounce={setAnnouncement}
+            onCommitted={(read: GoalRead, edit: PendingEdit) => {
+              // A removal of an employer target is remembered so the page can state, after the
+              // revision, which requirement the goal no longer asks for. Adding a target, or removing
+              // one that carried no employer requirement, leaves the list as it was.
+              if (edit.kind === "remove" && edit.target.basis === "job_requirement") {
+                setRemovedEmployerTargets((previous) =>
+                  previous.some((target) => target.skill_id === edit.target.skill_id)
+                    ? previous
+                    : [...previous, edit.target],
+                );
+              }
+              // The gap is keyed on the goal version, so rendering the committed version re-derives
+              // the report for it; a `not_covered` answer is rendered as its own state by the read.
+              goalRead.accept(read);
+            }}
+            onStale={() => {
+              // The gap is keyed on the goal version, so reading the goal again re-derives it for
+              // whichever version the server now holds; one read covers both documents. It is the
+              // quiet read, because unmounting the editor would discard the change the learner chose.
+              goalRead.reload();
+            }}
+            prefix={`${prefix}-gap-editor`}
+          />
+
+          {goalRead.state.goal.type === "role" ? (
+            <IntakeDisclosure prefix={prefix}>
+              <RoleIntake
+                busy={busy}
+                csrfToken={csrfToken}
+                inferredTargetsVisible={!hasRequirementTargets(goalRead.state.goal)}
+                journeyId={journeyId}
+                onAdvertSaved={(sourceId: string | null) => {
+                  setEdited({ ...draft, jobSnapshotRef: sourceId });
+                }}
+                prefix={`${prefix}-advert`}
+                progressTiming={progressTiming}
+                roleTemplates={knownTemplates.filter((template) => template.type === "role")}
+                savedAdvertId={draft.jobSnapshotRef}
+              />
+            </IntakeDisclosure>
+          ) : null}
         </>
       ) : null}
 

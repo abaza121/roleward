@@ -13,8 +13,12 @@ spend ledger, plus the run lease/attempt columns and the journey's active plan p
 ``0006_goal_layer`` adds the I5 goal layer: the journey-scoped, versioned ``goals`` table, the
 owner-scoped, versioned ``skill_profiles`` table, the two journey pointers to their current
 versions, the four I5 count columns on ``deletion_receipts`` and the closed ``projections.kind``
-vocabulary the derived path, progress and gap rows are written under. A schema change therefore
-arrives as both a metadata edit and a new revision; a metadata change with no revision fails CI.
+vocabulary the derived path, progress and gap rows are written under. ``0007_analysis_work_items``
+adds the durable async membership registry: one journey-scoped ``analysis_work_items`` row per unit
+of queued work, with its parent/child and retry links, its closed state and phase vocabularies, its
+lease and attempt-generation fence and its open spend hold — and no content column of any kind. A
+schema change therefore arrives as both a metadata edit and a new revision; a metadata change with
+no revision fails CI.
 
 Constraint naming
 -----------------
@@ -776,6 +780,153 @@ SKILL_PROFILES: Final[Table] = Table(
     Column("created_at", Text, nullable=False),
     CheckConstraint("version > 0", name="version_positive"),
     comment="Immutable profile version keyed by (owner_id, version) with its JSON payload.",
+)
+
+#: The closed `analysis_work_items.kind` vocabulary: the two analysis families the registry joins.
+WORK_ITEM_KINDS: Final[tuple[str, ...]] = ("job", "review")
+
+#: The closed `analysis_work_items.stage` vocabulary: the child steps inside one async parent.
+WORK_ITEM_STAGES: Final[tuple[str, ...]] = ("job", "candidate", "gaps")
+
+#: The closed `analysis_work_items.state` vocabulary: what a status read, a retry and a worker
+#: report.
+WORK_ITEM_STATES: Final[tuple[str, ...]] = (
+    "queued",
+    "running",
+    "complete",
+    "partial",
+    "needs_input",
+    "failed",
+    "interrupted",
+    "pending",
+    "skipped",
+)
+
+#: The closed `analysis_work_items.phase` vocabulary: the execution marker a dispatch publishes.
+WORK_ITEM_PHASES: Final[tuple[str, ...]] = (
+    "queued",
+    "loading_inputs",
+    "requesting_model",
+    "validating",
+    "committing",
+    "ready",
+)
+
+
+def _closed_predicate(column: str, values: tuple[str, ...], *, nullable: bool = False) -> str:
+    """Render one closed-vocabulary predicate for a check constraint.
+
+    Args:
+        column: Column the predicate names, for example `state`.
+        values: Closed vocabulary the column accepts.
+        nullable: True when the column may be NULL, which `stage` and `phase` may.
+
+    Returns:
+        A SQL `IN (...)` predicate listing the values as quoted literals. The values are module
+        constants and the column name is written at this module's own call sites, so nothing here is
+        interpolated from a caller and the rendered statement is fixed.
+    """
+    rendered = ", ".join(f"'{value}'" for value in values)
+    return (
+        f"{column} IS NULL OR {column} IN ({rendered})" if nullable else f"{column} IN ({rendered})"
+    )
+
+
+#: The durable async work registry: one journey-scoped membership row per unit of queued work (I0).
+#:
+#: The row says which asynchronous unit of work belongs to one owner and journey, which child stage
+#: it is and which earlier attempt it continues; the attempt's immutable pins, usage and provenance
+#: live in `operation_runs`, which `run_id` names. It therefore stores **no** request text, source
+#: text, prompt text, model output, URL, token or provider echo: a status read built from this table
+#: is safe to log, persist and return without a redaction pass, which is exactly the rule plan §4
+#: and the IDD §9 keep for queue metadata.
+#:
+#: `kind` is the operation family, `stage` the child step and both are closed sets checked by the
+#: database. `state` is the closed outcome vocabulary a reader reports; `phase` is the closed
+#: execution marker a dispatch publishes, NULL while a row has published none. `parent_work_item_id`
+#: and `retry_of_work_item_id` are self-referencing foreign keys, so a child cannot name a parent
+#: that does not exist: deleting a parent removes its children, while deleting an attempt clears its
+#: retries' link instead of removing work the learner is still owed.
+#:
+#: `lease_token`/`lease_expires_at` are NULL while nothing holds the row, and `attempt_generation` —
+#: NOT NULL with a server default of `0`, mirroring `operation_runs.attempt_count` — is what fences
+#: a stale claimant's write. `reservation_id`/`reserved_cost_micros` are the open spend hold of an
+#: admitted dispatch in integer micro-USD, where NULL means "no hold" and never zero.
+#: `compatibility_digest` is the content-free digest that lets a later start join compatible work
+#: already in flight, and `error_code` holds a closed `ErrorCode` value only. Every row is
+#: journey-scoped, so journey or account deletion removes the work recorded against it.
+ANALYSIS_WORK_ITEMS: Final[Table] = Table(
+    "analysis_work_items",
+    METADATA,
+    # Application-issued `work:<uuid7>` identity; never a client value, so a client cannot name the
+    # row a second request would collide with.
+    Column("work_item_id", Text, primary_key=True),
+    Column("owner_id", Text, ForeignKey("owners.owner_id", ondelete="CASCADE"), nullable=False),
+    # Both scope columns are NOT NULL: this registry holds no owner-scoped row, so the journey
+    # deletion rule of plan §6.5 covers every row it stores.
+    Column(
+        "journey_id", Text, ForeignKey("journeys.journey_id", ondelete="CASCADE"), nullable=False
+    ),
+    Column("kind", Text, nullable=False),
+    # NULL on a parent; a child names the step it performs.
+    Column("stage", Text, nullable=True),
+    Column(
+        "parent_work_item_id",
+        Text,
+        ForeignKey("analysis_work_items.work_item_id", ondelete="CASCADE"),
+        nullable=True,
+    ),
+    # A retry outlives the attempt it continues, so its link is cleared rather than its row removed.
+    Column(
+        "retry_of_work_item_id",
+        Text,
+        ForeignKey("analysis_work_items.work_item_id", ondelete="SET NULL"),
+        nullable=True,
+    ),
+    # The attempt's pin row, or NULL while no run has been reserved for this work.
+    Column("run_id", Text, ForeignKey("operation_runs.run_id", ondelete="CASCADE"), nullable=True),
+    Column("state", Text, nullable=False),
+    Column("phase", Text, nullable=True),
+    # The row's optimistic version; NOT NULL with a server default of `1`, because an appended row
+    # is always version one and a row rewritten by a later claim is version two and above.
+    Column("revision", Integer, nullable=False, server_default=text("1")),
+    Column("attempt_generation", Integer, nullable=False, server_default=text("0")),
+    Column("lease_token", Text, nullable=True),
+    Column("lease_expires_at", Text, nullable=True),
+    Column("dispatch_started_at", Text, nullable=True),
+    # The open spend hold of an admitted dispatch: an identifier and integer micro-USD, where NULL
+    # is "no hold" and never a zero cost.
+    Column("reservation_id", Text, nullable=True),
+    Column("reserved_cost_micros", Integer, nullable=True),
+    Column("compatibility_digest", Text, nullable=True),
+    Column("error_code", Text, nullable=True),
+    # Caller-supplied instants, so no read of this table ever depends on wall-clock time.
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+    CheckConstraint(_closed_predicate("kind", WORK_ITEM_KINDS), name="kind_known"),
+    CheckConstraint(
+        _closed_predicate("stage", WORK_ITEM_STAGES, nullable=True), name="stage_known"
+    ),
+    CheckConstraint(_closed_predicate("state", WORK_ITEM_STATES), name="state_known"),
+    CheckConstraint(
+        _closed_predicate("phase", WORK_ITEM_PHASES, nullable=True), name="phase_known"
+    ),
+    CheckConstraint("revision > 0", name="revision_positive"),
+    CheckConstraint("attempt_generation >= 0", name="attempt_generation_non_negative"),
+    CheckConstraint(
+        "reserved_cost_micros IS NULL OR reserved_cost_micros >= 0",
+        name="reserved_cost_non_negative",
+    ),
+    # The latest-by-kind recovery read: one scope, one family, newest last.
+    Index(None, "owner_id", "journey_id", "kind", "created_at"),
+    # The queue-recovery read: the rows still open whose lease has lapsed.
+    Index(None, "state", "lease_expires_at"),
+    # The child join: every child of one parent, in stage order.
+    Index(None, "parent_work_item_id", "stage"),
+    # The reuse lookup. Deliberately not unique: two live parents may share a digest, and admission
+    # decides which one is reusable.
+    Index(None, "compatibility_digest"),
+    comment="Journey-scoped async work membership: kind, stage, state, lease, hold; never content.",
 )
 
 #: One ledger row for one live model call; the hard-cap source of the live budget (LIVE.02).

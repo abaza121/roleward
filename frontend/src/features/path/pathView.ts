@@ -15,6 +15,12 @@
  *
  * **`needs_review` keeps its own name.** It is its own group with its own note, so a page cannot
  * render it as a weak `demonstrated` and cannot fold it into `not_assessed`.
+ *
+ * **One card model, built here rather than in the page.** `stepCards` reduces the two documents to one
+ * entry per step: its position, kind label, state label, exactly one state sentence, the earlier
+ * steps its keys name, the one action this page supports and the minute hint. The page renders those
+ * cards in order and decides nothing itself, so the phone layout and the desktop layout read the same
+ * values from the same place.
  */
 import type { PathStep, SkillPathVersion, StepKind } from "../../api/path";
 import type { ProgressCheck, StepProgress, StepState } from "../../api/progress";
@@ -176,6 +182,157 @@ export function canSkipStep(row: StepRow): boolean {
 export function skipReasonFor(stated: string): string {
   const trimmed = stated.trim();
   return trimmed === "" ? FIXED_SKIP_REASON : trimmed.slice(0, SKIP_REASON_MAX_LENGTH);
+}
+
+/**
+ * How a step card names the action this page supports for its step.
+ *
+ * `skip` is a `validate` step whose skip is still open, `assessment` is a `validate` step whose skip
+ * is already closed, and `none` is every other step. A step is never given an action the page cannot
+ * carry out: the assessment step is the only place a validation is answered.
+ */
+export type StepAction = "assessment" | "skip" | "none";
+
+/** How a card labels a step the fold published no entry for: an absence, never `not_started`. */
+export const STEP_STATE_UNREAD_LABEL = "Not read in this progress report";
+
+/** What a card says when the fold published no entry for its step, so silence is never a state. */
+const STEP_STATE_UNREAD_SENTENCE =
+  "The fold reports no state for this step, so this page shows none rather than assuming one.";
+
+/**
+ * One prerequisite of a step card, joined to the earlier step its key names.
+ *
+ * `position`, `kindLabel`, `stateLabel` and `href` are null together when the key names no earlier
+ * step of this path version. The card then shows the key exactly as it was published: no position,
+ * kind, state or link is invented for a step the path does not carry.
+ */
+export type StepPrerequisite = {
+  /** The prerequisite key exactly as the path version published it. */
+  readonly stepKey: string;
+  /** One-based position of the earlier step this key names, or null when no step matches. */
+  readonly position: number | null;
+  /** Kind label of that earlier step, so a link reads without the raw key, or null. */
+  readonly kindLabel: string | null;
+  /** That step's recorded state label, or null when the fold reports none. */
+  readonly stateLabel: string | null;
+  /** Fragment identifier of that step's card, or null when no step matches. */
+  readonly href: string | null;
+};
+
+/** One step of the path, reduced to the single card the page renders for it. */
+export type PathStepCard = {
+  /** One-based position of the step in the path's deterministic order. */
+  readonly position: number;
+  /** Step key exactly as the path version published it; the card's only name for the step. */
+  readonly stepKey: string;
+  /** Kind of work the step asks for. */
+  readonly kind: StepKind;
+  /** The kind, as the page labels it. */
+  readonly kindLabel: string;
+  /** The fold's state for this step, or null when the fold reports no entry for its key. */
+  readonly state: StepState | null;
+  /** The state as a word, or the sentence that says the fold reported none. */
+  readonly stateLabel: string;
+  /** One sentence: the fold's own reason when it gave one, otherwise the state's fixed note. */
+  readonly stateSentence: string;
+  /** The earlier steps this step's prerequisite keys name, in the order it published them. */
+  readonly prerequisites: readonly StepPrerequisite[];
+  /** The one action this page supports for the step. */
+  readonly action: StepAction;
+  /** The plan's rough minute hint for the step, or null when it publishes none. */
+  readonly minutes: number | null;
+  /** Skill the step teaches, published for the identifiers disclosure only. */
+  readonly skillId: string;
+  /** Activity the step schedules, or null when no approved plan schedules one. */
+  readonly activityId: string | null;
+};
+
+/**
+ * Builds the fragment identifier one step card is addressable by.
+ *
+ * The page's own `useId` prefix keeps two mounts from minting the same identifier, and the position
+ * is the step's one-based place in the path, so the identifier is stable for the step it names.
+ * @param prefix Identifier prefix of the page instance.
+ * @param position One-based position of the step in the path.
+ * @returns The fragment identifier of that step's card, without the leading `#`.
+ */
+export function stepCardId(prefix: string, position: number): string {
+  return `${prefix}-step-${position}`;
+}
+
+/**
+ * Joins one prerequisite key to the earlier step of the same path it names, when there is one.
+ *
+ * Only an earlier step may be named: a key that matches a later step, or no step at all, is shown
+ * as the raw key rather than as a link that would point forwards or nowhere.
+ * @param key The prerequisite key exactly as the path version published it.
+ * @param position One-based position of the step that carries the prerequisite.
+ * @param byKey Every step of the path, keyed by the step key it publishes.
+ * @param prefix Identifier prefix of the page instance.
+ * @returns The prerequisite, joined when an earlier step carries that key.
+ */
+function joinPrerequisite(
+  key: string,
+  position: number,
+  byKey: ReadonlyMap<string, StepRow>,
+  prefix: string,
+): StepPrerequisite {
+  const earlier = byKey.get(key);
+  if (earlier === undefined || earlier.position >= position) {
+    return { stepKey: key, position: null, kindLabel: null, stateLabel: null, href: null };
+  }
+  const earlierState = earlier.progress === null ? null : earlier.progress.state;
+  return {
+    stepKey: key,
+    position: earlier.position,
+    kindLabel: STEP_KIND_LABELS[earlier.step.kind],
+    stateLabel: earlierState === null ? null : STEP_STATE_LABELS[earlierState],
+    href: `#${stepCardId(prefix, earlier.position)}`,
+  };
+}
+
+/**
+ * Maps the path and the fold into one card per step, in the path's own order.
+ *
+ * The card carries one state sentence and never two: the fold's own reason when it gave one, and the
+ * state's fixed note otherwise, so a fold that repeats the note cannot print the same sentence twice.
+ * The state itself is the fold's value and is never recomputed, the skill identifier is carried only
+ * for the identifiers disclosure, and a fold that reports no entry for a step keeps a null state
+ * rather than being read as `not_started`.
+ * @param path Path version whose steps are rendered, in its own order.
+ * @param fold The step fold, or null before it has been read.
+ * @param prefix Identifier prefix of the page instance, used for the cards' fragment identifiers.
+ * @returns One card per path step, in path order.
+ */
+export function stepCards(
+  path: SkillPathVersion,
+  fold: ProgressCheck | null,
+  prefix: string,
+): readonly PathStepCard[] {
+  const rows = stepRows(path, fold);
+  const byKey = new Map(rows.map((row) => [row.step.step_key, row]));
+  return rows.map((row) => {
+    const state = row.progress === null ? null : row.progress.state;
+    const reason = row.progress === null ? null : row.progress.reason;
+    return {
+      position: row.position,
+      stepKey: row.step.step_key,
+      kind: row.step.kind,
+      kindLabel: STEP_KIND_LABELS[row.step.kind],
+      state,
+      stateLabel: state === null ? STEP_STATE_UNREAD_LABEL : STEP_STATE_LABELS[state],
+      stateSentence:
+        state === null ? STEP_STATE_UNREAD_SENTENCE : (reason ?? STEP_STATE_NOTES[state]),
+      prerequisites: row.step.prerequisite_step_keys.map((key) =>
+        joinPrerequisite(key, row.position, byKey, prefix),
+      ),
+      action: row.step.kind !== "validate" ? "none" : canSkipStep(row) ? "skip" : "assessment",
+      minutes: row.step.minutes ?? null,
+      skillId: row.step.skill_id,
+      activityId: row.step.activity_id ?? null,
+    };
+  });
 }
 
 /** One state's skill rows, with the words that explain the state. */

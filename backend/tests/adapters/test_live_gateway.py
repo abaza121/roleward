@@ -25,17 +25,24 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from roleward.adapters.llm import inference_diagnostics, live
 from roleward.adapters.llm.capabilities import LiveProbeRecord
+from roleward.adapters.llm.inference_diagnostics import (
+    DiagnosticRequest,
+    ReasoningProfile,
+    StreamingDiagnosticGateway,
+)
 from roleward.adapters.llm.live import (
     MAX_LIVE_RETRIES,
     PROBE_MAX_OUTPUT_TOKENS,
-    REPAIR_INSTRUCTION,
+    REPAIR_INSTRUCTIONS,
     BudgetCheck,
     LiveFailureKind,
     LiveGateway,
     LiveProviderError,
     ProbeOnFirstCall,
     ProviderUsage,
+    RepairCategory,
 )
 from roleward.adapters.llm.scripted import MissingFixtureError
 from roleward.engine.contracts.base import StrictModel
@@ -43,9 +50,11 @@ from roleward.engine.contracts.enums import ErrorCode
 from roleward.engine.contracts.envelope import Usage
 from roleward.engine.ports.model_gateway import (
     MAX_EXTRACTION_OUTPUT_TOKENS,
+    MAX_SCHEMA_REPAIRS,
     GenerationLimits,
     ModelGatewayError,
 )
+from roleward.engine.runtime import job_analysis
 
 #: Synthetic endpoint and model; neither is the owner's account or a reachable host.
 LIVE_BASE_URL: Final[str] = "https://deploy.test/api/v1"
@@ -56,6 +65,9 @@ SYNTHETIC_CREDENTIAL: Final[str] = "synthetic-credential-not-a-real-key"
 
 #: Marker planted in provider error bodies and in untrusted content to prove redaction.
 REDACTION_MARKER: Final[str] = "ROLEWARD_LIVE_REDACTION_MARKER_9a3d"
+
+#: Marker planted in a refused model response to prove the repair path never echoes it.
+REPAIR_MARKER: Final[str] = "ROLEWARD_REPAIR_MARKER_6f21"
 
 #: Synthetic prompt text written into a throwaway prompt tree.
 SYNTHETIC_PROMPT: Final[str] = "Synthetic live prompt: return exactly one JSON object."
@@ -73,6 +85,34 @@ REPORTED_USAGE: Final[Mapping[str, object]] = {
     "total_tokens": 18,
     "prompt_tokens_details": {"cached_tokens": 3},
 }
+
+#: A minimal `JobAnalystProposal` document, shaped as the committed analyst response's first item.
+JOB_ANALYSIS_ANSWER: Final[str] = json.dumps(
+    {
+        "requirements": [
+            {
+                "temporary_id": "r1",
+                "text": "Design reliable HTTP APIs that other teams can depend on.",
+                "skill": "skill:rest-resource-modelling",
+                "mapping_rationale": (
+                    "The duty is to design the HTTP APIs other teams depend on, which is "
+                    "choosing addressable resources whose methods carry HTTP's own safety and "
+                    "repeatability."
+                ),
+                "basis": "explicit",
+                "priority": "uncertain",
+                "spans": [
+                    {
+                        "start": 0,
+                        "end": 57,
+                        "excerpt": "Design reliable HTTP APIs that other teams can depend on.",
+                    }
+                ],
+            }
+        ],
+        "unknowns": [],
+    }
+)
 
 
 class LiveProbeProposal(StrictModel):
@@ -839,7 +879,10 @@ def test_invalid_json_is_repaired_once_and_both_calls_are_recorded(tmp_path: Pat
     assert _message_roles(repair_body) == ["system", "user", "assistant", "user"]
     repair_message = cast("list[object]", repair_body["messages"])[-1]
     assert isinstance(repair_message, dict)
-    assert cast("dict[str, object]", repair_message)["content"] == REPAIR_INSTRUCTION
+    assert (
+        cast("dict[str, object]", repair_message)["content"]
+        == (REPAIR_INSTRUCTIONS[RepairCategory.MALFORMED_JSON])
+    )
 
 
 def test_two_invalid_responses_raise_invalid_model_output_without_a_third_call(
@@ -1104,3 +1147,690 @@ def test_probe_on_first_call_retries_a_failed_probe_on_the_next_call(
 
     assert result.output.headline == "after"
     assert attempts == ["probe"]
+
+
+class ScriptedClock:
+    """Monotonic clock double for the streaming diagnostic, reading prepared integers in order."""
+
+    def __init__(self, *readings: int) -> None:
+        """Store the readings the diagnostic will consume.
+
+        Args:
+            readings: Nanosecond readings, returned in call order.
+        """
+        self._readings = iter(readings)
+
+    def __call__(self) -> int:
+        """Return the next prepared reading.
+
+        Returns:
+            The next reading in the prepared sequence.
+
+        Raises:
+            StopIteration: If the diagnostic reads more times than the test prepared; a silent
+                fallback value would hide a clock-read regression.
+        """
+        return next(self._readings)
+
+
+def _publish_low_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Publish a documented, probe-verified `low` profile for the synthetic model.
+
+    Args:
+        monkeypatch: Fixture restoring the published registry after the test.
+    """
+    monkeypatch.setattr(
+        inference_diagnostics,
+        "REASONING_PROFILES",
+        {
+            (LIVE_MODEL, "low"): ReasoningProfile(
+                model=LIVE_MODEL,
+                effort="low",
+                documented=True,
+                verified=True,
+                probe_mode="probe_measured",
+            )
+        },
+    )
+
+
+def _diagnostic_stream_response(content: str, *, usage: bool = True) -> httpx.Response:
+    """Build one event-stream response carrying a whole answer and the terminal sentinel.
+
+    Args:
+        content: Answer text the one content delta carries. Synthetic test text only.
+        usage: Whether the stream ends with a usage chunk.
+
+    Returns:
+        A 200 response whose media type is `text/event-stream`.
+    """
+    chunks: list[dict[str, object]] = [
+        {
+            "id": "chatcmpl-synthetic",
+            "object": "chat.completion.chunk",
+            "model": LIVE_MODEL,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": content},
+                    "finish_reason": None,
+                }
+            ],
+        }
+    ]
+    if usage:
+        chunks.append(
+            {
+                "id": "chatcmpl-synthetic",
+                "object": "chat.completion.chunk",
+                "model": LIVE_MODEL,
+                "choices": [],
+                "usage": dict(REPORTED_USAGE),
+            }
+        )
+    events = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+    return httpx.Response(
+        200,
+        content=f"{events}data: [DONE]\n\n".encode(),
+        headers={"content-type": "text/event-stream"},
+    )
+
+
+def _encoded(value: object) -> bytes:
+    """Serialise one captured body member for a byte-identity comparison.
+
+    Args:
+        value: One decoded member of a captured request body.
+
+    Returns:
+        The canonical JSON encoding of the member, so two captured requests can be compared byte
+        for byte without depending on key order.
+    """
+    return json.dumps(value, sort_keys=True).encode()
+
+
+def _assert_same_generation_inputs(
+    low_body: Mapping[str, object], default_body: Mapping[str, object]
+) -> None:
+    """Assert a `low` request changed no member a generation would otherwise carry.
+
+    Args:
+        low_body: Captured body of the request that carried the reasoning member.
+        default_body: Captured body of the same request without it.
+    """
+    assert set(low_body) - set(default_body) == {"reasoning_effort"}
+    for member in ("messages", "model", "max_tokens"):
+        assert _encoded(low_body[member]) == _encoded(default_body[member])
+
+
+def test_a_default_diagnostic_request_carries_no_reasoning_member(tmp_path: Path) -> None:
+    """The diagnostic's default request adds the stream members and no reasoning member."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble(generation=[_diagnostic_stream_response(JOB_ANALYSIS_ANSWER)])
+    gateway = _probed_gateway(double, tmp_path)
+
+    attempt = gateway.open_diagnostic_stream("analyse-job", SYNTHETIC_CONTEXT, LIMITS)
+    attempt.response.close()
+
+    body = _request_document(double.generation_requests()[0])
+    assert "reasoning_effort" not in body
+    assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+
+
+def test_a_low_diagnostic_request_carries_the_documented_member_and_the_same_ceiling(
+    tmp_path: Path,
+) -> None:
+    """`low` adds exactly the documented member and leaves every other input byte-identical."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble(
+        generation=[
+            _diagnostic_stream_response(JOB_ANALYSIS_ANSWER),
+            _diagnostic_stream_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    default_attempt = gateway.open_diagnostic_stream("analyse-job", SYNTHETIC_CONTEXT, LIMITS)
+    default_attempt.response.close()
+    low_attempt = gateway.open_diagnostic_stream(
+        "analyse-job", SYNTHETIC_CONTEXT, LIMITS, {"reasoning_effort": "low"}
+    )
+    low_attempt.response.close()
+
+    default_request, low_request = double.generation_requests()
+    default_body = _request_document(default_request)
+    low_body = _request_document(low_request)
+    assert low_body["reasoning_effort"] == "low"
+    _assert_same_generation_inputs(low_body, default_body)
+    assert low_body["max_tokens"] == LIMITS.max_output_tokens
+    assert low_body["model"] == LIVE_MODEL
+
+
+def test_a_foreign_body_member_is_refused_before_a_request_is_sent(tmp_path: Path) -> None:
+    """Another key, an unpublished value or a non-mapping is refused with no request."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble()
+    gateway = _probed_gateway(double, tmp_path)
+    # The probe's own calls are history; the refused calls must add none.
+    double.requests.clear()
+
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        gateway.open_diagnostic_stream(
+            "analyse-job", SYNTHETIC_CONTEXT, LIMITS, {"model": "synthetic/other"}
+        )
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        gateway.open_diagnostic_stream(
+            "analyse-job", SYNTHETIC_CONTEXT, LIMITS, {"reasoning_effort": "high"}
+        )
+    with pytest.raises(ValueError, match="mapping"):
+        gateway.open_diagnostic_stream(
+            "analyse-job",
+            SYNTHETIC_CONTEXT,
+            LIMITS,
+            cast("Mapping[str, object]", ["reasoning_effort"]),
+        )
+
+    assert double.requests == []
+
+
+def test_the_existing_three_argument_diagnostic_call_is_unchanged(tmp_path: Path) -> None:
+    """The three-argument diagnostic call differs from buffered generation by two members only."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble(
+        generation=[
+            _completion_response(JOB_ANALYSIS_ANSWER),
+            _diagnostic_stream_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    gateway.generate("analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS)
+    attempt = gateway.open_diagnostic_stream("analyse-job", SYNTHETIC_CONTEXT, LIMITS)
+    attempt.response.close()
+
+    buffered_request, streamed_request = double.generation_requests()
+    buffered_body = _request_document(buffered_request)
+    streamed_body = _request_document(streamed_request)
+    assert streamed_body == {
+        **buffered_body,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    assert streamed_request.url == buffered_request.url
+    assert streamed_request.headers["authorization"] == buffered_request.headers["authorization"]
+
+
+def test_the_reasoning_diagnostic_accepts_the_live_gateway_as_its_body_transport(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A supported `low` diagnostic measures through the live gateway and records its policy."""
+    _write_prompt(tmp_path, "analyse-job")
+    _publish_low_profile(monkeypatch)
+    double = DeployDouble(generation=[_diagnostic_stream_response(JOB_ANALYSIS_ANSWER)])
+    gateway = _probed_gateway(double, tmp_path)
+    diagnostics = StreamingDiagnosticGateway(
+        gateway=gateway,
+        clock=ScriptedClock(0, 1_000_000, 2_000_000),
+        reasoning_transport=gateway,
+    )
+
+    completion = diagnostics.complete(
+        DiagnosticRequest(
+            task="analyse-job",
+            context=SYNTHETIC_CONTEXT,
+            limits=LIMITS,
+            reasoning_effort="low",
+        ),
+        output_schema=job_analysis.JobAnalystProposal,
+    )
+
+    body = _request_document(double.generation_requests()[0])
+    assert body["reasoning_effort"] == "low"
+    observation = completion.observation
+    assert observation.reasoning_effort == "low"
+    assert observation.probe_mode == "probe_measured"
+    assert observation.request_to_first_delta_ms == 1
+    assert observation.request_to_completion_ms == 2
+    assert completion.result.output == job_analysis.JobAnalystProposal.model_validate(
+        json.loads(JOB_ANALYSIS_ANSWER)
+    )
+
+
+def test_a_buffered_low_generation_carries_the_member_and_still_validates(
+    tmp_path: Path,
+) -> None:
+    """The buffered path can ask for `low` and still returns the strictly validated proposal."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble(
+        generation=[
+            _completion_response(JOB_ANALYSIS_ANSWER),
+            _completion_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    default = gateway.generate(
+        "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+    )
+    low = gateway.generate(
+        "analyse-job",
+        SYNTHETIC_CONTEXT,
+        job_analysis.JobAnalystProposal,
+        LIMITS,
+        {"reasoning_effort": "low"},
+    )
+
+    default_request, low_request = double.generation_requests()
+    default_body = _request_document(default_request)
+    low_body = _request_document(low_request)
+    assert "reasoning_effort" not in default_body
+    assert low_body["reasoning_effort"] == "low"
+    _assert_same_generation_inputs(low_body, default_body)
+    assert low_body["max_tokens"] == LIMITS.max_output_tokens
+    expected = job_analysis.JobAnalystProposal.model_validate(json.loads(JOB_ANALYSIS_ANSWER))
+    assert low.output == expected
+    assert default.output == expected
+    assert low.repairs == 0
+    assert low.model_version == LIVE_MODEL
+
+
+def test_a_buffered_foreign_body_member_is_refused_before_a_request_is_sent(
+    tmp_path: Path,
+) -> None:
+    """The buffered path refuses a foreign member or value with no request and no result."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble()
+    gateway = _probed_gateway(double, tmp_path)
+    # The probe's own calls are history; the refused calls must add none.
+    double.requests.clear()
+
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        gateway.generate(
+            "analyse-job",
+            SYNTHETIC_CONTEXT,
+            job_analysis.JobAnalystProposal,
+            LIMITS,
+            {"temperature": 0},
+        )
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        gateway.generate(
+            "analyse-job",
+            SYNTHETIC_CONTEXT,
+            job_analysis.JobAnalystProposal,
+            LIMITS,
+            {"reasoning_effort": "high"},
+        )
+
+    assert double.requests == []
+
+
+def test_the_closed_reasoning_vocabulary_matches_the_published_constants() -> None:
+    """The adapter's copy of the member and its vocabulary cannot drift from the published ones.
+
+    Production code may not import the opt-in diagnostic module, so the adapter keeps its own copy
+    of the provider's member and its closed vocabulary; this guard is what keeps the two copies
+    equal without making the diagnostic a runtime dependency.
+    """
+    assert live.REASONING_EFFORT_MEMBER == inference_diagnostics.REASONING_EFFORT_MEMBER
+    assert live.REASONING_EFFORTS == inference_diagnostics.REASONING_EFFORTS
+
+
+def _job_document() -> dict[str, object]:
+    """Return an editable copy of the synthetic valid job-analyst response.
+
+    Returns:
+        The decoded proposal document, ready for one test to change before it is serialised.
+    """
+    return cast("dict[str, object]", json.loads(JOB_ANALYSIS_ANSWER))
+
+
+def _only_requirement(document: dict[str, object]) -> dict[str, object]:
+    """Return the single requirement of one synthetic job-analyst document.
+
+    Args:
+        document: Decoded proposal document, shaped as `JOB_ANALYSIS_ANSWER` writes it.
+
+    Returns:
+        The requirement, as a mapping one test may edit.
+
+    Raises:
+        AssertionError: If the synthetic document is not shaped as the suite wrote it.
+    """
+    requirements = document.get("requirements")
+    if not isinstance(requirements, list) or len(cast("list[object]", requirements)) != 1:
+        raise AssertionError("the synthetic job answer carries exactly one requirement")
+    requirement = cast("list[object]", requirements)[0]
+    if not isinstance(requirement, dict):
+        raise AssertionError("a synthetic requirement is a JSON object")
+    return cast("dict[str, object]", requirement)
+
+
+def _only_span(requirement: dict[str, object]) -> dict[str, object]:
+    """Return the single source span of one synthetic job requirement.
+
+    Args:
+        requirement: Decoded requirement, shaped as `JOB_ANALYSIS_ANSWER` writes it.
+
+    Returns:
+        The span, as a mapping one test may edit.
+
+    Raises:
+        AssertionError: If the synthetic requirement is not shaped as the suite wrote it.
+    """
+    spans = requirement.get("spans")
+    if not isinstance(spans, list) or len(cast("list[object]", spans)) != 1:
+        raise AssertionError("the synthetic requirement carries exactly one span")
+    span = cast("list[object]", spans)[0]
+    if not isinstance(span, dict):
+        raise AssertionError("a synthetic span is a JSON object")
+    return cast("dict[str, object]", span)
+
+
+def _repair_instruction_of(body: Mapping[str, object]) -> str:
+    """Return the repair instruction one recorded request appended.
+
+    Args:
+        body: Decoded request body of the repair call.
+
+    Returns:
+        The content of the request's final user message.
+
+    Raises:
+        AssertionError: If the request is not shaped like a repair call.
+    """
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not messages:
+        raise AssertionError("a repair request carries messages")
+    last = cast("list[object]", messages)[-1]
+    if not isinstance(last, dict):
+        raise AssertionError("a repair message is a JSON object")
+    content = cast("dict[str, object]", last).get("content")
+    if not isinstance(content, str):
+        raise AssertionError("a repair instruction is text")
+    return content
+
+
+def _assistant_history(body: Mapping[str, object]) -> str:
+    """Return the invalid answer a repair request echoes as conversation history.
+
+    Args:
+        body: Decoded request body of the repair call.
+
+    Returns:
+        The content of the assistant message the repair appended.
+
+    Raises:
+        AssertionError: If the request carries no assistant message.
+    """
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        raise AssertionError("a repair request carries messages")
+    for message in cast("list[object]", messages):
+        if not isinstance(message, dict):
+            continue
+        decoded = cast("dict[str, object]", message)
+        if decoded.get("role") != "assistant":
+            continue
+        content = decoded.get("content")
+        if isinstance(content, str):
+            return content
+    raise AssertionError("a repair request echoes the invalid answer as assistant history")
+
+
+def _invalid_log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Return the adapter's own exhausted-attempt log lines.
+
+    Args:
+        caplog: Captured log records of the current test.
+
+    Returns:
+        The formatted messages of the gateway's `generate_invalid` records, in order.
+    """
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "roleward.adapters.llm.live"
+        and "live_gateway.generate_invalid" in record.getMessage()
+    ]
+
+
+def test_a_schema_failure_repairs_with_the_missing_field_category(tmp_path: Path) -> None:
+    """Valid JSON that omits a required field is repaired against that field, not against JSON."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble(
+        generation=[
+            _completion_response('{"unknowns": []}'),
+            _completion_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    result = gateway.generate(
+        "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+    )
+
+    assert result.repairs == 1
+    repair = _repair_instruction_of(_request_document(double.generation_requests()[1]))
+    assert repair.startswith("Your previous reply omitted the required field(s) `requirements`.")
+    assert "{fields}" not in repair
+    assert "not valid JSON" not in repair
+
+
+def test_a_span_bounds_failure_repairs_with_the_span_category(tmp_path: Path) -> None:
+    """An inverted span is repaired with the code-point rule instead of a JSON complaint."""
+    _write_prompt(tmp_path, "analyse-job")
+    document = _job_document()
+    span = _only_span(_only_requirement(document))
+    span["start"] = 5
+    span["end"] = 2
+    double = DeployDouble(
+        generation=[
+            _completion_response(json.dumps(document)),
+            _completion_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    result = gateway.generate(
+        "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+    )
+
+    assert result.repairs == 1
+    repair = _repair_instruction_of(_request_document(double.generation_requests()[1]))
+    assert repair == REPAIR_INSTRUCTIONS[RepairCategory.SPAN_BOUNDS]
+    assert "source[start:end]" in repair
+
+
+def test_a_basis_priority_failure_repairs_with_its_category(tmp_path: Path) -> None:
+    """An explicit item's priority must match the wording it quotes, and the repair says so."""
+    _write_prompt(tmp_path, "analyse-job")
+    document = _job_document()
+    _only_requirement(document)["priority"] = "essential"
+    double = DeployDouble(
+        generation=[
+            _completion_response(json.dumps(document)),
+            _completion_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    result = gateway.generate(
+        "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+    )
+
+    assert result.repairs == 1
+    repair = _repair_instruction_of(_request_document(double.generation_requests()[1]))
+    assert repair == REPAIR_INSTRUCTIONS[RepairCategory.BASIS_PRIORITY]
+    assert "priority must match the quoted wording" in repair
+
+
+def test_a_skill_identifier_failure_repairs_with_its_category(tmp_path: Path) -> None:
+    """A value without the canonical `skill:` prefix is repaired with the catalogue rule."""
+    _write_prompt(tmp_path, "analyse-job")
+    document = _job_document()
+    _only_requirement(document)["skill"] = "rest-resource-modelling"
+    double = DeployDouble(
+        generation=[
+            _completion_response(json.dumps(document)),
+            _completion_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    result = gateway.generate(
+        "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+    )
+
+    assert result.repairs == 1
+    repair = _repair_instruction_of(_request_document(double.generation_requests()[1]))
+    assert repair == REPAIR_INSTRUCTIONS[RepairCategory.SKILL_IDENTIFIER]
+    assert "skill:<slug>" in repair
+
+
+def test_malformed_json_keeps_the_json_repair(tmp_path: Path) -> None:
+    """A reply that did not decode at all still gets the one-JSON-object instruction."""
+    _write_prompt(tmp_path, "contract-probe")
+    double = DeployDouble(
+        generation=[
+            _completion_response("not-json at all"),
+            _completion_response('{"headline": "synthetic", "items": ["repaired"]}'),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    result = gateway.generate("contract-probe", SYNTHETIC_CONTEXT, LiveProbeProposal, LIMITS)
+
+    assert result.repairs == 1
+    repair = _repair_instruction_of(_request_document(double.generation_requests()[1]))
+    assert repair == REPAIR_INSTRUCTIONS[RepairCategory.MALFORMED_JSON]
+    assert "was not valid JSON" in repair
+
+
+def test_an_unclassified_field_failure_uses_the_generic_category(tmp_path: Path) -> None:
+    """A failure the classifier does not know is repaired generically and names nothing invented."""
+    _write_prompt(tmp_path, "contract-probe")
+    double = DeployDouble(
+        generation=[
+            _completion_response(
+                '{"headline": "synthetic", "items": [], "synthetic_extra": "value"}'
+            ),
+            _completion_response('{"headline": "synthetic", "items": ["repaired"]}'),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    result = gateway.generate("contract-probe", SYNTHETIC_CONTEXT, LiveProbeProposal, LIMITS)
+
+    assert result.repairs == 1
+    repair = _repair_instruction_of(_request_document(double.generation_requests()[1]))
+    assert repair == REPAIR_INSTRUCTIONS[RepairCategory.GENERIC_SCHEMA]
+    assert "synthetic_extra" not in repair
+
+
+def test_a_second_invalid_response_ends_without_a_result(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One repair, then the port's invalid-output failure: no third call and no result."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble(
+        generation=[
+            _completion_response('{"unknowns": []}'),
+            _completion_response(json.dumps({"requirements": "not-a-list"})),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    with caplog.at_level(logging.WARNING, logger="roleward.adapters.llm.live"):
+        with pytest.raises(ModelGatewayError) as caught:
+            gateway.generate(
+                "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+            )
+
+    error = caught.value
+    assert error.code is ErrorCode.INVALID_MODEL_OUTPUT
+    assert error.retryable is False
+    assert dict(error.details) == {
+        "task": "analyse-job",
+        "prompt_version": "v1",
+        "output_schema": "JobAnalystProposal",
+        "attempts": 2,
+        "failure_kind": "schema",
+    }
+    assert len(double.generation_requests()) == 2
+    lines = _invalid_log_lines(caplog)
+    assert len(lines) == 1
+    assert "failure_kinds=schema,schema" in lines[0]
+    assert "repair_categories=missing_field,generic_schema" in lines[0]
+
+
+def test_a_unique_sensitive_marker_never_reaches_the_repair_instruction_or_a_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Model text, including an invented field name, stays out of instructions, logs and errors."""
+    _write_prompt(tmp_path, "analyse-job")
+    first = _job_document()
+    _only_requirement(first)["skill"] = f"skill:{REPAIR_MARKER}"
+    first[REPAIR_MARKER] = REPAIR_MARKER
+    second = _job_document()
+    _only_requirement(second)["priority"] = "essential"
+    second[REPAIR_MARKER] = REPAIR_MARKER
+    double = DeployDouble(
+        generation=[
+            _completion_response(json.dumps(first)),
+            _completion_response(json.dumps(second)),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    with caplog.at_level(logging.DEBUG, logger="roleward.adapters.llm.live"):
+        with pytest.raises(ModelGatewayError) as caught:
+            gateway.generate(
+                "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+            )
+
+    repair_body = _request_document(double.generation_requests()[1])
+    repair = _repair_instruction_of(repair_body)
+    assert repair == REPAIR_INSTRUCTIONS[RepairCategory.SKILL_IDENTIFIER]
+    assert REPAIR_MARKER not in repair
+    # The invalid answer travels as conversation history, which is the request and not a log.
+    assert REPAIR_MARKER in _assistant_history(repair_body)
+    error = caught.value
+    assert REPAIR_MARKER not in str(error)
+    assert REPAIR_MARKER not in repr(error)
+    assert REPAIR_MARKER not in "".join(traceback.format_exception(error))
+    assert all(REPAIR_MARKER not in value for value in map(str, error.details.values()))
+    assert caplog.records
+    assert all(REPAIR_MARKER not in record.getMessage() for record in caplog.records)
+    lines = _invalid_log_lines(caplog)
+    assert len(lines) == 1
+    assert "repair_categories=skill_identifier,basis_priority" in lines[0]
+
+
+def test_the_repair_still_respects_the_one_repair_and_output_ceiling(tmp_path: Path) -> None:
+    """The classified repair is still one call at the caller's exact output ceiling."""
+    _write_prompt(tmp_path, "analyse-job")
+    double = DeployDouble(
+        generation=[
+            _completion_response('{"unknowns": []}'),
+            _completion_response(JOB_ANALYSIS_ANSWER),
+        ]
+    )
+    gateway = _probed_gateway(double, tmp_path)
+
+    result = gateway.generate(
+        "analyse-job", SYNTHETIC_CONTEXT, job_analysis.JobAnalystProposal, LIMITS
+    )
+
+    assert MAX_SCHEMA_REPAIRS == 1
+    assert LIMITS.max_repairs == 1
+    assert result.repairs == 1
+    requests = double.generation_requests()
+    # A third call would find no scripted response and raise, so the count is the whole limit.
+    assert len(requests) == 2
+    for request in requests:
+        assert _request_document(request)["max_tokens"] == LIMITS.max_output_tokens
+    assert _message_roles(_request_document(requests[1])) == ["system", "user", "assistant", "user"]
+    assert result.output == job_analysis.JobAnalystProposal.model_validate(
+        json.loads(JOB_ANALYSIS_ANSWER)
+    )

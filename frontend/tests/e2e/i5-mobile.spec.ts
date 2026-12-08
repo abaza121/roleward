@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base } from "@playwright/test";
-import type { ConsoleMessage, Page } from "@playwright/test";
+import type { ConsoleMessage, Locator, Page } from "@playwright/test";
 import { stubI5Api } from "./fixtures/i5Mobile";
 
 /**
@@ -24,9 +24,10 @@ import { stubI5Api } from "./fixtures/i5Mobile";
  * guards — the ones that refuse a document whose counts disagree with its rows — are exercised.
  *
  * **The console gate.** A console error, an uncaught page error or a failed request fails the test.
- * Nothing is allowed through: a stubbed refusal is not part of this suite's subject, and a request the
- * fixture did not foresee is recorded by the stub table as well, so a read added later cannot be
- * quietly proven by an empty state.
+ * The one named exception is the scoped `404` the analysis-operation probe earns from the build
+ * these stubs model, which predates those additive routes; it is tolerated by status and path only,
+ * while a request the fixture did not foresee is still recorded by the stub table, so a read added
+ * later cannot be quietly proven by an empty state.
  */
 
 /** The viewport every measurement is written against: a small phone in portrait. */
@@ -59,6 +60,9 @@ const GOAL_HEADING = "Goal and gap";
 
 /** Heading of the gap editor region inside the goal page. */
 const GAP_EDITOR_HEADING = "Change what this goal asks for";
+
+/** Largest number of Tab presses a reachability walk in this file may take before it fails. */
+const TAB_REACHABILITY_BOUND = 10;
 
 /**
  * One surface this file measures.
@@ -138,11 +142,18 @@ const SURFACES: readonly Surface[] = [
     path: "/app/journey/path",
     heading: "Your path and progress",
     region: null,
-    // The reviewed diff adds the page's approval and decline controls and its long step keys.
+    // The reviewed diff adds the page's approval and decline controls and its long step keys, and the
+    // first step's identifiers disclosure is opened so the 44 px and overflow scans cover the open
+    // state rather than only the closed summary.
     reveal: async (page: Page): Promise<void> => {
       await page.getByRole("spinbutton", { name: "Minutes per week you now have" }).fill("180");
       await page.getByRole("button", { name: "Preview the change" }).click();
       await expect(page.getByRole("button", { name: "Approve this change" })).toBeVisible();
+      await page
+        .getByRole("region", { name: "The steps of this path" })
+        .locator("summary")
+        .first()
+        .click();
     },
   },
 ];
@@ -175,15 +186,55 @@ type LayoutReport = {
   readonly outside: readonly string[];
 };
 
+/** Console text Chromium prints for one failed resource, as the gate parses it. */
+const RESOURCE_FAILURE_PATTERN =
+  /^Failed to load resource: the server responded with a status of (\d{3}) \((.+)\)$/;
+
+/**
+ * The analysis-operation probe's documented absence, which every goal-layer surface provokes once.
+ *
+ * The stubs model a build that predates the additive analysis-operation routes, so the probe is
+ * answered the contract's own scoped `404` and the page keeps its existing reads. Only that status on
+ * that exact path prefix is tolerated, so a `404` anywhere else still fails the run.
+ */
+const MISSING_OPERATIONS = {
+  status: "404",
+  path: /^\/api\/v1\/journeys\/[^/]+\/analysis-operations(?:\/|$)/u,
+} as const;
+
+/**
+ * Reports whether one console message is the analysis-operation probe's documented absence.
+ * @param message Console message the browser reported.
+ * @returns True when the message is that scoped `404` and nothing else.
+ */
+function isMissingOperationsLog(message: ConsoleMessage): boolean {
+  const match = RESOURCE_FAILURE_PATTERN.exec(message.text());
+  if (match === null) {
+    return false;
+  }
+  const location = message.location().url;
+  if (location === "") {
+    return false;
+  }
+  return (
+    match[1] === MISSING_OPERATIONS.status &&
+    MISSING_OPERATIONS.path.test(new URL(location).pathname)
+  );
+}
+
 /**
  * Installs the console gate a test asserts against.
+ *
+ * Every console error, uncaught page error and failed request is collected. The one exception is the
+ * scoped `404` the analysis-operation probe earns from a build that predates those routes, which is
+ * named by status and path rather than by message text, so any other refusal stays a problem.
  * @param page The browser page under test.
  * @param problems Collector every disallowed console line is recorded in.
  * @returns Nothing; the listeners are installed on the page.
  */
 function gateConsole(page: Page, problems: string[]): void {
   page.on("console", (message: ConsoleMessage) => {
-    if (message.type() === "error") {
+    if (message.type() === "error" && !isMissingOperationsLog(message)) {
       problems.push(`console: ${message.text()}`);
     }
   });
@@ -272,6 +323,35 @@ async function openSurface(page: Page, surface: Surface) {
  */
 async function widthOf(page: Page): Promise<number> {
   return page.evaluate(() => document.documentElement.scrollWidth);
+}
+
+/**
+ * Presses Tab until one control has focus, failing when it is unreachable.
+ *
+ * The bound is a reachability assertion, not a timing workaround: a control the shell's own focus
+ * order cannot reach is a keyboard defect, while a fixed number of presses fails on the shell's
+ * structure instead and would have to be re-counted whenever a stop is added in front of it.
+ * @param page The browser page under test.
+ * @param target Control that must receive focus.
+ * @param bound Largest number of presses attempted before the control is reported unreachable.
+ */
+async function tabUntilFocused(
+  page: Page,
+  target: Locator,
+  bound: number = TAB_REACHABILITY_BOUND,
+): Promise<void> {
+  // The check comes first and survives the last press, so a control that is already focused costs no
+  // press and one reachable on the bound-th press is still found rather than reported missing.
+  for (let presses = 0; presses <= bound; presses += 1) {
+    const focused = await target.evaluate((element) => element === document.activeElement);
+    if (focused) {
+      return;
+    }
+    if (presses < bound) {
+      await page.keyboard.press("Tab");
+    }
+  }
+  throw new Error(`the control was not reachable in ${String(bound)} presses`);
 }
 
 /**
@@ -481,9 +561,11 @@ test("test_the_rail_is_usable_by_keyboard_at_375_px_and_survives_a_reload", asyn
   await page.keyboard.press("Tab");
   await expect(page.getByRole("link", { name: "Skip to main content" }).first()).toBeFocused();
 
-  // Assert: the next stop is the drawer's opener, which the rail puts before its own content.
-  await page.keyboard.press("Tab");
+  // Assert: the opener is reachable from the skip link with the Tab key alone. The banner's build
+  // metadata disclosure now sits between them, so the walk asserts the destination rather than
+  // counting the stops in front of it.
   const opener = navigation.getByRole("button", { name: OPENER_NAME });
+  await tabUntilFocused(page, opener);
   await expect(opener).toBeFocused();
 
   // Act: open the drawer, then close it with Escape without a pointer ever touching the page.
@@ -493,6 +575,43 @@ test("test_the_rail_is_usable_by_keyboard_at_375_px_and_survives_a_reload", asyn
   await page.keyboard.press("Escape");
   await expect(panel).toBeHidden();
   await expect(opener).toBeFocused();
+
+  // Assert: the compact rail states the count and the current task above the panel's first control,
+  // instead of standing four future steps in front of the form the learner is answering.
+  const stepsNavigation = page.getByRole("navigation", { name: "Onboarding steps" });
+  const stepCount = stepsNavigation.getByText("Step 1 of 5", { exact: false });
+  await expect(stepCount).toBeVisible();
+  const accountContinue = page.getByRole("button", { name: "Continue" }).first();
+  const countBox = await stepCount.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return { top: rect.top, bottom: rect.bottom };
+  });
+  const controlBox = await accountContinue.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return { top: rect.top, bottom: rect.bottom };
+  });
+  expect(countBox.bottom).toBeLessThanOrEqual(controlBox.top);
+
+  // Assert: the four future steps are not visible until the learner asks for them.
+  for (const label of ["2. Goal", "3. Skills and experience", "4. Availability", "5. Review"]) {
+    await expect(stepsNavigation.getByText(label, { exact: true })).toBeHidden();
+  }
+
+  // Act: open the one disclosure, which holds the same five steps the wide rail lists.
+  const stepsSummary = stepsNavigation.locator("summary");
+  await stepsSummary.click();
+
+  // Assert: all five steps are listed, with exactly one marked as the current one.
+  await expect(stepsNavigation.getByRole("listitem")).toHaveCount(5);
+  const currentStep = stepsNavigation.locator("[aria-current='step']");
+  await expect(currentStep).toHaveCount(1);
+  await expect(currentStep).toContainText("1. Account");
+  await expect(currentStep).toContainText("Current step");
+
+  // Act: close it again, so the compact rail stays out of the way of the form below.
+  await stepsSummary.click();
+  await expect(stepsNavigation.getByRole("listitem")).toHaveCount(0);
+  await expect(stepsNavigation.getByText("2. Goal", { exact: true })).toBeHidden();
 
   // Act: reach the rail's own first action and advance with the keyboard alone.
   const continueButton = page.getByRole("button", { name: "Continue" }).first();
@@ -561,6 +680,21 @@ test("test_the_goal_and_gap_page_holds_at_375_px", async ({ page }) => {
   ]) {
     await expect(page.getByText(state, { exact: true }).first()).toBeVisible();
   }
+
+  // Assert: the review precedes the editing blocks, so the gap heading is above the one region that
+  // holds both intake forms rather than behind it.
+  const gapHeading = page.getByRole("heading", { level: 2, name: "The gap for this goal" });
+  const intakeHeading = page.getByRole("heading", { level: 2, name: "Your advert and experience" });
+  await expect(gapHeading).toBeVisible();
+  await expect(intakeHeading).toBeVisible();
+  const gapBox = await gapHeading.boundingBox();
+  const intakeBox = await intakeHeading.boundingBox();
+  expect(gapBox, "the gap heading has no box at 375 px").not.toBeNull();
+  expect(intakeBox, "the intake heading has no box at 375 px").not.toBeNull();
+  expect(
+    gapBox?.y ?? Number.POSITIVE_INFINITY,
+    "the gap region rendered below the advert and experience region",
+  ).toBeLessThan(intakeBox?.y ?? Number.NEGATIVE_INFINITY);
 
   const report = await measureLayout(page, null);
 
@@ -663,6 +797,147 @@ test("test_the_path_page_and_its_change_panel_hold_at_375_px", async ({ page }) 
 
   // Assert: axe finds nothing at any impact at this width.
   await expectNoAxeViolations(page, "the path page and its change panel at 375 px", null);
+});
+
+test("test_the_step_list_reads_without_panning_at_375_px", async ({ page }) => {
+  // Arrange: the path page, whose steps are the surface this card is about.
+  const surface = SURFACES[4];
+  expect(surface, "the path surface is missing from the table").toBeDefined();
+  if (surface === undefined) {
+    return;
+  }
+  await openSurface(page, surface);
+
+  // Act: read the steps list, every box inside it, and every scroll box on the page.
+  const list = page.getByRole("list", { name: "The steps of this path" });
+  await expect(list).toBeVisible();
+  const report = await list.evaluate((element) => {
+    const outside: string[] = [];
+    const viewport = window.innerWidth;
+    for (const item of [element, ...element.querySelectorAll("*")]) {
+      const rect = item.getBoundingClientRect();
+      const style = getComputedStyle(item);
+      // A closed disclosure's contents have no box, so they are not text the reader has been shown.
+      if (style.visibility === "hidden" || rect.width === 0) {
+        continue;
+      }
+      if (rect.left < -1 || rect.right > viewport + 1) {
+        outside.push(
+          `${item.tagName.toLowerCase()} [${String(Math.round(rect.left))},${String(Math.round(rect.right))}]`,
+        );
+      }
+    }
+    return {
+      cards: element.children.length,
+      text: (element.textContent ?? "").replace(/\s+/gu, " "),
+      outside,
+      clipped: [...document.querySelectorAll("body, body *")]
+        .filter((candidate) => ["auto", "scroll"].includes(getComputedStyle(candidate).overflowX))
+        .filter((candidate) => candidate.scrollWidth > candidate.clientWidth + 1)
+        .map(
+          (candidate) =>
+            `${candidate.tagName.toLowerCase()} ${String(candidate.scrollWidth)}>${String(candidate.clientWidth)}`,
+        ),
+    };
+  });
+
+  // Assert: both fixture steps are on screen, with the state word each of them prints.
+  expect(report.cards, "the path page did not render both steps").toBe(2);
+  expect(report.text).toContain("Done");
+  expect(report.text).toContain("Not started");
+  for (const state of ["Done", "Not started"]) {
+    const badge = list.getByText(state, { exact: true });
+    await expect(badge, `the ${state} step is not visible`).toBeVisible();
+    const box = await badge.boundingBox();
+    expect(box, `the ${state} step has no box`).not.toBeNull();
+    if (box === null) {
+      continue;
+    }
+    expect(box.x, `the ${state} step starts left of the viewport`).toBeGreaterThanOrEqual(-1);
+    expect(box.x + box.width, `the ${state} step reaches past the viewport`).toBeLessThanOrEqual(
+      MOBILE_VIEWPORT.width + 1,
+    );
+  }
+
+  // Assert: nothing in the step list sits outside the 375 px viewport it is read in.
+  expect(report.outside, "the step list placed content outside the viewport").toEqual([]);
+
+  // Assert: no scroll box clips its own content either. The document-level check the other cases make
+  // cannot see a box that scrolls internally, which is exactly how a table hid the step state.
+  expect(report.clipped, "a scroll box on the path page clips its own content").toEqual([]);
+});
+
+test("test_a_step_disclosure_is_keyboard_reachable_with_visible_focus", async ({ page }) => {
+  // Arrange: the path page as a keyboard user meets it.
+  const surface = SURFACES[4];
+  expect(surface, "the path surface is missing from the table").toBeDefined();
+  if (surface === undefined) {
+    return;
+  }
+  await openSurface(page, surface);
+  const region = page.getByRole("region", { name: "The steps of this path" });
+  const summary = region.locator("summary").first();
+  const disclosure = region.locator("details").first();
+
+  // Assert: the first step's identifiers are a labelled disclosure that starts closed.
+  await expect(summary).toHaveText("Step key and identifiers");
+  await expect(disclosure).not.toHaveAttribute("open", "");
+
+  // Act: reach the summary with the keyboard, which is what makes the focus-visible ring apply.
+  await summary.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(summary).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  // Assert: Enter opened it, focus stayed on the summary, and the focus ring is drawn rather than none.
+  await expect(disclosure).toHaveAttribute("open", "");
+  await expect(summary).toBeFocused();
+  const outline = await summary.evaluate((element) => getComputedStyle(element).outlineStyle);
+  expect(outline, "the summary draws no focus ring").not.toBe("none");
+});
+
+test("test_declining_a_preview_leaves_the_path_at_its_version", async ({ page }) => {
+  // Arrange: the path page, and a record of every write it asks for.
+  const surface = SURFACES[4];
+  expect(surface, "the path surface is missing from the table").toBeDefined();
+  if (surface === undefined) {
+    return;
+  }
+  await openSurface(page, surface);
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET") {
+      writes.push(new URL(request.url()).pathname);
+    }
+  });
+  const version = async (): Promise<string> =>
+    page.evaluate(() => {
+      const heading = [...document.querySelectorAll("h2")].find(
+        (candidate) => (candidate.textContent ?? "").trim() === "How these two documents were read",
+      );
+      const section = heading?.closest("section") ?? null;
+      const term = [...(section?.querySelectorAll("dt") ?? [])].find(
+        (candidate) => (candidate.textContent ?? "").trim() === "Path version",
+      );
+      return (term?.nextElementSibling?.textContent ?? "").trim();
+    });
+  const before = await version();
+  expect(before, "the path page did not name its version").toBe("3");
+
+  // Act: preview a change against that version, then decline the difference it showed.
+  await page.getByRole("spinbutton", { name: "Minutes per week you now have" }).fill("180");
+  await page.getByRole("button", { name: "Preview the change" }).click();
+  await expect(page.getByRole("button", { name: "Approve this change" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 4, name: "Steps added" })).toBeVisible();
+  await page.getByRole("button", { name: "Decline" }).click();
+
+  // Assert: the difference is gone, no approval was sent, and the path is still the version it was.
+  await expect(page.getByRole("heading", { level: 4, name: "Steps added" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Approve this change" })).toHaveCount(0);
+  expect(writes.filter((path) => path.endsWith("/apply-change"))).toEqual([]);
+  expect(writes.filter((path) => path.endsWith("/preview-change"))).toHaveLength(1);
+  expect(await version(), "declining a preview changed the path version").toBe(before);
 });
 
 test("test_every_focusable_control_on_the_five_pages_meets_the_44_px_target", async ({
@@ -816,8 +1091,11 @@ test("test_every_page_is_zoomable_to_200_percent_without_losing_content", async 
         await hasVisibleBox(page, "h1"),
         `${surface.name} lost its top-level heading at ${viewport.label}`,
       ).toBe(true);
+      // The section heading is read from the page's own landmark: the shell's navigation group
+      // labels sit inside the drawer's panel, which stays in the DOM while closed, so a
+      // document-order heading query finds a hidden one ahead of the page's.
       expect(
-        await hasVisibleBox(page, "h2"),
+        await hasVisibleBox(page, "main h2"),
         `${surface.name} lost its first section heading at ${viewport.label}`,
       ).toBe(true);
     }

@@ -64,6 +64,14 @@
   line-height: 1.6;
 }
 
+/* A qualifier beside a recorded value: still present, quieter than the fact it explains. */
+.note {
+  max-width: 44rem;
+  margin-block: 0 0.75rem;
+  color: var(--roleward-text-muted);
+  line-height: 1.6;
+}
+
 .facts {
   display: grid;
   gap: 0.375rem;

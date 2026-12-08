@@ -3,6 +3,7 @@ import { expect, test as base } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import { readTextFile } from "./fixtures/api-server";
 import {
+  ACTIVITY,
   EMAIL,
   EVALUATION,
   ATTEMPT_RESPONSE,
@@ -91,6 +92,19 @@ const MISSING_PROFILE = {
 } as const;
 
 /**
+ * The analysis-operation probe's documented absence.
+ *
+ * The stubs model a build that predates the additive analysis-operation routes, so the goal page's
+ * one probe is answered the contract's own scoped `404` and the page keeps its existing analysis
+ * path. Only that status on that exact path prefix is tolerated, so a `404` anywhere else still
+ * fails the run.
+ */
+const MISSING_OPERATIONS = {
+  status: "404",
+  path: /^\/api\/v1\/journeys\/[^/]+\/analysis-operations(?:\/|$)/u,
+} as const;
+
+/**
  * The anonymous session read every leg provokes by arriving signed out.
  *
  * The session route answers an unauthenticated visitor `401` by design, and that answer is what sends
@@ -108,11 +122,20 @@ type ConsoleGate = {
   readonly errors: string[];
 };
 
+/** Every status-and-path pair this suite tolerates, so both gates read the same one rule. */
+const TOLERATED_REFUSALS = [
+  PROVOKED_REFUSAL,
+  ANONYMOUS_SESSION,
+  MISSING_GOAL,
+  MISSING_PROFILE,
+  MISSING_OPERATIONS,
+] as const;
+
 /**
  * Reports whether one console message is an answer this suite expects rather than a defect.
  * @param text Message text the browser reported.
  * @param url Location the message points at, or an empty string when it names none.
- * @returns True when the message is one of the four tolerated status-and-path pairs.
+ * @returns True when the message is one of the five tolerated status-and-path pairs.
  */
 function isProvokedRefusal(text: string, url: string): boolean {
   const match = RESOURCE_FAILURE_PATTERN.exec(text);
@@ -121,7 +144,7 @@ function isProvokedRefusal(text: string, url: string): boolean {
   }
   const path = new URL(url).pathname;
   const status = match[1];
-  return [PROVOKED_REFUSAL, ANONYMOUS_SESSION, MISSING_GOAL, MISSING_PROFILE].some(
+  return TOLERATED_REFUSALS.some(
     (expected) => status === expected.status && expected.path.test(path),
   );
 }
@@ -165,7 +188,7 @@ async function preparePage(
     .filter((entry) => entry.status >= 400)
     .filter((entry) => {
       const status = String(entry.status);
-      return ![PROVOKED_REFUSAL, ANONYMOUS_SESSION, MISSING_GOAL, MISSING_PROFILE].some(
+      return !TOLERATED_REFUSALS.some(
         (expected) => status === expected.status && expected.path.test(entry.path),
       );
     })
@@ -207,6 +230,26 @@ async function signInAt(page: Page, target: string): Promise<void> {
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL((url) => url.pathname === target);
+}
+
+/**
+ * Reports whether one locator's element comes before another in the document.
+ *
+ * The ready notebook's rubric sits above the lesson body rather than inside it, and document order is
+ * the structural fact the new hierarchy promises.
+ * @param page Page the two elements belong to.
+ * @param first Element expected earlier in document order.
+ * @param second Element expected later in document order.
+ * @returns True when the browser reports `first` preceding `second`.
+ */
+async function precedes(page: Page, first: Locator, second: Locator): Promise<boolean> {
+  return page.evaluate(
+    ([earlier, later]) =>
+      earlier !== null &&
+      later !== null &&
+      (earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+    [await first.elementHandle(), await second.elementHandle()] as const,
+  );
 }
 
 /**
@@ -361,7 +404,9 @@ test("test_a_learner_sets_up_with_the_rail_keyboard_only_and_keeps_the_draft_acr
   ).toBeVisible();
   const steps = page.getByRole("navigation", { name: "Onboarding steps" });
   await expect(steps.getByRole("listitem").first()).toHaveAttribute("aria-current", "step");
-  await expect(page.getByRole("heading", { level: 2, name: "Account" })).toBeVisible();
+  // The rail above this step groups "Site and account", whose `h2` also contains the word, so the
+  // step heading is named exactly rather than by Playwright's default substring match.
+  await expect(page.getByRole("heading", { level: 2, name: "Account", exact: true })).toBeVisible();
   // A signed-in learner continues without re-authenticating, from the keyboard.
   await tabTo(page, page.getByRole("button", { name: "Continue" }));
   await page.keyboard.press("Enter");
@@ -720,7 +765,10 @@ test("test_the_path_change_previews_approves_and_declines_without_writing_on_dec
   const change = page.getByRole("region", { name: "Change this path" });
   await expect(change).toBeVisible();
   const steps = page.getByRole("region", { name: "The steps of this path" });
-  await expect(steps.getByRole("row")).toHaveCount(5);
+  // The page publishes one card per step in its own ordered list, and the fixture's path version
+  // holds four steps; there is no header row to count beside them.
+  const stepList = steps.getByRole("list", { name: "The steps of this path" });
+  await expect(stepList.locator(":scope > li")).toHaveCount(4);
 
   // Act: the learner states a smaller weekly budget and previews the difference.
   await change.getByLabel("Minutes per week you now have").fill("120");
@@ -757,7 +805,7 @@ test("test_the_path_change_previews_approves_and_declines_without_writing_on_dec
   await expect(diff).toHaveCount(0);
   expect(server.pathChanges).toHaveLength(1);
   expect(server.pathVersion).toBe(1);
-  await expect(steps.getByRole("row")).toHaveCount(5);
+  await expect(stepList.locator(":scope > li")).toHaveCount(4);
 
   // Act: the change is stated and previewed again, then approved.
   await change.getByLabel("Minutes per week you now have").fill("120");
@@ -789,13 +837,26 @@ test("test_one_assessment_runs_and_its_progress_reads_back_separately_from_the_s
   // Arrange: the notebook is opened from the journey, which is where the lesson's frozen target
   // lives. The step fold records a `done` learn step while the skill it teaches is only practising.
   await signInAt(page, "/app/journey/notebook");
-  await expect(page.getByRole("heading", { level: 1, name: "Notebook and tutor" })).toBeVisible();
+  // The ready page's one top-level heading names the activity the session started on.
+  await expect(page.getByRole("heading", { level: 1, name: ACTIVITY.title })).toBeVisible();
   const lesson = page.getByRole("region", { name: "Lesson" });
   await expect(lesson).toBeVisible();
-  await expect(lesson.getByRole("heading", { name: RUBRIC.criteria[0]?.statement ?? "" })).toBeVisible();
+  // The rubric is the page header's since LR-10: it is listed above the lesson body, not inside the
+  // card, and it carries the criterion the assessment step judges the response against.
+  const notebookRubric = page.getByRole("region", {
+    name: "The rubric your answer is judged against",
+  });
+  await expect(notebookRubric).toBeVisible();
+  await expect(
+    notebookRubric.getByRole("heading", { name: RUBRIC.criteria[0]?.statement ?? "" }),
+  ).toBeVisible();
+  await expect(
+    lesson.getByRole("region", { name: "The rubric your answer is judged against" }),
+  ).toHaveCount(0);
+  expect(await precedes(page, notebookRubric, lesson)).toBe(true);
 
-  // Act: the lesson's one action opens the assessment step with its frozen target.
-  await lesson.getByRole("link", { name: "Write an answer for this lesson" }).click();
+  // Act: the page's one action opens the assessment step with its frozen target.
+  await page.getByRole("link", { name: "Write an answer for this lesson" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Assess your work" })).toBeVisible();
 
   // Assert: the whole rubric is readable before the learner types, and the target is frozen.
@@ -847,25 +908,37 @@ test("test_one_assessment_runs_and_its_progress_reads_back_separately_from_the_s
   await expect(done).toBeVisible();
 
   // Assert: the step's own state and the skill's state are read from two documents and never merged.
-  const learnRow = steps.locator("tr").filter({ hasText: STEP_KEYS.learn }).first();
-  await expect(steps.locator("tbody tr").first()).toContainText(STEP_KEYS.learn);
-  await expect(learnRow).toContainText("Done");
-  await expect(learnRow).toContainText("That is not a skill state.");
+  // Each step is one card in the page's ordered list; the first card is the learn step, and its key
+  // is read from the card even though the page keeps the identifiers inside a disclosure.
+  const stepList = steps.getByRole("list", { name: "The steps of this path" });
+  const learnCard = stepList.locator(":scope > li").filter({ hasText: STEP_KEYS.learn }).first();
+  await expect(stepList.locator(":scope > li").first()).toContainText(STEP_KEYS.learn);
+  await expect(learnCard).toContainText("Done");
+  // LR-06 prints the fold's own reason as the card's one state sentence, so the fixed `done` note is
+  // now the fallback for a fold that gave no reason; the card still reports the step's state, and the
+  // page's own account of the two documents below keeps the note's claim that it is not a skill state.
+  await expect(learnCard).toContainText("The learn step's own reading was recorded.");
   await expect(shown.getByText("Practising: 1 skill")).toBeVisible();
   await expect(shown).toContainText("skill:deterministic-fixtures");
-  // The demonstrated row links the record that proved it, and no other row offers evidence.
-  const demonstratedHeader = shown.getByRole("rowheader", { name: "Demonstrated: 1 skill" });
-  await expect(demonstratedHeader).toBeVisible();
-  // The row header is the row's first cell, so the evidence it reports is read from that row.
-  const demonstratedRow = shown.locator("tr").filter({ hasText: "Demonstrated: 1 skill" });
-  await expect(demonstratedRow).toContainText("evidence:01a5b0c0-a000-7000-8000-000000000001");
-  // Every other row states that no record supports it, so evidence is never borrowed across rows.
+  // The demonstrated group links the record that proved it, and no other group offers evidence. It
+  // is one list item headed by its own count, so its evidence is read from that group, not a row.
+  const demonstratedGroup = shown
+    .getByRole("heading", { level: 3, name: "Demonstrated: 1 skill" })
+    .locator("xpath=ancestor::li[1]");
+  await expect(demonstratedGroup).toBeVisible();
+  await expect(demonstratedGroup).toContainText(
+    "evidence:01a5b0c0-a000-7000-8000-000000000001",
+  );
+  // Every other group states that no record supports it, so evidence is never borrowed across groups.
   await expect(shown).toContainText("No evidence record supports this state, so none is shown.");
   await expect(shown.locator("dt:text-is(\"Needs review\")")).toBeVisible();
   // The two documents the page read are stated as two, with their own pins.
   const pins = page.getByRole("region", { name: "How these two documents were read" });
   await expect(factValue(pins, "Path version")).toHaveText("1");
   await expect(factValue(pins, "Goal version")).toHaveText("3");
+  await expect(pins).toContainText(
+    "a completed step cannot be read as a demonstrated skill",
+  );
   await expectOnlyOwnStorage(page, [], "/app/journey/path");
   await audit(page, "the path after one assessment");
 });
@@ -986,7 +1059,12 @@ test("test_the_whole_journey_holds_at_375_px_with_reduced_motion", async ({ page
   };
 
   /**
-   * Measures the page it is handed.
+   * Measures the page it is handed with every disclosure opened.
+   *
+   * A closed disclosure keeps its controls out of the tab order and gives them no box, which is
+   * deliberate behaviour rather than a keyboard defect. Each closed disclosure under the main
+   * landmark is therefore opened before the scan, so the controls the page can expose are still
+   * proved to fit and to take focus, and the ones that were closed are restored afterwards.
    * @returns The document width, the offending controls and every moving element.
    */
   const measure = (): Promise<Widths> =>
@@ -1011,9 +1089,16 @@ test("test_the_whole_journey_holds_at_375_px_with_reduced_motion", async ({ page
       const main = document.querySelector("main");
       const outside: string[] = [];
       const unfocusable: string[] = [];
+      const wasClosed: HTMLDetailsElement[] = [];
       if (main === null) {
         outside.push("the page rendered no main landmark");
       } else {
+        for (const disclosure of main.querySelectorAll("details")) {
+          if (!disclosure.open) {
+            disclosure.open = true;
+            wasClosed.push(disclosure);
+          }
+        }
         for (const control of main.querySelectorAll("button, a[href], input, select, textarea")) {
           if (!(control instanceof HTMLElement)) {
             continue;
@@ -1054,9 +1139,16 @@ test("test_the_whole_journey_holds_at_375_px_with_reduced_motion", async ({ page
           moving.push(element.tagName.toLowerCase());
         }
       }
+      // The width is read with every disclosure open, because that is the widest state the page can
+      // render; only then is the page left the way the reader had it.
+      const scrollWidth = document.documentElement.scrollWidth;
+      const clientWidth = document.documentElement.clientWidth;
+      for (const disclosure of wasClosed) {
+        disclosure.open = false;
+      }
       return {
-        scrollWidth: document.documentElement.scrollWidth,
-        clientWidth: document.documentElement.clientWidth,
+        scrollWidth,
+        clientWidth,
         outside,
         unfocusable,
         moving: [...new Set(moving)],
@@ -1127,9 +1219,9 @@ test("test_the_whole_journey_holds_at_375_px_with_reduced_motion", async ({ page
   await expectFits("the progress page", "Progress");
 
   await page.goto("/app/journey/notebook");
-  await expect(page.getByRole("heading", { level: 1, name: "Notebook and tutor" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: ACTIVITY.title })).toBeVisible();
   await expect(page.getByRole("region", { name: "Lesson" })).toBeVisible();
-  await expectFits("the notebook page", "Notebook and tutor");
+  await expectFits("the notebook page", ACTIVITY.title);
 
   await page.goto("/app/journey/export");
   await expect(page.getByRole("heading", { level: 1, name: "Export" })).toBeVisible();

@@ -30,6 +30,13 @@
  * one page would make a screen reader read a refusal twice. A failure additionally moves focus to the
  * editor's own error summary, whose entry links to the control the change was made on.
  *
+ * **The add path is one labelled disclosure.** The search and its result list fold behind "Add a
+ * skill from the reviewed catalogue", so the removal list — the part that states what each removal
+ * costs — stays in the open. The disclosure is a native `<details>`/`<summary>`: Enter and Space
+ * toggle it without script, folding it takes the field out of the tab order, and opening it moves no
+ * focus. It starts expanded, because adding is the editor's other half and a learner who came here to
+ * add a target should not have to open a second control first; one press folds it away.
+ *
  * The search is a combobox over the reviewed catalogue, following the control the skill profile step
  * publishes: only `accepted` entries are offered, the count is a live region, the active option is
  * named by `aria-activedescendant` so focus stays in the field, and Enter chooses. The catalogue is
@@ -493,83 +500,92 @@ export function GapEditor({
         </div>
       )}
 
-      <div className={styles.field}>
-        <label className={styles.label} htmlFor={searchId}>
-          Find a reviewed skill to add
-        </label>
-        <input
-          aria-activedescendant={
-            showList && activeIndex >= 0 && results[activeIndex] !== undefined
-              ? `${listId}-option-${fieldSegmentOf(results[activeIndex].id)}`
-              : undefined
-          }
-          aria-autocomplete="list"
-          aria-controls={showList ? listId : undefined}
-          aria-describedby={`${searchId}-hint ${countId}`}
-          aria-expanded={showList}
-          autoComplete="off"
-          className={styles.input}
-          disabled={busy}
-          id={searchId}
-          name="gap-editor-skill-search"
-          onChange={(event) => {
-            setListOpen(true);
-            setSearch(event.target.value);
-          }}
-          onKeyDown={onSearchKeyDown}
-          role="combobox"
-          type="search"
-          value={search}
-        />
-        <p className={styles.hint} id={`${searchId}-hint`}>
-          Only reviewed skills are offered, and each skill can be a target once. The search matches a
-          name and its definition on this device; nothing is invented for a query that finds none.
-        </p>
-        <p aria-live="polite" className={styles.hint} id={countId}>
-          {countSentence()}
-        </p>
-        {catalogue.state.kind === "failed" ? (
-          <div className={styles.notice}>
-            <p>
-              The reviewed skill catalogue could not be read, so no skill can be added here. Removing
-              a target still works, and nothing was changed.
+      {/* The add path folds behind this summary; the removal list below it stays in the open. */}
+      <details className={styles.disclosure} open>
+        <summary className={styles.disclosureSummary}>
+          Add a skill from the reviewed catalogue
+        </summary>
+        <div className={styles.disclosureBody}>
+          <div className={styles.field}>
+            <label className={styles.label} htmlFor={searchId}>
+              Find a reviewed skill to add
+            </label>
+            <input
+              aria-activedescendant={
+                showList && activeIndex >= 0 && results[activeIndex] !== undefined
+                  ? `${listId}-option-${fieldSegmentOf(results[activeIndex].id)}`
+                  : undefined
+              }
+              aria-autocomplete="list"
+              aria-controls={showList ? listId : undefined}
+              aria-describedby={`${searchId}-hint ${countId}`}
+              aria-expanded={showList}
+              autoComplete="off"
+              className={styles.input}
+              disabled={busy}
+              id={searchId}
+              name="gap-editor-skill-search"
+              onChange={(event) => {
+                setListOpen(true);
+                setSearch(event.target.value);
+              }}
+              onKeyDown={onSearchKeyDown}
+              role="combobox"
+              type="search"
+              value={search}
+            />
+            <p className={styles.hint} id={`${searchId}-hint`}>
+              Only reviewed skills are offered, and each skill can be a target once. The search matches
+              a name and its definition on this device; nothing is invented for a query that finds
+              none.
             </p>
-            <div className={styles.actions}>
-              <button className={styles.secondaryButton} onClick={catalogue.retry} type="button">
-                Try reading the catalogue again
-              </button>
-            </div>
-          </div>
-        ) : null}
-        {showList ? (
-          <ul
-            aria-label="Reviewed skills this goal may ask for"
-            className={styles.searchResults}
-            id={listId}
-            role="listbox"
-          >
-            {results.map((entry, index) => (
-              <li
-                aria-selected={index === activeIndex}
-                className={styles.searchResult}
-                id={`${listId}-option-${fieldSegmentOf(entry.id)}`}
-                key={entry.id}
-                onClick={() => {
-                  chooseEntry(entry);
-                }}
-                onMouseDown={(event) => {
-                  // The press must not take focus off the field, or the list would close under it.
-                  event.preventDefault();
-                }}
-                role="option"
+            <p aria-live="polite" className={styles.hint} id={countId}>
+              {countSentence()}
+            </p>
+            {catalogue.state.kind === "failed" ? (
+              <div className={styles.notice}>
+                <p>
+                  The reviewed skill catalogue could not be read, so no skill can be added here.
+                  Removing a target still works, and nothing was changed.
+                </p>
+                <div className={styles.actions}>
+                  <button className={styles.secondaryButton} onClick={catalogue.retry} type="button">
+                    Try reading the catalogue again
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {showList ? (
+              <ul
+                aria-label="Reviewed skills this goal may ask for"
+                className={styles.searchResults}
+                id={listId}
+                role="listbox"
               >
-                <span className={styles.searchResultLabel}>{entry.label}</span>
-                <span className={styles.hint}>{entry.definition}</span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </div>
+                {results.map((entry, index) => (
+                  <li
+                    aria-selected={index === activeIndex}
+                    className={styles.searchResult}
+                    id={`${listId}-option-${fieldSegmentOf(entry.id)}`}
+                    key={entry.id}
+                    onClick={() => {
+                      chooseEntry(entry);
+                    }}
+                    onMouseDown={(event) => {
+                      // The press must not take focus off the field, or the list would close under it.
+                      event.preventDefault();
+                    }}
+                    role="option"
+                  >
+                    <span className={styles.searchResultLabel}>{entry.label}</span>
+                    <span className={styles.hint}>{entry.definition}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        </div>
+      </details>
 
       {pending === null ? null : (
         <div className={styles.notice}>
@@ -582,7 +598,7 @@ export function GapEditor({
           </p>
           <div className={styles.actions}>
             <button
-              className={styles.button}
+              className={styles.secondaryButton}
               disabled={busy || csrfToken === null}
               onClick={() => {
                 void send(pending);

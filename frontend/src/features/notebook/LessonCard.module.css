@@ -1,14 +1,15 @@
 /*
- * The lesson card inside the tutor column: a context line, a disclosure and the lesson body.
+ * The lesson card inside the tutor column: its disclosure controls, the reading and the exercise.
  *
  * Every colour, radius and font comes from the shell's design tokens, so the card inherits the
  * page's palette rather than redefining one. No state is carried by colour alone: the disclosure's
- * state is a word in its label and a sentence beside it, the rubric's flags are printed tokens, and
- * nothing here animates, so no reduced-motion branch is needed.
+ * state is a word in its label and a sentence beside it, and nothing here animates, so no
+ * reduced-motion branch is needed.
  *
  * The card is one column at every width. Its headings start at `h2` because the page owns the only
- * `h1`, and a criterion's title is an `h3` under the rubric's `h2`, so the outline stays sequential
- * when the card is collapsed and when it is open.
+ * `h1` and its header owns the rubric's own `h2`, so the outline stays sequential when the card is
+ * collapsed and when it is open. The card carries no rubric, no version pin and no identifier: one
+ * copy of each lives in the page header.
  */
 
 .card {
@@ -21,47 +22,10 @@
   background-color: var(--roleward-surface);
 }
 
-.context {
+.controls {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-}
-
-.contextLine {
-  margin-block: 0;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
-.contextTerm {
-  font-weight: 600;
-}
-
-/* The published pins, as a labelled pair list so a term and its value are read as one fact. */
-.facts {
-  display: grid;
-  gap: 0.25rem 1rem;
-  margin-block: 0;
-}
-
-@media (min-width: 34rem) {
-  .facts {
-    grid-template-columns: minmax(11rem, max-content) 1fr;
-    align-items: baseline;
-  }
-}
-
-.fact {
-  display: contents;
-}
-
-.factTerm {
-  font-weight: 600;
-}
-
-.factValue {
-  margin-block: 0;
-  overflow-wrap: anywhere;
 }
 
 .actions {
@@ -118,58 +82,4 @@
 .regionTitle {
   margin-block: 0;
   font-size: 1rem;
-}
-
-.notice {
-  margin-block: 0;
-  line-height: 1.55;
-  color: var(--roleward-text-muted);
-}
-
-.statusLine {
-  margin-block: 0;
-  line-height: 1.55;
-}
-
-.mono {
-  font-family: var(--roleward-font-mono);
-  overflow-wrap: anywhere;
-}
-
-.badge {
-  display: inline-block;
-  padding-inline: 0.4rem;
-  padding-block: 0.05rem;
-  border: 1px solid var(--roleward-border);
-  border-radius: var(--roleward-radius);
-  background-color: var(--roleward-surface-muted);
-  font-family: var(--roleward-font-mono);
-  font-size: 0.9rem;
-}
-
-.criteria {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  margin-block: 0;
-  padding-inline-start: 0;
-  list-style: none;
-}
-
-.criterion {
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--roleward-border);
-  border-radius: var(--roleward-radius);
-  background-color: var(--roleward-surface-muted);
-  list-style: none;
-}
-
-.criterionTitle {
-  margin-block: 0 0.35rem;
-  font-size: 0.95rem;
-  line-height: 1.5;
-}
-
-.criterionFlags {
-  margin-block: 0 0.35rem;
 }

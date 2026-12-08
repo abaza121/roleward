@@ -36,6 +36,7 @@ from fastapi.testclient import TestClient
 from roleward.api.app import create_app
 from roleward.api.routes import (
     analysis,
+    analysis_operations,
     assessment,
     auth,
     catalog,
@@ -125,6 +126,7 @@ MOUNTED_ROUTERS: Final[tuple[APIRouter, ...]] = (
     journeys.router,
     inputs.router,
     analysis.router,
+    analysis_operations.router,
     review.router,
     plans.router,
     notebook.router,
@@ -143,6 +145,7 @@ PROTECTED_ROUTERS: Final[tuple[APIRouter, ...]] = (
     journeys.router,
     inputs.router,
     analysis.router,
+    analysis_operations.router,
     review.router,
     plans.router,
     notebook.router,
@@ -179,6 +182,7 @@ UNSAFE_MOUNTED_PATHS: Final[tuple[tuple[str, str], ...]] = (
     ("POST", f"/api/v1/journeys/{A_JOURNEY}/activities/{AN_ACTIVITY}/prepare"),
     ("POST", f"/api/v1/journeys/{A_JOURNEY}/activities/{AN_ACTIVITY}/lessons"),
     ("POST", f"/api/v1/journeys/{A_JOURNEY}/notebook/sources"),
+    ("POST", f"/api/v1/journeys/{A_JOURNEY}/analysis-operations"),
     ("POST", f"/api/v1/journeys/{A_JOURNEY}/attempts"),
     ("POST", f"/api/v1/journeys/{A_JOURNEY}/export"),
     ("DELETE", f"/api/v1/journeys/{A_JOURNEY}"),

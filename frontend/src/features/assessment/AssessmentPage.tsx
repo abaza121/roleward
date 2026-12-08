@@ -29,6 +29,13 @@
  * from that list (0 with no review of that kind, 1 with one). A stale refusal shows both versions
  * and one explicit reload, and the original judgement stays readable beside the review.
  *
+ * **The sequence is stated once.** The ready view opens with one ordered list naming the five steps
+ * — write the answer, read the criteria, submit the attempt, read the rubric feedback, then retry
+ * or review — and the list carries no control, no promise of a pass and no score. The rubric stays
+ * before the attempt form, the attempt region is labelled in those words, and a judgement states
+ * that the feedback is on this attempt only, so a retry reads as a new filed attempt rather than an
+ * edit of the earlier one.
+ *
  * **States are announced.** One live region states what the page is doing; a refusal is an alert
  * that receives focus; the rubric, the form, the judgement, the frozen material and the review area
  * are labelled regions under one top-level heading, and every control is reached with the keyboard.
@@ -114,6 +121,18 @@ const RETRY_HINTS: Readonly<Record<Stage, string>> = {
   feedback:
     "Reloading reads the review list again. Nothing is submitted and the judgement stays as it was.",
 };
+
+/**
+ * The five steps of the assessment handoff in the learner's words, in the order the page presents
+ * them. The list names the order only: it promises no pass, states no score and carries no control.
+ */
+const ASSESSMENT_SEQUENCE: readonly string[] = [
+  "Write your answer in your own words.",
+  "Read the criteria the answer is judged against.",
+  "Submit this attempt.",
+  "Read the rubric feedback on the attempt.",
+  "Choose whether to retry or to review what was filed.",
+];
 
 /**
  * Builds the signature of one submission: everything the request body carries.
@@ -221,6 +240,34 @@ function statusSentence(state: {
 }
 
 /**
+ * Renders the one stated order of the assessment handoff, above the frozen target.
+ *
+ * The list is the page's only statement of that order and holds no control, so it cannot be read as
+ * an action or as a promise of a pass. Everything below it is the same frozen target, rubric,
+ * attempt form and judgement this page already rendered.
+ * @returns The labelled "How this works" region.
+ */
+function AssessmentSequence(): JSX.Element {
+  const headingId = useId();
+
+  return (
+    <section className={styles.section} aria-labelledby={headingId}>
+      <h2 className={styles.sectionTitle} id={headingId}>
+        How this works
+      </h2>
+      <p className={styles.body}>
+        One attempt is written, submitted and then judged against the rubric below, in this order:
+      </p>
+      <ol className={styles.sequence}>
+        {ASSESSMENT_SEQUENCE.map((step) => (
+          <li key={step}>{step}</li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+/**
  * Renders the assessment page, or the honest state that precedes it.
  *
  * @returns The assessment page: the frozen target, the rubric, the form, the judgement and the
@@ -233,6 +280,7 @@ export function AssessmentPage(): JSX.Element {
   const csrfToken = session?.csrf_token ?? null;
   const prefix = useId();
   const titleId = `${prefix}-title`;
+  const attemptTitleId = `${prefix}-attempt`;
   const alertRef = useRef<HTMLDivElement>(null);
   const keys = useRef(new Map<string, string>());
   const inFlight = useRef(false);
@@ -643,6 +691,7 @@ export function AssessmentPage(): JSX.Element {
         </EmptyState>
       ) : (
         <>
+          <AssessmentSequence />
           <TargetSummary target={target} />
           <RubricPanel rubric={target.rubric} />
           {/* The rubric renders without a session, but a request needs the in-memory CSRF token. */}
@@ -663,22 +712,29 @@ export function AssessmentPage(): JSX.Element {
             </EmptyState>
           ) : (
             <>
-              <AttemptForm
-                assistance={assistance}
-                attemptNumber={displayedAttempt?.attempt_number ?? 1}
-                blockedReason={blockedReason}
-                busy={phase !== "ready"}
-                onAssistanceChange={setAssistance}
-                onResponseChange={setResponse}
-                onSubmit={() => void submit()}
-                response={response}
-                newAttempt={displayedAttempt !== null}
-                judgedAttempt={
-                  judged !== null &&
-                  displayedAttempt !== null &&
-                  judged.attempt_id === displayedAttempt.id
-                }
-              />
+              {/* The attempt region is labelled in the sequence's words, and the form inside it
+                  keeps its own heading, fields, assistance choice and submit name unchanged. */}
+              <section className={styles.section} aria-labelledby={attemptTitleId}>
+                <h2 className={styles.sectionTitle} id={attemptTitleId}>
+                  Your attempt
+                </h2>
+                <AttemptForm
+                  assistance={assistance}
+                  attemptNumber={displayedAttempt?.attempt_number ?? 1}
+                  blockedReason={blockedReason}
+                  busy={phase !== "ready"}
+                  onAssistanceChange={setAssistance}
+                  onResponseChange={setResponse}
+                  onSubmit={() => void submit()}
+                  response={response}
+                  newAttempt={displayedAttempt !== null}
+                  judgedAttempt={
+                    judged !== null &&
+                    displayedAttempt !== null &&
+                    judged.attempt_id === displayedAttempt.id
+                  }
+                />
+              </section>
               <p aria-live="polite" className={styles.status} role="status">
                 {sentence}
               </p>
