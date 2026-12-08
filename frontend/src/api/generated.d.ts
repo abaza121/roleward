@@ -345,13 +345,13 @@ export interface paths {
         };
         /**
          * Read the latest analysis operation of one kind
-         * @description Read the newest analysis operation of one kind for the journey, which is how a client reattaches after a reload without a stored handle. The `kind` query selects `job` or `review`; the answer is the same closed summary the status route publishes. A journey that holds no operation of that kind answers the ordinary 404 failure envelope rather than an invented empty document, and a foreign or unknown journey answers identically.
+         * @description Read the newest analysis operation of one kind for the journey, which is how a client reattaches after a reload without a stored handle. The `kind` query selects `job` or `review`; the answer is the same closed summary the status route publishes. A journey that holds no operation of that kind answers the ordinary 404 failure envelope rather than an invented empty document, and a foreign or unknown journey answers identically. A deployment with an installed timing profile may also state the operation's optional UTC `estimated_finish_at`.
          */
         get: operations["readLatestJourneyAnalysisOperation"];
         put?: never;
         /**
          * Queue one job or review analysis operation
-         * @description Queue one analysis operation over the saved inputs it names: one saved advert for a `job`, or one saved advert and one saved candidate for a `review`. The exact input versions are pinned and a queued operation is committed in one transaction before the answer is written, so the request returns as soon as the work is durable — no analysis runs inside it. The request must carry an Idempotency-Key; a replay with the same key and body answers 202 with the same handle and its current state, and the same key with another body is a 409. The answer carries the closed operation summary and a Location header addressing the status route, which is uncacheable.
+         * @description Queue one analysis operation over the saved inputs it names: one saved advert for a `job`, or one saved advert and one saved candidate for a `review`. The exact input versions are pinned and a queued operation is committed in one transaction before the answer is written, so the request returns as soon as the work is durable — no analysis runs inside it. The request must carry an Idempotency-Key; a replay with the same key and body answers 202 with the same handle and its current state, and the same key with another body is a 409. The answer carries the closed operation summary and a Location header addressing the status route, which is uncacheable. When the deployment installed a timing profile that published this exact configuration, the summary also states an optional UTC `estimated_finish_at`; without one the member is absent.
          */
         post: operations["startJourneyAnalysisOperation"];
         delete?: never;
@@ -369,7 +369,7 @@ export interface paths {
         };
         /**
          * Read one analysis operation's summary
-         * @description Read one admitted analysis operation by the run identifier its start answered with: the closed state, revision, pinned input versions, the stage entries that apply, whether a retry may continue it, its closed error code and the run whose result the existing detail route can read. Every member is metadata; the document carries no source text, prompt, model answer or provider payload. A foreign or unknown identifier is the ordinary 404 and the response is uncacheable.
+         * @description Read one admitted analysis operation by the run identifier its start answered with: the closed state, revision, pinned input versions, the stage entries that apply, whether a retry may continue it, its closed error code and the run whose result the existing detail route can read. Every member is metadata; the document carries no source text, prompt, model answer or provider payload. An active operation whose exact configuration the deployment's installed timing profile published also states its optional UTC `estimated_finish_at`, computed from the admitted instant the row recorded; a terminal or uncalibrated operation omits it. A foreign or unknown identifier is the ordinary 404 and the response is uncacheable.
          */
         get: operations["readJourneyAnalysisOperation"];
         put?: never;
@@ -1533,9 +1533,14 @@ export interface components {
          *         error_code: Closed failure code the row records, or `None` while it records none.
          *         result_run_id: Run whose authoritative result the existing detail route can read, or `None`
          *             until a stage committed one.
+         *         estimated_finish_at: Expected instant this run's validated result becomes available, or
+         *             `None` when no estimate applies to it. Optional, so a legacy reply and an older client
+         *             stay compatible and an uncalibrated deployment simply omits it.
          */
         AnalysisOperationDocument: {
             error_code?: components["schemas"]["ErrorCode"] | null;
+            /** Estimated Finish At */
+            estimated_finish_at?: string | null;
             /** Inputs */
             inputs: components["schemas"]["InputVersionDocument"][];
             kind: components["schemas"]["AnalysisOperationKind"];

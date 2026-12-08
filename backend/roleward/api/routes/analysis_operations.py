@@ -63,6 +63,39 @@ accepted. `result_run_id` names the run the operation's authoritative result was
 the job stage's run for a `job` operation, the `gaps` stage's run for a `review` — and is `None`
 until that stage is complete or partial, so a client never reads a result that does not exist.
 
+The finish estimate is optional, scoped metadata
+-----------------------------------------------
+`estimated_finish_at` is one optional UTC instant: the admitted time plus the expected duration the
+profile this process loaded at startup publishes for the operation's exact execution fingerprint. It
+describes admitted time through expected availability of a validated result and nothing else — it
+gives no stage, dispatch, reuse, retry, ordering or completion a value to compare against, and no
+handler reads it back.
+
+It is computed from two stored facts rather than from the request: the run's own admitted instant,
+which the queue row recorded when it was admitted, and the profile's expected duration, which the
+process read once at startup. Two polls of one saved run with an unchanged profile therefore answer
+the same absolute instant, and a retry states its own — the new attempt carries a new run identity
+and a new admitted instant, so it never inherits the prior attempt's deadline.
+
+The member is omitted, never guessed: for a terminal or unknown run, for a deployment with no
+profile, when the deployment states no model identifier, and when the profile published no group for
+this exact fingerprint — an estimate measured under other pins is not an estimate of this run.
+Because the member is optional, a stored reply from before it existed and an older client that does
+not read it stay compatible.
+
+The fingerprint is the deployment's, not a half-recorded run's
+--------------------------------------------------------------
+A queued attempt records its pins and the model it resolved only when it starts executing, so a
+status document cannot reconstruct the executed run's fingerprint before that. It therefore states
+the fingerprint this deployment's runs *will* record: the queued execution mode this router always
+admits in, the model identifier the composition publishes for its gateway (the committed scripted
+record in fixture mode), the policy, prompt and output-schema pins the analysis modules ship, and
+for a review the serial child chain the application ships — the two-way overlap is an off-by-default
+experiment whose strategy no admitted row records. Every one of those values comes from a versioned
+constant the run pin itself is built from, so the estimate and the eventual run cannot describe two
+different executions, and a deployment whose profile was calibrated for anything else publishes no
+estimate rather than a number measured under other conditions.
+
 Latest by kind, and the documented 404
 --------------------------------------
 The collection read requires `kind` and answers the newest operation of that family for the journey.
@@ -91,7 +124,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import aclosing
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Final, Literal, Self, cast
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
@@ -99,19 +133,34 @@ from pydantic import AwareDatetime, Field, ValidationError, model_validator
 from sqlalchemy import Engine
 from starlette.concurrency import run_in_threadpool
 
+from roleward.adapters.llm.capabilities import SCRIPTED_CAPABILITIES
 from roleward.adapters.persistence.sqlite.analysis_work_items import (
     RETRYABLE_WORK_STATES,
     WorkItemPhase,
     WorkItemStage,
     WorkItemState,
 )
-from roleward.api.analysis import InputVersionDocument
+from roleward.api.analysis import (
+    ANALYSIS_GATEWAY_ATTRIBUTE,
+    ANALYST_PROMPT_VERSION,
+    GAP_PROMPT_VERSION,
+    InputVersionDocument,
+)
 from roleward.api.analysis_operations import (
     AdmissionRequest,
     AnalysisOperationAdmission,
     AnalysisOperationKind,
     AnalysisOperationSummary,
     StoredOperation,
+)
+from roleward.api.analysis_timing import (
+    ANALYSIS_TIMING_PROFILE_ATTRIBUTE,
+    AnalysisTimingProfile,
+    ExecutionMode,
+    PromptPins,
+    TimingFingerprint,
+    TimingOperationKind,
+    profile_estimate,
 )
 from roleward.api.auth import application_engine
 from roleward.api.errors import INVALID_REQUEST_MESSAGE, FailureEnvelope
@@ -124,6 +173,8 @@ from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.contracts.ids import JourneyId, RunId, SourceId
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import RecordStore
+from roleward.engine.runtime import gap_analysis, job_analysis
+from roleward.engine.runtime.analysis_split import Strategy
 from roleward.engine.runtime.errors import ErrorDetails, NotFoundFailure, ValidationFailure
 from roleward.engine.runtime.facade import SAFE_FIELD_PATTERN
 
@@ -182,6 +233,62 @@ RESULT_READY_STATES: Final[frozenset[WorkItemState]] = frozenset(
 #: States a new attempt may continue; the registry's own `RETRYABLE_WORK_STATES` is the rule, so a
 #: status read and the explicit retry route cannot state two different eligibilities.
 RETRYABLE_STATES: Final[frozenset[WorkItemState]] = RETRYABLE_WORK_STATES
+
+#: States an `estimated_finish_at` may describe: the run is still waiting or still working.
+#:
+#: Every other state is terminal — a completed attempt needs no deadline, a failed one has nothing
+#: left to wait for — and a state outside the closed vocabulary is unknown, so neither may carry a
+#: deadline that implies work is still in progress.
+ACTIVE_STATES: Final[frozenset[WorkItemState]] = frozenset(
+    {WorkItemState.QUEUED, WorkItemState.RUNNING}
+)
+
+#: Execution mode every operation this router admits runs in.
+#:
+#: A start commits a queue membership and answers; a worker claims the row later. That is the queued
+#: mode the timing fingerprint states, not the inline request mode the synchronous routes use.
+QUEUED_EXECUTION_MODE: Final[ExecutionMode] = ExecutionMode.QUEUED
+
+#: Strategy an admitted review's estimate is composed under.
+#:
+#: The application ships the serial chain and the two-way overlap is an off-by-default experiment
+#: that a deployment opts into. A claimed review row does not record which strategy its children ran
+#: under, so the estimate states the strategy every deployment falls back to and the profile answers
+#: nothing when it published no serial group.
+SHIPPED_REVIEW_STRATEGY: Final[Strategy] = Strategy.SERIAL
+
+#: Prompt pins each operation kind's run records, so an estimate's fingerprint is that run's own.
+#:
+#: The analysis service writes these values onto the run pin it opens before any model call: a job
+#: analysis applies the job policy at the analyst prompt and its own output schema, and a review
+#: runs the two analyst extractions and the gap classification under the gap policy and schema.
+#: Stating them from the same versioned constants keeps the published estimate and the recorded run
+#: pin from describing two different executions.
+EXECUTION_PINS: Final[Mapping[AnalysisOperationKind, PromptPins]] = {
+    "job": PromptPins(
+        policy_version=job_analysis.POLICY_VERSION,
+        prompt_versions=(ANALYST_PROMPT_VERSION,),
+        output_schema_version=job_analysis.OUTPUT_SCHEMA_VERSION,
+    ),
+    "review": PromptPins(
+        policy_version=gap_analysis.POLICY_VERSION,
+        prompt_versions=(ANALYST_PROMPT_VERSION, ANALYST_PROMPT_VERSION, GAP_PROMPT_VERSION),
+        output_schema_version=gap_analysis.GAP_ANALYST_TASK.output_schema_version,
+    ),
+}
+
+#: Timing group an operation kind belongs to.
+TIMING_KINDS: Final[Mapping[AnalysisOperationKind, TimingOperationKind]] = {
+    "job": TimingOperationKind.JOB,
+    "review": TimingOperationKind.REVIEW,
+}
+
+#: Review strategy the estimate states per kind: none for a job, the shipped serial chain for a
+#: review, whose three child stages are what its expected duration measures.
+STRATEGIES: Final[Mapping[AnalysisOperationKind, Strategy | None]] = {
+    "job": None,
+    "review": SHIPPED_REVIEW_STRATEGY,
+}
 
 #: Safe message the start route carries when the request declared another media type.
 MEDIA_TYPE_MESSAGE: Final[str] = (
@@ -341,6 +448,26 @@ START_REQUEST_BODY: Final[dict[str, object]] = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class AnalysisTimingConfiguration:
+    """The optional estimate configuration one request reads, and the model its runs record.
+
+    Both members are process-wide facts the application composed before the first request, so
+    building this value opens no file, contacts nothing and reads no clock. It is deliberately not a
+    profile or a gateway: a handler can compose one fingerprint and ask one question, and nothing
+    else about the deployment reaches the response.
+
+    Attributes:
+        profile: The immutable profile composition loaded at startup, or `None` when the setting is
+            unset or empty, or the configured document was refused — which is also the rollback.
+        model: Resolved model identifier the deployment's analysis runs are recorded under, or
+            `None` when it states none, so no exact fingerprint can be composed at all.
+    """
+
+    profile: AnalysisTimingProfile | None
+    model: str | None
+
+
 class AnalysisOperationStep(StrictModel):
     """One applicable stage of an operation, as the registry records it.
 
@@ -378,6 +505,9 @@ class AnalysisOperationDocument(StrictModel):
         error_code: Closed failure code the row records, or `None` while it records none.
         result_run_id: Run whose authoritative result the existing detail route can read, or `None`
             until a stage committed one.
+        estimated_finish_at: Expected instant this run's validated result becomes available, or
+            `None` when no estimate applies to it. Optional, so a legacy reply and an older client
+            stay compatible and an uncalibrated deployment simply omits it.
     """
 
     run_id: RunId
@@ -390,6 +520,12 @@ class AnalysisOperationDocument(StrictModel):
     retryable: bool
     error_code: ErrorCode | None = None
     result_run_id: RunId | None = None
+    # An absent estimate is an absent member, not a `null`: the member is optional in the contract,
+    # so a reply written before it existed and one written without a profile stay identical, and no
+    # client has to special-case a value that means "no deadline".
+    estimated_finish_at: AwareDatetime | None = Field(
+        default=None, exclude_if=lambda estimate: estimate is None
+    )
 
 
 class AnalysisOperationEnvelope(StrictModel):
@@ -432,6 +568,50 @@ def analysis_operation_clock() -> Callable[[], datetime]:
     return _utc_now
 
 
+def analysis_timing_configuration(request: Request) -> AnalysisTimingConfiguration:
+    """Read the optional estimate configuration this application composed at startup.
+
+    The read is the app-safe accessor the other mounted surfaces use: composition publishes the two
+    values on `application.state` before any router is included, and a deployment that publishes
+    neither answers exactly as an unconfigured one does. No file is opened here and no adapter is
+    built, so a status poll costs one attribute read rather than a composition.
+
+    Args:
+        request: Current request, whose application holds the values composition published.
+
+    Returns:
+        The profile this process loaded, or `None` when the setting is unset, empty or its document
+        was refused, beside the resolved model identifier the deployment's runs record.
+    """
+    profile: object = getattr(request.app.state, ANALYSIS_TIMING_PROFILE_ATTRIBUTE, None)
+    return AnalysisTimingConfiguration(
+        profile=profile if isinstance(profile, AnalysisTimingProfile) else None,
+        model=_recorded_model(getattr(request.app.state, ANALYSIS_GATEWAY_ATTRIBUTE, None)),
+    )
+
+
+def _recorded_model(gateway: object) -> str | None:
+    """Return the model identifier this deployment's analysis runs are recorded under.
+
+    Args:
+        gateway: The live gateway composition published on the application, or `None` for a fixture
+            deployment, whose runs record the committed scripted capability record.
+
+    Returns:
+        The declared model identifier, or `None` when the composition publishes something that
+        states none and when the record's value is blank. A blank identifier is not a model, so it
+        is treated as unknown: the estimate is then omitted rather than composed against a
+        fingerprint no recorded run could match.
+    """
+    if gateway is None:
+        return SCRIPTED_CAPABILITIES.model
+    capabilities = getattr(gateway, "capabilities", None)
+    if not callable(capabilities):
+        return None
+    model = getattr(capabilities(), "model", None)
+    return model if isinstance(model, str) and model.strip() else None
+
+
 @router.post(
     f"/{{journey_id}}/{OPERATIONS_SEGMENT}",
     response_model=AnalysisOperationEnvelope,
@@ -446,7 +626,9 @@ def analysis_operation_clock() -> Callable[[], datetime]:
         "runs inside it. The request must carry an Idempotency-Key; a replay with the same key and "
         "body answers 202 with the same handle and its current state, and the same key with "
         "another body is a 409. The answer carries the closed operation summary and a Location "
-        "header addressing the status route, which is uncacheable."
+        "header addressing the status route, which is uncacheable. When the deployment installed a "
+        "timing profile that published this exact configuration, the summary also states an "
+        "optional UTC `estimated_finish_at`; without one the member is absent."
     ),
     openapi_extra={"requestBody": START_REQUEST_BODY},
     responses={
@@ -467,6 +649,7 @@ async def start_journey_analysis_operation(
     store: Annotated[RecordStore, Depends(analysis_record_store)],
     clock: Annotated[Callable[[], datetime], Depends(analysis_operation_clock)],
     admission: Annotated[AnalysisOperationAdmission, Depends(analysis_operation_admission)],
+    timing: Annotated[AnalysisTimingConfiguration, Depends(analysis_timing_configuration)],
 ) -> AnalysisOperationEnvelope:
     """Queue one analysis operation inside the authenticated owner's journey.
 
@@ -483,6 +666,7 @@ async def start_journey_analysis_operation(
         store: Scope-filtered record store the journey guard reads.
         clock: Source of the admitted instant, resolved once per request.
         admission: The admission boundary bound to the application's engine.
+        timing: The optional estimate configuration this process composed at startup.
 
     Returns:
         The success envelope with the operation summary, uncacheable, plus the `Location` header
@@ -511,7 +695,7 @@ async def start_journey_analysis_operation(
     stored = await run_in_threadpool(
         _admit, admission, scope, _admission_request(start), idempotency_key, clock()
     )
-    document = _document(stored)
+    document = _document(stored, timing)
     response.headers[LOCATION_HEADER] = _operation_path(scope, document.run_id)
     response.headers[CACHE_CONTROL_HEADER] = NO_STORE
     return AnalysisOperationEnvelope(result=document)
@@ -527,7 +711,9 @@ async def start_journey_analysis_operation(
         "reattaches after a reload without a stored handle. The `kind` query selects `job` or "
         "`review`; the answer is the same closed summary the status route publishes. A journey "
         "that holds no operation of that kind answers the ordinary 404 failure envelope rather "
-        "than an invented empty document, and a foreign or unknown journey answers identically."
+        "than an invented empty document, and a foreign or unknown journey answers identically. A "
+        "deployment with an installed timing profile may also state the operation's optional UTC "
+        "`estimated_finish_at`."
     ),
     responses={
         401: {"model": FailureEnvelope, "description": UNAUTHENTICATED_RESPONSE_DESCRIPTION},
@@ -543,6 +729,7 @@ def read_latest_journey_analysis_operation(
         Query(description="Operation family to read the newest operation of: `job` or `review`."),
     ],
     admission: Annotated[AnalysisOperationAdmission, Depends(analysis_operation_admission)],
+    timing: Annotated[AnalysisTimingConfiguration, Depends(analysis_timing_configuration)],
 ) -> AnalysisOperationEnvelope:
     """Read the newest operation of one kind inside the caller's journey.
 
@@ -552,6 +739,7 @@ def read_latest_journey_analysis_operation(
         kind: Operation family selected by the required query; the closed pair is validated by the
             request, so a missing or unknown family is a `422` and never a silent default.
         admission: The admission boundary whose scoped read decides visibility.
+        timing: The optional estimate configuration this process composed at startup.
 
     Returns:
         The success envelope with the newest operation's summary, uncacheable.
@@ -567,7 +755,7 @@ def read_latest_journey_analysis_operation(
     if stored is None:
         raise NotFoundFailure()
     response.headers[CACHE_CONTROL_HEADER] = NO_STORE
-    return AnalysisOperationEnvelope(result=_document(stored))
+    return AnalysisOperationEnvelope(result=_document(stored, timing))
 
 
 @router.get(
@@ -580,7 +768,10 @@ def read_latest_journey_analysis_operation(
         "closed state, revision, pinned input versions, the stage entries that apply, whether a "
         "retry may continue it, its closed error code and the run whose result the existing detail "
         "route can read. Every member is metadata; the document carries no source text, prompt, "
-        "model answer or provider payload. A foreign or unknown identifier is the ordinary 404 and "
+        "model answer or provider payload. An active operation whose exact configuration the "
+        "deployment's installed timing profile published also states its optional UTC "
+        "`estimated_finish_at`, computed from the admitted instant the row recorded; a terminal or "
+        "uncalibrated operation omits it. A foreign or unknown identifier is the ordinary 404 and "
         "the response is uncacheable."
     ),
     responses={
@@ -594,6 +785,7 @@ def read_journey_analysis_operation(
     response: Response,
     scope: Annotated[Scope, Depends(journey_scope)],
     admission: Annotated[AnalysisOperationAdmission, Depends(analysis_operation_admission)],
+    timing: Annotated[AnalysisTimingConfiguration, Depends(analysis_timing_configuration)],
 ) -> AnalysisOperationEnvelope:
     """Read one admitted operation's current summary inside the caller's journey.
 
@@ -602,6 +794,7 @@ def read_journey_analysis_operation(
         response: Response the no-store header is attached to.
         scope: Owner and journey the session and the path prove.
         admission: The admission boundary whose scoped read decides visibility.
+        timing: The optional estimate configuration this process composed at startup.
 
     Returns:
         The success envelope with the operation summary, uncacheable.
@@ -616,7 +809,7 @@ def read_journey_analysis_operation(
     """
     stored = admission.read(scope, run_id)
     response.headers[CACHE_CONTROL_HEADER] = NO_STORE
-    return AnalysisOperationEnvelope(result=_document(stored))
+    return AnalysisOperationEnvelope(result=_document(stored, timing))
 
 
 @router.post(
@@ -653,6 +846,7 @@ async def retry_journey_analysis_operation(
     idempotency_key: IdempotencyKeyHeader,
     clock: Annotated[Callable[[], datetime], Depends(analysis_operation_clock)],
     admission: Annotated[AnalysisOperationAdmission, Depends(analysis_operation_admission)],
+    timing: Annotated[AnalysisTimingConfiguration, Depends(analysis_timing_configuration)],
 ) -> AnalysisOperationEnvelope:
     """Queue one explicit retry of the operation the path names.
 
@@ -668,6 +862,7 @@ async def retry_journey_analysis_operation(
         idempotency_key: `Idempotency-Key` header value that makes the retry replayable.
         clock: Source of the retry instant, resolved once per request.
         admission: The admission boundary bound to the application's engine.
+        timing: The optional estimate configuration this process composed at startup.
 
     Returns:
         The success envelope with the handle this retry answers with, uncacheable, plus the
@@ -684,7 +879,7 @@ async def retry_journey_analysis_operation(
             without the session's `X-CSRF-Token`; both are raised before this handler runs.
     """
     stored = await run_in_threadpool(_retry, admission, scope, run_id, idempotency_key, clock())
-    document = _document(stored)
+    document = _document(stored, timing)
     response.headers[LOCATION_HEADER] = _operation_path(scope, document.run_id)
     response.headers[CACHE_CONTROL_HEADER] = NO_STORE
     return AnalysisOperationEnvelope(result=document)
@@ -775,16 +970,20 @@ def _admission_request(start: AnalysisOperationStartRequest) -> AdmissionRequest
     )
 
 
-def _document(stored: StoredOperation) -> AnalysisOperationDocument:
+def _document(
+    stored: StoredOperation, timing: AnalysisTimingConfiguration
+) -> AnalysisOperationDocument:
     """Render one stored operation as the closed summary this module publishes.
 
     Args:
         stored: Operation read back from the registry, with the stages it published.
+        timing: The optional estimate configuration this process composed at startup.
 
     Returns:
         The status document: identity, closed state, revision, instant, pinned inputs, applicable
-        stages, the retry statement, the closed error code and the result link. Every value comes
-        from the queue row or its run's pins, so no member can carry private text.
+        stages, the retry statement, the closed error code, the result link and the optional finish
+        estimate. Every value comes from the queue row, its run's pins or the profile composition,
+        so no member can carry private text.
     """
     summary = stored.summary
     steps = _steps(stored)
@@ -799,7 +998,46 @@ def _document(stored: StoredOperation) -> AnalysisOperationDocument:
         retryable=summary.state in RETRYABLE_STATES,
         error_code=summary.error_code,
         result_run_id=_result_run_id(summary, steps),
+        estimated_finish_at=_estimated_finish_at(summary, timing),
     )
+
+
+def _estimated_finish_at(
+    summary: AnalysisOperationSummary, timing: AnalysisTimingConfiguration
+) -> datetime | None:
+    """Return the expected availability of this run's validated result, or `None`.
+
+    Three facts have to hold, and each one is a reason to omit rather than guess: the run is still
+    active, the deployment states the model its runs are recorded under, and the profile it loaded
+    published a duration for this operation's exact execution fingerprint. The instant is the
+    row's own admitted time plus that duration, so it describes this attempt — a retry carries a
+    new run and a new admitted instant — and two reads of an unchanged run and profile answer the
+    same absolute instant instead of one that drifts with request time.
+
+    Args:
+        summary: Operation the estimate is published for, with the admitted instant its queue row
+            recorded.
+        timing: The optional estimate configuration this process composed at startup.
+
+    Returns:
+        The UTC instant, or `None` for a terminal or unknown state, an unconfigured deployment and
+        an operation whose fingerprint the profile did not publish.
+    """
+    if timing.profile is None or timing.model is None or summary.state not in ACTIVE_STATES:
+        return None
+    fingerprint = TimingFingerprint(
+        kind=TIMING_KINDS[summary.kind],
+        execution_mode=QUEUED_EXECUTION_MODE,
+        model=timing.model,
+        pins=EXECUTION_PINS[summary.kind],
+        review_strategy=STRATEGIES[summary.kind],
+    )
+    seconds = profile_estimate(timing.profile, fingerprint)
+    if seconds is None:
+        # The profile published no group for these pins, so no held-out evidence describes this
+        # run's wait. An estimate measured under other pins would be a guess dressed as a signal.
+        return None
+    return summary.created_at + timedelta(seconds=seconds)
 
 
 def _steps(stored: StoredOperation) -> dict[str, AnalysisOperationStep]:
