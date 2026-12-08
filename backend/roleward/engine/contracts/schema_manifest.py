@@ -3,11 +3,12 @@
 `SCHEMA_SETS` is the only source of truth for what `roleward.dev export-schemas` writes and what the
 drift test compares, so a model or enum cannot be silently left out of the committed set. Every set
 has its own directory and manifest: `schema/v1/` holds the frozen v1 contracts, `schema/v2/` holds
-the additive contracts the F-03 claim event published beside them, and `schema/v3/` holds the
-additive I2–I4 contracts plan §7.1 froze. The rendering is byte-deterministic: sorted keys,
-two-space indent, UTF-8 and exactly one trailing newline. `schema_drift` reports missing, stale and
-unexpected files without writing anything, while `write_schema_set` is the only function that
-touches a generated directory.
+the additive contracts the F-03 claim event published beside them, `schema/v3/` holds the additive
+I2–I4 contracts plan §7.1 froze, `schema/v4/` holds the additive I5 goal-layer contracts, and
+`schema/v5/` holds the gap record's version-3 document. The rendering is byte-deterministic: sorted
+keys, two-space indent, UTF-8 and exactly one trailing newline. `schema_drift` reports missing,
+stale and unexpected files without writing anything, while `write_schema_set` is the only function
+that touches a generated directory.
 
 v1 is frozen rather than regenerated. Publishing v2 or v3 added a directory and a manifest entry and
 never rewrote a committed v1 byte, so an existing v1 document keeps decoding exactly as before; a
@@ -35,6 +36,15 @@ the live `ErrorCode`; the live vocabulary is v2's `schema/v2/ErrorCodeV2.json`, 
 `CONTRACT_FILE_NAME_OVERRIDES` so the live class keeps its own name while the two version sets still
 share no file name. A v1 reader therefore sees exactly the codes it always saw, and a v2 reader opts
 in to the two transport codes CP9 added.
+
+A contract that is published but can no longer be re-rendered is frozen as a whole document.
+`schema/v1/GapRecord.json` and `schema/v2/GapAnalysis.json` both embed the closed
+gap-classification vocabulary, and ADR-017 decision 2 widens that vocabulary with a sixth member
+while the gap record moves to wire version 3. Re-rendering either file would rewrite a published
+version's grammar, and deleting either would take away a version stored rows still declare, so each
+is pinned as a `FrozenSchemaDocument` carrying the SHA-256 it published: the drift check proves the
+committed bytes are still those bytes, and the writer refuses to regenerate or remove them. The
+live grammar publishes only in `schema/v5/GapAnalysis.json`.
 """
 
 from __future__ import annotations
@@ -161,7 +171,7 @@ from .planning import (
     WeekLoad,
 )
 from .profile import CandidateProfileVersion, Experience, ProfileCorrection
-from .requirements import GapRecord, JobSnapshot, Requirement
+from .requirements import JobSnapshot, Requirement
 from .research import ProposedResearchQuery, ResearchQueryProposal
 from .scope import Scope
 from .skill_profile import ProfileSkill, SelfReportedLevel, SkillProfileVersion
@@ -185,6 +195,9 @@ SCHEMA_V3_DIRECTORY: Final[Path] = SCHEMA_ROOT / "v3"
 #: Committed schema directory for the fourth publication set, added by the I5 goal-layer freeze.
 SCHEMA_V4_DIRECTORY: Final[Path] = SCHEMA_ROOT / "v4"
 
+#: Committed schema directory for the fifth publication set, added by the gap record's version 3.
+SCHEMA_V5_DIRECTORY: Final[Path] = SCHEMA_ROOT / "v5"
+
 #: Ordinal of the I2–I4 publication set, which is also its `v3` directory label.
 #:
 #: Not a wire contract version: every model in the set declares the unchanged
@@ -204,8 +217,20 @@ I2_I4_SET_VERSION: Final[Literal[3]] = 3
 #: compared against another set's directory.
 I5_SET_VERSION: Final[Literal[4]] = 4
 
+#: Ordinal of the gap record's version-3 publication set, which is also its `v5` directory label.
+#:
+#: Not a wire contract version, unlike `CLAIM_SCHEMA_VERSION`: the directory keeps the next free
+#: ordinal because the earlier ordinals belong to the I2–I4 and I5 publication sets, while the
+#: document inside declares `gap_analysis.GAP_ANALYSIS_SCHEMA_VERSION` of 3. The value exists
+#: because a schema directory and its manifest entry need a distinct ordinal: `manifest_entries` and
+#: the drift report qualify a file by it, and two sets must never share one.
+GAP_ANALYSIS_SET_VERSION: Final[Literal[5]] = 5
+
 #: A contract that is exported as one JSON Schema file.
-type SchemaTarget = type[StrictModel] | type[StrEnum] | FrozenEnumContract
+type SchemaTarget = type[StrictModel] | type[StrEnum] | FrozenEnumContract | FrozenSchemaDocument
+
+#: A schema target the exporter can render from its live contract.
+type RenderableSchemaTarget = type[StrictModel] | type[StrEnum] | FrozenEnumContract
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,6 +271,64 @@ class FrozenEnumContract:
 V1_ERROR_CODE_SCHEMA: Final[FrozenEnumContract] = FrozenEnumContract(
     name="ErrorCode",
     values=V1_ERROR_CODES,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenSchemaDocument:
+    """A published schema document pinned by digest rather than rendered from its live contract.
+
+    A closed vocabulary grows, and a record gains a version. Either event changes what the live
+    model renders, while the document already published must keep the bytes a consumer reads: the
+    contract version a published file declares is that file's grammar, so rewriting it would
+    retroactively change what an accepted document meant. This target therefore pins the published
+    file by SHA-256 and carries no rendering. It stays in its version's export list, so the manifest
+    still names it, the meta document still reports it and the drift check still guards it; only the
+    writer refuses to regenerate it, which is what freezing means.
+
+    A document is frozen in place of the two alternatives: re-rendering the live contract (which
+    would rewrite a published version's file) and deleting the file (which would take away a
+    version a stored record still declares).
+
+    Attributes:
+        name: Contract name. The committed file is `<name>.json` and a live export of the same
+            contract renders under the same name, so an inventory keeps one spelling per contract.
+        sha256: Lowercase SHA-256 of the canonical committed bytes, line endings normalised to LF,
+            exactly as `schema_digest` measures a rendered contract.
+    """
+
+    name: str
+    sha256: str
+
+    @property
+    def __name__(self) -> str:
+        """Return the contract name, answering the manifest's name protocol like a class target.
+
+        `describe_contracts` reports every exported contract by `__name__`, so a frozen document
+        must answer the same way a model or enum class does and the contract inventory must not
+        shift because a document became frozen.
+
+        Returns:
+            The contract name, which is also the document's `title` and file stem.
+        """
+        return self.name
+
+
+#: The frozen v1 `GapRecord` document. ADR-017 decision 2 adds a sixth gap classification, and
+#: `GapClassification` is embedded in this document's `$defs`, so exporting the live `GapRecord`
+#: would rewrite a published v1 file. The digest is the committed v1 document exactly as the frozen
+#: v1 set holds it, which is what every writer and gate reproduces from then on.
+GAP_RECORD_V1_SCHEMA: Final[FrozenSchemaDocument] = FrozenSchemaDocument(
+    name="GapRecord",
+    sha256="efac90c9913dc76d8ca52ee40468829feb9db62018246bba5b161e8945bd9a0a",
+)
+
+#: The frozen v2 `GapAnalysis` document. The record itself moves to contract version 3, which is a
+#: new document in a new set; the version-2 document keeps the five-class grammar it published, so a
+#: consumer that reads `schema/v2/GapAnalysis.json` still gets a version-2 grammar.
+GAP_ANALYSIS_V2_SCHEMA: Final[FrozenSchemaDocument] = FrozenSchemaDocument(
+    name="GapAnalysis",
+    sha256="a62e6e65916688e1c92efa9c12157bb6ca1c67cb90e2b863e25b127cdacc1cc0",
 )
 
 #: File name a contract publishes under when its class name would collide across versions.
@@ -312,7 +395,7 @@ SCHEMA_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     CandidateProfileVersion,
     JobSnapshot,
     Requirement,
-    GapRecord,
+    GAP_RECORD_V1_SCHEMA,
     LearningObjective,
     Activity,
     PlanWeek,
@@ -334,11 +417,12 @@ SCHEMA_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
 #: that can carry a `claim:` endpoint; the frozen v1 `Relation` keeps its own file and grammar, so a
 #: consumer that names a v1 contract cannot receive a document with a v2 endpoint pattern.
 #:
-#: `GapAnalysis` is the second version event: IDD §5.2's gap projection with the typed basis and
-#: pinned lineage plan §5's candidate-evidence decision requires. It shares the `gap:<uuid7>`
-#: record identity with the frozen v1 `GapRecord`, so `gap_analysis.GAP_ANALYSIS_SCHEMA_VERSION`
-#: names the version this set publishes and the store selects between the two models from the
-#: version each stored payload declares.
+#: `GapAnalysis` published its version-2 document here: IDD §5.2's gap projection with the typed
+#: basis and pinned lineage plan §5's candidate-evidence decision requires. It shares the
+#: `gap:<uuid7>` record identity with the frozen v1 `GapRecord`. The version-3 document of the same
+#: record publishes in `schema/v5/` under the same file name, so this entry is the frozen
+#: `GAP_ANALYSIS_V2_SCHEMA` target: a version-2 reader keeps the grammar it was published with, and
+#: the store selects the model from the version each stored payload declares.
 #:
 #: `ErrorCode` is CP9's version event: the live vocabulary gained `PAYLOAD_TOO_LARGE` and
 #: `UNSUPPORTED_MEDIA_TYPE`, so the sixteen-value grammar publishes here as `ErrorCodeV2.json` while
@@ -347,7 +431,7 @@ SCHEMA_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
 SCHEMA_V2_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     CompetencyClaim,
     RelationV2,
-    GapAnalysis,
+    GAP_ANALYSIS_V2_SCHEMA,
     ErrorCode,
 )
 
@@ -477,6 +561,15 @@ SCHEMA_I5_EXPORTS: Final[tuple[SchemaTarget, ...]] = (
     NotebookNoteList,
 )
 
+#: Every contract exported to `schema/v5/` — the gap record's version-3 document.
+#:
+#: ADR-017 decision 2 adds a sixth gap classification, which is a wire version event for the same
+#: `gap:<uuid7>` record: `GapAnalysis` declares version 3 and publishes here. The documents that
+#: embed the five-member vocabulary cannot be re-rendered — `schema/v1/GapRecord.json` and
+#: `schema/v2/GapAnalysis.json` are frozen at their published bytes — so this set is the only place
+#: the live grammar publishes, and no v1, v2, v3 or v4 file moves.
+SCHEMA_GAP_ANALYSIS_EXPORTS: Final[tuple[SchemaTarget, ...]] = (GapAnalysis,)
+
 
 @dataclass(frozen=True, slots=True)
 class SchemaSet:
@@ -532,12 +625,20 @@ SCHEMA_I5_SET: Final[SchemaSet] = SchemaSet(
     exports=SCHEMA_I5_EXPORTS,
 )
 
+#: The gap record's version-3 publication set: one document, published beside a frozen v2 copy.
+SCHEMA_GAP_ANALYSIS_SET: Final[SchemaSet] = SchemaSet(
+    version=GAP_ANALYSIS_SET_VERSION,
+    directory=SCHEMA_V5_DIRECTORY,
+    exports=SCHEMA_GAP_ANALYSIS_EXPORTS,
+)
+
 #: Every committed set, in the order `export-schemas` writes them.
 SCHEMA_SETS: Final[tuple[SchemaSet, ...]] = (
     SCHEMA_V1_SET,
     SCHEMA_V2_SET,
     SCHEMA_I2_I4_SET,
     SCHEMA_I5_SET,
+    SCHEMA_GAP_ANALYSIS_SET,
 )
 
 
@@ -634,11 +735,13 @@ def _render_enum(name: str, values: Sequence[str]) -> str:
     return _render_json(document)
 
 
-def render_schema(target: SchemaTarget) -> str:
+def render_schema(target: RenderableSchemaTarget) -> str:
     """Render one exported contract to deterministic JSON Schema text.
 
     Args:
-        target: A `StrEnum` vocabulary, a frozen enum grammar, or a `StrictModel` contract.
+        target: A `StrEnum` vocabulary, a frozen enum grammar, or a `StrictModel` contract. A frozen
+            document is excluded from this parameter type: it has no rendering, so the caller that
+            wants every published file reads `render_schema_set` and the frozen entries beside it.
 
     Returns:
         Canonical JSON text for the contract's validation schema.
@@ -649,7 +752,7 @@ def render_schema(target: SchemaTarget) -> str:
         return _render_enum(
             target.__name__, [member.value for member in target.__members__.values()]
         )
-    # `SchemaTarget` admits only the three contract kinds, so the remaining branch is a model.
+    # The parameter type excludes the frozen document, so the remaining branch is a model.
     model_document: dict[str, object] = dict(target.model_json_schema(mode="validation"))
     model_document["$schema"] = JSON_SCHEMA_DIALECT
     return _render_json(model_document)
@@ -659,17 +762,25 @@ def schema_digest(target: SchemaTarget) -> str:
     """Return the SHA-256 of one contract's canonical committed bytes.
 
     Args:
-        target: Contract class listed in one `SchemaSet`.
+        target: Contract listed in one `SchemaSet`: a live class, a frozen grammar or a frozen
+            document.
 
     Returns:
-        Lowercase hex digest of the UTF-8 text `render_schema` produces, so the value is independent
-        of the platform that wrote the file and of a checkout's line-ending policy.
+        For a renderable contract, the lowercase hex digest of the UTF-8 text `render_schema`
+        produces, so the value is independent of the platform that wrote the file and of a
+        checkout's line-ending policy. For a frozen document, the digest the manifest pinned when
+        that version published it, which is the same measure of the same bytes.
     """
+    if isinstance(target, FrozenSchemaDocument):
+        return target.sha256
     return hashlib.sha256(render_schema(target).encode("utf-8")).hexdigest()
 
 
 def render_schema_set(schema_set: SchemaSet) -> dict[str, str]:
-    """Render every contract of one committed version to its file content.
+    """Render every live contract of one committed version to its file content.
+
+    A frozen document is not rendered and so does not appear here; its committed bytes are compared
+    by `schema_drift` against the digest the manifest records.
 
     Args:
         schema_set: Version and manifest whose contracts are rendered.
@@ -677,7 +788,11 @@ def render_schema_set(schema_set: SchemaSet) -> dict[str, str]:
     Returns:
         Mapping of file name to canonical JSON text, sorted by file name.
     """
-    rendered = {export_name(target): render_schema(target) for target in schema_set.exports}
+    rendered = {
+        export_name(target): render_schema(target)
+        for target in schema_set.exports
+        if not isinstance(target, FrozenSchemaDocument)
+    }
     return dict(sorted(rendered.items()))
 
 
@@ -701,8 +816,28 @@ def manifest_entries() -> tuple[SchemaEntry, ...]:
     return tuple(sorted(entries, key=lambda entry: (entry.version, entry.name)))
 
 
+def _frozen_documents(schema_set: SchemaSet) -> dict[str, FrozenSchemaDocument]:
+    """Index one version's frozen documents by committed file name.
+
+    Args:
+        schema_set: Version and manifest whose frozen documents are collected.
+
+    Returns:
+        File name to frozen document, for the entries `render_schema_set` deliberately omits.
+    """
+    return {
+        export_name(target): target
+        for target in schema_set.exports
+        if isinstance(target, FrozenSchemaDocument)
+    }
+
+
 def schema_drift(schema_set: SchemaSet, directory: Path | None = None) -> tuple[str, ...]:
-    """Compare one version's schema directory with a fresh export without writing anything.
+    """Compare one version's schema directory with what the manifest publishes.
+
+    A live contract is compared byte for byte with a fresh rendering. A frozen document has no
+    rendering, so its committed bytes are compared with the digest the manifest pinned when that
+    version published it: editing a frozen file is drift exactly as editing a rendered one is.
 
     Args:
         schema_set: Version and manifest whose contracts are compared.
@@ -711,10 +846,11 @@ def schema_drift(schema_set: SchemaSet, directory: Path | None = None) -> tuple[
 
     Returns:
         Sorted problem descriptions prefixed with the version (`v1/`, `v2/`) and `missing`, `stale`
-        or `unexpected`; empty when the directory is exactly what a fresh export writes.
+        or `unexpected`; empty when the directory is what the manifest publishes.
     """
     target_directory = schema_set.directory if directory is None else directory
     rendered = render_schema_set(schema_set)
+    frozen = _frozen_documents(schema_set)
     prefix = f"{schema_set.label}/"
     problems: list[str] = []
     for name in sorted(rendered):
@@ -726,10 +862,19 @@ def schema_drift(schema_set: SchemaSet, directory: Path | None = None) -> tuple[
         committed = path.read_bytes().replace(b"\r\n", b"\n")
         if committed != rendered[name].encode("utf-8"):
             problems.append(f"stale {prefix}{name}")
+    for frozen_name, frozen_document in sorted(frozen.items()):
+        path = target_directory / frozen_name
+        if not path.is_file():
+            problems.append(f"missing {prefix}{frozen_name}")
+            continue
+        committed_digest = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        if committed_digest != frozen_document.sha256:
+            problems.append(f"stale {prefix}{frozen_name}")
+    published = set(rendered) | set(frozen)
     for path in sorted(target_directory.glob("*.json")):
-        if path.name not in rendered:
+        if path.name not in published:
             problems.append(f"unexpected {prefix}{path.name}")
-    return tuple(problems)
+    return tuple(sorted(problems))
 
 
 def schema_sets_drift() -> tuple[str, ...]:
@@ -748,13 +893,17 @@ def schema_sets_drift() -> tuple[str, ...]:
 def write_schema_set(schema_set: SchemaSet, directory: Path | None = None) -> SchemaExportSummary:
     """Write one version's fresh export to a directory, leaving identical files untouched.
 
+    A frozen document is never written and never removed: its published bytes are the artefact, so
+    this function neither regenerates it nor deletes it, and only `schema_drift` may report it.
+
     Args:
         schema_set: Version and manifest whose contracts are written.
         directory: Directory to write; defaults to the version's committed directory and is created
             when absent.
 
     Returns:
-        Summary of written, unchanged and removed file names for that version.
+        Summary of written, unchanged and removed file names for that version. A frozen document
+        appears in neither tuple, because the writer does not touch it either way.
 
     Raises:
         OSError: If the directory or a file cannot be read or written; the developer CLI lets it
@@ -773,9 +922,10 @@ def write_schema_set(schema_set: SchemaSet, directory: Path | None = None) -> Sc
             continue
         path.write_bytes(content)
         written.append(name)
+    published = set(rendered) | set(_frozen_documents(schema_set))
     removed: list[str] = []
     for stale_path in sorted(target_directory.glob("*.json")):
-        if stale_path.name in rendered:
+        if stale_path.name in published:
             continue
         stale_path.unlink()
         removed.append(stale_path.name)

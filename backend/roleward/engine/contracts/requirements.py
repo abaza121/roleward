@@ -20,6 +20,12 @@ report look more certain than the data supports:
   conditions required") and is deliberately outside the evidence-backed set, so it never reads as
   mastery. The classification vocabulary has no mastery or proficiency member at all.
 
+ADR-017 decision 2 adds a sixth classification, `suspected`: what a model may say when it believes a
+requirement is probably not covered and cannot assert it. It is a work queue entry asking for
+verification, not a claim, so it asserts nothing about coverage, is never evidence-backed, and is
+reachable only from the bases that make no claim (see `gap_analysis.GAP_BASIS_CLASSIFICATIONS`). The
+five IDD §5.2 classes keep exactly their existing meaning.
+
 The explicit/inferred basis comes from Engine Spec §3.2, whose synthetic requirement carries
 `"basis": "explicit"` and a span, and from PRD US-05, which requires "reference to the saved job
 snapshot or an explicit 'inferred' tag". The two are mutually exclusive by construction: an inferred
@@ -95,12 +101,15 @@ class RequirementPriority(StrEnum):
 
 
 class GapClassification(StrEnum):
-    """Classification of one requirement against the candidate (IDD §5.2).
+    """Classification of one requirement against the candidate (IDD §5.2; ADR-017 decision 2).
 
-    All five members are the IDD §5.2 list "supported, transferable/needs validation, partially
-    supported, confirmed learning gap, or unknown"; each value is the snake-case form of that name.
-    The vocabulary is deliberately parallel to, and separate from, `SkillState`: IDD §5.2 keeps gap
-    classification a separate projection, and no member here states a proficiency level.
+    Five of the six members are the IDD §5.2 list "supported, transferable/needs validation,
+    partially supported, confirmed learning gap, or unknown"; each value is the snake-case form of
+    that name. `SUSPECTED` is ADR-017 decision 2's sixth member, and it is not a sixth claim: it
+    records that a model thinks a requirement is probably not covered without asserting it, so it is
+    read as a request for verification rather than as a finding. The vocabulary is deliberately
+    parallel to, and separate from, `SkillState`: IDD §5.2 keeps gap classification a separate
+    projection, and no member here states a proficiency level.
 
     Attributes:
         SUPPORTED: Candidate evidence covers the requirement.
@@ -109,6 +118,9 @@ class GapClassification(StrEnum):
         PARTIALLY_SUPPORTED: Some candidate evidence covers part of the requirement.
         CONFIRMED_LEARNING_GAP: Candidate evidence establishes the gap.
         UNKNOWN: Nothing is asserted; the case where a CV never mentions the skill (IDD §5.1, T04).
+        SUSPECTED: The requirement is probably not covered, but nothing establishes that: it
+            asserts nothing about coverage, is never evidence-backed, and asks the learner to verify
+            the skill rather than treating it as a gap (ADR-017 decision 2).
     """
 
     SUPPORTED = "supported"  # IDD §5.2.
@@ -116,12 +128,15 @@ class GapClassification(StrEnum):
     PARTIALLY_SUPPORTED = "partially_supported"  # IDD §5.2.
     CONFIRMED_LEARNING_GAP = "confirmed_learning_gap"  # IDD §5.2.
     UNKNOWN = "unknown"  # IDD §5.1 "missing mention is unknown"; IDD §5.2; T04.
+    # ADR-017 decision 2: a verification request, never a gap and never a coverage claim.
+    SUSPECTED = "suspected"
 
 
 #: Classifications that assert something about the candidate and therefore need candidate evidence.
 #:
-#: `UNKNOWN` asserts nothing, and `TRANSFERABLE_NEEDS_VALIDATION` is explicitly "Not proof of
-#: competence" (IDD §3.3), so neither is in this set. This is the T04 guard in data form.
+#: `UNKNOWN` asserts nothing, `SUSPECTED` asserts nothing and asks for verification (ADR-017
+#: decision 2), and `TRANSFERABLE_NEEDS_VALIDATION` is explicitly "Not proof of competence"
+#: (IDD §3.3), so none of the three is in this set. This is the T04 guard in data form.
 EVIDENCE_BACKED_GAP_CLASSIFICATIONS: Final[frozenset[GapClassification]] = frozenset(
     {
         GapClassification.SUPPORTED,
@@ -143,8 +158,9 @@ def requires_candidate_evidence(classification: GapClassification) -> bool:
 
     Returns:
         True for `SUPPORTED`, `PARTIALLY_SUPPORTED` and `CONFIRMED_LEARNING_GAP`; False for
-        `UNKNOWN` and `TRANSFERABLE_NEEDS_VALIDATION`, which are the two honest "we do not know
-        this about the candidate" answers (IDD §5.1, §5.2; T04, T05).
+        `UNKNOWN`, `TRANSFERABLE_NEEDS_VALIDATION` and `SUSPECTED`, which are the three honest "we
+        do not know this about the candidate" answers (IDD §5.1, §5.2; T04, T05; ADR-017
+        decision 2).
     """
     return classification in EVIDENCE_BACKED_GAP_CLASSIFICATIONS
 
@@ -274,14 +290,26 @@ class GapRecord(StrictModel):
     def _classification_matches_the_evidence(self) -> Self:
         """Require each classification to be backed by exactly what it claims (T04, T05).
 
+        `SUSPECTED` is refused outright: it is a version-3 classification, and a version-1 record
+        carries no basis, so it cannot say whether the suspicion rests on an inferred transfer or on
+        nothing at all. The five classes the v1 document publishes keep their exact rules.
+
         Returns:
             The validated gap record unchanged.
 
         Raises:
-            ValueError: If an evidence-backed classification carries no candidate evidence, if
-                `unknown` carries evidence, or if the transfer scope is present on the wrong
-                classification or missing from the right one.
+            ValueError: If the classification is the version-3 `suspected`, if an evidence-backed
+                classification carries no candidate evidence, if `unknown` carries evidence, or if
+                the transfer scope is present on the wrong classification or missing from the right
+                one.
         """
+        if self.classification is GapClassification.SUSPECTED:
+            raise ValueError(
+                "suspected is a version-3 gap classification: a version-1 record carries no basis, "
+                "so it cannot record whether the suspicion rests on an inferred transfer or on "
+                "nothing at all, and the v1 document publishes the five classes (ADR-017 "
+                "decision 2)."
+            )
         if requires_candidate_evidence(self.classification):
             if not self.evidence_ids:
                 raise ValueError(

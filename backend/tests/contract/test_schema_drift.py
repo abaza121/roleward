@@ -277,6 +277,14 @@ def test_export_writes_identical_bytes_on_every_run(tmp_path: Path) -> None:
 
 def test_export_removes_a_schema_file_the_manifest_no_longer_lists(tmp_path: Path) -> None:
     """An obsolete committed file is deleted so a directory and its manifest cannot diverge."""
+    # A directory the writer produced is complete only for the live contracts: a frozen document is
+    # never written, so this one is seeded the way a checkout holds it.
+    for frozen_document in schema_manifest.SCHEMA_V1_SET.exports:
+        if isinstance(frozen_document, schema_manifest.FrozenSchemaDocument):
+            committed = schema_manifest.SCHEMA_V1_SET.directory / schema_manifest.export_name(
+                frozen_document
+            )
+            (tmp_path / committed.name).write_bytes(committed.read_bytes())
     obsolete = tmp_path / "RemovedModel.json"
     obsolete.write_bytes(b"{}\n")
     summary = schema_manifest.write_schema_set(schema_manifest.SCHEMA_V1_SET, tmp_path)

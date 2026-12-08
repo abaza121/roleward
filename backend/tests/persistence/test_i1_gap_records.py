@@ -62,6 +62,7 @@ from roleward.api.analysis import (
 from roleward.dev.fixtures import load_scenario
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus, RelationType
 from roleward.engine.contracts.gap_analysis import (
+    GAP_ANALYSIS_SCHEMA_VERSION,
     ClaimVersionRef,
     GapAnalysis,
     GapBasis,
@@ -594,7 +595,7 @@ def test_one_gap_start_writes_the_run_its_analysis_and_one_record_per_finding(
     for record in stored:
         # The contract's own record type and schema version, in the caller's owner and journey.
         assert record.record_type is RecordType.GAP
-        assert record.schema_version == 2
+        assert record.schema_version == GAP_ANALYSIS_SCHEMA_VERSION
         assert (record.owner_id, record.journey_id) == (OWNER_A, JOURNEY_A)
         assert record.version == 1
         assert record.content_hash

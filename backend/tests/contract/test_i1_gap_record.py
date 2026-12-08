@@ -62,11 +62,13 @@ from roleward.engine.contracts.gap_analysis import (
 from roleward.engine.contracts.ids import PersistedId
 from roleward.engine.contracts.knowledge import ContractValidationError, KnowledgeStatus
 from roleward.engine.contracts.requirements import (
+    EVIDENCE_BACKED_GAP_CLASSIFICATIONS,
     GapClassification,
     GapRecord,
     Requirement,
     RequirementBasis,
     RequirementPriority,
+    requires_candidate_evidence,
 )
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.contracts.sources import (
@@ -360,14 +362,14 @@ def test_a_v1_gap_record_still_decodes_and_a_v2_payload_does_not() -> None:
         GapAnalysis.model_validate(stored)
 
 
-def test_the_v2_record_is_the_same_gap_identity_at_a_new_version() -> None:
-    """The analysis addresses `gap:<uuid7>`, declares version 2 and refuses other versions."""
-    assert GAP_ANALYSIS_SCHEMA_VERSION == 2
+def test_the_v3_record_is_the_same_gap_identity_at_a_new_version() -> None:
+    """The analysis addresses `gap:<uuid7>`, declares version 3 and refuses other versions."""
+    assert GAP_ANALYSIS_SCHEMA_VERSION == 3
     assert RecordType.GAP.value == "gap"
     analysis = _analysis()
     assert analysis.id == GAP_ID
-    assert analysis.schema_version == 2
-    for version in (1, 3):
+    assert analysis.schema_version == 3
+    for version in (1, 2, 4):
         with pytest.raises(ValidationError):
             GapAnalysis.model_validate(
                 {**_payload(GapBasis.UNKNOWN, GapClassification.UNKNOWN), "schema_version": version}
@@ -379,14 +381,15 @@ def test_the_v2_record_is_the_same_gap_identity_at_a_new_version() -> None:
         )
 
 
-def test_the_five_classes_and_four_bases_are_closed() -> None:
-    """The vocabularies are exactly the IDD §5.2 classes and the four plan §5 bases, no sixth."""
+def test_the_six_classes_and_four_bases_are_closed() -> None:
+    """The vocabularies are exactly IDD §5.2's five classes plus `suspected`, and four bases."""
     assert set(GapClassification) == {
         GapClassification.SUPPORTED,
         GapClassification.TRANSFERABLE_NEEDS_VALIDATION,
         GapClassification.PARTIALLY_SUPPORTED,
         GapClassification.CONFIRMED_LEARNING_GAP,
         GapClassification.UNKNOWN,
+        GapClassification.SUSPECTED,
     }
     assert {basis.value for basis in GapBasis} == {
         "documented",
@@ -500,6 +503,45 @@ def test_omission_is_unknown_and_never_a_positive_match() -> None:
                 "claim_refs": [{"id": CLAIM_ID, "version": 1}],
             }
         )
+
+
+def test_suspected_is_reachable_only_from_the_bases_that_claim_nothing() -> None:
+    """ADR-017 decision 2: a verification request rests on an inferred transfer or on nothing."""
+    unknown = _analysis(GapBasis.UNKNOWN, GapClassification.SUSPECTED)
+    assert unknown.classification is GapClassification.SUSPECTED
+    assert unknown.claim_refs == ()
+    assert unknown.source_refs == ()
+    assert unknown.transfer_scope is None
+    validate_gap_analysis(unknown, requirement=_requirement(), claims=(), sources=())
+
+    transfer = _analysis(GapBasis.INFERRED_TRANSFER, GapClassification.SUSPECTED)
+    assert transfer.classification is GapClassification.SUSPECTED
+    assert transfer.transfer_scope is not None
+    validate_gap_analysis(
+        transfer,
+        requirement=_requirement(),
+        claims=(_claim(skill_id=RELATED_SKILL_ID),),
+        sources=(_snapshot(),),
+    )
+
+    # A documented or self-reported basis makes a claim, so it cannot state a request for
+    # verification: the pair is outside the closed table.
+    for basis in (GapBasis.DOCUMENTED, GapBasis.SELF_REPORTED):
+        with pytest.raises(ValidationError, match="cannot rest on the"):
+            GapAnalysis.model_validate(_payload(basis, GapClassification.SUSPECTED))
+
+
+def test_suspected_asserts_nothing_so_it_needs_no_claim_and_is_never_positive() -> None:
+    """The sixth class sits outside the evidence-backed and the positive-match sets."""
+    assert requires_candidate_evidence(GapClassification.SUSPECTED) is False
+    assert GapClassification.SUSPECTED not in EVIDENCE_BACKED_GAP_CLASSIFICATIONS
+    assert GapClassification.SUSPECTED not in POSITIVE_GAP_CLASSIFICATIONS
+
+    # `_payload` supplies exactly the support its basis implies, and the unknown basis implies
+    # none: the record validates with no claim and no source behind a suspected finding.
+    suspected = GapAnalysis.model_validate(_payload(GapBasis.UNKNOWN, GapClassification.SUSPECTED))
+    assert suspected.claim_refs == ()
+    assert suspected.source_refs == ()
 
 
 @pytest.mark.parametrize("basis", list(GapBasis))
@@ -755,16 +797,16 @@ def test_the_store_decodes_a_gap_by_its_declared_schema_version() -> None:
     """One record type, two contract versions: the payload's version selects the model."""
     entry = RECORD_MODELS[RecordType.GAP]
     v1 = _v1_record().model_dump(mode="json")
-    v2 = _analysis().model_dump(mode="json")
+    analysis = _analysis().model_dump(mode="json")
 
     assert isinstance(entry.model_validate(v1), GapRecord)
-    assert isinstance(entry.model_validate(v2), GapAnalysis)
+    assert isinstance(entry.model_validate(analysis), GapAnalysis)
 
     for payload in (
-        {**v2, "schema_version": 3},
+        {**analysis, "schema_version": 4},
         {**v1, "schema_version": 0},
         {"id": GAP_ID},
-        {"id": GAP_ID, "schema_version": "2"},
+        {"id": GAP_ID, "schema_version": "3"},
         {"id": GAP_ID, "schema_version": True},
         [GAP_ID],
     ):
@@ -966,10 +1008,20 @@ def test_a_duplicate_scoped_record_is_refused_rather_than_resolved() -> None:
     )
 
 
-def test_the_v2_schema_is_published_beside_the_frozen_v1_set() -> None:
-    """`GapAnalysis.json` is in the v2 manifest and drift-clean, and the v1 set is untouched."""
+def test_the_v2_schema_stays_frozen_at_the_five_classes_it_published() -> None:
+    """The version-2 document keeps its bytes: a sixth class publishes in a later version's file."""
     assert schema_manifest.export_name(GapAnalysis) == "GapAnalysis.json"
-    assert GapAnalysis in schema_manifest.SCHEMA_V2_SET.exports
+    frozen = {
+        schema_manifest.export_name(target): target
+        for target in schema_manifest.SCHEMA_V2_SET.exports
+        if isinstance(target, schema_manifest.FrozenSchemaDocument)
+    }
+    assert "GapAnalysis.json" in frozen
+    committed = (schema_manifest.SCHEMA_V2_DIRECTORY / "GapAnalysis.json").read_bytes()
+    assert (
+        frozen["GapAnalysis.json"].sha256
+        == hashlib.sha256(committed.replace(b"\r\n", b"\n")).hexdigest()
+    )
     assert schema_manifest.schema_drift(schema_manifest.SCHEMA_V2_SET) == ()
     assert schema_manifest.schema_sets_drift() == ()
 
@@ -988,8 +1040,13 @@ def test_the_v2_schema_is_published_beside_the_frozen_v1_set() -> None:
     definitions = _json_object(document.get("$defs"))
     assert definitions is not None
     assert _enum_values(definitions, "GapBasis") == [basis.value for basis in GapBasis]
+    # The published grammar, not today's: `suspected` is a version-3 member and cannot appear here.
     assert _enum_values(definitions, "GapClassification") == [
-        classification.value for classification in GapClassification
+        "supported",
+        "transferable_needs_validation",
+        "partially_supported",
+        "confirmed_learning_gap",
+        "unknown",
     ]
     assert set(properties) == {
         "basis",
@@ -1007,6 +1064,48 @@ def test_the_v2_schema_is_published_beside_the_frozen_v1_set() -> None:
         "transfer_scope",
     }
     assert "evidence_ids" not in properties
+
+
+def test_the_v3_schema_publishes_the_sixth_class_beside_the_frozen_sets() -> None:
+    """`GapAnalysis` at version 3 is a new document; the v2 file and every earlier byte stay."""
+    assert schema_manifest.SCHEMA_GAP_ANALYSIS_SET.version == 5
+    assert schema_manifest.SCHEMA_GAP_ANALYSIS_SET.directory.name == "v5"
+    assert schema_manifest.SCHEMA_GAP_ANALYSIS_SET.exports == (GapAnalysis,)
+    assert schema_manifest.schema_drift(schema_manifest.SCHEMA_GAP_ANALYSIS_SET) == ()
+
+    document = _schema_document("v5", "GapAnalysis.json")
+    assert document.get("$schema") == schema_manifest.JSON_SCHEMA_DIALECT
+    assert document.get("additionalProperties") is False
+    properties = _json_object(document.get("properties"))
+    assert properties is not None
+    version = _json_object(properties.get("schema_version"))
+    assert version == {
+        "const": 3,
+        "default": 3,
+        "title": "Schema Version",
+        "type": "integer",
+    }
+    definitions = _json_object(document.get("$defs"))
+    assert definitions is not None
+    assert _enum_values(definitions, "GapClassification") == [
+        classification.value for classification in GapClassification
+    ]
+    assert "suspected" in (_enum_values(definitions, "GapClassification") or [])
+    assert set(properties) == {
+        "basis",
+        "claim_refs",
+        "classification",
+        "id",
+        "mapping",
+        "objective_ids",
+        "rationale",
+        "requirement",
+        "review_status",
+        "schema_version",
+        "skill_id",
+        "source_refs",
+        "transfer_scope",
+    }
 
 
 def _schema_document(version: str, name: str) -> dict[str, object]:

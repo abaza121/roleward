@@ -1,4 +1,4 @@
-"""The version-2 private gap analysis record (IDD §5.2; plan §5 candidate evidence semantics).
+"""The version-3 private gap analysis record (IDD §5.2; ADR-017 decision 2).
 
 IDD §5.2 keeps a role gap classification "a separate projection" over the five classes supported,
 transferable/needs validation, partially supported, confirmed learning gap and unknown. I0 published
@@ -7,16 +7,20 @@ was written when assessment evidence was the only thing a gap could rest on. Pla
 evidence decision (option A at CP7) separates two questions the v1 record fused:
 
 * **Classification** — how far candidate experience covers one requirement. Still the five IDD §5.2
-  classes, unchanged.
+  classes, unchanged, plus ADR-017 decision 2's `suspected` verification request.
 * **Basis** — what the analysis actually rests on: a documented claim, an inferred transfer, the
   learner's own report, or nothing at all. This is a closed independent field, never derived from
   the classification and never derived by it.
 
-The version-2 record, `GapAnalysis`, is the same `gap:<uuid7>` record at contract version 2 rather
-than a second identifier space: a stored gap keeps one identity, and version 1 and version 2 rows of
-it decode through the two models the store registers for that identifier space. `GapRecord` is
-untouched — no field added, narrowed or renamed — so every v1 document decodes exactly as it did,
-and `schema/v1/GapRecord.json` keeps its bytes while this contract publishes `schema/v2/`.
+The versioned record, `GapAnalysis`, is the same `gap:<uuid7>` record at a later contract version
+rather than a second identifier space: a stored gap keeps one identity, and each version row of it
+decodes through the model the store registers for that version. `GapRecord` keeps its fields, its
+version and its evidence rules — no field added, narrowed or renamed — so every v1 document decodes
+exactly as it did; the only addition is that the v1 model refuses the version-3 `suspected` class
+its published document does not carry. Two published documents are frozen, because the sixth
+classification widens a vocabulary both of them embed: `schema/v1/GapRecord.json` and
+`schema/v2/GapAnalysis.json` keep their bytes, and this contract publishes version 3 in
+`schema/v5/`.
 
 Three rules shape the record.
 
@@ -29,17 +33,20 @@ or rubric field, and no `assessed` basis: `extra="forbid"` refuses them rather t
 assessment in a gap projection. Promotion policy stays with I4.
 
 **Omission is unknown, never support.** T04 — "CV omits distributed systems" — must read unknown.
-An unknown basis carries no claim and no source and pairs only with the unknown classification; any
-other pair would report a skill the CV never mentions as a classification the data does not support
-(IDD §5.1).
+An unknown basis carries no claim and no source and pairs only with the unknown classification or
+with `suspected`, the one other answer that asserts nothing; any other pair would report a skill the
+CV never mentions as a classification the data does not support (IDD §5.1; ADR-017 decision 2).
 
 **Transfer stays a hypothesis.** T05 — "CV shows game networking" — is a scoped transfer, not
 mastery. `inferred_transfer` requires a `transfer_scope` (IDD §3.3 makes `TRANSFERABLE_TO` "Not
-proof of competence; conditions required"), cites that edge as its mapping, and pairs only with
-`transferable_needs_validation`, which IDD §5.2 keeps outside the evidence-backed classes. Its
-claims are about the edge's `from_id` — the related ability the transfer starts from — and never
-about the analysed skill, because the documented experience that makes T05 a hypothesis is the
-related one; the analysed skill is only the edge's target, which stays unproven.
+proof of competence; conditions required"), cites that edge as its mapping, and pairs with
+`transferable_needs_validation` or with `suspected`: which of the two an analysis states is how it
+says whether the transfer itself needs validating or whether the requirement may simply be unmet.
+IDD §5.2 keeps `transferable_needs_validation` outside the evidence-backed classes, and `suspected`
+is outside them too, so neither reads as mastery. Its claims are about the edge's `from_id` — the
+related ability the transfer starts from — and never about the analysed skill, because the
+documented experience that makes T05 a hypothesis is the related one; the analysed skill is only
+the edge's target, which stays unproven.
 
 **Lineage is exact.** The record pins the requirement record version, each candidate source
 snapshot's identifier and version, and each competency claim's identifier and version. There is no
@@ -85,12 +92,15 @@ from .requirements import (
 )
 from .sources import SourceSnapshot
 
-#: Wire contract version of the gap analysis record (plan §5 candidate evidence semantics).
+#: Wire contract version of the gap analysis record (ADR-017 decision 2).
 #:
 #: `StrictModel` keeps `CONTRACT_SCHEMA_VERSION` at 1 so the v1 wire documents stay byte-stable; a
 #: gap analysis is the version event that adds a version of the same record rather than moving the
-#: shared one. `schema/v1/GapRecord.json` is untouched and this record publishes in `schema/v2/`.
-GAP_ANALYSIS_SCHEMA_VERSION: Final[Literal[2]] = 2
+#: shared one. Version 2 published the typed basis and pinned lineage; version 3 adds the
+#: `suspected` classification, which widens the vocabulary both `schema/v1/GapRecord.json` and
+#: `schema/v2/GapAnalysis.json` embed. Those two documents therefore stay frozen at their
+#: published bytes and this record publishes in `schema/v5/`.
+GAP_ANALYSIS_SCHEMA_VERSION: Final[Literal[3]] = 3
 
 
 class GapBasis(StrEnum):
@@ -123,7 +133,8 @@ class GapBasis(StrEnum):
 #: These two are the "positive matches" the card refuses without a supporting claim. A
 #: `CONFIRMED_LEARNING_GAP` is deliberately absent: it asserts that experience does *not* cover the
 #: requirement. `TRANSFERABLE_NEEDS_VALIDATION` is absent because IDD §3.3 makes a transfer "Not
-#: proof of competence", and `UNKNOWN` asserts nothing at all (T04).
+#: proof of competence", and `SUSPECTED` and `UNKNOWN` assert nothing at all (T04; ADR-017
+#: decision 2).
 POSITIVE_GAP_CLASSIFICATIONS: Final[frozenset[GapClassification]] = frozenset(
     {
         GapClassification.SUPPORTED,
@@ -136,10 +147,14 @@ POSITIVE_GAP_CLASSIFICATIONS: Final[frozenset[GapClassification]] = frozenset(
 #: The two fields stay separate values — nothing derives one from the other — but a pair outside
 #: this table contradicts itself. A documented claim cannot establish a confirmed learning gap
 #: (documentation states experience, not its absence), a self-report is not documentation (IDD
-#: §5.1), an inferred transfer is exactly `TRANSFERABLE_NEEDS_VALIDATION` and never a supported gap
-#: (T05), and an unknown basis asserts nothing so only `UNKNOWN` can sit beside it (T04).
-#: `CONFIRMED_LEARNING_GAP` remains reachable through a self-report, because a learner may state a
-#: limitation; I4 owns any assessment-backed gap, which would be another contract version.
+#: §5.1), an inferred transfer is `TRANSFERABLE_NEEDS_VALIDATION` or a `SUSPECTED` verification
+#: request and never a supported gap (T05), and an unknown basis asserts nothing so only `UNKNOWN`
+#: or `SUSPECTED` can sit beside it (T04). `SUSPECTED` is reachable from exactly those two bases,
+#: because each of them already says the analysis makes no claim about coverage: a documented claim
+#: or a self-report that produced a suspicion would be a claim the record does not carry (ADR-017
+#: decision 2). `CONFIRMED_LEARNING_GAP` remains reachable through a self-report, because a learner
+#: may state a limitation; I4 owns any assessment-backed gap, which would be another contract
+#: version.
 GAP_BASIS_CLASSIFICATIONS: Final[Mapping[GapBasis, frozenset[GapClassification]]] = (
     MappingProxyType(
         {
@@ -147,7 +162,10 @@ GAP_BASIS_CLASSIFICATIONS: Final[Mapping[GapBasis, frozenset[GapClassification]]
                 {GapClassification.SUPPORTED, GapClassification.PARTIALLY_SUPPORTED}
             ),
             GapBasis.INFERRED_TRANSFER: frozenset(
-                {GapClassification.TRANSFERABLE_NEEDS_VALIDATION}
+                {
+                    GapClassification.TRANSFERABLE_NEEDS_VALIDATION,
+                    GapClassification.SUSPECTED,
+                }
             ),
             GapBasis.SELF_REPORTED: frozenset(
                 {
@@ -156,7 +174,7 @@ GAP_BASIS_CLASSIFICATIONS: Final[Mapping[GapBasis, frozenset[GapClassification]]
                     GapClassification.CONFIRMED_LEARNING_GAP,
                 }
             ),
-            GapBasis.UNKNOWN: frozenset({GapClassification.UNKNOWN}),
+            GapBasis.UNKNOWN: frozenset({GapClassification.UNKNOWN, GapClassification.SUSPECTED}),
         }
     )
 )
@@ -237,19 +255,20 @@ class GapMappingRef(StrictModel):
 
 
 class GapAnalysis(StrictModel):
-    """One requirement analysed against the candidate, at contract version 2.
+    """One requirement analysed against the candidate, at contract version 3.
 
-    This is a new schema version of the `gap:<uuid7>` record `GapRecord` publishes at version 1,
+    This is a later schema version of the `gap:<uuid7>` record `GapRecord` publishes at version 1,
     not a second identifier space: both models are registered for the same stored record type, and
     the version a stored payload declares selects the model that decodes it.
 
     Attributes:
-        schema_version: Wire contract version; always 2 for this record.
+        schema_version: Wire contract version; always 3 for this record.
         id: `gap:<uuid7>` instance identifier, shared with the version-1 record.
         requirement: Requirement identifier and record version this analysis is about.
         skill_id: Canonical skill the requirement maps to, and the target of the mapping edge.
         objective_ids: Learning objectives that cover the requirement, when objectives exist yet.
-        classification: One of the five IDD §5.2 gap classes.
+        classification: One of the six gap classes: IDD §5.2's five plus ADR-017 decision 2's
+            `SUSPECTED`, which asks for verification and asserts nothing.
         basis: What the classification rests on (documented, inferred transfer, self-report or
             unknown), independent of the classification itself.
         rationale: Why this classification and basis hold, including what remains unknown (Engine
@@ -269,7 +288,7 @@ class GapAnalysis(StrictModel):
     # The frozen base declares `Literal[1]`; see `CompetencyClaim.schema_version` for why narrowing
     # it is the version event itself and the single assignment check is suppressed rather than
     # giving the record a second base model that would stop it being a `StrictModel`.
-    schema_version: Literal[2] = GAP_ANALYSIS_SCHEMA_VERSION  # type: ignore[assignment]
+    schema_version: Literal[3] = GAP_ANALYSIS_SCHEMA_VERSION  # type: ignore[assignment]
     id: GapId
     requirement: RequirementVersionRef
     skill_id: SkillId
@@ -559,7 +578,7 @@ def validate_gap_analysis(
     check, not a document defect.
 
     Args:
-        analysis: Validated version-2 gap analysis whose lineage is checked.
+        analysis: Validated version-3 gap analysis whose lineage is checked.
         requirement: The requirement record the caller holds in scope.
         claims: The claims the caller holds in scope; only these may be referenced.
         sources: The source snapshots the caller holds in scope; only these may be referenced.

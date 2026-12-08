@@ -155,6 +155,17 @@ four decisions. The implementation lands on `milestone-relax-restrictions` after
 reviewed and accepted, and until it lands the current behaviour — the four claim rules and the
 costs listed under Context — is what the build does.
 
+**Decision 2 is implemented on `milestone-relax-restrictions`.** `GapClassification` gains
+`suspected`, outside the evidence-backed set so `requires_candidate_evidence` stays False for it;
+`GAP_BASIS_CLASSIFICATIONS` admits it from `inferred_transfer` and `unknown` only, so `documented`
+and `self_reported` still cannot reach it; and `GAP_ANALYSIS_SCHEMA_VERSION` moves to 3, published in
+`schema/v5/GapAnalysis.json`. The two documents that embed the five-member vocabulary,
+`schema/v1/GapRecord.json` and `schema/v2/GapAnalysis.json`, are frozen at their published bytes
+rather than re-rendered, and the version-1 record model refuses the sixth class so the frozen
+document and the live code still agree. Decisions 1, 3 and 4 remain unimplemented, and the
+analysis prompt still offers the model the five classes: `suspected` is reachable through the
+contract before any prompt or client offers it.
+
 ## Revisit trigger
 
 Revisit if a decision here cannot be implemented without weakening one of the four claim rules; if
