@@ -352,6 +352,9 @@ UNSAFE_OPERATIONS: Final[frozenset[tuple[str, str]]] = frozenset(
 )
 
 #: Every member the closed operation summary publishes, and nothing else.
+#:
+#: `estimated_finish_at` is published only for an eligible active run whose deployment installed a
+#: timing profile, so it is a member of the document and never a required one.
 SUMMARY_MEMBERS: Final[frozenset[str]] = frozenset(
     {
         "schema_version",
@@ -365,6 +368,7 @@ SUMMARY_MEMBERS: Final[frozenset[str]] = frozenset(
         "retryable",
         "error_code",
         "result_run_id",
+        "estimated_finish_at",
     }
 )
 
@@ -373,6 +377,7 @@ SUMMARY_REQUIRED: Final[frozenset[str]] = SUMMARY_MEMBERS - {
     "schema_version",
     "error_code",
     "result_run_id",
+    "estimated_finish_at",
 }
 
 #: Every member one published stage entry carries.
@@ -1067,7 +1072,10 @@ def test_the_published_fixture_summary_matches_the_published_contract() -> None:
         assert envelope["schema_version"] == 1
         assert envelope["status"] == "complete", name
         summary = _mapping(envelope["result"])
-        assert set(summary) == summary_members, name
+        # A recorded example states every member the document requires and no member it does not
+        # publish. Equality is not the rule: the finish estimate is optional, so an example of a
+        # deployment with no installed timing profile legitimately omits it.
+        assert SUMMARY_REQUIRED <= set(summary) <= summary_members, name
         assert summary["schema_version"] == 1, name
         assert summary["kind"] in kinds, name
         assert summary["state"] in states, name

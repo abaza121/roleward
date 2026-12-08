@@ -2,15 +2,17 @@
  * Tests of the analysis progress model: the ten behaviours INF-B01 freezes.
  *
  * Every test drives the pure transitions and asserts on the state a screen would render, never on
- * how the module reached it. Nothing here touches a DOM, a fetch, a timer or a fake clock: the one
- * time-dependent helper takes the current instant as an argument. The fixtures are synthetic and
- * carry no learner text, source excerpt or result payload.
+ * how the module reached it. Nothing here touches a DOM, a fetch, a timer or a fake clock: the two
+ * time-dependent helpers take the instant they measure, or the instant the server published, as an
+ * argument. The fixtures are synthetic and carry no learner text, source excerpt or result payload.
  */
 import { describe, expect, it } from "vitest";
 import {
   announcementFor,
   applySummary,
   currentSummary,
+  deadlineForSummary,
+  deadlineOf,
   elapsedLabel,
   gapAllowed,
   intentKeyOf,
@@ -43,8 +45,30 @@ import {
 /** Instant every start in these tests is stamped with. */
 const STARTED_AT = "2026-12-07T10:00:00.000Z";
 
+/** The instant a fixture publishes as the estimate a surface may count down to. */
+const FINISHES_AT = "2026-12-07T10:01:30.000Z";
+
+/** A run identifier no fixture names, standing in for a summary of another operation. */
+const ANOTHER_RUN = "run:01a50000-0009-7000-8000-000000000001";
+
 /** The intent key the job fixtures pin, derived from their own inputs rather than written here. */
 const JOB_INTENT_KEY = intentKeyOf(jobQueued());
+
+/**
+ * Stamps one published instant onto a fixture summary.
+ *
+ * The shared builders deliberately publish no estimate, so a deadline test adds the one optional
+ * member a calibrated deployment would send and leaves every other member of the fixture intact.
+ * @param summary The fixture operation to stamp.
+ * @param finishesAt The instant to publish, or null to state the member explicitly as absent.
+ * @returns A summary carrying that member.
+ */
+function withDeadline(
+  summary: AnalysisOperationSummary,
+  finishesAt: string | null,
+): AnalysisOperationSummary {
+  return { ...summary, estimated_finish_at: finishesAt };
+}
 
 describe("analysisProgress", () => {
   it("test_local_start_reports_pending_before_any_server_summary", () => {
@@ -426,6 +450,205 @@ describe("analysisProgress", () => {
       { schema_version: 1, source_id: expect.any(String), version: 2 },
     ]);
     expect(document.result_run_id).toBe(summary.result_run_id);
+  });
+});
+
+describe("the analysis deadline", () => {
+  it("test_a_durable_summary_publishes_one_parsed_absolute_instant", () => {
+    // Arrange: a running advert operation whose deployment calibrated a finish estimate.
+    const summary = withDeadline(jobRunning("requesting_model", { revision: 6 }), FINISHES_AT);
+
+    // Act: the deadline of the durable state that summary produced.
+    const deadline = deadlineOf(
+      applySummary(startAnalysis("job", JOB_INTENT_KEY, STARTED_AT), summary),
+    );
+
+    // Assert: one instant, parsed once, naming the run it belongs to and counting down.
+    expect(deadline).toEqual({
+      kind: "estimated",
+      runId: summary.run_id,
+      finishesAt: FINISHES_AT,
+      finishMs: Date.parse(FINISHES_AT),
+      presentation: "counting",
+    });
+
+    // Assert: the parse is the whole arithmetic, so nothing here is a proportion or a delta.
+    expect(Object.keys(deadline).sort()).toEqual([
+      "finishMs",
+      "finishesAt",
+      "kind",
+      "presentation",
+      "runId",
+    ]);
+  });
+
+  it("test_a_start_without_a_server_summary_shows_no_estimate", () => {
+    // Arrange: the state a screen writes the moment the learner activates the analysis.
+    const pending = startAnalysis("job", JOB_INTENT_KEY, STARTED_AT);
+
+    // Assert: there is no server summary yet, so there is nothing to count down to.
+    expect(deadlineOf(pending)).toEqual({ kind: "none", reason: "no_server_estimate" });
+
+    // Act: the accepted start receipt reports the operation as queued, with no estimate.
+    const queued = applySummary(pending, jobQueued({ revision: 1 }));
+
+    // Assert: a summary that published no member invents no instant either.
+    expect(deadlineOf(queued)).toEqual({ kind: "none", reason: "no_server_estimate" });
+    expect(deadlineOf(applySummary(pending, withDeadline(jobQueued(), null)))).toEqual({
+      kind: "none",
+      reason: "no_server_estimate",
+    });
+  });
+
+  it("test_a_malformed_instant_is_not_a_deadline", () => {
+    // Arrange: three member values the server should never publish but a client must survive.
+    const pending = startAnalysis("job", JOB_INTENT_KEY, STARTED_AT);
+    const malformed: readonly string[] = ["", "not-an-instant", "2026-13-45T00:00:00Z"];
+
+    // Act and assert: each is refused as a date rather than shown as an estimate.
+    for (const published of malformed) {
+      const state = applySummary(pending, withDeadline(jobRunning("validating"), published));
+      expect({ published, deadline: deadlineOf(state) }).toEqual({
+        published,
+        deadline: { kind: "none", reason: "invalid_timestamp" },
+      });
+    }
+  });
+
+  it("test_a_reconnection_pauses_the_estimate_and_keeps_the_last_stage", () => {
+    // Arrange: a running operation whose estimate was read successfully.
+    const summary = withDeadline(jobRunning("validating"), FINISHES_AT);
+    const running = applySummary(startAnalysis("job", JOB_INTENT_KEY, STARTED_AT), summary);
+
+    // Act: the next status read fails, and the caller keeps the last summary.
+    const paused = statusReadFailed(running, { code: "INTERNAL", retryable: true });
+    const deadline = deadlineOf(paused);
+
+    // Assert: the same instant is kept but paused, and the last stage is still known.
+    expect(deadline).toMatchObject({
+      kind: "estimated",
+      finishesAt: FINISHES_AT,
+      finishMs: Date.parse(FINISHES_AT),
+      presentation: "paused",
+    });
+    expect(currentSummary(paused)?.steps.job?.state).toBe("running");
+
+    // A reconnection that never read a summary has no instant to keep or pause.
+    const unattached = statusReadFailed(startAnalysis("job", JOB_INTENT_KEY, STARTED_AT), {
+      code: null,
+      retryable: true,
+    });
+    expect(deadlineOf(unattached)).toEqual({ kind: "none", reason: "no_server_estimate" });
+  });
+
+  it("test_a_decided_or_handing_over_operation_has_no_countdown", () => {
+    // Arrange: one started operation, and the three states that stop counting down.
+    const pending = startAnalysis("job", JOB_INTENT_KEY, STARTED_AT);
+    const complete = jobComplete();
+
+    // Act: the result is committed, read back, and matched to the summary's own identifier.
+    const loading = applySummary(pending, withDeadline(complete, FINISHES_AT));
+    const ready = resultLoaded(loading, String(complete.result_run_id));
+    const terminal = applySummary(
+      pending,
+      withDeadline(jobFailed("PROVIDER_UNAVAILABLE"), FINISHES_AT),
+    );
+
+    // Assert: reading the result and showing it are both past the handoff, so neither counts down,
+    // and a decided outcome has nothing left to estimate however the server stamped it.
+    expect(loading.kind).toBe("result_loading");
+    expect(ready.kind).toBe("ready");
+    expect(deadlineOf(loading)).toEqual({ kind: "none", reason: "not_active" });
+    expect(deadlineOf(ready)).toEqual({ kind: "none", reason: "not_active" });
+    expect(deadlineOf(terminal)).toEqual({ kind: "none", reason: "not_active" });
+  });
+
+  it("test_a_foreign_older_or_decided_summary_cannot_change_the_deadline", () => {
+    // Arrange: a running operation whose deadline was already accepted and shown.
+    const running = applySummary(
+      startAnalysis("job", JOB_INTENT_KEY, STARTED_AT),
+      withDeadline(jobRunning("requesting_model", { revision: 6 }), FINISHES_AT),
+    );
+    const accepted = deadlineOf(running);
+    expect(accepted.kind).toBe("estimated");
+
+    // Act: another run's summary arrives with an instant of its own.
+    const foreign = applySummary(
+      running,
+      withDeadline(
+        { ...jobRunning("validating", { revision: 7 }), run_id: ANOTHER_RUN },
+        "2026-12-07T10:02:00.000Z",
+      ),
+    );
+
+    // Assert: the foreign document is ignored, so the shown instant is unchanged.
+    expect(foreign).toBe(running);
+    expect(deadlineOf(foreign)).toEqual(accepted);
+
+    // Act: a delayed answer for an earlier revision carries a different instant.
+    const older = applySummary(
+      running,
+      withDeadline(jobRunning("loading_inputs", { revision: 2 }), "2026-12-07T10:09:00.000Z"),
+    );
+
+    // Assert: the older revision is ignored too, so the deadline cannot move backwards either.
+    expect(older).toBe(running);
+    expect(deadlineOf(older)).toEqual(accepted);
+
+    // Act: the operation decides, and its summary happens to publish one last instant.
+    const ended = applySummary(
+      running,
+      withDeadline(jobFailed("PROVIDER_UNAVAILABLE", { revision: 9 }), FINISHES_AT),
+    );
+
+    // Assert: the countdown stops with the operation rather than outliving it.
+    expect(ended).toMatchObject({ kind: "terminal", outcome: "failed" });
+    expect(deadlineOf(ended)).toEqual({ kind: "none", reason: "not_active" });
+  });
+
+  it("test_the_deadline_is_read_from_the_document_rather_than_counted_down", () => {
+    // Arrange: one durable attempt that published one absolute instant.
+    const summary = withDeadline(jobRunning("requesting_model", { revision: 4 }), FINISHES_AT);
+    const state = applySummary(startAnalysis("job", JOB_INTENT_KEY, STARTED_AT), summary);
+
+    // Act: the same state is read twice, and the same revision is polled again.
+    const first = deadlineOf(state);
+    const second = deadlineOf(state);
+    const repeated = applySummary(state, withDeadline(jobRunning("requesting_model", { revision: 4 }), FINISHES_AT));
+
+    // Assert: nothing accumulates, so a reload reads the same remaining time as an open page, and a
+    // repeat poll is not a transition.
+    expect(second).toEqual(first);
+    expect(repeated).toBe(state);
+    expect(first.kind === "estimated" ? first.finishMs : null).toBe(Date.parse(FINISHES_AT));
+  });
+
+  it("test_the_surface_refuses_a_deadline_for_another_run_or_an_ended_operation", () => {
+    // Arrange: a running operation and the deadline a caller derived from it.
+    const summary = withDeadline(jobRunning("requesting_model"), FINISHES_AT);
+    const deadline = deadlineOf(applySummary(startAnalysis("job", JOB_INTENT_KEY, STARTED_AT), summary));
+
+    // Assert: beside its own running summary it is the one countdown to render.
+    expect(deadlineForSummary(deadline, summary)).toEqual({
+      finishesAt: FINISHES_AT,
+      presentation: "counting",
+    });
+
+    // Assert: a summary for another run, and a summary that ended, refuse it rather than show it.
+    expect(deadlineForSummary(deadline, { ...summary, run_id: ANOTHER_RUN })).toBeNull();
+    expect(deadlineForSummary(deadline, jobComplete())).toBeNull();
+    expect(deadlineForSummary(deadline, jobFailed("PROVIDER_UNAVAILABLE"))).toBeNull();
+    expect(deadlineForSummary({ kind: "none", reason: "not_active" }, summary)).toBeNull();
+
+    // The paused presentation survives the gate, because the last summary is still active.
+    const paused = statusReadFailed(
+      applySummary(startAnalysis("job", JOB_INTENT_KEY, STARTED_AT), summary),
+      { code: "INTERNAL", retryable: true },
+    );
+    expect(deadlineForSummary(deadlineOf(paused), summary)).toEqual({
+      finishesAt: FINISHES_AT,
+      presentation: "paused",
+    });
   });
 });
 

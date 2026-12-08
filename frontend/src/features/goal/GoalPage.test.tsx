@@ -334,6 +334,12 @@ const COMMITTED_SECOND_TEXT = "Review other engineers' service designs.";
 /** Excerpt a verified span of the first requirement quotes. */
 const COMMITTED_EXCERPT = "operate one documented HTTP service";
 
+/** The instant every estimate case starts the frozen clock the countdown reads at. */
+const ESTIMATE_START = Date.parse("2026-12-07T10:00:00.000Z");
+
+/** Accessible name of the one estimate the progress view renders, so it is findable as a unit. */
+const ESTIMATE_LABEL = "Remaining time";
+
 /** How one scripted durable summary is built. */
 type JobOperationScript = {
   /** Operation state the status route reports; `running` by default. */
@@ -352,6 +358,13 @@ type JobOperationScript = {
   readonly errorCode?: AnalysisOperationSummary["error_code"];
   /** Committed result run the existing requirements route addresses. */
   readonly resultRunId?: string | null;
+  /**
+   * Absolute instant the server estimated this run's result, or undefined for a legacy document.
+   *
+   * Omitted by default, because the member is optional and an uncalibrated deployment omits it
+   * rather than publishing an empty value.
+   */
+  readonly estimatedFinishAt?: string;
 };
 
 /**
@@ -380,6 +393,11 @@ function jobOperation(script: JobOperationScript = {}): AnalysisOperationSummary
     retryable: script.retryable ?? false,
     error_code: script.errorCode ?? null,
     result_run_id: script.resultRunId ?? null,
+    // A legacy document publishes no estimate at all, so the optional member is added only when the
+    // script states one rather than being written as null on every fixture.
+    ...(script.estimatedFinishAt === undefined
+      ? {}
+      : { estimated_finish_at: script.estimatedFinishAt }),
   };
 }
 
@@ -708,6 +726,37 @@ async function flush(): Promise<void> {
       setTimeout(resolve, 0);
     });
   });
+}
+
+/**
+ * Writes the absolute instant a scripted estimate falls on.
+ * @param milliseconds Offset from {@link ESTIMATE_START} the estimated result is expected at.
+ * @returns The UTC instant the status route publishes.
+ */
+function instantAfter(milliseconds: number): string {
+  return new Date(ESTIMATE_START + milliseconds).toISOString();
+}
+
+/**
+ * Freezes the clock the countdown reads, so every remaining time this suite asserts is exact.
+ *
+ * The countdown reads `Date.now` and compares it with the instant the server published, so only that
+ * one function is frozen: the page's timers, waits and transports keep running, and a frozen reading
+ * makes a one-second redraw produce the same number rather than a value that depends on how long the
+ * test took.
+ * @param at Milliseconds since the epoch every clock reading reports.
+ */
+function frozenClock(at: number): void {
+  vi.spyOn(Date, "now").mockReturnValue(at);
+}
+
+/**
+ * Reads the one estimate inside a progress region, or null when the region renders none.
+ * @param region The labelled progress region on screen.
+ * @returns The estimate group, or null.
+ */
+function estimateOf(region: HTMLElement): HTMLElement | null {
+  return within(region).queryByRole("group", { name: ESTIMATE_LABEL });
 }
 
 /**
@@ -2356,5 +2405,192 @@ describe("the goal and gap page", () => {
       page.requests.filter((request) => request.url === OPERATION_RETRY_PATH),
     ).toHaveLength(0);
     expect(page.requests.filter((request) => request.url === OPERATIONS_PATH)).toHaveLength(1);
+  });
+
+  describe("the estimate the server published", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("test_shows_the_published_estimate_of_the_running_operation", async () => {
+      // Arrange: a calibrated deployment, which publishes the instant its result is expected at, and
+      // a status route that holds the operation at its first stage after the first read.
+      frozenClock(ESTIMATE_START);
+      const running = jsonResponse(
+        200,
+        successBody(jobOperation({ revision: 2, estimatedFinishAt: instantAfter(90_000) })),
+      );
+      const held = new Promise<Response>(() => {
+        // Never answered: the operation stays at that stage and the case unmounts the page.
+      });
+      const page = mount({
+        goal: noGoal,
+        extra: (record) => operationStubs(record, { statuses: [running, held] }),
+      });
+      await pageHeading();
+      await roleEditor();
+      await saveAdvert(page);
+
+      // Act
+      fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+
+      // Assert: exactly one estimate, derived from the published instant and the frozen clock.
+      const progress = await screen.findByRole("region", { name: "Analysis progress" });
+      const estimate = await within(progress).findByRole("group", { name: ESTIMATE_LABEL });
+      expect(estimate.textContent).toBe("Est. 1:30 left");
+      expect(within(progress).getAllByRole("group", { name: ESTIMATE_LABEL })).toHaveLength(1);
+
+      // Assert: the number is not a proportion, and the server's own stage is still announced in
+      // words beside it.
+      expect(progress.textContent ?? "").not.toMatch(/\d+\s*%/u);
+      expect(progress.textContent ?? "").not.toMatch(/percent|eta/iu);
+      expect(progress.querySelector("progress")).toBeNull();
+      expect(
+        within(progress).getAllByRole("status").map((node) => node.textContent),
+      ).toContain("The advert is waiting for the model.");
+
+      // Assert: the countdown's own live region stays empty, so the redraw announces no second.
+      const notices = within(progress)
+        .getAllByRole("status")
+        .map((node) => node.textContent ?? "")
+        .filter((text) => text.includes("Est."));
+      expect(notices).toHaveLength(0);
+
+      // Assert: a further settle of the same poll and clock changes no text at all.
+      await flush();
+      expect(within(progress).getByRole("group", { name: ESTIMATE_LABEL }).textContent).toBe(
+        "Est. 1:30 left",
+      );
+    });
+
+    it("test_keeps_the_stage_display_when_a_legacy_document_published_no_estimate", async () => {
+      // Arrange: a document from a deployment that published no member at all, which is what a
+      // legacy operation answers with.
+      frozenClock(ESTIMATE_START);
+      const legacy = jsonResponse(200, successBody(jobOperation({ revision: 2 })));
+      const held = new Promise<Response>(() => {
+        // Never answered, so the running stage under test stays on screen.
+      });
+      const page = mount({
+        goal: noGoal,
+        extra: (record) => operationStubs(record, { statuses: [legacy, held] }),
+      });
+      await pageHeading();
+      await roleEditor();
+      await saveAdvert(page);
+
+      // Act
+      fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+
+      // Assert: the stage display this page already had is unchanged, with no invented estimate.
+      const progress = await screen.findByRole("region", { name: "Analysis progress" });
+      await waitFor(() => {
+        expect(within(progress).getByRole("status").textContent).toBe(
+          "The advert is waiting for the model.",
+        );
+      });
+      expect(estimateOf(progress)).toBeNull();
+      expect(progress.textContent ?? "").not.toContain("Est.");
+      expect(within(progress).getAllByRole("status")).toHaveLength(1);
+    });
+
+    it("test_shows_no_estimate_for_an_operation_pinned_to_another_advert", async () => {
+      // Arrange: the journey's latest job operation belongs to another saved advert, and it published
+      // an instant of its own.
+      frozenClock(ESTIMATE_START);
+      const page = mount({
+        extra: (record) => [
+          {
+            path: LATEST_OPERATION_PATH,
+            respond: (request) => {
+              record(request);
+              return jsonResponse(
+                200,
+                successBody(
+                  jobOperation({
+                    revision: 2,
+                    sourceId: OTHER_SNAPSHOT_REF,
+                    estimatedFinishAt: instantAfter(90_000),
+                  }),
+                ),
+              );
+            },
+          },
+        ],
+      });
+      await pageHeading();
+      await goalRegion();
+      await waitForRequest(page, LATEST_OPERATION_PATH);
+      await flush();
+
+      // Assert: another advert's operation supplies neither progress nor an estimate, and the page
+      // never follows it.
+      expect(screen.queryByRole("region", { name: "Analysis progress" })).toBeNull();
+      expect(screen.queryByRole("group", { name: ESTIMATE_LABEL })).toBeNull();
+      expect(document.body.textContent ?? "").not.toContain("Est.");
+      expect(
+        page.requests.filter((request) => request.url === OPERATION_STATUS_PATH),
+      ).toHaveLength(0);
+    });
+
+    it("test_stops_the_estimate_when_the_attempt_decides", async () => {
+      // Arrange: a running operation counting down, which the next status read decides with one
+      // retryable outcome.
+      frozenClock(ESTIMATE_START);
+      const running = jsonResponse(
+        200,
+        successBody(jobOperation({ revision: 2, estimatedFinishAt: instantAfter(60_000) })),
+      );
+      const failed = jsonResponse(
+        200,
+        successBody(
+          jobOperation({
+            state: "failed",
+            revision: 3,
+            step: "failed",
+            retryable: true,
+            errorCode: "PROVIDER_UNAVAILABLE",
+            estimatedFinishAt: instantAfter(60_000),
+          }),
+        ),
+      );
+      let release: (response: Response) => void = () => {
+        throw new Error("the second status read was not held yet");
+      };
+      const held = new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+      const page = mount({
+        goal: noGoal,
+        extra: (record) => operationStubs(record, { statuses: [running, held] }),
+      });
+      await pageHeading();
+      await roleEditor();
+      await saveAdvert(page);
+
+      // Act
+      fireEvent.click(screen.getByRole("button", { name: "Analyse this advert" }));
+      expect(
+        (await screen.findByRole("group", { name: ESTIMATE_LABEL })).textContent,
+      ).toBe("Est. 1:00 left");
+
+      // Act: the server decides the attempt, still publishing the instant it published before.
+      await act(async () => {
+        release(failed);
+      });
+
+      // Assert: the decision ends the countdown, though the summary keeps publishing the instant.
+      await waitFor(() => {
+        expect(screen.queryByRole("group", { name: ESTIMATE_LABEL })).toBeNull();
+      });
+      const decided = screen.getByRole("region", { name: "Analysis progress" });
+      expect(decided.textContent ?? "").not.toContain("Est.");
+      expect(within(decided).getByRole("status").textContent).toBe("The advert failed.");
+      // Assert: the explicit retry is still the only action, and nothing retried by itself.
+      expect(within(decided).getByRole("button", { name: "Try again" })).toBeDefined();
+      expect(
+        page.requests.filter((request) => request.url === OPERATION_RETRY_PATH),
+      ).toHaveLength(0);
+    });
   });
 });
