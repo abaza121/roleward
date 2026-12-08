@@ -1,0 +1,35 @@
+/*
+ * The remaining-time estimate of one analysis operation (UX-06).
+ *
+ * The number is text and its redraw is a text change, so nothing here animates or transitions and
+ * `prefers-reduced-motion` has nothing to gate. Tabular figures keep the one-second redraw from
+ * shifting the digits' width, which is layout stability rather than motion. Every colour and spacing
+ * value comes from the shell's tokens, and the inline element takes part in the host's own line so a
+ * caller can place it beside an elapsed clock without introducing a block of its own.
+ */
+.countdown {
+  display: inline;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--roleward-text-muted);
+}
+
+/* The countdown itself: the one place a number is shown, and it is never a proportion. */
+.estimate {
+  white-space: nowrap;
+}
+
+.time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--roleward-text);
+}
+
+/*
+ * The polite live region. It carries the pause and overdue sentences and is empty while the countdown
+ * runs, so neither the number nor each tick is announced; as an inline element an empty region has no
+ * width and adds no spacing.
+ */
+.notice {
+  color: inherit;
+}
