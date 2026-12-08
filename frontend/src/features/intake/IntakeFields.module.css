@@ -8,8 +8,13 @@
  * `aria-invalid` attribute and its own message.
  *
  * Visible focus is the shell's single rule (`.layout :focus-visible` in `Layout.module.css`), so it
- * is not repeated here; this module only sits inside that layout. The preview reveal animates only
- * when the reader has not asked for reduced motion, which is the same guard the shell uses.
+ * is not repeated here; this module only sits inside that layout. Motion is opt-in: the preview
+ * reveal and the saved confirmation's flash both live inside `prefers-reduced-motion: no-preference`,
+ * so a reader who asked for reduced motion gets the state change immediately and with no movement.
+ *
+ * The saved confirmation never hides or delays the sentence: the flash is a background and a
+ * one-eighth-rem lift behind text that is already present and readable in the first frame, and it
+ * settles back to plain `.status` so nothing about the resting line depends on the animation.
  */
 .section {
   --roleward-danger: #a40e26;
@@ -271,6 +276,24 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  /* One flash per accepted save. The line mounts with this class, so the animation runs once and is
+     not restarted by an unrelated render; a different save mounts a different element. */
+  .statusSaved {
+    animation: saved-confirmation 320ms ease-out;
+  }
+
+  @keyframes saved-confirmation {
+    from {
+      background-color: var(--roleward-surface-muted);
+      transform: translateY(0.125rem);
+    }
+
+    to {
+      background-color: transparent;
+      transform: translateY(0);
+    }
+  }
+
   .preview {
     animation: reveal 140ms ease-out;
   }
