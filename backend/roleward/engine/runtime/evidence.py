@@ -7,8 +7,9 @@ things happen here, and nothing else does.
 **Evidence is minted, never inferred.** `mint_evaluation_evidence` turns one committed `Evaluation`
 into one `Evidence` record per required objective of the activity it judged, at one stated scope.
 Each record carries the method I4.01 derives from the stored answer (`submission_method`), the
-assistance the attempt recorded, the rubric version the judgement was made under, the attempt it
-came from and the scope the claim is limited to (IDD §5.1). Evidence is minted from an *accepted*
+assistance the attempt recorded, the demonstration tier those two fields earn
+(`demonstration_tier_for`), the rubric version the judgement was made under, the attempt it came
+from and the scope the claim is limited to (IDD §5.1). Evidence is minted from an *accepted*
 evaluation only: a judgement whose aggregate is `insufficient_evidence` decided nothing about the
 skill, so it mints no record at all (`evaluation_claim_direction` returns `None`), and a refused
 proposal never became an evaluation in the first place. A replay of the same accepted evaluation
@@ -30,12 +31,16 @@ State                         Rule
 `familiar`                    Only documented or self-reported exposure supports it: a CV
                               export, a candidate correction, an external artefact link or a
                               reading/lesson completion.
-`practising`                  Judged practice that is not demonstration: an assisted answer,
-                              a partial result, a failed attempt, or a demonstrated objective
-                              while another required objective is still missing.
+`practising`                  Judged practice that is not demonstration: an unlabelled
+                              assisted answer, a partial result, a failed attempt, or a
+                              demonstrated objective while another required objective is
+                              still missing.
 `demonstrated`                Every required objective at this scope is demonstrated by
-                              accepted, independent evidence from a judged method whose
-                              published aggregate is `met`, with no material conflict.
+                              accepted evidence from a judged method whose published
+                              aggregate is `met` and which `can_support_demonstration` admits
+                              — unassisted, or hints-assisted and labelled
+                              `assisted_validated` (ADR-017 decision 3) — with no material
+                              conflict.
 `needs_review`                Material disagreement: an accepted evaluation contradicting an
                               established demonstration, or a live suspected/confirmed
                               misconception observation about a demonstrated skill.
@@ -70,10 +75,12 @@ review never rewrites history and never grants mastery from a self-report.
 
 Two rules keep the table honest. A completion is exposure, never mastery: `METHOD_CEILINGS` is the
 published cap each evidence method can support, and only a judged method whose evaluation published
-`met` **and** which `can_support_demonstration` accepts as independent can lift its cap to
-`demonstrated`. And an assisted answer stays practice: IDD §5.2 and Engine Spec §5.3 forbid treating
-hints, a direct solution or unrecorded assistance as independent mastery, so an assisted success
-projects `practising` at most.
+`met` **and** which `can_support_demonstration` accepts can lift its cap to `demonstrated`. And an
+assisted answer is never independent mastery: IDD §5.2 and Engine Spec §5.3 forbid reading hints, a
+direct solution or unrecorded assistance as unassisted work, so the one assisted success the table
+admits is the labelled `assisted_validated` tier of a hints-assisted attempt whose every required
+criterion was met (ADR-017 decision 3). A direct solution, an unrecorded level and a partial verdict
+all stay practice, and the labelled record never widens the scope it was recorded at.
 
 No averaging
 ------------
@@ -82,8 +89,8 @@ its supporting evidence can establish (`SUPPORT_LADDER`), the scope state is the
 state, and a contradiction is a conflict rather than a subtraction. The payload carries no numeric
 field besides the contract version and the watermark. A weaker later attempt therefore cannot move a
 demonstrated state — it contributes practice the demonstration already outranks — and cannot raise a
-practising state either, because only a `met`, independent, judged record can establish
-demonstration. It is not
+practising state either, because only a `met`, judged record the policy gate admits can establish
+demonstration — unassisted or a labelled assisted pass (ADR-017 decision 3). It is not
 silently averaged away: Engine Spec §5.4 keeps the weak attempt as history, and a contradiction on a
 required criterion still sends the projection to review.
 
@@ -91,7 +98,7 @@ Conflict is review, never a winner
 ----------------------------------
 `needs_review` is the one state produced by disagreement rather than by strength. A contradicting
 accepted evaluation (`not_met`) that lands on an objective the scope already demonstrates — and that
-no later independent demonstration superseded — or a live `suspected`/`confirmed`
+no later demonstration superseded — or a live `suspected`/`confirmed`
 `possible_misconception` observation about a demonstrated skill, names its parties in
 `conflict_evidence_ids` and `conflict_observation_ids` while `evidence_ids` keeps the supporting
 records. Only a demonstration can be contradicted: a failed attempt beside practice is a
@@ -166,7 +173,10 @@ from roleward.engine.contracts.assessment import (
 from roleward.engine.contracts.base import PolicyVersion, StrictModel
 from roleward.engine.contracts.enums import ErrorCode, RubricOutcome, SkillState
 from roleward.engine.contracts.evidence import (
+    ASSISTED_TIER_ASSISTANCE,
+    DEMONSTRATION_METHODS,
     EVIDENCE_POLICY_VERSION,
+    DemonstrationTier,
     Evidence,
     EvidenceClaimDirection,
     EvidenceMethod,
@@ -633,6 +643,48 @@ def evaluation_claim_direction(evaluation: Evaluation) -> EvidenceClaimDirection
     return None
 
 
+def demonstration_tier_for(
+    evaluation: Evaluation,
+    attempt: Attempt,
+    *,
+    method: EvidenceMethod,
+    direction: EvidenceClaimDirection,
+) -> DemonstrationTier:
+    """Decide which demonstration claim one accepted evaluation's record may carry.
+
+    ADR-017 decision 3 adds exactly one assisted route to `demonstrated`, and this is the only place
+    the runtime decides which accepted evaluations earn it. The conditions are read, never
+    recomputed: the aggregate is the evaluation's published verdict, which
+    `aggregate_criterion_results` already computed from the frozen rubric, so the required-criterion
+    rule is asked once and nowhere restated. The other three conditions are the ones the record's
+    own validator and `can_support_demonstration` already publish — hints rather than a direct
+    solution, a supporting direction, and a method a rubric can judge — and they are read from the
+    same published constants rather than copied, so a record this function labels can never be one
+    the contract refuses.
+
+    Args:
+        evaluation: Committed evaluation of `attempt`, carrying its published aggregate.
+        attempt: The immutable attempt the evaluation judged, carrying its recorded assistance.
+        method: Method the runtime derived from the attempt's stored answer (I4.01).
+        direction: Claim direction `evaluation_claim_direction` published for the evaluation.
+
+    Returns:
+        `ASSISTED_VALIDATED` only for a hints-assisted attempt whose evaluation published `met` in
+        the supporting direction on a judged method; `INDEPENDENT` in every other case, which is the
+        tier a record keeps when it claims nothing extra.
+    """
+    # The tier is one conjunction, so a partial verdict, a contradicting direction, a direct
+    # solution and an unjudgeable method each fall through to the stronger, default claim.
+    if (
+        evaluation.aggregate is RubricOutcome.MET
+        and direction is EvidenceClaimDirection.SUPPORTS
+        and attempt.assistance is ASSISTED_TIER_ASSISTANCE
+        and method in DEMONSTRATION_METHODS
+    ):
+        return DemonstrationTier.ASSISTED_VALIDATED
+    return DemonstrationTier.INDEPENDENT
+
+
 def mint_evidence(
     *,
     evaluation: Evaluation,
@@ -644,10 +696,11 @@ def mint_evidence(
     """Mint the one evidence record an accepted evaluation contributes to one objective.
 
     The record is provenance, not a verdict: the method is I4.01's derivation from the stored
-    answer, the assistance is the level the attempt recorded, the rubric version is the one the
-    judgement was made under, and the attempt is named so a reviewer reaches the exact text the
-    evidence came from (IDD §5.1). The caller supplies the identifier so this function stays pure:
-    no factory, clock or store is called here.
+    answer, the assistance is the level the attempt recorded, the demonstration tier is what those
+    fields and the published aggregate earn (`demonstration_tier_for`), the rubric version is the
+    one the judgement was made under, and the attempt is named so a reviewer reaches the exact text
+    the evidence came from (IDD §5.1). The caller supplies the identifier so this function stays
+    pure: no factory, clock or store is called here.
 
     Args:
         evaluation: Committed evaluation of `attempt`.
@@ -1273,11 +1326,12 @@ class _Fold:
     def _unreplaced_contradictions(self, objective_id: ObjectiveId) -> set[EvidenceId]:
         """Return one objective's contradicting records that no later result replaced.
 
-        A judged `not_met` followed by a later independent, unassisted `met` is the learner's own
+        A judged `not_met` followed by a later `met` from a new attempt is the learner's own
         progress, not two claims about one moment: the failure describes an earlier attempt and the
-        later demonstration describes a retry. Such a failure is left out of this projection's
-        conflict parties, which is what lets fail → practise → independent pass reach
-        `demonstrated`; the record itself stays stored and unchanged (IDD §5.2 rows 3 and 4, US-01).
+        later demonstration describes a retry, unassisted or a labelled assisted pass (ADR-017
+        decision 3). Such a failure is left out of this projection's conflict parties, which is what
+        lets fail → practise → pass reach `demonstrated`; the record itself stays stored and
+        unchanged (IDD §5.2 rows 3 and 4, US-01).
         Everything else stays material: a second judgement of the same attempt, a self-reported
         contradiction a review raised, a failure the fold cannot order by time, and a failure that
         came after the latest demonstration.
@@ -1381,9 +1435,10 @@ def _supported_state(accepted: AcceptedEvidence) -> SkillState:
 
     Returns:
         `demonstrated` only for a judged method whose evaluation published `met` and whose
-        provenance `can_support_demonstration` accepts as independent and unassisted; the method's
-        published ceiling (`familiar` or `practising`) otherwise. A record that contradicts the
-        claim never reaches this function.
+        provenance `can_support_demonstration` accepts — unassisted, or hints-assisted on a record
+        labelled `assisted_validated` (ADR-017 decision 3); the method's published ceiling
+        (`familiar` or `practising`) otherwise. A record that contradicts the claim never reaches
+        this function.
     """
     evidence = accepted.evidence
     if evidence.claim_direction is not EvidenceClaimDirection.SUPPORTS:
@@ -1471,6 +1526,11 @@ def _evidence_for_objective(
 ) -> Evidence:
     """Build the one evidence record for an accepted evaluation and one objective.
 
+    The record keeps the facts the accepted judgement and the attempt already hold: the method
+    derived from the stored answer, the assistance the attempt recorded, the rubric version the
+    judgement was made under and the tier `demonstration_tier_for` reads from those fields. Nothing
+    is rescored here, and the aggregate is the evaluation's own published verdict.
+
     Args:
         direction: The claim direction the evaluation published.
         evaluation: Committed evaluation of `attempt`.
@@ -1480,22 +1540,26 @@ def _evidence_for_objective(
         evidence_id: Identifier minted for this record.
 
     Returns:
-        The evidence record; construction proves it references its attempt and names a rubric
-        version, as the contract requires.
+        The evidence record; construction proves it references its attempt, names a rubric version
+        and carries a demonstration tier the contract admits.
 
     Raises:
         InvalidDocumentFailure: If the evaluation does not describe the attempt, or the objective
             targets a concept rather than a skill.
     """
     _require_evaluation_judged_attempt(evaluation, attempt)
+    method = submission_method(attempt)
     return Evidence(
         id=evidence_id,
         skill_id=_skill_target(objective),
         objective_id=objective.id,
         scope=projection_scope,
-        method=submission_method(attempt),
+        method=method,
         claim_direction=direction,
         assistance_level=attempt.assistance,
+        demonstration_tier=demonstration_tier_for(
+            evaluation, attempt, method=method, direction=direction
+        ),
         attempt_id=attempt.id,
         rubric_version=evaluation.rubric_version,
         observed_at=evaluation.evaluated_at,

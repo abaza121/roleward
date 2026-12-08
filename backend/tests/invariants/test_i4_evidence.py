@@ -82,6 +82,7 @@ from roleward.engine.contracts.evidence import (
     DEMONSTRATION_METHODS,
     EVIDENCE_POLICY_VERSION,
     AssistanceLevel,
+    DemonstrationTier,
     Evidence,
     EvidenceClaimDirection,
     EvidenceMethod,
@@ -120,6 +121,7 @@ from roleward.engine.runtime.evidence import (
     SkillProjectionStore,
     SkillStateProjection,
     build_skill_state,
+    demonstration_tier_for,
     evaluation_claim_direction,
     mint_evaluation_evidence,
     mint_evidence,
@@ -168,6 +170,14 @@ CRITERIA: Final[tuple[RubricCriterionId, ...]] = (
 )
 CRITICAL_CRITERIA: Final[frozenset[RubricCriterionId]] = frozenset({CRITERION_DURABLE})
 OPTIONAL_CRITERIA: Final[frozenset[RubricCriterionId]] = frozenset({CRITERION_CLARITY})
+
+#: Aggregates that mint a record: `insufficient_evidence` decided nothing, so the tier invariant is
+#: walked over the three verdicts that actually produce evidence.
+MINTING_AGGREGATES: Final[tuple[RubricOutcome, ...]] = (
+    RubricOutcome.MET,
+    RubricOutcome.PARTIALLY_MET,
+    RubricOutcome.NOT_MET,
+)
 
 #: The three stored answers whose text decides the derived evidence method (I4.01).
 WRITTEN_ANSWER: Final[str] = (
@@ -1083,7 +1093,124 @@ def test_an_assisted_attempt_records_assistance_that_cannot_demonstrate(
     )
 
     assert [record.assistance_level for record in evidence] == [AssistanceLevel.DIRECT_SOLUTION]
+    assert [record.demonstration_tier for record in evidence] == [DemonstrationTier.INDEPENDENT]
     assert not any(can_support_demonstration(record) for record in evidence)
+
+
+def _minted(
+    scenario: Scenario,
+    records: SqliteRecordStore,
+    scope: Scope,
+    attempt: Attempt,
+    aggregate: RubricOutcome,
+) -> Evidence:
+    """Commit one attempt and its judgement, then mint the single record I4.03 mints for it.
+
+    Args:
+        scenario: The synthetic objectives and frozen rubric this file judges against.
+        records: The scoped record store both authoritative rows are written through.
+        scope: Journey-scoped authorisation the records belong to.
+        attempt: The immutable attempt the learner submitted.
+        aggregate: Verdict the published rule must confirm for the judgement.
+
+    Returns:
+        The one evidence record the accepted evaluation minted for the apply objective.
+    """
+    evaluation = _evaluation(attempt, scenario.rubric, aggregate)
+    _commit(records, scope, attempt, evaluation)
+    (record,) = mint_evaluation_evidence(
+        evaluation=evaluation,
+        attempt=attempt,
+        objectives=(_find(scenario, OBJECTIVE_KEY),),
+        projection_scope=SCOPE_APPLY,
+        new_evidence_id=_counting_factory("evidence")[1],
+    )
+    return record
+
+
+def test_a_hints_assisted_pass_mints_the_assisted_validated_tier(
+    scenario: Scenario, records: SqliteRecordStore, scope: Scope
+) -> None:
+    """ADR-017 decision 3 is reachable: a hinted attempt that met every criterion demonstrates."""
+    attempt = _attempt(assistance=AssistanceLevel.HINTS)
+
+    record = _minted(scenario, records, scope, attempt, RubricOutcome.MET)
+
+    assert record.assistance_level is AssistanceLevel.HINTS
+    assert record.method is EvidenceMethod.WRITTEN_EXPLANATION
+    assert record.claim_direction is EvidenceClaimDirection.SUPPORTS
+    assert record.demonstration_tier is DemonstrationTier.ASSISTED_VALIDATED
+    assert can_support_demonstration(record)
+    # The tier labels the claim and never widens it, so the record keeps the assessor's scope.
+    assert record.scope == SCOPE_APPLY
+
+
+def test_a_hints_assisted_partial_result_keeps_the_independent_default(
+    scenario: Scenario, records: SqliteRecordStore, scope: Scope
+) -> None:
+    """A hinted attempt whose required criteria were not all met demonstrates nothing."""
+    attempt = _attempt(assistance=AssistanceLevel.HINTS)
+
+    record = _minted(scenario, records, scope, attempt, RubricOutcome.PARTIALLY_MET)
+
+    assert record.demonstration_tier is DemonstrationTier.INDEPENDENT
+    assert not can_support_demonstration(record)
+
+
+def test_an_unassisted_pass_keeps_the_independent_default(
+    scenario: Scenario, records: SqliteRecordStore, scope: Scope
+) -> None:
+    """The unassisted pass is the stronger claim and earns the default tier, not the label."""
+    attempt = _attempt()
+
+    record = _minted(scenario, records, scope, attempt, RubricOutcome.MET)
+
+    assert record.assistance_level is AssistanceLevel.UNASSISTED
+    assert record.demonstration_tier is DemonstrationTier.INDEPENDENT
+    assert can_support_demonstration(record)
+
+
+@pytest.mark.parametrize("assistance", list(AssistanceLevel))
+@pytest.mark.parametrize("aggregate", MINTING_AGGREGATES)
+@pytest.mark.parametrize("response", [WRITTEN_ANSWER, CODE_ANSWER, LINK_ANSWER])
+def test_the_minted_tier_is_never_one_the_contract_refuses(
+    scenario: Scenario,
+    records: SqliteRecordStore,
+    scope: Scope,
+    assistance: AssistanceLevel,
+    aggregate: RubricOutcome,
+    response: str,
+) -> None:
+    """The runtime never constructs an illegal tier combination, across every input it can see.
+
+    The contract validator rejects `assisted_validated` beside a direct solution, an unrecorded
+    level, a contradicting direction or an unjudgeable method, so this walks every assistance level,
+    every aggregate that mints a record and every response shape the method derivation
+    distinguishes. The label appears exactly when the attempt was hinted, the aggregate was `met`
+    and the derived method is one a rubric can judge; every other combination keeps the default.
+    Re-validating the minted payload proves the record the runtime wrote is one the contract admits,
+    rather than assuming minting could not have produced anything else.
+    """
+    attempt = _attempt(assistance=assistance, response=response)
+    evaluation = _evaluation(attempt, scenario.rubric, aggregate)
+    direction = evaluation_claim_direction(evaluation)
+    assert direction is not None, "an aggregate that mints a record always publishes a direction"
+
+    record = _minted(scenario, records, scope, attempt, aggregate)
+
+    expected = (
+        DemonstrationTier.ASSISTED_VALIDATED
+        if assistance is AssistanceLevel.HINTS
+        and aggregate is RubricOutcome.MET
+        and record.method in DEMONSTRATION_METHODS
+        else DemonstrationTier.INDEPENDENT
+    )
+    assert record.demonstration_tier is expected
+    assert Evidence.model_validate(record.model_dump()) == record
+    assert (
+        demonstration_tier_for(evaluation, attempt, method=record.method, direction=direction)
+        is record.demonstration_tier
+    )
 
 
 def test_pasted_code_and_artefact_links_keep_their_derived_method(
@@ -2273,13 +2400,18 @@ def test_a_later_independent_pass_supersedes_an_earlier_failed_attempt(
     assert rebuilt.watermark == after_retry.watermark
 
 
-def test_an_assisted_later_success_does_not_demonstrate(
+def test_a_directly_solved_later_success_does_not_demonstrate(
     scenario: Scenario,
     records: SqliteRecordStore,
     projections: SkillProjectionStore,
     scope: Scope,
 ) -> None:
-    """The same later shape stays practice when the retry was assisted: recency is not mastery."""
+    """The same later shape stays practice when the retry was solved for the learner.
+
+    ADR-017 decision 3 admits a hints-assisted pass at the labelled tier, and refuses a direct
+    solution outright: recency is not mastery, and being shown the answer is the one assistance
+    level no tier admits.
+    """
     minted, factory = _counting_factory("evidence")
     objective = _find(scenario, OBJECTIVE_KEY)
 
@@ -2293,7 +2425,9 @@ def test_an_assisted_later_success_does_not_demonstrate(
         objective=objective,
         new_evidence_id=factory,
     )
-    assisted_attempt = _attempt(attempt_id=ATTEMPT_TWO, number=2, assistance=AssistanceLevel.HINTS)
+    assisted_attempt = _attempt(
+        attempt_id=ATTEMPT_TWO, number=2, assistance=AssistanceLevel.DIRECT_SOLUTION
+    )
     assisted = _evaluation(
         assisted_attempt,
         scenario.rubric,
@@ -2301,7 +2435,7 @@ def test_an_assisted_later_success_does_not_demonstrate(
         evaluation_id=EVALUATION_TWO,
         evaluated_at=PASS_TIME,
     )
-    _judged_attempt(
+    assisted_records = _judged_attempt(
         records,
         scope,
         attempt=assisted_attempt,
@@ -2312,6 +2446,9 @@ def test_an_assisted_later_success_does_not_demonstrate(
     )
     projection = _folded(projections, scope)
 
+    assert [record.demonstration_tier for record in assisted_records] == [
+        DemonstrationTier.INDEPENDENT
+    ]
     assert len(minted) == 2
     assert projection.state is SkillState.PRACTISING
     assert projection.reported_state is ProjectionState.PRACTISING
@@ -2319,6 +2456,83 @@ def test_an_assisted_later_success_does_not_demonstrate(
     assert projection.missing_objective_ids == (OBJECTIVE_KEY,)
     assert projection.conflict_evidence_ids == ()
     assert projection.evidence_ids == tuple(sorted(minted))
+
+
+def test_a_hints_assisted_pass_demonstrates_at_the_labelled_tier(
+    scenario: Scenario,
+    records: SqliteRecordStore,
+    projections: SkillProjectionStore,
+    scope: Scope,
+) -> None:
+    """ADR-017 decision 3 end to end: the minted label is what lets the record demonstrate."""
+    minted, factory = _counting_factory("evidence")
+    objective = _find(scenario, OBJECTIVE_KEY)
+    attempt = _attempt(assistance=AssistanceLevel.HINTS)
+    evaluation = _evaluation(attempt, scenario.rubric, RubricOutcome.MET)
+    (record,) = _judged_attempt(
+        records,
+        scope,
+        attempt=attempt,
+        evaluation=evaluation,
+        objective=objective,
+        new_evidence_id=factory,
+    )
+
+    projection = _folded(projections, scope)
+
+    assert record.demonstration_tier is DemonstrationTier.ASSISTED_VALIDATED
+    assert projection.state is SkillState.DEMONSTRATED
+    assert projection.reported_state is ProjectionState.DEMONSTRATED
+    assert projection.demonstrated_objective_ids == (OBJECTIVE_KEY,)
+    assert projection.missing_objective_ids == ()
+    assert projection.evidence_ids == (record.id,)
+    assert len(minted) == 1
+    # A rebuild folds the stored label rather than trusting the minting path: the tier is
+    # authoritative-record data, so the same records reproduce the same state.
+    assert records.read(scope, record.id).payload == record
+    rebuilt = rebuild_skill_state(
+        projections,
+        scope,
+        skill_id=SKILL_IDEMPOTENCY,
+        projection_scope=SCOPE_APPLY,
+        required_objective_ids=(OBJECTIVE_KEY,),
+    )
+    assert rebuilt == projection
+    assert rebuilt.content_hash == projection.content_hash
+
+
+@pytest.mark.parametrize("aggregate", [RubricOutcome.PARTIALLY_MET, RubricOutcome.NOT_MET])
+def test_a_hints_assisted_result_short_of_met_never_demonstrates(
+    scenario: Scenario,
+    records: SqliteRecordStore,
+    projections: SkillProjectionStore,
+    scope: Scope,
+    aggregate: RubricOutcome,
+) -> None:
+    """Hints plus a verdict short of `met` keeps the default tier and stays practice."""
+    minted, factory = _counting_factory("evidence")
+    objective = _find(scenario, OBJECTIVE_KEY)
+    attempt = _attempt(assistance=AssistanceLevel.HINTS)
+    evaluation = _evaluation(attempt, scenario.rubric, aggregate)
+    (record,) = _judged_attempt(
+        records,
+        scope,
+        attempt=attempt,
+        evaluation=evaluation,
+        objective=objective,
+        new_evidence_id=factory,
+    )
+
+    projection = _folded(projections, scope)
+
+    assert record.demonstration_tier is DemonstrationTier.INDEPENDENT
+    assert not can_support_demonstration(record)
+    assert projection.state is SkillState.PRACTISING
+    assert projection.reported_state is ProjectionState.PRACTISING
+    assert projection.demonstrated_objective_ids == ()
+    assert projection.missing_objective_ids == (OBJECTIVE_KEY,)
+    assert projection.evidence_ids == (record.id,)
+    assert len(minted) == 1
 
 
 def test_two_judgements_of_one_attempt_stay_a_material_conflict() -> None:

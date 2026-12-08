@@ -315,7 +315,7 @@ class GapFinding:
         priority: Priority the requirement carries, retained so a plan can order the gaps.
         depth: Expected depth the requirement states, or `None` when it states none. Free text, on
             the contract's own precedent, so nothing here invents a depth vocabulary.
-        classification: One of the five IDD §5.2 classes.
+        classification: One of the six IDD §5.2 classes.
         basis: What the classification rests on: documented, inferred transfer, self-report or
             unknown, kept independent of the classification.
         rationale: Why this classification and basis hold, naming only identifiers and vocabulary.
