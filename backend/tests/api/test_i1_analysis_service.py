@@ -108,6 +108,7 @@ from roleward.api.analysis import (
     ResolutionCandidateDocument,
     ResolveEntityPayload,
     SpanDocument,
+    TaskPinnedGateway,
     TopicRequestDocument,
     TransferHypothesisInput,
     ValidateGraphChangesPayload,
@@ -2380,27 +2381,78 @@ GAP_KEY: Final[str] = "synthetic-analysis-gap-1"
 _QUOTED_AT: Final[re.Pattern[str]] = re.compile(r"quoted at (\d+)-(\d+) of the saved CV$")
 
 
+#: Prompt version registering the gap analyst's repair tripwire.
+#:
+#: The false document the single permitted repair reads is registered only at `v1`, while the
+#: deployment pins `GAP_PROMPT_VERSION`; a test exercising the repair therefore reads its gateway
+#: and its tripwire from the tree that recorded one.
+TRIPWIRE_PROMPT_VERSION: Final[str] = "v1"
+
+
+def _gap_response_path(name: str) -> Path:
+    """Return the one committed gap prompt tree that registers a response file.
+
+    The truthful document is registered at both pinned versions, so the pin decides that read; the
+    repair tripwire is registered only at `v1`, so the file name — not the pin — decides the
+    remaining one and no tree is guessed at.
+
+    Args:
+        name: Response file name inside a gap prompt version directory.
+
+    Returns:
+        The path of the registered file with that name.
+
+    Raises:
+        AssertionError: If no gap prompt version registers the file, which would mean a fixture this
+            suite needs has been removed.
+    """
+    root = Path(__file__).resolve().parents[2] / "roleward" / "prompts" / "tasks" / "analyse-gaps"
+    versions = sorted(child.name for child in root.iterdir() if child.is_dir())
+    for version in dict.fromkeys((GAP_PROMPT_VERSION, *versions)):
+        candidate = root / version / name
+        if candidate.is_file():
+            return candidate
+    raise AssertionError(f"no gap prompt version registers {name}")
+
+
 def _committed_gap_proposal(name: str) -> GapAnalystProposal:
     """Return one committed `analyse-gaps` response document, re-validated.
 
     Args:
-        name: Response file name inside `prompts/tasks/analyse-gaps/v1/`.
+        name: Response file name inside a gap prompt version directory.
 
     Returns:
         The proposal the committed fixture records.
     """
-    document = json.loads(
-        (
-            Path(__file__).resolve().parents[2]
-            / "roleward"
-            / "prompts"
-            / "tasks"
-            / "analyse-gaps"
-            / GAP_PROMPT_VERSION
-            / name
-        ).read_text(encoding="utf-8")
-    )
+    document = json.loads(_gap_response_path(name).read_text(encoding="utf-8"))
     return GapAnalystProposal.model_validate(document)
+
+
+def _tripwire_gateway(catalog: SqliteKnowledgeCatalog) -> TaskPinnedGateway:
+    """Compose the fixture gateway with the gap member on the tripwire's prompt tree.
+
+    The fixture composition pins the gap task at the version the deployment calls, whose recorded
+    responses are the truthful document only. A test that proves the bounded repair ends in a failed
+    run needs the tree that also registers the false document, so it composes the same three members
+    with that one version changed and nothing else.
+
+    Args:
+        catalog: Reviewed catalog the analyst and gap membership rules are proved against.
+
+    Returns:
+        The task-pinned gateway whose gap member resolves `TRIPWIRE_PROMPT_VERSION`.
+    """
+    rules = analyst_business_rules(catalog)
+    analysts = ScriptedGateway(prompt_version=ANALYST_PROMPT_VERSION, business_rules=rules)
+    return TaskPinnedGateway(
+        {
+            job_analysis.TASK: analysts,
+            candidate_analysis.CANDIDATE_TASK: analysts,
+            gap_analysis.GAP_ANALYST_TASK.name: ScriptedGateway(
+                prompt_version=TRIPWIRE_PROMPT_VERSION, business_rules=rules
+            ),
+        }
+    )
 
 
 class _RepairingGapGateway:
@@ -2806,7 +2858,7 @@ def test_a_refused_gap_proposal_is_repaired_once_then_fails_with_a_failed_run(
     scope = _scope(OWNER_A, JOURNEY_A)
     _seed_owner(engine, OWNER_A)
     _seed_journey(engine, OWNER_A, JOURNEY_A)
-    harness = _harness(engine, catalog=seeded)
+    harness = _harness(engine, catalog=seeded, gateway=_tripwire_gateway(seeded))
     payload = _gap_payload(engine, harness, scope)
     # The fourth pinned requirement is left out, so the committed response's `r4` finding names a
     # requirement this attempt never pinned: the first attempt is refused for coverage, and so is

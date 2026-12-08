@@ -739,8 +739,8 @@ measures the same route instead of a retired one.
 Owner-directed workstream on `milestone-relax-restrictions`. It separates four *claim* rules, which
 stay, from the costs the current rules impose on an unresolved gap, a suspicion, assisted practice
 and a regenerated plan. Recorded as [ADR-017](decisions/ADR-017-relaxed-model-participation.md),
-status `proposed`; all four decisions below are **proposed**, and the ADR is the only artefact this
-section accounts for so far.
+status `proposed`; all four decisions below are implemented on this branch, and the ADR's "Status of
+the implementation" section is the record of what the code does for each one.
 
 | Decision | What changes | What it preserves |
 |---|---|---|
@@ -755,11 +755,14 @@ rejects — a completed activity promoting a skill state, assisted success count
 demonstration, an absent CV skill classified as a confirmed gap, a rubric generated or amended after
 the submitted answer is visible, and a model choosing the basis its own proposal rests on.
 
-**Limitations, stated rather than closed.** Nothing in this table is implemented: no contract,
-schema, migration, prompt, test or client has changed, and no running build reflects any decision.
-The implementation lands on `milestone-relax-restrictions` after the ADR is reviewed. The engine
-touches are visible from the ADR's consequences and are not yet carded in
-[tasks/todo.md](../tasks/todo.md).
+**Limitations, stated rather than closed.** The assisted tier is implemented in the contract and in
+the eligibility gate, but no engine path mints it yet: evidence minted from an accepted evaluation
+keeps the `independent` default, so a hints-assisted pass still cannot demonstrate until the runtime
+decides which accepted evaluations earn the tier. The other three decisions are implemented end to
+end — the leading `validate` step for an `unknown` target, the `suspected` classification reachable
+from the gap analyst prompt and worded as a check in the review view, and the taught objectives the
+planner context carries — and the ADR states each against the code rather than against the card
+that delivered it.
 
 ## Change log
 

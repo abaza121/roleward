@@ -14,9 +14,9 @@ for the prompt version that closes that gap.
   never edited in place: a changed prompt is a new directory and a new manifest entry.
 * **Registration and selection are separate.** The manifest registers `v2`'s scripted response —
   the `v1` document copied unchanged, because the frozen job's four requirements need no suspicion
-  — beside the frozen `v1` entries, and the live deployment selects `v2` while the offline
-  composition keeps resolving `v1`, whose recorded response is what makes a fixture run
-  reproducible.
+  — beside the frozen `v1` entries, and both the live deployment and the recorded run pin select
+  `v2`, so a run's provenance names the prompt that ran; `v1` stays registered and readable, and
+  the repair tripwire it alone registers is read by the tests that exercise the bounded repair.
 * **The prompt and the contract agree.** The bases the prompt permits `suspected` from are read
   back from `GAP_BASIS_CLASSIFICATIONS`, so a later matrix change cannot leave the prompt promising
   a pairing the truthfulness gate refuses.
@@ -263,13 +263,19 @@ def test_the_manifest_registers_the_v2_response_unchanged_beside_the_frozen_entr
     assert earlier == {EARLIER_RESPONSE_FILE, EARLIER_TRIPWIRE_FILE}
 
 
-def test_the_live_gap_pin_selects_v2_while_the_scripted_pin_stays_v1() -> None:
-    """A live deployment loads the new prompt; the offline composition replays the recorded one."""
-    assert LIVE_TASK_PROMPT_VERSIONS[GAP_ANALYST_TASK.name] == PROMPT_VERSION
-    assert GAP_PROMPT_VERSION == EARLIER_PROMPT_VERSION
+def test_the_recorded_gap_pin_is_the_version_the_live_deployment_calls() -> None:
+    """The run's recorded provenance names the prompt a live deployment actually loads.
 
-    # The version the live pin names has the asset the gateway would load, and the scripted
-    # gateway resolves that version's recorded response without a test-local override.
+    `GAP_PROMPT_VERSION` supplies the run pin's `prompt_version` and the reuse fingerprint, so a
+    value the live mapping left behind would make the status document name a prompt the deployment
+    never loads. The two are stated in different modules because the mapping lives with the
+    composition, so this test is what keeps them the same version.
+    """
+    assert GAP_PROMPT_VERSION == LIVE_TASK_PROMPT_VERSIONS[GAP_ANALYST_TASK.name]
+    assert GAP_PROMPT_VERSION == PROMPT_VERSION
+
+    # The version the pin names has the asset the gateway would load, and the scripted gateway
+    # resolves that version's recorded response without a test-local override.
     assert _prompt_path(PROMPT_VERSION).is_file()
     result = ScriptedGateway(prompt_version=PROMPT_VERSION).generate(
         GAP_TASK, CONTEXT, GapAnalystProposal, LIMITS

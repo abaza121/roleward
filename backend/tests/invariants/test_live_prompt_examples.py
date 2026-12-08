@@ -83,6 +83,9 @@ VALIDATED_PROMPT_VERSION: Final[str] = "v3"
 #: Version each analyst task's status and fixtures must keep before the current binding.
 EARLIER_PROMPT_VERSION: Final[str] = "v1"
 
+#: Prompt task slug of the Gap Analyst, whose own pin this suite only proves resolves to an asset.
+GAP_TASK: Final[str] = "analyse-gaps"
+
 #: The production proposal model of each analyst task, and the only model its examples are read by.
 ANALYST_MODELS: Final[Mapping[str, type[StrictModel]]] = {
     job_analysis.TASK: JobAnalystProposal,
@@ -479,7 +482,11 @@ def test_the_active_analyst_pin_resolves_both_v3_fixtures_through_the_gateway() 
     """The pinned version is `v3`, both v3 responses resolve, and their spans still quote the
     scenario; the gap analyst keeps its own pin and the earlier assets stay registered."""
     assert ANALYST_PROMPT_VERSION == VALIDATED_PROMPT_VERSION
-    assert GAP_PROMPT_VERSION == EARLIER_PROMPT_VERSION
+    # The gap analyst keeps a pin of its own rather than borrowing the analyst version, and that
+    # pin names the gap tree a live deployment loads; the coverage agreement between the recorded
+    # pin and `LIVE_TASK_PROMPT_VERSIONS` is stated in the gap prompt-manifest suite.
+    assert GAP_PROMPT_VERSION != ANALYST_PROMPT_VERSION
+    assert _prompt_text(GAP_TASK, GAP_PROMPT_VERSION)
     gateway = ScriptedGateway(prompt_version=ANALYST_PROMPT_VERSION)
 
     for task, model in ANALYST_MODELS.items():

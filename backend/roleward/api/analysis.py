@@ -470,7 +470,15 @@ ANALYST_PROMPT_VERSION: Final[str] = "v3"
 #: Prompt version the Gap Analyst task resolves its prompt tree and scripted response with. The gap
 #: analysis is its own task with its own output document, so it pins its own version: a later gap
 #: prompt is a new directory and a new manifest entry, never an in-place edit of the analyst trees.
-GAP_PROMPT_VERSION: Final[str] = "v1"
+#:
+#: The value is the version the deployment actually calls, not the first version the manifest
+#: registers: it names the run's recorded `prompt_version` and the reuse fingerprint, so a value a
+#: later prompt bump left behind would make the status document contradict the prompt that ran. A
+#: live deployment's gap pin (`LIVE_TASK_PROMPT_VERSIONS` in `roleward.api.app`) selects the same
+#: version, and a test fails if the two ever disagree. `v2` adds ADR-017 decision 2's `suspected` to
+#: the classified vocabulary; the earlier `v1` tree and both of its recorded responses stay
+#: registered and readable, and a stored result keeps the version it recorded.
+GAP_PROMPT_VERSION: Final[str] = "v2"
 
 #: Safe text a refused analyst attempt whose stored catalog holds no reviewed version carries.
 UNSEEDED_CATALOG_MESSAGE: Final[str] = (
@@ -3219,12 +3227,13 @@ class TaskPinnedGateway:
     """Answer each task from the gateway pinned to that task's own prompt version.
 
     The model gateway port pins one prompt version per deployment — `generate` carries no version
-    argument (Engine Spec section 2.2) — while this milestone runs the two analyst extractions at
-    `v2` and the Gap Analyst at `v1`. A deployment therefore resolves one gateway per task tree and
-    dispatches by task slug, which keeps each pin where the prompt lives instead of moving a version
-    into a request. A task no gateway answers is a composition defect and is refused rather than
-    guessed at, and two members that disagree about their capabilities are refused at construction,
-    because the runner reads the record once per attempt.
+    argument (Engine Spec section 2.2) — while this deployment runs the two analyst extractions at
+    `ANALYST_PROMPT_VERSION` and the Gap Analyst at `GAP_PROMPT_VERSION`, which is the version a
+    live deployment loads for that task. A deployment therefore resolves one gateway per task tree
+    and dispatches by task slug, which keeps each pin where the prompt lives instead of moving a
+    version into a request. A task no gateway answers is a composition defect and is refused rather
+    than guessed at, and two members that disagree about their capabilities are refused at
+    construction, because the runner reads the record once per attempt.
 
     Attributes:
         _gateways: Task slug to the gateway pinned to that task's prompt version.

@@ -149,11 +149,19 @@ CV and the state most likely to be already held.
 
 ## Status of the implementation
 
-Nothing described here is implemented. No contract, schema, migration, prompt, test or client in
-this repository has been changed by this record, and no state in a running build reflects any of the
-four decisions. The implementation lands on `milestone-relax-restrictions` after this ADR is
-reviewed and accepted, and until it lands the current behaviour — the four claim rules and the
-costs listed under Context — is what the build does.
+Decisions 1, 2 and 4 are implemented end to end on `milestone-relax-restrictions`, and decision 3
+is implemented in the contract and in the eligibility gate while nothing yet mints its tier. Each
+paragraph below states what the repository does now, checked against the code at the head of that
+branch; the part of a decision that is not implemented is named where it belongs rather than left
+for a reader to infer.
+
+**Decision 1 is implemented on `milestone-relax-restrictions`.** `PATH_POLICY_VERSION` moves to
+`path-policy/v2`, whose step table gives an `unknown` goal-gap target the leading `validate` step
+before `learn`, `practise` and `assess`; `missing` keeps the study chain and `self_reported` keeps
+its single `validate` step. The fold in `path_progress` completes that step only on an unassisted,
+accepted pass or on an independent demonstration of the skill, so a skipped, abandoned or failed
+validation leaves the target `unknown` and the study steps in place. A path stored under
+`path-policy/v1` stays explainable as the table that version held.
 
 **Decision 2 is implemented on `milestone-relax-restrictions`.** `GapClassification` gains
 `suspected`, outside the evidence-backed set so `requires_candidate_evidence` stays False for it;
@@ -162,25 +170,38 @@ and `self_reported` still cannot reach it; and `GAP_ANALYSIS_SCHEMA_VERSION` mov
 `schema/v5/GapAnalysis.json`. The two documents that embed the five-member vocabulary,
 `schema/v1/GapRecord.json` and `schema/v2/GapAnalysis.json`, are frozen at their published bytes
 rather than re-rendered, and the version-1 record model refuses the sixth class so the frozen
-document and the live code still agree.
+document and the live code still agree. The vocabulary is reachable end to end: gap analyst prompt
+`v2` enumerates all six classes, it is the version a live deployment loads and the version a run
+records as its `prompt_version`, and the review view words a `suspected` class as a request for a
+check rather than as a finding.
 
-**Decision 3 is implemented on `milestone-relax-restrictions`.** The evidence record gains a closed
-`DemonstrationTier` with `independent` and `assisted_validated`, defaulting to `independent`, and a
-model validator refuses the assisted tier on any record whose assistance is not `hints`, whose
-direction is not `supports`, or whose method is not already in `DEMONSTRATION_METHODS`. A direct
-solution, a self-report, a CV export and a completion therefore cannot carry it;
-`INDEPENDENT_ASSISTANCE_LEVELS` is unchanged, so an unlabelled hints record still cannot
-demonstrate. `can_support_demonstration` is the only place that decides eligibility and
-`goal_gap._demonstrates` reads it rather than restating an assistance rule, so the gap follows the
-same answer. Acceptance changes no field: the record keeps the scope the assessor stated, which the
-assisted tier never widens. The relaxation is structural only — the record's published bytes change
-in `schema/v1/Evidence.json`, which is the recorded contract decision the two frozen v1 digests were
+**Decision 3 is implemented at the contract and in the eligibility gate; the tier is not yet
+minted.** The evidence record gains a closed `DemonstrationTier` with `independent` and
+`assisted_validated`, defaulting to `independent`, and a model validator refuses the assisted tier
+on any record whose assistance is not `hints`, whose direction is not `supports`, or whose method is
+not already in `DEMONSTRATION_METHODS`. A direct solution, a self-report, a CV export and a
+completion therefore cannot carry it; `INDEPENDENT_ASSISTANCE_LEVELS` is unchanged, so an unlabelled
+hints record still cannot demonstrate. `can_support_demonstration` is the only place that decides
+eligibility and `goal_gap._demonstrates` reads it rather than restating an assistance rule, so the
+gap follows the same answer. Acceptance changes no field: the record keeps the scope the assessor
+stated, which the assisted tier never widens. The record's published bytes change in
+`schema/v1/Evidence.json`, which is the recorded contract decision the two frozen v1 digests were
 revised for, and nothing scores a rubric, versions the policy or projects a state differently.
 `openapi.json` and the generated client are byte-identical because no API document carries the
-record.
+record. **What is missing:** the runtime that mints evidence from an accepted evaluation still
+leaves the tier at its `independent` default, so no accepted evaluation currently produces an
+`assisted_validated` record and a hints-assisted pass cannot demonstrate. The relaxation is
+available to a caller that records the tier; deciding which accepted evaluations earn it is the
+remaining work, and until it lands the behaviour a learner sees is unchanged.
 
-Decisions 1 and 4 remain unimplemented, and the analysis prompt still offers the model the five
-classes: `suspected` is reachable through the contract before any prompt or client offers it.
+**Decision 4 is implemented on `milestone-relax-restrictions`.** Plan generation reads the journey's
+materialised lessons through a journey-scoped lesson query (no new table or migration) and renders
+the twenty most recent `taught_objectives` into the planner context, newest first, omitting the block
+when the journey holds no lesson. Planner prompt `v5` gains that context field and one instruction
+to propose a revision rather than a first pass, and it is the version the live task map selects. The
+context is input to a proposal and nothing else: it is not evidence, it does not reach the evidence
+fold and it cannot raise a skill state, and the runtime still orders, packs and validates the
+schedule.
 
 ## Revisit trigger
 

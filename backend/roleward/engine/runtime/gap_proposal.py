@@ -96,7 +96,8 @@ class ProposedGapFinding(StrictModel):
             example `r4`. Every pinned requirement is classified exactly once.
         basis: What the classification rests on: documented, inferred transfer, self-report or
             unknown.
-        classification: One of the five IDD §5.2 classes; only the pair this basis supports is
+        classification: One of the five IDD §5.2 classes, or ADR-017 decision 2's `suspected`, which
+            asks for verification and asserts no coverage; only the pair this basis supports is
             accepted.
         depth: Expected depth the pinned requirement states, repeated here so the analyst shows it
             read the record, or `None` when the record states none. The composer checks the value
