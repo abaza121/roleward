@@ -157,15 +157,19 @@ class _SequenceIds:
         calls: How many identifiers have been handed out.
     """
 
-    def __init__(self, prefix: str, count: int) -> None:
+    def __init__(self, prefix: str, count: int, *, first: int = 1) -> None:
         """Start one increasing sequence of identifiers under one prefix.
 
         Args:
             prefix: Identifier prefix the contract grammar requires, for example `run`.
             count: How many identifiers the sequence can hand out.
+            first: Sequence number the first identifier carries. Two sources that must never
+                collide — a concurrent test building one admission per thread — draw
+                non-overlapping ranges through this.
         """
         self._prefix = prefix
         self._count = count
+        self._first = first
         self.calls = 0
 
     def __call__(self) -> str:
@@ -180,15 +184,17 @@ class _SequenceIds:
         if self.calls >= self._count:
             raise IndexError(f"the {self._prefix} sequence is exhausted")
         self.calls += 1
-        return f"{self._prefix}:0190f3a0-1000-7000-8000-{self.calls:012d}"
+        return f"{self._prefix}:0190f3a0-1000-7000-8000-{self._first + self.calls - 1:012d}"
 
 
-def _admission(engine: Engine, *, count: int = 20) -> AnalysisOperationAdmission:
+def _admission(engine: Engine, *, count: int = 20, first: int = 1) -> AnalysisOperationAdmission:
     """Build the admission boundary over one engine with deterministic identifier sources.
 
     Args:
         engine: This test's engine.
         count: How many identifiers each sequence can hand out.
+        first: Sequence number the first identifier carries, so independent callers — two threads
+            racing one replay key — can be given ranges that never produce the same identifier.
 
     Returns:
         The admission, whose run and queue identifiers are reproducible sequences rather than
@@ -196,8 +202,8 @@ def _admission(engine: Engine, *, count: int = 20) -> AnalysisOperationAdmission
     """
     return AnalysisOperationAdmission(
         engine,
-        new_run_id=_SequenceIds("run", count),
-        new_work_item_id=_SequenceIds("work", count),
+        new_run_id=_SequenceIds("run", count, first=first),
+        new_work_item_id=_SequenceIds("work", count, first=first),
     )
 
 
@@ -673,7 +679,7 @@ def test_the_same_key_with_a_changed_intent_conflicts_and_writes_nothing(engine:
 def test_two_concurrent_starts_with_one_key_create_one_run_and_one_item(
     migrated_db_path: Path,
 ) -> None:
-    """Two threads starting one key produce exactly one run and one queue membership."""
+    """Two threads starting one key produce one run, one queue membership and one replay."""
     first_engine = create_sqlite_engine(migrated_db_path)
     second_engine = create_sqlite_engine(migrated_db_path)
     try:
@@ -681,10 +687,16 @@ def test_two_concurrent_starts_with_one_key_create_one_run_and_one_item(
         barrier = threading.Barrier(2)
         outcomes: list[AdmittedOperation | BaseException] = []
         lock = threading.Lock()
+        # Each thread mints from its own identifier range. Two threads drawing the same values would
+        # make the loser's replay unrecognisable: the commit path reports a replay by returning the
+        # stored receipt's run, and admission compares that with the run it minted, so an identical
+        # value makes the replay look like the reservation this call just made. Production mints
+        # UUIDv7 values, which never collide; the fixture must not collide either.
+        second_range_first = 1000
 
-        def start(engine: Engine) -> None:
+        def start(engine: Engine, first: int) -> None:
             """Wait for the other thread, admit the same key, and record the outcome."""
-            admission = _admission(engine)
+            admission = _admission(engine, first=first)
             barrier.wait(timeout=THREAD_TIMEOUT_SECONDS)
             try:
                 outcome: AdmittedOperation | BaseException = admission.start(
@@ -696,8 +708,8 @@ def test_two_concurrent_starts_with_one_key_create_one_run_and_one_item(
                 outcomes.append(outcome)
 
         threads = [
-            threading.Thread(target=start, args=(first_engine,)),
-            threading.Thread(target=start, args=(second_engine,)),
+            threading.Thread(target=start, args=(first_engine, 1)),
+            threading.Thread(target=start, args=(second_engine, second_range_first)),
         ]
         for thread in threads:
             thread.start()
