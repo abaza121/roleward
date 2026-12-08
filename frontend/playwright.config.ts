@@ -23,10 +23,12 @@ declare const process: { readonly env: { readonly CI?: string } };
  * at this milestone. Traces and screenshots are kept only for a failed run, which is what the CI
  * job uploads.
  *
- * The API is stubbed per test with `page.route` rather than started here: the frontend job has no
- * Python toolchain, and the shell's browser contract — landmarks, focus order, headings, console
- * cleanliness — must hold without a fixture-backed server. The typed client is still the only path
- * the page uses to reach those responses.
+ * Most suites stub the API per test with `page.route`, because the shell's browser contract —
+ * landmarks, focus order, headings, console cleanliness — must hold even when no server answers.
+ * The I2–I4 journey is the exception: `tests/e2e/fixtures/api-server.ts` owns a real fixture-mode
+ * API process, so the frontend CI job installs the backend toolchain and runs `uv sync --frozen`
+ * before the browser suite. The typed client is still the only path the page uses to reach those
+ * responses.
  */
 
 /** Port the suite's development server listens on. Fixed so two runs cannot pick different ports. */
