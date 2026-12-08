@@ -23,7 +23,13 @@ import {
 } from "../../test/apiStubs";
 import type { ApiStub, StubbedRequest } from "../../test/apiStubs";
 import { renderRoute } from "../../test/renderRoute";
-import { deriveReviewInputSteps, reviewInputStepSentence } from "./reviewInputSteps";
+import {
+  deriveReviewInputSteps,
+  deriveReviewRail,
+  deriveReviewResult,
+  reviewFlowStepSentence,
+  reviewInputStepSentence,
+} from "./reviewInputSteps";
 
 /**
  * Page tests for the review step, mounted on the real route table.
@@ -917,6 +923,37 @@ async function findInputsStep(): Promise<HTMLElement> {
 }
 
 /**
+ * Reads the rail's ordered list items in flow order, which is the order a reader hears them in.
+ * @returns Every step item the mounted rail lists.
+ */
+function railItems(): readonly HTMLElement[] {
+  const rail = screen.getByRole("navigation", { name: "Analysis review steps" });
+  return within(rail).getAllByRole("listitem");
+}
+
+/**
+ * Reads the state the rail reports for each step.
+ * @returns One `data-state` per step, in flow order.
+ */
+function railStates(): readonly (string | null)[] {
+  return railItems().map((item) => item.getAttribute("data-state"));
+}
+
+/**
+ * Reads the one step the rail reports as the reader's place now.
+ * @returns The item carrying `aria-current="step"`, which exactly one step does.
+ */
+function railCurrent(): HTMLElement {
+  const current = railItems().filter((item) => item.getAttribute("aria-current") === "step");
+  expect(current).toHaveLength(1);
+  const [only] = current;
+  if (only === undefined) {
+    throw new Error("The rail is mounted without a current step.");
+  }
+  return only;
+}
+
+/**
  * Waits for the page's own progress region to announce a sentence.
  * @param pattern Text the announcement must contain.
  */
@@ -1756,6 +1793,9 @@ describe("AnalysisReviewPage", () => {
     // Assert: no result panel is rendered before the server reports a committed stage.
     expect(screen.queryByRole("region", { name: "Requirements" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Candidate mappings" })).toBeNull();
+
+    // Assert: the shared rail is on Analysis while the operation runs, never on Results.
+    expect(railCurrent()).toBe(screen.getByRole("listitem", { name: "Analysis Current step" }));
   });
 
   it("test_a_failed_candidate_shows_retry_and_never_suggests_gap_completion", async () => {
@@ -1797,6 +1837,10 @@ describe("AnalysisReviewPage", () => {
     // retry control is the explicit one beside the progress.
     expect(within(alert).getByText(/INVALID_MODEL_OUTPUT/)).toBeDefined();
     expect(within(alert).getByText(/The review failed and committed no complete result\./)).toBeDefined();
+
+    // Assert: a failed review keeps the flow on Analysis with the status it published.
+    expect(railCurrent()).toBe(screen.getByRole("listitem", { name: "Analysis Current step" }));
+    expect(screen.queryByText(/Step 4 of 4/u)).toBeNull();
     const retry = within(progress).getByRole("button", { name: "Try again" });
     expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);
 
@@ -1879,6 +1923,11 @@ describe("AnalysisReviewPage", () => {
     // progress region reports the server's completion rather than a stage still running.
     await screen.findByRole("heading", { name: "Review decisions" });
     await progressRegionShowing("The review has finished.");
+
+    // Assert: the rail advances to Results only with the completed operation's own result read, and
+    // it counts that analysis as complete.
+    expect(railCurrent()).toBe(screen.getByRole("listitem", { name: "Results Current step" }));
+    expect(railStates()).toEqual(["completed", "completed", "completed", "current"]);
   });
 
   it("test_reload_reattaches_only_the_summary_pinned_to_the_selected_snapshots", async () => {
@@ -2142,7 +2191,7 @@ describe("AnalysisReviewPage", () => {
     await findInputsStep();
 
     // Assert: only the advert step is offered, and nothing has been dispatched.
-    expect(screen.getByText(/Step 1 of 3/u)).toBeDefined();
+    expect(screen.getByText(/Step 1 of 4/u)).toBeDefined();
     expect(screen.queryByRole("radio", { name: /Pasted experience/u })).toBeNull();
     expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
     expect(recorder.starts).toHaveLength(0);
@@ -2165,7 +2214,7 @@ describe("AnalysisReviewPage", () => {
     expect(await screen.findByRole("radio", { name: /Pasted experience/u })).toBeDefined();
     expect(screen.getByText(/Job advert: Pasted job advert \(version 1/u)).toBeDefined();
     expect(screen.getByRole("button", { name: "Change the job advert" })).toBeDefined();
-    expect(screen.getByText(/Step 2 of 3/u)).toBeDefined();
+    expect(screen.getByText(/Step 2 of 4/u)).toBeDefined();
     expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
     expect(recorder.starts).toHaveLength(0);
 
@@ -2174,7 +2223,7 @@ describe("AnalysisReviewPage", () => {
 
     // Assert: the analysis step holds the start control, and choosing the inputs started nothing.
     const start = await screen.findByRole("button", { name: "Start the analyses" });
-    expect(screen.getByText(/Step 3 of 3/u)).toBeDefined();
+    expect(screen.getByText(/Step 3 of 4/u)).toBeDefined();
     expect(screen.getByText(/Nothing is analysed until you activate the start control/u)).toBeDefined();
     expect(recorder.starts).toHaveLength(0);
     expect(recorder.operations.filter((request) => request.method === "POST")).toHaveLength(0);
@@ -2203,7 +2252,7 @@ describe("AnalysisReviewPage", () => {
       name: /Pasted experience/u,
     });
     expect(experience.checked).toBe(true);
-    expect(screen.getByText(/Step 2 of 3/u)).toBeDefined();
+    expect(screen.getByText(/Step 2 of 4/u)).toBeDefined();
     expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
 
     // Act: activate the same saved experience again, which re-exposes the action that follows it.
@@ -2211,7 +2260,7 @@ describe("AnalysisReviewPage", () => {
 
     // Assert: the analysis step is open again with the same two choices.
     expect(await screen.findByRole("button", { name: "Start the analyses" })).toBeDefined();
-    expect(screen.getByText(/Step 3 of 3/u)).toBeDefined();
+    expect(screen.getByText(/Step 3 of 4/u)).toBeDefined();
 
     // Act: reopen the advert step from there.
     fireEvent.click(screen.getByRole("button", { name: "Change the job advert" }));
@@ -2221,7 +2270,7 @@ describe("AnalysisReviewPage", () => {
     const advert = await screen.findByRole<HTMLInputElement>("radio", { name: /Pasted job advert/u });
     expect(advert.checked).toBe(true);
     expect(screen.getByRole("button", { name: "Change the experience" })).toBeDefined();
-    expect(screen.getByText(/Step 1 of 3/u)).toBeDefined();
+    expect(screen.getByText(/Step 1 of 4/u)).toBeDefined();
     expect(screen.queryByRole("button", { name: "Start the analyses" })).toBeNull();
 
     // Act: activate the still-checked advert, which opens Experience again.
@@ -2229,7 +2278,7 @@ describe("AnalysisReviewPage", () => {
 
     // Assert: Experience is open with its saved choice retained, and nothing was ever dispatched.
     expect(await screen.findByRole("radio", { name: /Pasted experience/u })).toBeDefined();
-    expect(screen.getByText(/Step 2 of 3/u)).toBeDefined();
+    expect(screen.getByText(/Step 2 of 4/u)).toBeDefined();
     expect(recorder.starts).toHaveLength(0);
     expect(recorder.operations.filter((request) => request.method === "POST")).toHaveLength(0);
   });
@@ -2292,6 +2341,98 @@ describe("AnalysisReviewPage", () => {
     // Assert: the page dispatched no analysis and recorded no POST for any step it opened.
     expect(recorder.starts).toHaveLength(0);
     expect(recorder.operations.filter((request) => request.method === "POST")).toHaveLength(0);
+  });
+
+  describe("the shared rail", () => {
+    it("walks Advert, Experience, Analysis and Results from the same derivation the panels use", async () => {
+      // Arrange: a build without the additive route, so the chain's own statuses decide the rail.
+      const recorder = serve();
+      renderRoute("/app/journey/review");
+      await findInputsStep();
+
+      // Assert: the rail lists the four flow steps in order and starts on Advert, before any start.
+      expect(railStates()).toEqual(["current", "upcoming", "upcoming", "upcoming"]);
+      expect(railCurrent()).toBe(screen.getByRole("listitem", { name: "Advert Current step" }));
+      expect(screen.getByText(/Step 1 of 4/u)).toBeDefined();
+
+      // Act: activate the advert, which is the one thing that opens Experience.
+      fireEvent.click(screen.getByRole("radio", { name: /Pasted job advert/u }));
+
+      // Assert: Advert is behind the reader, Experience is current and nothing was dispatched.
+      expect(await screen.findByRole("radio", { name: /Pasted experience/u })).toBeDefined();
+      expect(railCurrent()).toBe(screen.getByRole("listitem", { name: "Experience Current step" }));
+      expect(railStates()).toEqual(["completed", "current", "upcoming", "upcoming"]);
+      expect(screen.getByText(/Step 2 of 4/u)).toBeDefined();
+      expect(recorder.starts).toHaveLength(0);
+
+      // Act: activate the experience, then the explicitly offered start control.
+      fireEvent.click(screen.getByRole("radio", { name: /Pasted experience/u }));
+      expect(railCurrent()).toBe(screen.getByRole("listitem", { name: "Analysis Current step" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Start the analyses" }));
+
+      // Assert: the rail reaches Results only with the run's own authorized document on screen.
+      await screen.findByRole("region", { name: "Candidate mappings" });
+      expect(railCurrent()).toBe(screen.getByRole("listitem", { name: "Results Current step" }));
+      expect(railStates()).toEqual(["completed", "completed", "completed", "current"]);
+      expect(screen.getByText(/Step 4 of 4/u)).toBeDefined();
+    });
+
+    it("keeps a partial run on Analysis and states the status it published", async () => {
+      // Arrange: the advert run commits a partial result, so the chain issues no gap start.
+      serve({
+        jobStatus: () =>
+          statusResponse(JOB_RUN_ID, "analyse_job", {
+            status: "partial",
+            result_available: true,
+            resumable: false,
+          }),
+      });
+      renderRoute("/app/journey/review");
+
+      // Act
+      fireEvent.click(await chooseTheSavedInputs());
+      await screen.findByRole("region", { name: "Requirements" });
+
+      // Assert: the flow stays on Analysis, the stopped analysis is never complete, and the rail's
+      // own sentence says what happened rather than promising a result.
+      expect(railCurrent()).toBe(screen.getByRole("listitem", { name: "Analysis Current step" }));
+      expect(railStates()).toEqual(["completed", "completed", "current", "upcoming"]);
+      expect(screen.getByText(/Step 3 of 4: the analysis stopped with a partial result/u)).toBeDefined();
+      expect(screen.queryByText(/Step 4 of 4/u)).toBeNull();
+    });
+
+    it("keeps the completed result off Results once the selection stops being the run's own", async () => {
+      // Arrange: two saved adverts, so the learner can move to a snapshot this run never read.
+      const recorder = serve({
+        inputs: () =>
+          jsonResponse(
+            200,
+            successBody({
+              schema_version: 1,
+              inputs: [olderJobInput(), jobInput(), candidateInput()],
+            }),
+          ),
+      });
+      renderRoute("/app/journey/review");
+
+      // Act: run the chain to its committed result, which puts the rail on Results.
+      fireEvent.click(await chooseTheSavedInputs());
+      await screen.findByRole("region", { name: "Candidate mappings" });
+      expect(railCurrent()).toBe(screen.getByRole("listitem", { name: "Results Current step" }));
+      const dispatched = recorder.starts.length;
+
+      // Act: reopen the advert step from the rail and choose the other saved advert.
+      fireEvent.click(screen.getByRole("button", { name: "Reopen the Advert step" }));
+      fireEvent.click(await screen.findByRole("radio", { name: /Older pasted job advert/u }));
+      fireEvent.click(await screen.findByRole("radio", { name: /Pasted experience/u }));
+
+      // Assert: the document on screen was read for the earlier selection, so it opens no step; the
+      // flow waits on Analysis and the reopening dispatched nothing.
+      expect(railCurrent()).toBe(screen.getByRole("listitem", { name: "Analysis Current step" }));
+      expect(screen.getByText(/result for these inputs is not available yet/u)).toBeDefined();
+      expect(railStates()).toEqual(["completed", "completed", "current", "upcoming"]);
+      expect(recorder.starts).toHaveLength(dispatched);
+    });
   });
 
   describe("deriveReviewInputSteps", () => {
@@ -2390,6 +2531,140 @@ describe("AnalysisReviewPage", () => {
         "Experience",
         "Analysis",
       ]);
+    });
+  });
+
+  describe("deriveReviewRail", () => {
+    /** The progression of a learner who activated both saved inputs and opened Analysis. */
+    const selection = deriveReviewInputSteps({
+      savedAdvertIds: [JOB_INPUT_ID, OLDER_JOB_INPUT_ID],
+      savedExperienceIds: [CANDIDATE_INPUT_ID],
+      activatedAdvertId: JOB_INPUT_ID,
+      activatedExperienceId: CANDIDATE_INPUT_ID,
+      openStepId: "analysis",
+    });
+
+    /** The evidence of a completed run whose own document is the one on screen. */
+    const authorized = {
+      runId: GAPS_RUN_ID,
+      documentRunId: GAPS_RUN_ID,
+      selectionCurrent: true,
+    } as const;
+
+    it("lists the four flow steps and opens Results only for an authorized document", () => {
+      // Arrange: the one reading that may open Results.
+      const result = deriveReviewResult({ status: "complete", ...authorized });
+
+      // Assert: the derivation hands the rail the run it proved, and the rail reaches Results.
+      expect(result).toEqual({ kind: "ready", runId: GAPS_RUN_ID });
+      const rail = deriveReviewRail({ selection, result });
+      expect(rail.steps.map((step) => step.label)).toEqual([
+        "Advert",
+        "Experience",
+        "Analysis",
+        "Results",
+      ]);
+      expect(rail.steps.map((step) => step.position)).toEqual([1, 2, 3, 4]);
+      expect(rail.active).toBe("results");
+      expect(rail.activePosition).toBe(4);
+      expect(rail.steps.map((step) => step.state)).toEqual([
+        "complete",
+        "complete",
+        "complete",
+        "current",
+      ]);
+    });
+
+    it("keeps every stopped status on Analysis and states it as itself", () => {
+      // Assert: a partial, failed, needs-input or interrupted run never becomes a result.
+      for (const status of ["partial", "failed", "needs_input", "interrupted"] as const) {
+        const result = deriveReviewResult({ status, ...authorized });
+        expect(result).toEqual({ kind: "stopped", status });
+
+        const rail = deriveReviewRail({ selection, result });
+        expect(rail.active).toBe("analysis");
+        expect(rail.steps.map((step) => step.state)).toEqual([
+          "complete",
+          "complete",
+          "current",
+          "upcoming",
+        ]);
+        expect(reviewFlowStepSentence(rail)).toContain("produced no result");
+      }
+    });
+
+    it("refuses a foreign document, a stale selection and a document not yet held", () => {
+      // Arrange: a completed status with a document read for another run, one read for another
+      // saved selection, and no document at all.
+      const foreign = deriveReviewResult({
+        status: "complete",
+        runId: GAPS_RUN_ID,
+        documentRunId: JOB_RUN_ID,
+        selectionCurrent: true,
+      });
+      const stale = deriveReviewResult({ status: "complete", ...authorized, selectionCurrent: false });
+      const absent = deriveReviewResult({ status: "complete", ...authorized, documentRunId: null });
+      const unnamed = deriveReviewResult({ status: "complete", ...authorized, runId: null });
+
+      // Assert: each one leaves the flow on Analysis with the read's own state, and none of them
+      // claims the analysis is complete.
+      for (const result of [foreign, stale, absent, unnamed]) {
+        expect(result).toEqual({ kind: "reading" });
+        const rail = deriveReviewRail({ selection, result });
+        expect(rail.active).toBe("analysis");
+        expect(rail.steps.map((step) => step.state)).toEqual([
+          "complete",
+          "complete",
+          "current",
+          "upcoming",
+        ]);
+      }
+    });
+
+    it("stays on Analysis while nothing terminal has been published", () => {
+      // Act
+      const result = deriveReviewResult({
+        status: null,
+        runId: null,
+        documentRunId: null,
+        selectionCurrent: false,
+      });
+
+      // Assert: the flow waits on the analysis step that holds the explicit start control.
+      expect(result).toEqual({ kind: "pending" });
+      const rail = deriveReviewRail({ selection, result });
+      expect(rail.active).toBe("analysis");
+      expect(reviewFlowStepSentence(rail)).toBe(
+        "Step 3 of 4: both saved inputs are chosen. Nothing is analysed until you activate the " +
+          "start control.",
+      );
+    });
+
+    it("honours a reopened saved-input step even when a result is ready", () => {
+      // Arrange: the learner reopens the advert step after an authorized result exists.
+      const reopened = deriveReviewInputSteps({
+        savedAdvertIds: [JOB_INPUT_ID, OLDER_JOB_INPUT_ID],
+        savedExperienceIds: [CANDIDATE_INPUT_ID],
+        activatedAdvertId: JOB_INPUT_ID,
+        activatedExperienceId: CANDIDATE_INPUT_ID,
+        openStepId: "advert",
+      });
+
+      // Act
+      const rail = deriveReviewRail({ selection: reopened, result: { kind: "ready", runId: GAPS_RUN_ID } });
+
+      // Assert: the reopened step is where the reader is, the analysis behind it stays complete and
+      // the sentence describes the step the rail is showing.
+      expect(rail.active).toBe("advert");
+      expect(rail.steps.map((step) => step.state)).toEqual([
+        "current",
+        "complete",
+        "complete",
+        "upcoming",
+      ]);
+      expect(reviewFlowStepSentence(rail)).toBe(
+        "Step 1 of 4: choose the saved job advert this analysis reads.",
+      );
     });
   });
 });

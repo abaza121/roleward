@@ -80,6 +80,15 @@
  * start can name a source the server does not hold. The order is the pure derivation in
  * `reviewInputSteps.ts`, which the page renders rather than restating.
  *
+ * **The rail states the flow; the panels stay the authority.** The page mounts the shared `StepRail`
+ * over Advert → Experience → Analysis → Results, and the step it reports as current is the same
+ * derivation the panels render — `deriveReviewRail` in `reviewInputSteps.ts` — so no second count or
+ * mapping of statuses to steps exists here. A reopened saved-input step is where the reader stands.
+ * Results opens only for the run's own authorized result document, read for the run the status named
+ * at the two saved versions that run was started with, so a partial, failed, needs-input or
+ * interrupted analysis — and any document from another run or another selection — leaves the flow on
+ * Analysis, with that status rendered beside it and its own retry where the contract offers one.
+ *
  * **No auto-submit and no stored draft.** Every request is caused by a deliberate activation;
  * mounting, refreshing or resuming only reads what the server holds. Choosing a saved input is not
  * starting an analysis: the start control is the one dispatch. The chosen inputs live in this
@@ -104,6 +113,8 @@ import type {
 } from "../../api/i1Analysis";
 import { privateQueryKey } from "../../api/queryKeys";
 import { LoadingState } from "../../components/LoadingState";
+import { StepRail } from "../../components/StepRail";
+import type { StepRailStep } from "../../components/StepRail";
 import { useSession } from "../auth/sessionContext";
 import fieldStyles from "../intake/IntakeFields.module.css";
 // The explicit `.jsx` specifier keeps this import exact on a case-insensitive worktree: the sibling
@@ -111,13 +122,23 @@ import fieldStyles from "../intake/IntakeFields.module.css";
 // specifier would resolve to that module first. TypeScript and Vite both map `.jsx` onto `.tsx`.
 import { AnalysisProgress } from "../analysis/AnalysisProgress.jsx";
 import { STEP_STAGES } from "../analysis/analysisProgress";
-import type { AnalysisStep, StepStage } from "../analysis/analysisProgress";
+import type {
+  AnalysisOperationSummary,
+  AnalysisStep,
+  StepStage,
+} from "../analysis/analysisProgress";
 import { CorrectionForm } from "./CorrectionForm";
 import { GapMappings } from "./GapMappings";
 import type { CandidateMappingEntry } from "./GapMappings";
 import { RequirementsPanel } from "./RequirementsPanel";
 import type { ReviewableRequirement } from "./RequirementsPanel";
-import { deriveReviewInputSteps, reviewInputStepSentence } from "./reviewInputSteps";
+import {
+  deriveReviewInputSteps,
+  deriveReviewRail,
+  deriveReviewResult,
+  reviewFlowStepSentence,
+} from "./reviewInputSteps";
+import type { ReviewInputPair, ReviewTerminalStatus } from "./reviewInputSteps";
 import type { ReviewInputStepId } from "./reviewInputSteps";
 import { useReviewProgress } from "./useReviewProgress";
 import type { ReviewProgressState } from "./useReviewProgress";
@@ -318,9 +339,9 @@ type RunsState = Readonly<Record<StageName, RunState>>;
 /** One read of a result document: pending, finished or failed. */
 type ReadState<TDocument> =
   | { readonly kind: "idle" }
-  | { readonly kind: "loading" }
-  | { readonly kind: "ready"; readonly document: TDocument }
-  | { readonly kind: "failed"; readonly failure: FailureInfo };
+  | { readonly kind: "loading"; readonly runId: string }
+  | { readonly kind: "ready"; readonly document: TDocument; readonly runId: string }
+  | { readonly kind: "failed"; readonly failure: FailureInfo; readonly runId: string };
 
 /** One read of a mapping's saved review, which is what a decision is stated against. */
 type SavedReviewState =
@@ -844,6 +865,145 @@ function progressSentence(runs: RunsState): string {
 }
 
 /**
+ * Pairs the two saved inputs selected now, at the versions a start would name.
+ * @param jobInput Selected saved advert, or null when the journey lists none.
+ * @param candidateInput Selected saved experience, or null when the journey lists none.
+ * @returns The pair the current selection names, or null while either side is missing.
+ */
+function selectedPairOf(
+  jobInput: InputMetadata | null,
+  candidateInput: InputMetadata | null,
+): ReviewInputPair | null {
+  if (jobInput === null || candidateInput === null) {
+    return null;
+  }
+  return {
+    advertId: jobInput.input_id,
+    advertVersion: jobInput.version,
+    experienceId: candidateInput.input_id,
+    experienceVersion: candidateInput.version,
+  };
+}
+
+/**
+ * Reports whether the run on screen was started with the two snapshots selected now.
+ *
+ * The durable operation publishes the exact source identifiers and versions it pinned, so that
+ * document is the authority whenever it exists, including after a reload the page adopted. The
+ * serial chain publishes no such document, so the pair this page dispatched is what is compared
+ * against. A re-saved source, another saved source or a superseded selection fails both
+ * comparisons, which is what keeps another run's document from opening the results step.
+ * @param options The durable summary, the dispatched pair and the current selection.
+ * @returns True when the run's own inputs are the two saved snapshots selected now.
+ */
+function pinnedSelectionMatches(options: {
+  readonly summary: AnalysisOperationSummary | null;
+  readonly dispatched: ReviewInputPair | null;
+  readonly selected: ReviewInputPair | null;
+}): boolean {
+  const { summary, dispatched, selected } = options;
+  if (selected === null) {
+    return false;
+  }
+  if (summary === null) {
+    return (
+      dispatched !== null &&
+      dispatched.advertId === selected.advertId &&
+      dispatched.advertVersion === selected.advertVersion &&
+      dispatched.experienceId === selected.experienceId &&
+      dispatched.experienceVersion === selected.experienceVersion
+    );
+  }
+  // Both snapshots must appear among the pinned inputs at their exact versions; a review pins two.
+  const pins = (id: string, version: number): boolean =>
+    summary.inputs.some((pin) => pin.source_id === id && pin.version === version);
+  return (
+    summary.inputs.length === 2 &&
+    pins(selected.advertId, selected.advertVersion) &&
+    pins(selected.experienceId, selected.experienceVersion)
+  );
+}
+
+/**
+ * Reads where the durable review operation stands, in the flow's own status vocabulary.
+ * @param state The review-progress state the page renders.
+ * @returns `complete` for a ready operation, the server's own outcome for a decided one, `failed`
+ * for a refused request, and null while nothing terminal has been reported.
+ */
+function durableTerminalStatus(state: ReviewProgressState): ReviewTerminalStatus | null {
+  switch (state.kind) {
+    case "ready":
+      return "complete";
+    case "terminal":
+      return state.outcome;
+    case "failed":
+      return "failed";
+    case "idle":
+    case "starting":
+    case "tracking":
+    case "unavailable":
+      // Nothing terminal is known yet, so the flow stays on the analysis step without a stop word.
+      return null;
+  }
+}
+
+/**
+ * Reads the run whose result a durable operation published.
+ *
+ * `result_run_id` is the identifier the detail route accepts and the same one the progress view
+ * reads; the gap stage's own run is the fallback the contract allows when no separate result run is
+ * named. The operation's own identifier is never used as a run, because no detail route accepts it.
+ * @param state The review-progress state the page renders.
+ * @returns The run identifier, or null when the operation names no readable result.
+ */
+function durableResultRunId(state: ReviewProgressState): string | null {
+  if (state.kind !== "ready" && state.kind !== "terminal") {
+    return null;
+  }
+  return state.summary.result_run_id ?? state.summary.steps.gaps?.run_id ?? null;
+}
+
+/**
+ * Reports whether one serial stage finished with a partial result.
+ * @param run State of that stage.
+ * @returns True when the run committed a partial result and therefore cannot supply a gap start.
+ */
+function isPartialRun(run: RunState): boolean {
+  return run.kind === "finished" && run.status.status === "partial";
+}
+
+/**
+ * Reads where the serial chain stands, from the stage that ended it.
+ *
+ * The first non-success stage decides, because the chain stops there and never issues the stage that
+ * follows it: a failed or needs-input run is named as itself, a partial run is a stop, and only a
+ * completed gap run is a complete analysis.
+ * @param runs Current state of the three stages.
+ * @returns The chain's terminal status, or null while it is idle, starting or polling.
+ */
+function serialTerminalStatus(runs: RunsState): ReviewTerminalStatus | null {
+  if (STAGES.some((stage) => runs[stage].kind === "failed")) {
+    return "failed";
+  }
+  if (STAGES.some((stage) => runs[stage].kind === "needs_input")) {
+    return "needs_input";
+  }
+  if (STAGES.some((stage) => isPartialRun(runs[stage]))) {
+    return "partial";
+  }
+  return runs.gaps.kind === "finished" ? "complete" : null;
+}
+
+/**
+ * Reads the run a completed serial chain committed its result through.
+ * @param runs Current state of the three stages.
+ * @returns The gap run's identifier, or null until that run finished.
+ */
+function serialResultRunId(runs: RunsState): string | null {
+  return runs.gaps.kind === "finished" ? runs.gaps.runId : null;
+}
+
+/**
  * Maps one generated requirement document onto the requirements panel's view model.
  *
  * Only field names move: the wording, priority, basis, labelled inference note, uncertainty and
@@ -981,6 +1141,19 @@ function wait(milliseconds: number): Promise<void> {
 }
 
 /**
+ * Names one rail step's reopen control.
+ *
+ * The rail carries steps, not answers, so its control is named after the step it reopens. Reusing the
+ * page's own "Change the …" wording would give two controls one accessible name, which makes either
+ * of them ambiguous to a screen reader and to speech input.
+ * @param step The step the control reopens.
+ * @returns The control's accessible name.
+ */
+function railEditLabel(step: StepRailStep): string {
+  return `Reopen the ${step.label} step`;
+}
+
+/**
  * The protected review page: the three analyses and their authoritative results.
  *
  * The page reads the account's journey and its saved inputs, starts the job, candidate and gap
@@ -1013,6 +1186,11 @@ export function AnalysisReviewPage(): JSX.Element {
   const [chosenJobId, setChosenJobId] = useState<string | null>(null);
   const [chosenCandidateId, setChosenCandidateId] = useState<string | null>(null);
   const [openStepId, setOpenStepId] = useState<ReviewInputStepId>("advert");
+  // The two saved input versions this attempt was dispatched with. The serial chain publishes no
+  // pinned-input document, so the pair the page's own start body named is what proves a result
+  // belongs to the selection on screen; re-choosing an input therefore cannot inherit an earlier
+  // run's result.
+  const [dispatched, setDispatched] = useState<ReviewInputPair | null>(null);
   // The review side: which mapping is open, the saved review that read returned, and the profile a
   // first correction creates. The identifier is minted once per page session, never stored, and in
   // the version 7 layout the `profile:` grammar binds to time; a read that reports a reviewed
@@ -1214,6 +1392,9 @@ export function AnalysisReviewPage(): JSX.Element {
 
   /**
    * Reads one job run's requirements and records the panel's state.
+   *
+   * The run the read was made for is stored with the answer, so a document that arrives after this
+   * page moved on is still only ever shown as that run's own result.
    * @param activeJourneyId Journey the list proved.
    * @param runId Run identifier the start receipt named.
    * @returns Nothing; the read result is rendered on the next pass.
@@ -1222,13 +1403,13 @@ export function AnalysisReviewPage(): JSX.Element {
     async (activeJourneyId: string, runId: string): Promise<void> => {
       requirementsTicket.current += 1;
       const ticket = requirementsTicket.current;
-      setRequirements({ kind: "loading" });
+      setRequirements({ kind: "loading", runId });
       try {
         const document = await readAnalysisRequirements({ journeyId: activeJourneyId, runId });
         if (!mounted.current || ticket !== requirementsTicket.current) {
           return;
         }
-        setRequirements({ kind: "ready", document });
+        setRequirements({ kind: "ready", document, runId });
       } catch (error: unknown) {
         if (!mounted.current || ticket !== requirementsTicket.current) {
           return;
@@ -1237,7 +1418,11 @@ export function AnalysisReviewPage(): JSX.Element {
           expireSession();
           return;
         }
-        setRequirements({ kind: "failed", failure: failureInfo(error, REQUIREMENTS_FAILURE) });
+        setRequirements({
+          kind: "failed",
+          failure: failureInfo(error, REQUIREMENTS_FAILURE),
+          runId,
+        });
       }
     },
     [expireSession],
@@ -1245,6 +1430,9 @@ export function AnalysisReviewPage(): JSX.Element {
 
   /**
    * Reads one gap run's committed result and records the panel's state.
+   *
+   * As with the requirements read, the run is stored beside the document: the analysis step and the
+   * results step are decided on whether the document this page holds is the one its own run named.
    * @param activeJourneyId Journey the list proved.
    * @param runId Run identifier the start receipt named.
    * @returns Nothing; the read result is rendered on the next pass.
@@ -1253,13 +1441,13 @@ export function AnalysisReviewPage(): JSX.Element {
     async (activeJourneyId: string, runId: string): Promise<void> => {
       gapsTicket.current += 1;
       const ticket = gapsTicket.current;
-      setGapResult({ kind: "loading" });
+      setGapResult({ kind: "loading", runId });
       try {
         const document = await readAnalysisGaps({ journeyId: activeJourneyId, runId });
         if (!mounted.current || ticket !== gapsTicket.current) {
           return;
         }
-        setGapResult({ kind: "ready", document });
+        setGapResult({ kind: "ready", document, runId });
       } catch (error: unknown) {
         if (!mounted.current || ticket !== gapsTicket.current) {
           return;
@@ -1268,7 +1456,7 @@ export function AnalysisReviewPage(): JSX.Element {
           expireSession();
           return;
         }
-        setGapResult({ kind: "failed", failure: failureInfo(error, GAPS_FAILURE) });
+        setGapResult({ kind: "failed", failure: failureInfo(error, GAPS_FAILURE), runId });
       }
     },
     [expireSession],
@@ -1361,6 +1549,45 @@ export function AnalysisReviewPage(): JSX.Element {
   const serialStarted = STAGES.some((stage) => runs[stage].kind !== "idle");
   const busy = durableBusy || serialBusy;
   const started = durableStarted || serialStarted;
+
+  // The flow the rail walks. The saved-input progression supplies its first three steps and the
+  // run's own status and document supply the Results step, so neither the step count nor the
+  // mapping from a status to a step is restated here. A stopped or unread run leaves the reader on
+  // Analysis, and a document read for another run or another saved selection opens nothing.
+  const rail = deriveReviewRail({
+    selection: inputSteps,
+    result: deriveReviewResult({
+      status: durableMode
+        ? durableTerminalStatus(reviewProgress.state)
+        : serialTerminalStatus(runs),
+      runId: durableMode
+        ? durableResultRunId(reviewProgress.state)
+        : serialResultRunId(runs),
+      documentRunId: gapResult.kind === "ready" ? gapResult.runId : null,
+      selectionCurrent: pinnedSelectionMatches({
+        summary: durableSummary,
+        dispatched,
+        selected: selectedPairOf(jobInput, candidateInput),
+      }),
+    }),
+  });
+  // The rail's own steps, with the one control it carries: reopening a saved input the learner has
+  // already committed. The rail renders it for completed steps only, and reopening is bounded by
+  // the derivation, so the rail cannot unlock a step whose input was never activated.
+  const railSteps: readonly StepRailStep[] = rail.steps.map((step) => ({
+    id: step.id,
+    label: step.label,
+    onEdit:
+      step.state === "complete" && step.id === "advert"
+        ? () => {
+            setOpenStepId("advert");
+          }
+        : step.state === "complete" && step.id === "experience"
+          ? () => {
+              setOpenStepId("experience");
+            }
+          : undefined,
+  }));
 
   /**
    * Adopts the reviewed profile one saved review reported, when it reported one.
@@ -1673,6 +1900,14 @@ export function AnalysisReviewPage(): JSX.Element {
     if (!inputSteps.experienceCommitted) {
       return;
     }
+    // Record the exact snapshots this attempt reads, so the flow can tell this run's result from one
+    // a later selection or a re-saved source would have to be shown with.
+    setDispatched({
+      advertId: jobInput.input_id,
+      advertVersion: jobInput.version,
+      experienceId: candidateInput.input_id,
+      experienceVersion: candidateInput.version,
+    });
     clearResults();
     if (durableMode) {
       const outcome = await reviewProgress.start();
@@ -2195,6 +2430,15 @@ export function AnalysisReviewPage(): JSX.Element {
       <>
         {failureAlert()}
         {needsInputNotice()}
+        <StepRail
+          activeStepId={rail.active}
+          completedStepIds={rail.steps
+            .filter((step) => step.state === "complete")
+            .map((step) => step.id)}
+          editActionLabel={railEditLabel}
+          label="Analysis review steps"
+          steps={railSteps}
+        />
         <section aria-labelledby={inputsTitleId}>
           <h2 className={fieldStyles.summaryTitle} id={inputsTitleId}>
             Inputs for this analysis
@@ -2206,7 +2450,7 @@ export function AnalysisReviewPage(): JSX.Element {
             activate the start control.
           </p>
           <p className={fieldStyles.status} role="status">
-            {reviewInputStepSentence(inputSteps)}
+            {reviewFlowStepSentence(rail)}
           </p>
           {inputSteps.current === "advert"
             ? inputChoice({
@@ -2244,7 +2488,7 @@ export function AnalysisReviewPage(): JSX.Element {
                   },
                 })
             : null}
-          {inputSteps.current === "analysis" ? (
+          {rail.active === "analysis" ? (
             <>
               <p>
                 <button
