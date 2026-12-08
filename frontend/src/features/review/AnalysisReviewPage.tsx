@@ -93,6 +93,14 @@
  * mounting, refreshing or resuming only reads what the server holds. Choosing a saved input is not
  * starting an analysis: the start control is the one dispatch. The chosen inputs live in this
  * component's state, and no draft, token or selection is written to storage or to the URL.
+ *
+ * **The estimate is the server's own instant.** When the deployment calibrated this operation, the
+ * summary it publishes carries an absolute UTC finish instant. The page measures nothing itself: it
+ * passes the deadline the shared model parsed from the summary it renders, so one countdown appears
+ * while the operation is active, is paused while a status read cannot be confirmed, and disappears
+ * once the attempt decides or its result is read. A legacy document that publishes no instant keeps
+ * the stage display this page already had, and a summary pinned to another selection supplies no
+ * estimate because the page never adopts it as this analysis.
  */
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -121,8 +129,9 @@ import fieldStyles from "../intake/IntakeFields.module.css";
 // `analysisProgress.ts` differs from this module's name only in casing, so a bare `AnalysisProgress`
 // specifier would resolve to that module first. TypeScript and Vite both map `.jsx` onto `.tsx`.
 import { AnalysisProgress } from "../analysis/AnalysisProgress.jsx";
-import { STEP_STAGES } from "../analysis/analysisProgress";
+import { STEP_STAGES, deadlineOf } from "../analysis/analysisProgress";
 import type {
+  AnalysisDeadline,
   AnalysisOperationSummary,
   AnalysisStep,
   StepStage,
@@ -961,6 +970,51 @@ function durableResultRunId(state: ReviewProgressState): string | null {
     return null;
   }
   return state.summary.result_run_id ?? state.summary.steps.gaps?.run_id ?? null;
+}
+
+/**
+ * Which attempt the estimate this page renders belongs to, as the progress model counts attempts.
+ *
+ * The model counts attempts so an explicit retry is kept apart from the attempt it replaced. This
+ * page renders the one summary its hook holds and offers no attempt counter of its own, and the model
+ * parses the estimate from that summary alone, so the deadline below states the operation on screen.
+ */
+const ESTIMATED_ATTEMPT = 1;
+
+/**
+ * Reads the one estimate the review's operation may count down to, from the state it renders.
+ *
+ * This states only which state of the shared progress model the page's own summary stands for; the
+ * model decides the rest. A tracked operation whose last status read succeeded is that model's
+ * durable state, so its published instant counts down; one whose read failed is the model's
+ * reconnection, which keeps the same instant and pauses it. Every other state — idle, starting, a
+ * decided outcome, a read result and an absent route — has nothing left to count down to, so no
+ * deadline is passed and the progress view renders no countdown.
+ * @param state The review-progress state the page renders.
+ * @returns The parsed deadline, or undefined when this state has no estimate to render.
+ */
+function reviewDeadline(state: ReviewProgressState): AnalysisDeadline | undefined {
+  switch (state.kind) {
+    case "tracking":
+      return state.reconnecting === null
+        ? deadlineOf({ kind: "durable", summary: state.summary, attempt: ESTIMATED_ATTEMPT })
+        : deadlineOf({
+            kind: "reconnecting",
+            summary: state.summary,
+            failure: {
+              code: state.reconnecting.code,
+              retryable: state.reconnecting.retryable,
+            },
+            attempt: ESTIMATED_ATTEMPT,
+          });
+    case "idle":
+    case "starting":
+    case "ready":
+    case "terminal":
+    case "failed":
+    case "unavailable":
+      return undefined;
+  }
 }
 
 /**
@@ -2034,6 +2088,7 @@ export function AnalysisReviewPage(): JSX.Element {
         </section>
       ) : (
         <AnalysisProgress
+          deadline={reviewDeadline(reviewProgress.state)}
           onRetry={reviewProgress.retry}
           retrying={reviewProgress.retrying}
           runningHint={REVIEW_RUNNING_HINT}
