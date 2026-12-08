@@ -43,6 +43,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Connection, Engine, func, select
 
 from roleward.adapters.persistence.sqlite import store as sqlite_store
+from roleward.adapters.persistence.sqlite.commit import CommitReceipt
 from roleward.adapters.persistence.sqlite.engine import connection_scope, create_sqlite_engine
 from roleward.adapters.persistence.sqlite.metadata import (
     EVENTS,
@@ -519,7 +520,7 @@ def test_legacy_partial_capacity_reads_and_replays_until_the_learner_edits_it(
     def legacy_capacity(
         _form: journey_service.JourneyForm,
         weekly_minutes: int,
-        _prior_receipt: journey_service.CommitReceipt | None,
+        _prior_receipt: CommitReceipt | None,
     ) -> int:
         """Seed the original capacity calculation while using real records and receipts.
 

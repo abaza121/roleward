@@ -80,6 +80,12 @@
   display: grid;
   grid-template-columns: 14rem minmax(0, 1fr);
   gap: 2rem;
+  /*
+   * The one padded box in the shell: the padding is taken out of the 100% width instead of being
+   * added to it, so a narrow viewport scrolls nowhere. Without `border-box` the 1.5rem padding sits
+   * outside the width and the document grows past the viewport at 375px.
+   */
+  box-sizing: border-box;
   width: 100%;
   max-width: 64rem;
   margin-inline: auto;

@@ -154,6 +154,54 @@ class SourceSnapshot(StrictModel):
     visibility: SourceVisibility
 
 
+class CapturedPreviewLineage(StrictModel):
+    """How one stored source text relates to the preview it was confirmed from.
+
+    The value belongs to the storage envelope, not to the wire contract: it is referenced only by
+    `CapturedSourceRecord` in `roleward.engine.ports.store`, so the frozen v1 `SourceSnapshot`
+    schema and every other exported v1 document keep their bytes. It records identity and outcomes
+    only — a digest and three facts — and never the previewed text, a PDF byte, a file path or a
+    page's contents (D-06).
+
+    Attributes:
+        preview_content_hash: Lowercase SHA-256 of the text as it was previewed, before the learner
+            confirmed it. An edited confirmation keeps this hash so the preview the saved text came
+            from stays identifiable; an unedited one records the same hash as the stored text.
+        edited: True when the saved text differs from the previewed text, derived by comparing this
+            hash with the hash of the text that was actually stored.
+        page_locators_retained: True only for an unedited confirmation whose page locators still
+            reconstruct the saved text; `False` once the text was edited or a locator was dropped
+            as stale.
+        captured_at: Capture date the source reported when it has one, or `None`. The PDF preview
+            path reports none today, so a confirmation stores `None`; the snapshot's commit instant
+            is never substituted for it.
+    """
+
+    preview_content_hash: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    edited: bool
+    page_locators_retained: bool
+    captured_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def _retained_locators_belong_to_an_unedited_text(self) -> Self:
+        """Refuse a lineage that claims retained locators for an edited text.
+
+        Returns:
+            The validated lineage unchanged.
+
+        Raises:
+            ValueError: If `page_locators_retained` is true while `edited` is true. An edited text
+                has different offsets, so a locator kept for it would address text that is no
+                longer stored.
+        """
+        if self.edited and self.page_locators_retained:
+            raise ValueError(
+                "a preview lineage cannot retain page locators for an edited text: the locators "
+                "address the previewed offsets, not the saved text."
+            )
+        return self
+
+
 def normalise_source_text(text: str) -> str:
     """Normalise source line endings once, so every adapter shares one offset space.
 

@@ -1,13 +1,14 @@
-# Backlog status — I0 and S1
+# Backlog status — I0, S1 and I1
 
 Plan: [tasks/plan.md](../tasks/plan.md) · Task list: [tasks/todo.md](../tasks/todo.md) · Decisions:
-[docs/decisions/index.md](decisions/index.md) · Last evidence: **H1–H5 and M4–M6 complete** — auth, journeys, privacy inventory, form and local telemetry merged; CP6 evidence assembled at `f7fd92e`; ADR-007 and the privacy sign-off remain `proposed`/open pending owner review.
+[docs/decisions/index.md](decisions/index.md) · Last evidence: **CP9 and CP10 passed 2026-12-05** — the owner is the seed reviewer and accepted the corrected seed; wave 4 is closed and wave 5 is authorised under the revised four-lane schedule.
 
 This file is the single accounting source for milestone **I0** (tasks A–G, reported under backlog IDs
-I0-01…03, L0-01 and S1-01) and the following **S1 completion** (tasks H1–H5, backlog S1-02…05). It
-records status, the commit that carries the evidence, and the command that produced it. A task is
-`done` only after its acceptance passes in the integration worktree (`milestone-I0`), not merely when a
-worker reports success.
+I0-01…03, L0-01 and S1-01), the following **S1 completion** (tasks H1–H5, backlog S1-02…05) and
+**I1** (cards I1.nn, accounting IDs I1-01…05 and S2-01…05). It records status, the commit that carries
+the evidence, and the command that produced it. A task is `done` only after its acceptance passes in
+the integration worktree (`milestone-I0` for I0/S1, `milestone-I1` for I1), not merely when a worker
+reports success.
 
 Actual hours are wall-clock agent time between dispatch and the worker's commit, not
 human-equivalent effort; the plan's estimates in
@@ -61,7 +62,13 @@ human-equivalent effort; the plan's estimates in
 | CP3 — Persistence | C + E | T01/T21/T22/T29, migrations, deterministic manifests | Yes: inspect DDL and one commit trace | **passed 2026-12-04** (internal) — 53 invariant tests, `alembic upgrade/check/downgrade/upgrade` clean, revision checksum gate bites, pack hash deterministic |
 | CP4 — Fixtures | D | Frozen hashes, 24-pairing split, label isolation | Yes: technical review of backend-01 labels | **passed 2026-12-04** (internal) — 2 scenarios hash-clean, 24 pairings locked at hash `4257226c…`, label isolation proven; the backend-01 label spot-check stays available for the owner at CP5 |
 | CP5 — I0 exit | F + G | All 14 I0 criteria in [plan §3](../tasks/plan.md) | **Required go/no-go** | **passed 2026-12-04** — owner approved after the clean-clone run and the criterion-9 closure (test + CI gate). Phase H is authorised |
-| CP6 — Phase 1 exit | H | US-01/04/17 partial; secure journey shell; two-user denial | Yes: manual security walkthrough | **evidence ready 2026-12-05 — owner review and privacy sign-off pending** |
+| CP6 — Phase 1 exit | H | US-01/04/17 partial; secure journey shell; two-user denial | Yes: manual security walkthrough | **walkthrough closed 2026-12-05** — the owner reviewed the evidence and closed the synthetic-security criterion; the formal privacy sign-off stays open (D-3…D-7), so no real data is permitted |
+| CP7 — I1 entry | I1 plan | Plan, F-03/versioning, upload and parser policy, fixture acquisition, exit accounting, CP6 disposition | **Required go/no-go** | **passed 2026-12-05** — owner GO on the recorded recommendations; resolutions in [the decision log](decisions/index.md#i1-decisions-approved-at-cp7) |
+| CP8 — Claim and extraction seam | I1 plan (claim, extraction, seed) | v2 export with v1 retained, synthetic job/candidate outputs, technical seed review, F-03 receipt | **Required go/no-go** | **passed 2026-12-05** — owner is the seed reviewer and accepted the corrected seed; evidence in [the CP8 pack](evidence/i1/cp8/README.md) |
+| CP9 — Analysis and review | I1 plan (analysis, mapping, review) | Mounted analysis/review contracts, gap basis states, private provenance, ADR-008 mapping authority, operational limits | **Required sign-off** | **passed 2026-12-05 (owner)** — [gate record](evidence/i1/cp9/gate.md): six mounted paths drift-clean, the four bases proven on the golden journey, scoped/versioned provenance with 39 HTTP and 19 store denial comparisons, ADR-008 validation with one repair, and the seven operational limits for sign-off |
+
+| CP10 — I1 exit | I1 plan (all cards) | The ten §3 rows, full regression, two-actor denial, telemetry, browser keyboard/mobile/axe, fixture API walkthrough, effort and residuals | **Required go/no-go** | **passed 2026-12-05 (owner)** — [exit record](evidence/i1/cp10/README.md): all ten rows pass offline (49/148/43/113/79/30/64/clean+7/22+gates/10+build+7), backend **1739 passed / 1 skip**, frontend **243 unit / 26 browser**, every gate clean, eleven residuals recorded |
+
 
 ### CP6 evidence (assembled 2026-12-05; the owner gate is still open)
 
@@ -73,7 +80,180 @@ human-equivalent effort; the plan's estimates in
 | 4 | Telemetry allowlist proven | 9 focused security tests; the real walkthrough wrote 24 records with exactly the per-event key sets; a raw scan of every sink byte found no synthetic email, password, key, CSRF token, title or journey id; off mode writes no file or directory | **pass** |
 | 5 | Security walkthrough reviewed | The scripted backend and live browser evidence above, the screenshot at `.orca/receipts/cp6-ui.png`, and the full authenticated/scoped test suite. The owner reviewed the evidence and chose to defer the remaining privacy decisions (D-3…D-7) rather than close them now | **deferred by owner 2026-12-05** — the walkthrough is reviewed; the formal checklist sign-off stays open with the deferred rows |
 
-Artifacts: the sanitised runs are committed under [`docs/evidence/cp6/`](evidence/cp6/) — `backend-walkthrough.json`, `ui-walkthrough.json` and `ui-walkthrough.png` with a README; the orchestrator-local scripts and raw receipts stay gitignored. The frontend unit count in the 2026-12-04 hand-off (137) was superseded by F-18: six date-dependent journey tests failed once the calendar advanced and were fixed in `627b9da`; the committed suite now reports **141 unit / 12 files** and **16 Playwright**. CP6 is **held open by owner decision** (2026-12-05): D-1 and D-2 are answered, D-3…D-7 are deferred and remain open, and the formal sign-off block covers only what was decided. Implementation continues against the recorded findings (F-11, F-12, F-15, F-16) rather than waiting on policy.
+Artifacts: the sanitised runs are committed under [`docs/evidence/cp6/`](evidence/cp6/) — `backend-walkthrough.json`, `ui-walkthrough.json` and `ui-walkthrough.png` with a README; the orchestrator-local scripts and raw receipts stay gitignored. The frontend unit count in the 2026-12-04 hand-off (137) was superseded by F-18: six date-dependent journey tests failed once the calendar advanced and were fixed in `627b9da`; the committed suite now reports **141 unit / 12 files** and **16 Playwright**. CP6 is **held open by owner decision** (2026-12-05): D-1 and D-2 are answered, D-3…D-7 are deferred and remain open, and the formal sign-off block covers only what was decided. Implementation continues against the recorded findings (F-11, F-12, F-15, F-16) rather than waiting on policy. At CP7 the owner closed this synthetic security walkthrough for the record and kept the privacy sign-off separate and open.
+
+## I1 — ingestion and review (approved at CP7)
+
+Approved 2026-12-05 with the resolutions in
+[I1 decisions approved at CP7](decisions/index.md#i1-decisions-approved-at-cp7). The accounting IDs are
+I1-01…05 and S2-01…05; the synthetic I1 slice is accepted at CP10 while operational URL transport,
+operational PDF scanning and the broader S2 phase gate stay under their original owners. Dispatch
+receipts live in `.orca/state.json`; each wave closes here only after its acceptance is re-verified in
+this worktree.
+
+| Wave | Cards | Status | Evidence |
+|---|---|---|---|
+| 1 | I1.01, I1.02, I1.03 | **closed 2026-12-05** | 22 migration tests plus a clean `check-migrations`; 35 span/normalisation tests; 20 seed tests; full suite **829 passed / 1 platform skip**; ruff, mypy (63 files) and Pyright (0 errors) clean |
+| 2 | I1.04, I1.05, I1.06 | **closed 2026-12-05** | 27 source/scope tests, 52 URL-boundary tests and 7 parser tests; full suite **902 passed / 1 platform skip**; ruff, mypy (66 files), Pyright 0 errors, `check-migrations` and `verify` clean |
+| 3 | I1.07, I1.08, I1.09 | **closed 2026-12-05** | 86 claim tests, 49 extraction tests and 68 PDF tests; full suite **1081 passed / 1 platform skip**; ruff, mypy (70 files), Pyright 0 errors, schema/migration/verify gates clean; seed corrections merged at `f91c2dd` |
+| 4 | I1.10, I1.11, I1.12 | **closed 2026-12-05 (CP8 passed)** | 14 schema, 18 job and 47 candidate tests; full suite **1166 passed / 1 platform skip**; ruff, mypy (72 files), Pyright 0 errors; main's S1 review merged; pack at [`docs/evidence/i1/cp8/README.md`](evidence/i1/cp8/README.md) |
+| 5 | I1.13–I1.26 (revised four-lane) | **in progress 2026-12-05** | Resolver 41, relationships 83, assets 16, gap schema 62, intake 24, topics 56, routes 25, intake fields 13, research 26, mounted contract 43 and page 11; CP9 fixes A/B in flight; task rows below |
+
+### I1 tasks
+
+| Card | Backlog | Status | Commit | Evidence | Hours (plan / actual) |
+|---|---|---|---|---|---|
+| I1.01 | I1-01 | done | `d271e28` (merge `1278944`) | `0003` and empty both reach `0004`; the partial unique index refuses a second `source` version and the commit path raises the typed refusal first; output-schema provenance and scoped checkpoints round-trip; `check-migrations` clean (4 revisions) | 5 / 0.3 |
+| I1.02 | I1-01 | done | `7c9757d` (merge `0c64750`) | 35 tests: CRLF and lone CR become LF once, astral/CJK offsets are code points, combining sequences stay uncomposed, whitespace is never trimmed, exactly 128 KiB passes and one byte more refuses, false/foreign/mixed-snapshot spans reject | 4 / 0.3 |
+| I1.03 | I1-03 | done | `ba3b1b4` (merge `307e9cc`) | 20 tests; 42 skills plus one concept across backend, CUDA/GPU and game engineering; four distinct DI senses with bare `DI` reported ambiguous; per-entry provenance and licence basis; all entries `pending_review` for the CP8 review | 4 / 0.3 |
+| I1.04 | I1-01 | done | `3a48d8d` (merge `fe94a93`) | Replay returns the same receipt/snapshot; changed content mints a fresh `source:`; stale versions raise `STALE_VERSION`; a second version is the typed `INVALID_DOCUMENT`; scope denial writes nothing; conflicts, refusals and logs carry no text or hash fragment; `store.put` guard closed | 5 / 0.4 |
+| I1.05 | I1-01 | done | `acad4d4` (merge `966a680`) | 52 tests; non-https, credential-bearing and malformed locators refused; redirects to loopback/private/metadata refused before the hop; 128 KiB accepted, one byte more refused; blocked/changed fixtures; no socket opened | 3 / 0.3 |
+| I1.06 | S2-02 | done | `1002c14` (merge `11feea0`) | `pypdf 7.2.0` (BSD-3-Clause, pure Python, `Requires-Python >=3.10`); `uv sync --frozen` exit 0; 7 tests parse a deterministic two-page PDF and refuse encrypted, malformed and image-only input | 3 / 0.2 |
+| I1.07 | I1-03 | done | `75dd466` (merge `675db31`) | 86 tests; `claim:<uuid7>` is a separate v2 grammar; v1 prefixes, patterns and schemas unchanged; `CompetencyClaim` is private with source-backed or self-reported basis; four edge families typed; ADR-004/005 amended at `d8496fb` | 4 / 0.2 |
+| I1.08 | I1-02 | done | `eb01768` (merge `0a4baa6`) | 49 tests; unknown fields and false/foreign spans reject; one repair succeeds then a second invalid response fails `INVALID_MODEL_OUTPUT` with a failed run and no analysis; retries capped; provenance and unknown usage proven; no write transaction spans a call | 4 / 0.4 |
+| I1.09 | S2-02 | done | `15288a2` (merge `e875e2b`) | 68 tests; gate order media type → signature → 10 MB → scan verdict → parse; only an identity-compared clean verdict passes; encrypted/active/malformed/image-only refuse; 20 pages, 5 s and 128 KiB proved at the boundary; no temp file or path in a refusal | 4 / 0.4 |
+| I1.10 | I1-03 | done | `d8855b2` (merge `6f2b278`) | 14 tests; v2 `CompetencyClaim` published with the `claim:<uuid7>` pattern and `schema_version` 2; 48 v1 schemas unchanged and digest-pinned; export and `--check` deterministic; compatibility rule recorded | 4 / 0.2 |
+| I1.11 | I1-02 | done | `3647b49` (merge `d5734aa`) | 18 tests; exact spans, must/nice/unclear from quoted wording, inferred basis never mandatory, deterministic dedup with all spans, stable keys, injection stays text; responsibility bullet left `uncertain` for CP8 review | 5 / 0.3 |
+| I1.12 | I1-02 | done | `fa32290` (merge `de96afe`) | 47 tests; source-backed vs self-reported, stated/partial/unknown, hypothesis-only transfer, no assessed/evidence surface, model ID/scope/instruction rejection, stable keys per snapshot | 5 / 0.3 |
+| I1.13 | I1-03 | done | `e25ae6c` (merge `5a04514`; tests `a7dd6b3`) | 41 tests; NFKC/casefold/whitespace alias key; DI ambiguity with both owners; idempotent transactional seeding; status expectations aligned to the accepted seed | 5 / 0.4 |
+| I1.14 | I1-03 | done | `6500c1d` (merge `bb6a668`) | 83 tests; `RelationV2` published, v1 untouched; four claim edges validate only with typed visible endpoints; atomic refusals leave the graph version unchanged | 4 / 0.2 |
+| I1.15 | I1-02 | done | `16716da` (merge `2bca41d`) | 16 tests; both analyst assets resolve at v1/index 0; missing key/version fails explicitly; repair limitation recorded, no fake index 1 | 3 / 0.3 |
+| I1.16 | I1-05 | done | `89da064` (merge `fa5f174`) | 62 tests; v2 `GapAnalysis`; v1 digest unchanged; claim/gap registered with versioned decoding; class/basis matrix; invented basis and foreign refs refuse | 4 / 0.4 |
+| I1.17 | S2-01 | done | `2a15dd7` (merge `394fb50`; lineage `742c291`, merge `60a07a0`) | 24 + 44 tests; registry triples, blocked-URL fallback with counters unchanged, preview non-authoritative, scope before ports, lineage persisted on the storage envelope with v1 unchanged | 4 / 0.5 |
+| I1.18 | I1-04 | done | `7d08025` (merge `1df7c8f`) | 56 tests; five public query fields, private strings refused without echo; pinned passage version/locator/reuse/excerpt; metadata-only has no excerpt; 3/3/5 and 4 KiB caps | 4 / 0.3 |
+| I1.19 | S2-02 | done | `7cef060` (merge `139b50c`) | 25 tests; scope before body, CSRF, 128 KiB/10 MB bounds, 415 before parser, scan-before-parse, idempotent save, preview confirm with lineage, redacted audit | 5 / 0.3 |
+| I1.20 | S2-02 | done | `3c7cfc2` (merge `7b93490`) | 13 focused / 161 unit; both modes stay mounted on refusal, drafts preserved, explicit preview confirm, no storage/cookies/URL leakage, escaped text, component axe 0 | 4 / 0.3 |
+| I1.21 | I1-04 | done | `07cfc2a` (merge `e4bf33c`) | 26 tests; lookup before research with zero acquisition for known skills, `DI` defers, private payloads refused before port/catalog, metadata-only `LIMITED`, budgets, review-only spans, SELECT-only catalog | 4 / 0.3 |
+| I1.22 | I1-05 | running | — | deterministic gap policy; CP9 evidence pending | 5 / — |
+| I1.23 | S2-01 | done | `ee11e19` (merge `078b8d1`) | 43 tests; mounted in all environments, 401 without session, foreign/unknown identical; OpenAPI/generated clean after `$defs` hoist | 3 / 0.2 |
+| I1.26 | S2-01 | done | `57d4867` (merge `bffd7a9`) | 11 page tests / 172 unit / 16 Playwright; typed client, CSRF and per-draft idempotency, metadata-only refresh, explicit preview | 4 / 0.3 |
+| Seed flip | I1-03 | done | `8c9a357` (merge `d22ea75`); doc `719741e` | `review_status` accepted, owner recorded as CP8 reviewer; entries unchanged; loader sentence synced | 0.2 |
+| Docs-I1 | — | done | `da97d1c` (merge `594e63e`) | Documentation only: the review router docstring now states the mounted truth, `ValidationFailure` lists `PAYLOAD_TOO_LARGE` (413) and `UNSUPPORTED_MEDIA_TYPE` (415), and two test modules stop calling the router unmounted; 46 focused tests, ruff/format clean, mypy 89 files, Pyright 0, OpenAPI and schema `--check` clean with no artifact edit | 0.3 |
+| I1.37 | I1-03 | done | `e9faf5f` (merge `c4d0f59`) | `skill:csharp` and `skill:distributed-systems` added to the accepted seed with own-words definitions, alias contexts, applicability and provenance; `Sense.LANGUAGE` added because the surface names a language rather than a tool; the change note records the owner as addendum reviewer under ADR-008 and the true counts (45 entries: 44 `skill:` plus one `concept:`); `c#` and `distributed systems` each resolve to exactly one entry with `di` still the only ambiguity; 90 focused tests, full suite **1648 passed / 1 platform skip**, schema/OpenAPI/fixture gates and ruff/mypy/Pyright clean | 2 / 0.4 |
+| I1.41 | — | done | `f683ec4` (merge `5c2a105`) | The lifespan records the committed reviewed catalog before the first request is served, idempotently: a migrated start stores version 1 with 45 entries and 135 claims, a second start logs the unchanged receipt and adds nothing, and an unmigrated database (absent or zero-length file) still starts, answers `/healthz` and `/api/v1/meta`, logging one fixed skip reason with no path, statement or seed text; no request-path write and no new configuration. 4 focused tests, full suite **1652 passed / 1 platform skip**, migration/OpenAPI gates and ruff/mypy/Pyright clean | 3 / 0.4 |
+| I1.38 | I1-02 | done | `a518085` (merge `0565a64`) | `analyse-job/v2` and `analyse-candidate/v2` return a canonical slug plus rationale for every requirement, claim and transfer endpoint; the catalog listing is read from the reviewed seed document and the stored catalog version is pinned on the result and the request, with `INVALID_DOCUMENT` on a version mismatch; membership runs as a gateway business rule (an unlisted slug, a `concept:`, a label or a case variant is refused, repaired once, then fails `INVALID_MODEL_OUTPUT`); v1 assets and manifest entries stay readable and the OpenAPI/schema artifacts are byte-identical. The netcode transfer maps to `skill:distributed-systems`, the C# work to `skill:csharp`; one negative-retry statement is the weakest mapping and is recorded as F-35. 157 focused, full suite **1665 passed / 1 platform skip**, all gates and ruff/mypy/Pyright clean | 6 / 0.9 |
+| I1.39 | I1-05 | done | `29111be` (merge `199fc8a`) | Requirements and claims are minted from the validated analysis projections inside the same `BEGIN IMMEDIATE` that stores the run and its analysis: one `Requirement` per logical requirement with the earliest verified span as indexed, the validated canonical slug and `pending_review`; one `CompetencyClaim` per claim with the finding's basis, the captured source exactly when source-backed, and the learner's own level words or one pinned sentence when the CV states none; a conflicting derived record rolls the whole attempt back (run `needs_input`, no record row), a re-run reuses the same identifiers, a replay mints nothing and a second actor is denied identically to a missing record. The record store's row writer was lifted verbatim into `write_record_version` with one additive `skip_identical` flag, `put` unchanged. 67 focused / **1679 passed / 1 platform skip**; schema/OpenAPI/migration gates and ruff/mypy/Pyright clean | 5 / 0.9 |
+| I1.40 | I1-05 | done | `c0a4a39` (merge `dbbd3f5`) | `analyse_gaps` becomes the validator and composer of an `analyse-gaps/v1` proposal (`gap-policy-v2`): findings name pinned items by call-local `rN`/`cN`/`eN` references, and the composer supplies identifiers, versions, stored spans, the requirement's catalog-validated skill and the mapping edge. Coverage is exactly once (missing, duplicate or unpinned refused), the basis matrix and no-promotion rules are the contract's own tables, and one repair is proved at unit and service level, with a drift case ending `INVALID_MODEL_OUTPUT` and one failed run. Fixture: C# documented/supported, distributed systems inferred transfer with a scope, the HTTP API work a self-reported confirmed gap, idempotency unknown. 203 focused / **1702 passed / 1 platform skip**; schema/OpenAPI/fixture gates and ruff/mypy/Pyright clean | 6 / 1.1 |
+| I1.43 | I1-02 | done | `858e3fb` (merge `294a61c`) | The job proposal quotes offsets and exact text only; `job_task(snapshot_id)` and a pinned span extractor name the capture, mirroring the candidate analyst, so the model never emits an identifier. One frozen v2 response analyses identically under two different snapshot identifiers, the context block carries neither the id nor its version, a schema-level `snapshot_id` and an empty range are refused, and a range past the text or a re-typed excerpt still fails; v1 assets byte-identical and the pinned offsets unchanged. 46 focused / **1715 passed / 1 platform skip**; schema/OpenAPI gates and ruff/mypy/Pyright clean | 2 / 0.5 |
+| I1.42 | — | done | `098cfad` (merge `ce08805`) | A completed gap run mints one `GapAnalysis` v2 record per composed finding, `pending_review`, in the same `BEGIN IMMEDIATE` as the run and its result, and publishes `gap_id`/`gap_version` on every finding document (required, preserved on replay). The review walkthrough runs on the minted record through the real routes: confirm at version 1 returns analysis version 2 with profile version 1, version 1 stays readable as history, a stale expected version is 409 with the body unchanged, and a stranger's read is byte-identical to an unknown id. A conflicting derived record rolls the attempt back to a failed run with no records. 91 focused / **1723 passed / 1 platform skip**; OpenAPI/schema gates, `gen:api`, ruff/mypy(90)/Pyright clean | 4 / 0.9 |
+| I1.33R | S2-01 | done | `0635a76` + `f55e5c5` (merge `6b7baa6`) | The protected review page drives the journey from the authenticated list, starts job → candidate → gaps in dependency order with CSRF and one UUID replay key per body, polls a bounded five-read status and renders the requirements and gaps panels from the authoritative reads. The correction form mounts on the published `gap_id`/`gap_version` with a caller-supplied profile id, re-reads after a commit, and a stale `409` shows both versions, keeps the learner's note and submits nothing until they act. 14 focused / **240 Vitest**, typecheck, lint, build, the 8-test bundle scan (run after the build) and 16 Playwright shell tests green | 5 / 1.3 |
+| I1.34R2 | S2-01 | done | `f42c803` (merge `03fd0f8`) | The golden journey runs through the real factory over a temporary migrated database: register, sign in, create a journey, ingest the frozen job and CV **through the input routes**, start both analyses, start `kind: gaps` over the two completed runs, read the gaps, read and correct one gap record, replay, and restart over the same file. The lifespan seeds catalog version 1 without the test seeding one; the runs mint 4 requirements, 7 claims and 4 gap records; spans `739–796`, `799–821`, `1017–1065` re-derive exactly; the four bases and the transfer scope hold; the correction yields analysis version 2 with profile version 1, the replay writes no second version and the restart serves JSON-identical documents. 7 focused / **1730 passed / 1 platform skip**; fixtures, ruff/mypy(90)/Pyright clean. One gold-annotation disagreement is recorded as F-40 and neither side was edited | 5 / 1.2 |
+| I1.35 | S2-01 | done | `3743947` (merge `8ffbce5`) | Two synthetic accounts, two journeys and actor A's complete material: **39 HTTP refusal comparisons** (34 foreign-vs-unknown, 5 cross-oracle) plus **19 scoped-store comparisons** covering inputs, preview lineage, snapshots, job/candidate/gaps starts, status, requirements and gaps reads, the minted requirement/claim/gap records, the reviewed versions, the profile and the gap review GET/PUT. Every denial equals the unknown-identifier response in status, body bytes and headers; row counts are unchanged after each of the 58 probes; all 58 own-access pairs are byte-identical; 204 structured log records carry no synthetic fragment and no whole identifier set. 64 focused / **1739 passed / 1 platform skip**; ruff/mypy(90)/Pyright clean | 4 / 1.0 |
+| I1.36R | S2-01 | done | `b329a80` + `4f24bdc` (merge `acd7b9a`) | The Playwright journey runs over stubbed HTTP: sign-in, intake of a synthetic job and CV through the controls (two saves, CSRF, one UUID replay key each), the three analyses started in order with the gap start naming both completed run ids, the requirements proof at an exact span, the four gap bases, one correction, a reload, stale recovery (409 explains versions 1 and 2 and sends nothing until an explicit reload, then commits analysis version 3), URL/PDF paste fallbacks, a keyboard-only flow that reaches the review page through the shell's and journey page's links, a 375×667 viewport measured at 375/375, and axe 0 serious or critical and 0 lower-impact in four states. 10 journey / **26 browser** / 243 Vitest; typecheck, lint and build clean | 5 / 1.1 |
+| CLEANUP-I1 | — | done | `def156b` + `4584e9d` (merge `251bd7f`) | Six `git mv` renames of the backend surface modules to subsystem names (`api/analysis`, `intake`, `review`, `routes/analysis`, `routes/inputs`, `routes/review`) with every import, alias, attribute reference and prose module path updated; name-only, no re-export shim, `test_i1_*` names kept as card provenance. `openapi.json` stays `334b8dfb…`, `generated.d.ts` `9cc00957…`, the 52-file schema set unchanged and `gen:api` empty. F-34's stale review-service sentence is corrected in the same lane (`The service mounts nothing: create_app mounts its router in every environment.`). Full suite **1739 passed / 1 platform skip**, ruff/format (178 files), mypy 90, Pyright 0, migration/schema/OpenAPI/fixture gates and 243 Vitest / 26 Playwright / build / bundle scan all green | 1 / 0.6 |
+| I1.44 | — | done | `e5a4638` (merge `64ebd28`) | Both review controls now carry an accessible name that starts with their visible text and keeps its suffix, so axe `label-content-name-mismatch` cannot fire; the shell `.body` grid is `border-box`, measured at 375 px in a 375×667 Chromium viewport (415 px before) with no horizontal scroll and the 64 rem cap unchanged; and the journey page links to `/journey/review` outside the form, focusable. 53 focused / **243 Vitest**, typecheck, lint, build and the post-build bundle scan (8) green | 2 / 0.4 |
+| I1.33-PRE2R | — | done | `aa5ed24` (merge `962b641`) | `POST …/analyses` accepts `kind: "gaps"` over two explicit completed run ids; the service proves each run's kind and source, reads the snapshots' stored `Requirement` and `CompetencyClaim` records (pairing claims by the mint's logical identity, because result documents carry no record ids), and pins every record id and version, both run ids and the catalog version in the `analyse_gaps` payload; the run and result persist, status and the gaps read serve after restart, replay returns the receipt with one model call, a changed pair under one key is 409, and a refused model output leaves a failed run with no result and a working retry. 83 focused / **1712 passed / 1 platform skip**; OpenAPI, schema and generated-client drift clean (typecheck, 226 Vitest); ruff/mypy(90)/Pyright clean | 4 / 0.8 |
+
+Actuals are wall-clock from the approval/base commit to the worker commit, including spec, dispatch and any owner hold,
+not human-equivalent effort. The `store.put` finding is closed by I1.04; I1.13 still must confirm alias normalisation.
+Two review notes stay open: `CapturedSourceRecord` sits in `engine/ports/store.py` because the runtime source
+type is a dataclass and the contracts file was outside the card's allowlist, and a genuine concurrent
+pair of identical ingests can still return `IDEMPOTENCY_CONFLICT` rather than replay, as journey creates
+did before their race recovery. I1.08 defines an `ExtractionCommitter` protocol but no adapter: I1.25
+must implement it against the real committer and prove a failed run persists. The scripted adapter
+re-reads fixture call index 0 on a new `generate` call, so semantic repair success is proven with a
+typed stub; I1.15/I1.34 must either exercise it through the fixture path or record the limitation.
+The CP8 pre-review's five evidence-preserving seed fixes are merged; three provenance fixes still need
+a source that can be opened (OWASP revision, *Game Feel* chapter, resource-modelling reference).
+
+**Owner-approved scope addition, 2026-12-05.** I1.33 cannot wire the review page from the
+published contract, so the owner approved two prerequisite cards: (a) a scoped gap-findings route,
+the current profile id/version on the gap-review read, and the analysis start request body; (b) a
+`gaps` start kind that runs the registered policy over completed job and candidate runs and
+persists the result, because nothing produced a gap run. Both regenerate OpenAPI/types. They add
+no policy and enable I1.33's full acceptance.
+
+**Owner-directed design change, 2026-12-05 (ADR-008).** The owner accepted
+[ADR-008](decisions/ADR-008-model-proposed-mapping-and-gap-classification.md): the model proposes the
+canonical skill mapping and the gap classification, and the application validates, persists and
+reviews. The deterministic policy becomes a validator and truthfulness gate rather than the
+classifier. Four cards carry the change and run in dependency order: **I1.37** seed addendum
+(`skill:csharp`, `skill:distributed-systems`), **I1.38** catalog-aware analyst prompts v2 with
+canonical slug proposals, **I1.39** persisted and mapped `Requirement`/`CompetencyClaim` records, and
+**I1.40** the gap analyst with validated composition. I1.33-PRE2 and I1.33 stay held until I1.40
+merges, and I1.34 is re-specced to run against the new pipeline; its first dispatch produced no
+commit and was cancelled. No frozen v1 schema changes; the seed's file version stays 1 because the
+owner directed the entries into the accepted document, and the change note records the addendum and
+its reviewer.
+
+**ADR-008 card-scope decisions, 2026-12-05 (I1.38).** Two implementation decisions were settled
+before any code was written, because the frozen seams could not express the approved design:
+(a) the analyst prompt listing and entry definitions are read from the reviewable seed document
+through the engine's own loader, with the stored catalog version as the authority and an explicit
+`INVALID_DOCUMENT` refusal on a version mismatch, so the read port, its adapter and its test
+doubles stay untouched and the seed gains no new surfaces; (b) the analyst prompt version is
+pinned in the analysis routes' `analysis_gateway()` composition root, which was added to that
+card's allowlist for that function alone, leaving the injected gateway contract, `contract-probe`
+and every other task on `v1`. Both are recorded here before the worker commits.
+
+A third consequence: because the analysts now read the stored catalog, the application must
+record the reviewed seed at start-up, which nothing in the deployed app did — tests were the only
+caller of `seed_committed_catalog()`. **I1.41** closes that in the application lifespan: one
+idempotent write, a structured skip when the schema is absent so an unmigrated process still
+answers `/healthz`, and no write on any request path. Until it lands, an attempt with no reviewed
+vocabulary answers `INVALID_DOCUMENT`, which is the honest refusal rather than a weakened guard.
+
+I1.39 then hit the same seam from the other side: the only transaction that stores a run and its
+analysis lives in the analysis-run adapter, while minted records were reachable only through the
+record store's own transaction. The decision was atomicity, not a smaller diff: the record store's
+row writer is lifted into one shared function, the run adapter writes the derived records inside
+the transaction it already opens, and `ExtractionCommitRequest` carries them as one additive field.
+A convergent write after the checkpoint was rejected because a complete-but-unrendered run never
+re-mints, so a crash would leave an analysis whose records nothing recovers.
+
+**I1.33 prerequisite C, 2026-12-05 (owner-directed scope).** A gaps start persisted a result but minted no `gap:<uuid7>` record, while both the review read and the review route address one, so a learner who started a gap run from the page had nothing legitimate to review. **I1.42** closes it: one `GapAnalysis` v2 record per composed finding, `pending_review`, in the same transaction as the run and result, with the identifier and version published on each finding document. I1.33 wires the rest of the page now and mounts the correction form against that identifier in a second commit.
+
+**Owner-approved exceptions, 2026-12-05.** Each extends one task by one path, for one documented edit:
+
+- I1.04 may edit `backend/tests/persistence/test_store_scope.py` solely to swap the seeded unsupported
+  record type from `source:` to `span:` and keep its two assertions equivalent. Registering
+  `CapturedSource` makes `source` a supported type, so the old example no longer tested an unregistered
+  one; the test's intent is unchanged.
+- I1.14 may edit `backend/tests/contract/test_schema_drift.py` solely so the missing-v2 assertion expects
+  both `CompetencyClaim.json` and `RelationV2.json`. Publishing the second v2 schema is the approved
+  change; the test's intent is unchanged.
+- The seed flip follow-up may edit `backend/roleward/engine/runtime/knowledge_seed.py:348-349` solely to
+  replace the stale `pending_review` sentence with the accepted status. No code or seed data changes.
+- The I1.17 lineage follow-up may edit exactly `backend/roleward/engine/contracts/sources.py`,
+  `backend/roleward/engine/ports/store.py`, `backend/roleward/engine/runtime/ingestion.py`,
+  `backend/roleward/api/i1_intake.py` and `backend/tests/api/test_i1_intake_service.py` solely to
+  persist preview-to-snapshot lineage. It must not change the v1 `SourceSnapshot` contract or the
+  frozen v1 schema set.
+- I1.16 may edit exactly `backend/tests/contract/test_schema_drift.py` and
+  `backend/tests/invariants/test_i1_graph_changes.py` to add `GapAnalysis.json` to the two exact v2
+  inventory assertions. No other line in either test changes.
+
+**Owner-approved boundary-change rule, 2026-12-05.** A card that legitimately changes a boundary may
+update *direct assertions of the old boundary* in the tests it affects, and only those assertions;
+the intent of the test must stay the same. Recorded applications:
+
+- I1.30 retargeted the two assertions that expected the analysis and review routers to be unmounted.
+- I1.37 updates the two literals `ENTRY_COUNT` (43 → 45) and `CLAIM_COUNT` (129 → 135) in
+  `backend/tests/invariants/test_i1_resolver.py`, because the seed addendum changes the catalog size
+  those constants assert; no other line in that file changes.
+- I1.40 changes what `analyse_gaps` is (validator/composer of a model proposal), so
+  `backend/tests/invariants/test_i1_review_versions.py` may change its `_regenerated_analysis`
+  helper and its single call site to pass a small truthful proposal; every assertion is
+  unchanged.
+
+**Module naming convention, 2026-12-05.** New surface that an I1 card introduced carried an
+`i1_` prefix (`api/i1_analysis.py`, `i1_intake.py`, `i1_review.py` and the matching routers, plus
+the `test_i1_*` modules), so a milestone's new files were visible in review and an allowlist could
+name them unambiguously. The prefix is a milestone marker, not a version or a subsystem name, and in
+the production modules it aged badly because `i1_analysis.py` is the product's analysis API rather
+than a milestone artifact. **CLEANUP-I1 renamed the six backend modules** (`analysis`, `intake`,
+`review`, and `routes/analysis`, `routes/inputs`, `routes/review`) by `git mv`, with imports and
+prose paths updated and the OpenAPI document, schema set and generated client byte-identical; the
+`test_i1_*` names stay, because there the prefix is genuine card provenance. `frontend/src/api/i1Analysis.ts`
+still carries it and renames with the next frontend touch (F-41).
+
+**Worker settings, 2026-12-05 (owner).** New workers launch as `pi` on
+`opencode-go/deepseek-v4.1-flash` with `--effort max`, raised from `high`. Workers already running
+keep the effort they started with, so I1.40 finished its dispatch at `high`; every card started
+after this note runs at `max`. The setting is recorded in `.orca/state.json` under
+`i1.workerSettings`, with the three changes of the day in `i1.workerEffortHistory`.
+
+**Defect found by the golden card, 2026-12-05.** The golden journey could not analyse a job it had just ingested: the `analyse-job/v2` proposal required `snapshot_id` in every span, so the scripted response named one literal `source:<uuid7>` and the span audit refused any other capture. That contradicts ADR-008's rule that the model neither receives nor emits an identifier, and the candidate analyst already quoted offsets only. **I1.43** makes the job proposal match: offsets and exact text only, with the task naming the pinned snapshot, and the fixture verifies against two different snapshot identifiers. The golden card was stopped with no commit and restarts on the fixed fixture.
 
 ## Evidence log
 
@@ -123,6 +303,12 @@ Artifacts: the sanitised runs are committed under [`docs/evidence/cp6/`](evidenc
 | 2026-12-05 | M7 fixed the date-rollover rejection and restored the whole frontend suite | `627b9da` | `pytest`-side unchanged (748 passed, 1 skip); `npm run test -- --run` 141 passed / 12 files (was 6 failed / 131), typecheck and lint clean, build clean, 16 Playwright passed, axe unchanged |
 | 2026-12-05 | S1-01 follow-up for A4, C1 and G1 restores workflow validation and the generated-client drift check | [Workflow](../.github/workflows/ci.yml) | `actionlint` 1.7.12 reproduced the invalid `runner` context and passed after the fix. `alembic upgrade head` and `alembic check` passed against the same temporary database. The client check exited 0 on clean output and 1 on drift. GitHub-hosted run pending |
 | 2026-12-05 | H3 follow-up scopes private journey queries to the authenticated owner and removes the outgoing owner's cache when the session ends or changes | [Session regression](../frontend/src/features/auth/sessionFlow.test.tsx) | Reproduced the first account's saved form under the second account before the fix. Verified the loading and empty states after the switch and a fresh read when the first owner returned. 142 Vitest tests, 16 Playwright tests, typecheck, lint and build passed. |
+| 2026-12-05 | CP7 approved; fresh I1 run `run_5455665ee918` bound; wave 1 dispatched on lanes A–C after fast-forward/reset to `1d1661f` | `1d1661f` | owner GO; `orca orchestration run-create`/`run-use`; lane HEADs verified at the approval commit |
+| 2026-12-05 | Wave 1 merged and re-verified in the integration worktree; internal gate passed | `1278944`, `0c64750`, `307e9cc` | `pytest tests/persistence/test_migrations.py` 22 passed; `pytest tests/contract/test_i1_input_text.py` 35 passed; `pytest tests/invariants/test_i1_skill_seed.py` 20 passed; full suite **829 passed / 1 platform skip**; `ruff check`/`format --check`, `mypy` (63 files) and `npx pyright` (0 errors) clean |
+| 2026-12-05 | Wave 2 merged and re-verified; source ingestion, URL boundary and parser pin closed the internal gate | `fe94a93`, `966a680`, `11feea0` | 27 source/scope tests, 52 URL tests, 7 parser tests; full suite **902 passed / 1 platform skip**; ruff, mypy (66 files), Pyright 0 errors, `check-migrations` and `verify` clean; `pypdf 7.2.0` pinned and recorded |
+| 2026-12-05 | Wave 3 merged and re-verified; claim v2, extraction, PDF preview and the CP8 seed corrections closed the internal gate | `675db31`, `0a4baa6`, `e875e2b`, `f91c2dd` | 86 claim, 49 extraction and 68 PDF tests; full suite **1081 passed / 1 platform skip**; ruff, mypy (70 files), Pyright 0 errors, schema/migration/verify gates clean; ADR-004/005 amended at `d8496fb` |
+| 2026-12-05 | Owner's `main` merge integrated; the reviewed S1 journey fixes, workflow and client drift checks came onto the I1 branch | `c224986` | Only `docs/backlog-status.md` conflicted (both evidence rows kept); `bf97bd3` is an ancestor; frontend typecheck/lint/148 unit/16 Playwright/build and `gen:api` clean |
+| 2026-12-05 | Wave 4 merged; the main merge's two follow-ups fixed a stale v1 digest and a test-only Pyright import | `6f2b278`, `d5734aa`, `de96afe`, `6a7cfb1`, `9848851` | 14 schema, 18 job and 47 candidate tests; full suite **1166 passed / 1 platform skip**; ruff, mypy (72 files), Pyright 0 errors, schema/OpenAPI/migration/verify clean; CP8 pack at [`docs/evidence/i1/cp8/README.md`](evidence/i1/cp8/README.md) |
 
 ## I0 exit criteria
 
@@ -194,3 +380,19 @@ file is edited to resolve a conflict.
 | X-03 | applied | I0 defines evidence contracts, enums and a policy-version placeholder; enforcement is `I4-02`; fixtures carry an annotation-only smoke seed and `I1-03` seeds the reviewed skill set. |
 | X-04 | applied | Web-foundation work is delivered in I0 and reported under `S1-01` so the backlog stays the accounting source. |
 | X-05 | applied | Routes use the `/api/v1` prefix; the PRD table is labelled illustrative. |
+| 2026-12-05 | ADR-008 card sequence recorded (I1.37–I1.40) and the stale docstrings corrected; I1.34's first dispatch cancelled with no commit | `7139893`, `594e63e` (worker `da97d1c`) | `pytest tests/api/test_i1_review.py tests/api/test_i1_inputs.py` 46 passed; ruff check/format clean (168 files); mypy clean (89 files); Pyright 0 errors; `export-openapi --check` and `export-schemas --check` clean |
+| 2026-12-05 | Seed addendum merged; the frozen scenario's C# and distributed-systems surfaces become reachable | `e9faf5f` (merge `c4d0f59`) | 23 seed + 41 resolver + 26 fixture-research tests; full suite **1648 passed / 1 platform skip**; `export-schemas` and `export-openapi` `--check` clean; `check-fixtures` clean; ruff/format clean (168 files); mypy clean (89 files); Pyright 0 errors |
+| 2026-12-05 | Start-up catalog seeding merged; a migrated process serves a reviewed vocabulary without a test seeding it | `f683ec4` (merge `5c2a105`) | 4 focused tests plus `tests/api` and `tests/persistence` 384 passed; full suite **1652 passed / 1 platform skip**; `check-migrations` clean (4 revisions); `export-openapi --check` clean; ruff/format clean (169 files); mypy clean (89 files); Pyright 0 errors |
+| 2026-12-05 | Analyst proposals now carry validated canonical skills; the gap analyst card was created and is held by the dependency gate until the record mint lands | `a518085` (merge `0565a64`) | 157 focused tests; full suite **1665 passed / 1 platform skip**; `export-schemas`, `export-openapi` and `check-fixtures` clean; `check-migrations` clean; ruff/format clean (171 files); mypy clean (89 files); Pyright 0 errors |
+| 2026-12-05 | Requirement and claim records now ride the analysis transaction; the gap analyst card that depends on them started | `29111be` (merge `199fc8a`) | 67 focused tests; full suite **1679 passed / 1 platform skip**; schema/OpenAPI/migration gates clean; ruff/format clean (172 files); mypy clean (89 files); Pyright 0 errors |
+| 2026-12-05 | Gap classification moved to the model with a validating composer; the gap-start card was refreshed for the new contract and its stale dispatch cancelled | `c0a4a39` (merge `dbbd3f5`) | 203 focused tests; full suite **1702 passed / 1 platform skip**; schema/OpenAPI/fixture gates clean; ruff/format clean (174 files); mypy clean (90 files); Pyright 0 errors |
+| 2026-12-05 | Gap start kind merged; the review page and golden journey cards were refreshed for ADR-008 and both started at max effort | `aa5ed24` (merge `962b641`) | 83 focused tests; full suite **1712 passed / 1 platform skip**; OpenAPI/schema clean; `gen:api` idempotent; frontend typecheck and 226 Vitest; ruff/format clean (174 files); mypy clean (90 files); Pyright 0 errors |
+| 2026-12-05 | Job spans quote without identity, closing the defect the golden card found | `858e3fb` (merge `294a61c`) | 46 focused tests; full suite **1715 passed / 1 platform skip**; schema/OpenAPI `--check` clean with no artifact edit; ruff/format clean (174 files); mypy clean (90 files); Pyright 0 errors |
+| 2026-12-05 | Reviewable gap records published; the review page gained its correction target and the golden journey restarted on the identity-free fixture | `098cfad` (merge `ce08805`) | 91 focused tests; full suite **1723 passed / 1 platform skip**; OpenAPI/schema clean; `gen:api` idempotent; frontend typecheck; ruff/format clean (175 files); mypy clean (90 files); Pyright 0 errors |
+| 2026-12-05 | Review page and correction flow merged; the isolation and browser verification cards started on the two free lanes | `0635a76`, `f55e5c5` (merge `6b7baa6`) | frontend typecheck/lint/build clean; 14 focused, **240 Vitest**, 16 Playwright; backend bundle scan 8 passed serially after the build |
+| 2026-12-05 | Golden scripted journey verified end to end through the mounted routes | `f42c803` (merge `03fd0f8`) | 7 golden tests; full suite **1730 passed / 1 platform skip**; `check-fixtures` clean; ruff/format clean (177 files); mypy clean (90 files); Pyright 0 errors |
+| 2026-12-05 | Two-actor isolation proven across every published I1 boundary; the browser suite found three page defects, now being fixed | `3743947` (merge `8ffbce5`) | 64 focused tests; full suite **1739 passed / 1 platform skip**; ruff/format clean (178 files); mypy clean (90 files); Pyright 0 errors |
+| 2026-12-05 | The three browser-found defects fixed; the suite re-runs on its own lane | `e5a4638` (merge `64ebd28`) | 53 focused, **243 Vitest**, typecheck/lint/build clean; bundle scan 8 passed after the build; Chromium 375 px at a 375 viewport, no horizontal scroll |
+| 2026-12-05 | Browser journey merged; the CP9 and CP10 gate records assembled for owner sign-off | `b329a80`, `4f24bdc` (merge `acd7b9a`) | 10 journey / **26 browser** / 243 Vitest; typecheck, lint and build clean; bundle scan 8 after the build; every §3 command re-run in the integration tree (49, 148, 43, 113, 79, 30, 64, clean+7, 22+gates, 10+build+7) |
+| 2026-12-05 | Owner signed CP9 and CP10; I1 is closed for exit with CLEANUP-I1 running | `a654057` | CP9 and CP10 records carry `Decision: passed`, date and accepted conditions; the eleven CP10 residuals and the §7 CP9 decisions are accepted as recorded |
+| 2026-12-05 | Milestone cleanup merged: the surface modules lost their milestone prefix and F-34 closed; the tree is ready for the milestone PR | `def156b`, `4584e9d` (merge `251bd7f`) | full suite **1739 passed / 1 platform skip**; ruff/format clean (178 files); mypy 90; Pyright 0; OpenAPI `334b8dfb…` and generated client `9cc00957…` byte-identical; 243 Vitest, 26 Playwright, build and bundle scan clean |

@@ -81,6 +81,21 @@ row: it runs a scope-filtered lookup under the same `BEGIN IMMEDIATE` write lock
 same-scope duplicate as a caller defect, and translates an invisible collision into the identical
 `NotFoundFailure` a read raises. No owner, table or constraint name travels in the failure, and no
 driver exception escapes this module (D-06 rule 3, ADR-004 "No existence oracle").
+
+Single-version records and run provenance
+-----------------------------------------
+A captured source has exactly one immutable version (Engine Spec §3.1), so `records` never grows a
+second version for a `source:<uuid7>` identifier. `require_single_version` is the port's one
+statement of that rule; this path calls it after the expected-version checks, and
+`SqliteRecordStore.put` calls it too, so the partial unique index
+`uq_records_source_single_version` stays a backstop instead of surfacing as a driver error.
+`stored_source_commit` and `commit_source` are the captured-source half of this class: they read the
+snapshot an idempotency key already committed and write one immutable snapshot under the same
+receipt, so an ingest retry reuses the first attempt's identity and retrieval time instead of
+needing a second write path. The run's optional output-schema identity is written with the run and
+is deliberately excluded from the request hash, like the prompt, model and policy versions: it
+records how an operation validated its result, not what the caller asked for, so a retry with the
+same request still replays its receipt.
 """
 
 from __future__ import annotations
@@ -107,6 +122,7 @@ from roleward.adapters.persistence.sqlite.metadata import (
 # written and how a timestamp is stored, and the commit path only runs those statements on its own
 # connection. Copying them here would be a second write path that could drift from the store's.
 from roleward.adapters.persistence.sqlite.store import (
+    SqliteRecordStore,
     _current_record,  # pyright: ignore[reportPrivateUsage]
     _journey_in_scope,  # pyright: ignore[reportPrivateUsage]
     _mark_superseded,  # pyright: ignore[reportPrivateUsage]
@@ -120,13 +136,26 @@ from roleward.engine.contracts.base import StrictModel
 from roleward.engine.contracts.enums import ErrorCode, OperationStatus
 from roleward.engine.contracts.ids import PersistedId, RunId
 from roleward.engine.contracts.journey import MINUTES_PER_HOUR, Journey
+from roleward.engine.contracts.knowledge import KnowledgeStatus
 from roleward.engine.contracts.scope import Scope
 from roleward.engine.ports.store import (
+    CapturedSourceRecord,
+    ChangedInputRef,
+    CommittedReview,
+    CommittedSource,
     ConflictFailure,
     InvalidDocumentFailure,
     NotFoundFailure,
+    RecordType,
+    ReviewCommitRequest,
+    SourceCommitRequest,
     payload_content_hash,
     record_type_of,
+)
+from roleward.engine.ports.store import (
+    # Re-exported on purpose: the frozen migration test imports the single-version rule from this
+    # module, where it lived before the rule moved to the port.
+    require_single_version as require_single_version,
 )
 from roleward.engine.runtime import errors as runtime_errors
 from roleward.engine.runtime.errors import RolewardError
@@ -158,6 +187,45 @@ DUPLICATE_RUN_ID_MESSAGE: Final[str] = (
 RUN_INSERT_DEFECT_MESSAGE: Final[str] = (
     "the operation run could not be recorded; the scope must name an existing owner and journey, "
     "and the run provenance must satisfy the table's constraints"
+)
+
+#: Prefix of a captured-source snapshot identifier (D-04's instance grammar).
+#:
+#: A source commit writes exactly one `source:<uuid7>` record, so this is how the commit path
+#: recognises the snapshot inside a receipt's record-version mapping.
+SOURCE_ID_PREFIX: Final[str] = "source:"
+
+#: Safe text a receipt that does not name exactly one captured source carries.
+SOURCE_RECEIPT_MISMATCH_MESSAGE: Final[str] = (
+    "the stored commit receipt does not name exactly one captured source snapshot; the "
+    "idempotency or operation-run row was changed outside the commit path"
+)
+
+#: Prefix of a gap analysis identifier (D-04's instance grammar).
+#:
+#: A review writes exactly one reviewed `gap:<uuid7>` version and one reviewed `profile:<uuid7>`
+#: version, so these two prefixes are how the commit path recognises them inside a receipt's
+#: record-version mapping.
+GAP_ID_PREFIX: Final[str] = "gap:"
+
+#: Prefix of a candidate profile identifier (D-04's instance grammar).
+PROFILE_ID_PREFIX: Final[str] = "profile:"
+
+#: Safe text a receipt that does not name one gap analysis and one profile version carries.
+REVIEW_RECEIPT_MISMATCH_MESSAGE: Final[str] = (
+    "the stored review receipt does not name exactly one gap analysis and one candidate profile "
+    "version; the idempotency or operation-run row was changed outside the commit path"
+)
+
+#: Safe text a review payload that records no decision carries.
+UNDECIDED_REVIEW_MESSAGE: Final[str] = (
+    "a review writes a decided gap analysis; the payload's review_status must be accepted or "
+    "rejected, because a proposed or pending-review version is not a learner's decision"
+)
+
+#: Review statuses that state a learner's decision, so a review may commit them.
+DECIDED_REVIEW_STATUSES: Final[frozenset[str]] = frozenset(
+    {KnowledgeStatus.ACCEPTED.value, KnowledgeStatus.REJECTED.value}
 )
 
 #: Stored status of the one journey an account may be working on at a time (PRD US-01).
@@ -333,6 +401,12 @@ class OperationRun:
         usage: Provider-reported usage as JSON-shaped figures, or `None` when the provider reported
             nothing. It is stored under `operation_runs.usage` and validated as canonical JSON.
         trace_ref: Correlation reference for the operator's trace, or `None`.
+        output_schema_name: Name of the versioned document the result was validated against, for
+            example `analysis_record`, or `None` when the operation returns no versioned document.
+            Nullable so every run recorded before `0004_i1_records` stays readable.
+        output_schema_version: Version of that document, or `None`. Stated together with
+            `output_schema_name` or not at all: a name without a version (or a version without a
+            name) would claim a validation that cannot be reproduced.
     """
 
     run_id: RunId
@@ -345,6 +419,8 @@ class OperationRun:
     policy_version: str | None = None
     usage: Mapping[str, object] | None = None
     trace_ref: str | None = None
+    output_schema_name: str | None = None
+    output_schema_version: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -458,7 +534,8 @@ class SqliteCommitter:
 
     One instance wraps one engine and owns no state, so it is safe to build per request while the
     engine and its pool are shared. `commit` is the only method that writes authoritative state;
-    `record_failed_run` records the recovery row a failed commit leaves behind.
+    `commit_source` is the captured-source form of it, and `record_failed_run` records the recovery
+    row a failed commit leaves behind.
     """
 
     def __init__(self, engine: Engine) -> None:
@@ -566,6 +643,224 @@ class SqliteCommitter:
                 return None
             return _rebuild_receipt(connection, scope, stored, expected_versions=None)
 
+    def stored_source_commit(
+        self, scope: Scope, operation: str, idempotency_key: str
+    ) -> CommittedSource | None:
+        """Read the captured source one idempotency key already committed, if any.
+
+        Args:
+            scope: Owner and optional journey the key belongs to; both the key lookup and the
+                snapshot read are filtered on it.
+            operation: Registered operation name the key was used with.
+            idempotency_key: Caller-supplied replay key.
+
+        Returns:
+            The stored snapshot with its receipt values, or `None` when this key has not committed
+            in the scope yet. Reading changes nothing and opens no write transaction.
+
+        Raises:
+            NotFoundFailure: If the stored receipt names a snapshot that is no longer visible in
+                the scope; the same failure a read of that identifier raises (D-06).
+            InvalidDocumentFailure: If the stored receipt does not name exactly one source record,
+                or the stored document no longer decodes as a captured source.
+
+        Notes:
+            This is the captured-source counterpart of `stored_receipt`: a retry has to rebuild the
+            original request, and the snapshot identifier plus its retrieval time are only stored in
+            the committed row. The `commit_source` call that follows still decides replay versus
+            `IDEMPOTENCY_CONFLICT` by comparing request hashes, so this lookup adds no second
+            idempotency rule.
+        """
+        receipt = self.stored_receipt(scope, operation, idempotency_key)
+        if receipt is None:
+            return None
+        source_id, version = _single_committed_source(receipt)
+        record = SqliteRecordStore(self._engine).read(scope, source_id, version)
+        payload = _captured_source_payload(record.payload, record_id=record.record_id)
+        return CommittedSource(
+            run_id=receipt.run_id,
+            snapshot=payload.snapshot,
+            version=record.version,
+            created_at=record.created_at,
+            replayed=True,
+        )
+
+    def commit_source(self, scope: Scope, request: SourceCommitRequest) -> CommittedSource:
+        """Commit one captured source snapshot through the one idempotent commit path.
+
+        Args:
+            scope: Owner and optional journey the snapshot is scoped to. The row's scope columns
+                are written from here; the document carries no owner or journey field.
+            request: Prepared operation metadata and the captured source document.
+
+        Returns:
+            The committed snapshot, or the identical stored result when this key and request
+            already committed. A replay writes nothing.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` if the identifier already has a version; the snapshot
+                is immutable and a create request for an existing one is stale.
+                `IDEMPOTENCY_CONFLICT` if the key already committed a different request. Nothing is
+                written.
+            NotFoundFailure: If the scope names a journey this owner does not have, or the
+                identifier belongs to another owner. Identical to what a read raises (D-06).
+            InvalidDocumentFailure: If the receipt does not name the snapshot the request names,
+                or the stored payload cannot be decoded.
+            ValueError: If a timestamp is naive or the request is malformed; caller defects (D-06).
+
+        Notes:
+            The whole write is one `ChangeSet` under the existing commit path, so the version check,
+            record insert, idempotency row and operation-run row share one `BEGIN IMMEDIATE`
+            transaction and a failure rolls every row back. `request.record.snapshot.fetched_at` is
+            part of the request hash, and a retry rebuilds it from `stored_source_commit`, which is
+            what lets the same key and text replay instead of conflicting.
+        """
+        source_id = request.record.snapshot.id
+        change_set = ChangeSet(
+            run=OperationRun(
+                run_id=request.run_id,
+                operation=request.operation,
+                started_at=request.started_at,
+                finished_at=request.finished_at,
+            ),
+            records=(RecordChange(record_id=source_id, payload=request.record),),
+        )
+        receipt = self.commit(scope, change_set, {source_id: None}, request.idempotency_key)
+        committed_id, version = _single_committed_source(receipt)
+        if committed_id != source_id:
+            raise InvalidDocumentFailure(
+                SOURCE_RECEIPT_MISMATCH_MESSAGE, record_id=source_id, field="record_versions"
+            )
+        return CommittedSource(
+            run_id=receipt.run_id,
+            snapshot=request.record.snapshot,
+            version=version,
+            created_at=request.finished_at,
+            replayed=receipt.run_id != request.run_id,
+        )
+
+    def stored_review(
+        self, scope: Scope, operation: str, idempotency_key: str
+    ) -> CommittedReview | None:
+        """Read the review one idempotency key already committed, if any.
+
+        Args:
+            scope: Owner and optional journey the key belongs to; the lookup is filtered on it.
+            operation: Registered operation name the key was used with.
+            idempotency_key: Caller-supplied replay key.
+
+        Returns:
+            The committed analysis and profile versions with their changed input references, or
+            `None` when this key has not committed in the scope yet. Reading changes nothing and
+            opens no write transaction.
+
+        Raises:
+            InvalidDocumentFailure: If the stored receipt does not name exactly one `gap:` record
+                and one `profile:` record, or the receipt cannot be rebuilt from its stored rows.
+
+        Notes:
+            This is the review counterpart of `stored_source_commit`: the runtime needs the versions
+            the first attempt committed in order to rebuild the same request, and that receipt is
+            the only stored place they appear. The `commit_review` call that follows still decides
+            replay versus `IDEMPOTENCY_CONFLICT` by comparing request hashes, so this lookup adds
+            no second idempotency rule.
+        """
+        receipt = self.stored_receipt(scope, operation, idempotency_key)
+        if receipt is None:
+            return None
+        analysis_id, analysis_version = _review_analysis_version(receipt)
+        profile_id, profile_version = _review_profile_version(receipt)
+        return CommittedReview(
+            run_id=receipt.run_id,
+            analysis_version=analysis_version,
+            profile_version=profile_version,
+            changed_input_refs=(
+                ChangedInputRef(
+                    record_id=analysis_id,
+                    record_type=RecordType.GAP,
+                    version=analysis_version,
+                ),
+                ChangedInputRef(
+                    record_id=profile_id,
+                    record_type=RecordType.PROFILE,
+                    version=profile_version,
+                ),
+            ),
+            replayed=True,
+        )
+
+    def commit_review(self, scope: Scope, request: ReviewCommitRequest) -> CommittedReview:
+        """Commit one review through the one idempotent commit path.
+
+        Args:
+            scope: Owner and optional journey the reviewed records are scoped to. The rows' scope
+                columns are written from here; neither payload carries an owner or journey value.
+            request: Prepared reviewed records, expected versions and operation metadata.
+
+        Returns:
+            The committed versions and changed input references, or the identical stored result
+            when this key and request already committed. A replay writes nothing.
+
+        Raises:
+            ConflictFailure: `STALE_VERSION` if either expected version does not match the stored
+                one, with both versions allowlisted; `IDEMPOTENCY_CONFLICT` if the key already
+                committed a different request. Nothing is written either way.
+            NotFoundFailure: If the scope names a journey this owner does not have, or an
+                identifier belongs to another owner. Identical to what a read raises (D-06).
+            InvalidDocumentFailure: If the receipt does not name the records the request names.
+            ValueError: If the request is malformed; a caller defect (D-06).
+
+        Notes:
+            Both reviewed records are one `ChangeSet`, so the two expected-version checks, both
+            inserts, the supersession pointers, the idempotency row and the operation-run row share
+            one `BEGIN IMMEDIATE` transaction and any failure rolls all of them back. The analysis
+            version is checked before the profile version is written, but the plan is built before
+            the first insert, so a stale profile version cannot leave a new analysis version behind.
+        """
+        _require_review_request(request)
+        expected_versions: dict[PersistedId, int | None] = {
+            request.analysis.id: request.expected_analysis_version,
+            request.profile.id: request.expected_profile_version,
+        }
+        change_set = ChangeSet(
+            run=OperationRun(
+                run_id=request.run_id,
+                operation=request.operation,
+                started_at=request.started_at,
+                finished_at=request.finished_at,
+                policy_version=request.policy_version,
+            ),
+            records=(
+                RecordChange(record_id=request.analysis.id, payload=request.analysis),
+                RecordChange(record_id=request.profile.id, payload=request.profile),
+            ),
+        )
+        receipt = self.commit(scope, change_set, expected_versions, request.idempotency_key)
+        analysis_id, analysis_version = _review_analysis_version(receipt)
+        profile_id, profile_version = _review_profile_version(receipt)
+        if analysis_id != request.analysis.id or profile_id != request.profile.id:
+            raise InvalidDocumentFailure(
+                REVIEW_RECEIPT_MISMATCH_MESSAGE, record_id=analysis_id, field="record_versions"
+            )
+        return CommittedReview(
+            run_id=receipt.run_id,
+            analysis_version=analysis_version,
+            profile_version=profile_version,
+            changed_input_refs=(
+                ChangedInputRef(
+                    record_id=analysis_id,
+                    record_type=RecordType.GAP,
+                    version=analysis_version,
+                ),
+                ChangedInputRef(
+                    record_id=profile_id,
+                    record_type=RecordType.PROFILE,
+                    version=profile_version,
+                ),
+            ),
+            replayed=receipt.run_id != request.run_id,
+        )
+
     def record_failed_run(
         self,
         scope: Scope,
@@ -615,6 +910,142 @@ class SqliteCommitter:
                 status=OperationStatus.FAILED,
                 error_code=error_code,
             )
+
+
+def _review_analysis_version(receipt: CommitReceipt) -> tuple[str, int]:
+    """Return the one gap analysis a review receipt committed, with its record version.
+
+    Args:
+        receipt: Receipt a review commit returned or a replay rebuilt from storage.
+
+    Returns:
+        The `gap:<uuid7>` identifier and the version the receipt assigned to it.
+
+    Raises:
+        InvalidDocumentFailure: If the mapping does not name exactly one gap analysis. A review
+            changes one mapping, so any other shape means the idempotency or operation-run row was
+            changed outside the commit path.
+    """
+    analyses = {
+        record_id: version
+        for record_id, version in receipt.record_versions.items()
+        if record_id.startswith(GAP_ID_PREFIX)
+    }
+    if len(analyses) != 1:
+        raise InvalidDocumentFailure(REVIEW_RECEIPT_MISMATCH_MESSAGE, field="record_versions")
+    return next(iter(analyses.items()))
+
+
+def _review_profile_version(receipt: CommitReceipt) -> tuple[str, int]:
+    """Return the one candidate profile version a review receipt committed, with its version.
+
+    Args:
+        receipt: Receipt a review commit returned or a replay rebuilt from storage.
+
+    Returns:
+        The `profile:<uuid7>` identifier and the version the receipt assigned to it.
+
+    Raises:
+        InvalidDocumentFailure: If the mapping does not name exactly one profile version. A review
+            writes exactly the one profile version that carries the learner's correction.
+    """
+    profiles = {
+        record_id: version
+        for record_id, version in receipt.record_versions.items()
+        if record_id.startswith(PROFILE_ID_PREFIX)
+    }
+    if len(profiles) != 1:
+        raise InvalidDocumentFailure(REVIEW_RECEIPT_MISMATCH_MESSAGE, field="record_versions")
+    return next(iter(profiles.items()))
+
+
+def _require_review_request(request: ReviewCommitRequest) -> None:
+    """Reject a review request that cannot describe one committed review.
+
+    Args:
+        request: Candidate review request.
+
+    Raises:
+        ValueError: If the two records share an identifier, an expected version is not a positive
+            integer or `None`, a timestamp is naive, or the analysis records no review decision.
+            Each case is a caller defect: writing an undecided analysis under the review operation
+            would store a proposal as if the learner had decided it.
+    """
+    if request.analysis.id == request.profile.id:
+        raise ValueError(
+            "a review writes one gap analysis and one profile version; the two identifiers must "
+            "differ, because one record cannot be both"
+        )
+    if isinstance(request.expected_analysis_version, bool) or request.expected_analysis_version < 1:
+        raise ValueError(
+            "a review states the positive analysis version the learner reviewed; a review never "
+            "asserts that no analysis exists yet"
+        )
+    expected_profile = request.expected_profile_version
+    profile_version_is_invalid = expected_profile is not None and (
+        isinstance(expected_profile, bool) or expected_profile < 1
+    )
+    if profile_version_is_invalid:
+        raise ValueError(
+            "a review expects a positive profile version, or None when it asserts no profile "
+            "version exists yet"
+        )
+    if request.started_at.utcoffset() is None or request.finished_at.utcoffset() is None:
+        raise ValueError("a review's operation times must be timezone-aware")
+    if request.analysis.review_status.value not in DECIDED_REVIEW_STATUSES:
+        raise ValueError(UNDECIDED_REVIEW_MESSAGE)
+
+
+def _single_committed_source(receipt: CommitReceipt) -> tuple[str, int]:
+    """Return the one source identifier a receipt committed, with its record version.
+
+    Args:
+        receipt: Receipt a commit returned or a replay rebuilt from storage.
+
+    Returns:
+        The `source:<uuid7>` identifier and the version the receipt assigned to it.
+
+    Raises:
+        InvalidDocumentFailure: If the mapping does not name exactly one source record. A source
+            commit writes one snapshot, so any other shape means the idempotency or operation-run
+            row was changed outside the commit path.
+
+    Notes:
+        A receipt for some other operation may legitimately carry no source at all; this helper is
+        only called by the captured-source methods, where exactly one is the documented shape.
+    """
+    source_versions = {
+        record_id: version
+        for record_id, version in receipt.record_versions.items()
+        if record_id.startswith(SOURCE_ID_PREFIX)
+    }
+    if len(source_versions) != 1:
+        raise InvalidDocumentFailure(SOURCE_RECEIPT_MISMATCH_MESSAGE, field="record_versions")
+    return next(iter(source_versions.items()))
+
+
+def _captured_source_payload(payload: StrictModel, *, record_id: str) -> CapturedSourceRecord:
+    """Narrow one decoded record payload to the captured-source document.
+
+    Args:
+        payload: Payload the store decoded through the model registered for the stored type.
+        record_id: Record the payload belongs to, already visible in the caller's scope.
+
+    Returns:
+        The captured-source document, unchanged.
+
+    Raises:
+        InvalidDocumentFailure: If the payload is another record type's model. A record's stored
+            type and its document cannot disagree on the commit path; if they do, the row was
+            changed outside this module.
+    """
+    if not isinstance(payload, CapturedSourceRecord):
+        raise InvalidDocumentFailure(
+            "the committed record is not a captured source document",
+            record_id=record_id,
+            field="payload",
+        )
+    return payload
 
 
 def _require_well_formed(
@@ -713,12 +1144,44 @@ def _require_run(run: OperationRun) -> None:
         raise ValueError("a committed operation run needs a non-blank operation name")
     if run.duration_ms is not None and run.duration_ms < 0:
         raise ValueError("duration_ms must be a non-negative count of milliseconds")
+    _require_output_schema(run)
     if run.started_at.utcoffset() is None or run.finished_at.utcoffset() is None:
         raise ValueError("started_at and finished_at must carry a timezone")
     if run.usage is not None:
         # A float or a non-string key would make the stored figures unhashable later; refuse it at
         # the boundary exactly as the journal refuses an uncanonical payload.
         payload_content_hash(dict(run.usage))
+
+
+def _require_output_schema(run: OperationRun) -> None:
+    """Reject output-schema provenance that cannot identify a versioned document.
+
+    Args:
+        run: Candidate operation-run provenance.
+
+    Raises:
+        ValueError: If only one of the schema name and version is set, the name is blank, or the
+            version is not positive. Each case is a caller defect: a run that half-states the
+            document it was validated against cannot be audited, and `0` is not a schema version.
+
+    Notes:
+        The two columns are nullable and carry no table-level CHECK, because SQLite can only add a
+        constraint to `operation_runs` by rebuilding the table, and `0004_i1_records` must not
+        rewrite the I0 rows. The rule therefore lives here, on the one path that writes a run row.
+    """
+    name = run.output_schema_name
+    version = run.output_schema_version
+    if name is None and version is None:
+        return
+    if name is None or version is None:
+        raise ValueError(
+            "output_schema_name and output_schema_version state the validated document together or "
+            "not at all"
+        )
+    if not name.strip():
+        raise ValueError("output_schema_name must be a non-blank schema name")
+    if version < 1:
+        raise ValueError("output_schema_version must be a positive schema version")
 
 
 def _normalised_request(
@@ -971,8 +1434,9 @@ def _plan_records(
             built before the first insert, and the raise also rolls the transaction back.
         NotFoundFailure: If a create request names an identifier another owner already holds; the
             same failure a foreign read raises, so no existence oracle is added.
-        InvalidDocumentFailure: If a payload's model has no registered record type, or the record's
-            committed versions use another type already.
+        InvalidDocumentFailure: If a payload's model has no registered record type, the record's
+            committed versions use another type already, or the change set would append a second
+            version of a record type that has exactly one (`require_single_version`).
     """
     planned: list[_PlannedWrite] = []
     for change in changes:
@@ -1008,6 +1472,10 @@ def _plan_records(
             raise ConflictFailure(expected_version=0, actual_version=current_version)
         if expected != current_version:
             raise ConflictFailure(expected_version=expected, actual_version=current_version)
+        # Only now, with the caller's expectation matching what is stored, is a second version a
+        # statement about the record's kind rather than a stale read. A captured source has one
+        # immutable version; every other record type keeps its history.
+        require_single_version(record_type, change.record_id, stored_version=current_version)
         planned.append(
             _PlannedWrite(
                 change=change,
@@ -1439,6 +1907,8 @@ def _run_columns(
         "journey_id": scope.journey_id,
         "model": run.model,
         "operation": run.operation,
+        "output_schema_name": run.output_schema_name,
+        "output_schema_version": run.output_schema_version,
         "owner_id": scope.owner_id,
         "policy_version": run.policy_version,
         "prompt_version": run.prompt_version,

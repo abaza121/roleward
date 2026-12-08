@@ -8,8 +8,9 @@ implementation plan. Specification conflicts found during planning are listed be
 proposed resolution and current status; the specifications remain unchanged.
 
 All six I0 ADRs were accepted at CP1 on 2026-12-04, where a human reviewed the layout, the pinned
-versions and the green CI run. ADR-007 records H4's inventory and retention position and stays
-`proposed` until the owner completes the sign-off checklist.
+versions and the green CI run. ADR-007 records H4's inventory and retention position: D-1 is accepted,
+D-2 is answered in the sign-off checklist and D-3…D-7 remain open, so the no-real-data rule stays in
+force and the deployed retention/deletion work is still unbuilt.
 
 ## ADRs
 
@@ -21,7 +22,8 @@ versions and the green CI run. ADR-007 records H4's inventory and retention posi
 | [ADR-004](ADR-004-identity-scope-versioning-errors.md) | Identity, scope, versioning, errors and retention | `accepted` | Hybrid canonical slugs + UUIDv7 instances, dev-only principal, typed error enum with no existence oracle, provisional retention. |
 | [ADR-005](ADR-005-model-gateway-and-prompts.md) | Model gateway and prompts | `accepted` | Scripted OpenAI-compatible gateway, versioned prompt assets, one bounded repair, honest usage, no live spend. |
 | [ADR-006](ADR-006-rendering-safety.md) | Rendering safety | `accepted` | `rehype-sanitize` allowlist, no raw HTML, URL scheme allowlist, inert Mermaid fence, no streaming announcement until S4-02. |
-| ADR-007 | [Data inventory and retention defaults](ADR-007-data-inventory-and-retention.md) | `proposed` | Adopts the data inventory and restates 90/30/14-day retention as provisional obligations pending legal review; no purge, export or deletion control exists yet. |
+| [ADR-008](ADR-008-model-proposed-mapping-and-gap-classification.md) | Model-proposed mapping and gap classification | `accepted` | The LLM proposes canonical skill slugs and typed gap findings; the application validates spans, refs, catalog membership, basis truthfulness and coverage, persists proposals and keeps review authoritative. |
+| ADR-007 | [Data inventory and retention defaults](ADR-007-data-inventory-and-retention.md) | `accepted` | Adopts the data inventory and confirms 90/30/14-day retention as approved policy; D-2 is answered in the checklist and D-3…D-7 remain open, with no purge, export or deletion control built yet. |
 
 ADR-005 and ADR-006 record confirmed positions from plan §7 and §9 that carry no `D-xx` identifier;
 the ten numbered decisions map to the other four ADRs below.
@@ -40,6 +42,50 @@ the ten numbered decisions map to the other four ADRs below.
 | D-08 | Fixture root | Confirmed: `evaluations/` for scenarios and annotations | [ADR-003](ADR-003-toolchain-and-versions.md) | `backend/tests/fixtures/` holds only unit-level JSON, keeping gold labels off the runtime path. |
 | D-09 | Retention defaults | Confirmed as provisional pending legal review; inventory recorded in ADR-007 (proposed) | [ADR-004](ADR-004-identity-scope-versioning-errors.md), [ADR-007](ADR-007-data-inventory-and-retention.md) | Journey content 90 days after last activity, telemetry 30 days, backups 14 days, no provider retention assumed; obligations, not enforced behaviour, until legal review. |
 | D-10 | Approval scope | Confirmed: approve A–G (I0) now; review again before H | [ADR-001](ADR-001-repository-layout.md) | CP5 is a hard go/no-go; no I1 implementation starts before it. |
+
+## I1 decisions approved at CP7
+
+The owner approved these on 2026-12-05 with a single GO on the CP7 recommendations, so they bind I1
+implementation. The binding baseline is plan §5; the ADR-004/005 amendment recording the claim
+versioning rule was added on 2026-12-05 with the grammar, without editing a specification. The
+upload limits are policy for the synthetic slice only.
+
+| Decision | Approved resolution | Consequence |
+|---|---|---|
+| F-03 claim identity | Option A: `claim:<uuid7>` as a v2 contract event; v1 grammar and stored rows stay readable; claims are typed, private, independently referable records | I1.07 adds the grammar, I1.10 publishes v2 with v1 retained; no `profile:` or `experience:` substitute, and no runtime fallback grammar |
+| Input formats and safety | Option B: paste first, then private synthetic PDF scan/preview behind a replaceable parser and a fail-closed scanner | Limits are 128 KiB UTF-8 text, 10,000,000 PDF bytes, 20 pages and 5 s parse; general PDF acceptance and the operational scanner stay under S2-02/S6-04 |
+| Extraction version identifiers | Option A: prompt, output schema, policy, resolved model and exact input versions pinned per run | I1.11/I1.12 bind the analyst assets and run record; a substantive change adds a new asset version with evidence |
+| Ambiguous entities | Option A: return reuse / new / ambiguous / split with context, shortlist and reason, deferring uncertain matches | No auto-merge on lexical similarity; a new or competing sense stays a proposal pending review |
+| Acquisition | Option A: fixture URL and frozen public-topic fixtures as I1 evidence; no live smoke scheduled | I5-02/E0, L1-01/02 and S2-07 keep live acquisition, search and provider acceptance |
+| Candidate evidence semantics | Option A: keep the gap classification vocabulary and add a versioned typed basis with pinned refs | Transfer stays a hypothesis, omission is unknown, and no I4 evidence is instantiated to satisfy a mapping |
+| Progress and recovery | Option A: bounded loopback fixture execution with persisted checkpoints and scoped status reads | The durable worker queue stays with S3-04 and streaming with S4-02 |
+
+**Parser pin (I1.06, 2026-12-05).** Under the approved option B the local PDF parser is `pypdf 7.2.0`:
+BSD-3-Clause, pure Python, `Requires-Python >=3.10`, no applicable runtime dependency on Python 3.14.3.
+It parses locally and never executes active content; I1.09 disables its optional `jbig2dec` process
+surface and enforces the byte, page and time ceilings itself. Replacing the pin is a new recorded
+decision, not a silent bump.
+
+**CP6 disposition.** The owner closed the synthetic security walkthrough as reviewed and approved. The
+formal privacy sign-off stays open: D-1 is accepted, D-2 is answered, D-3…D-7 remain open, and the
+synthetic-only rule applies through CP10.
+
+**CP8 (2026-12-05).** The owner is the named seed reviewer and accepted the corrected seed; the
+versioned export, synthetic analyst outputs and F-03 receipt passed. See the
+[CP8 pack](../evidence/i1/cp8/README.md).
+
+**Boundary-change test rule (2026-12-05).** A card that changes a boundary (a mount, a published
+contract or a schema version) may update the direct assertions of the old boundary in the affected
+tests, limited to those assertions. This keeps the negative test honest in the same commit without
+widening the card's scope; any other test change still needs an explicit allowlist decision.
+
+**CP9 input boundary (2026-12-05).** The owner approved two additive D-06 codes,
+`PAYLOAD_TOO_LARGE` (413) and `UNSUPPORTED_MEDIA_TYPE` (415), routed through the central error mapper
+instead of the route-local envelope. The live enum grows to 16 members; the committed
+`schema/v1/ErrorCode.json` is rendered from an explicit frozen 14-value snapshot and stays
+byte-identical, while the live vocabulary publishes as `schema/v2/ErrorCodeV2.json` so no v2 file
+reuses a v1 name. The 503 publication and the lineage read surface are fix-forward items from the
+input pre-review; the data inventory now covers the synthetic input flow and the audit log.
 
 ## Specification conflicts
 

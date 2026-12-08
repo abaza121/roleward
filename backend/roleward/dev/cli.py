@@ -8,8 +8,11 @@ Usage:
     uv run python -m roleward.dev hash-pack --scenario ID [--evaluations-root PATH]
     uv run python -m roleward.dev verify [--db PATH]
 
-`export-schemas` regenerates `roleward/engine/contracts/schema/v1/` from the authoritative manifest;
-`--check` writes nothing and exits non-zero when a committed file is missing, stale or unexpected.
+`export-schemas` regenerates `roleward/engine/contracts/schema/v1/` and
+`roleward/engine/contracts/schema/v2/` from the authoritative manifest; `--check` writes nothing and
+exits non-zero when a committed file is missing, stale or unexpected in either directory. v1 is
+frozen and v2 is additive, so a clean check proves the committed documents still match the contracts
+that declare them without rewriting a v1 file.
 
 `export-openapi` regenerates the committed `backend/openapi.json` from the application the dev
 environment serves; `--check` writes nothing and exits non-zero when the committed document is
@@ -923,13 +926,15 @@ def _export_schemas(check: bool) -> int:
     """Run the `export-schemas` subcommand and print its machine-readable summary.
 
     Args:
-        check: When true, compare instead of writing and fail on drift.
+        check: When true, compare every committed version instead of writing and fail on drift.
 
     Returns:
-        `0` on success, `EXIT_STALE` when `check` finds a stale or unexpected schema file.
+        `0` on success, `EXIT_STALE` when `check` finds a missing, stale or unexpected schema file
+        in any version directory.
     """
+    summary: dict[str, object]
     if check:
-        problems = schema_manifest.schema_drift()
+        problems = schema_manifest.schema_sets_drift()
         summary = {
             "command": "export-schemas",
             "mode": "check",
@@ -938,14 +943,19 @@ def _export_schemas(check: bool) -> int:
         }
         print(json.dumps(summary, sort_keys=True))
         return EXIT_STALE if problems else 0
-    report = schema_manifest.write_schema_set()
+    summaries = schema_manifest.write_schema_sets()
     summary = {
         "command": "export-schemas",
         "mode": "write",
-        "removed": list(report.removed),
+        "sets": {
+            label: {
+                "removed": list(report.removed),
+                "unchanged": list(report.unchanged),
+                "written": list(report.written),
+            }
+            for label, report in sorted(summaries.items())
+        },
         "status": "exported",
-        "unchanged": list(report.unchanged),
-        "written": list(report.written),
     }
     print(json.dumps(summary, sort_keys=True))
     return 0

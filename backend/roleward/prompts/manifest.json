@@ -1,7 +1,49 @@
 {
   "manifest_version": 1,
-  "description": "Authoritative index of the versioned prompt assets and scripted model responses. Entries are sorted by (task, prompt_version, output_schema, call_index); call index 0 is the first attempt and index 1 is the single permitted validation repair, so no caller may read index 2. A response without a usage object recorded no usage, which the gateway reports as unknown with a null cost rather than as zero cost. Costs are decimal strings so the recorded amount is exact.",
+  "description": "Authoritative index of the versioned prompt assets and scripted model responses. Entries are sorted by (task, prompt_version, output_schema, call_index); call index 0 is the first attempt and index 1 is the single permitted validation repair, so no caller may read index 2. A response without a usage object recorded no usage, which the gateway reports as unknown with a null cost rather than as zero cost. Costs are decimal strings so the recorded amount is exact. The analyst entries bind prompt version v1 to the synthetic backend-01 fixture scenario: analyse-job answers JobAnalystProposal from tasks/analyse-job/v1/response-backend-01.json and analyse-candidate answers CandidateAnalystProposal from tasks/analyse-candidate/v1/response-backend-01.json, both at call index 0. Neither recorded analyst response carries a policy field, so the analysis policy is the one their prompt metadata and the analyst task pin, analysis-policy-v1, and their usage stays unknown because none was recorded. Prompt version v2 is the current binding for both analyst tasks: analyse-job answers JobAnalystProposal from tasks/analyse-job/v2/response-backend-01.json and analyse-candidate answers CandidateAnalystProposal from tasks/analyse-candidate/v2/response-backend-01.json, each at call index 0, and each proposes a canonical skill identifier with a rationale for every requirement, claim and transfer endpoint. The v1 entries and their response files stay registered and readable as the earlier analyst contract, which carried no canonical mapping; a reader can resolve either version, and only the version the analyst gateway pins is called. A changed prompt, output schema or analysis policy is a new version directory and a new manifest entry, never an in-place edit. The scripted adapter restarts call indexing at 0 on a fresh generate call, so a semantic repair cannot be exercised through this manifest; that known limitation leaves the I1.08 stub-gateway evidence as the repair proof, and no fabricated call index 1 is registered for either analyst task. analyse-gaps v1 is the Gap Analyst: it answers GapAnalystProposal at call index 0 from tasks/analyse-gaps/v1/response-backend-01.json, the truthful classification of the frozen job's four requirements against the frozen CV's claims and the netcode transfer, and its recorded usage is unknown because none was recorded. Its call index 1 is the tripwire the single permitted repair reads: tasks/analyse-gaps/v1/response-backend-01-false.json claims a documented basis with no claim behind it, so a repaired attempt that reaches it is refused for good and ends with a failed run and no analysis. Index 2 is never read.",
   "entries": [
+    {
+      "task": "analyse-candidate",
+      "prompt_version": "v1",
+      "output_schema": "CandidateAnalystProposal",
+      "call_index": 0,
+      "response_file": "tasks/analyse-candidate/v1/response-backend-01.json"
+    },
+    {
+      "task": "analyse-candidate",
+      "prompt_version": "v2",
+      "output_schema": "CandidateAnalystProposal",
+      "call_index": 0,
+      "response_file": "tasks/analyse-candidate/v2/response-backend-01.json"
+    },
+    {
+      "task": "analyse-gaps",
+      "prompt_version": "v1",
+      "output_schema": "GapAnalystProposal",
+      "call_index": 0,
+      "response_file": "tasks/analyse-gaps/v1/response-backend-01.json"
+    },
+    {
+      "task": "analyse-gaps",
+      "prompt_version": "v1",
+      "output_schema": "GapAnalystProposal",
+      "call_index": 1,
+      "response_file": "tasks/analyse-gaps/v1/response-backend-01-false.json"
+    },
+    {
+      "task": "analyse-job",
+      "prompt_version": "v1",
+      "output_schema": "JobAnalystProposal",
+      "call_index": 0,
+      "response_file": "tasks/analyse-job/v1/response-backend-01.json"
+    },
+    {
+      "task": "analyse-job",
+      "prompt_version": "v2",
+      "output_schema": "JobAnalystProposal",
+      "call_index": 0,
+      "response_file": "tasks/analyse-job/v2/response-backend-01.json"
+    },
     {
       "task": "contract-probe",
       "prompt_version": "v1",
