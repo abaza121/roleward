@@ -76,8 +76,8 @@ whose ceiling is the documented worst case of one extraction attempt, priced fro
 token ceilings at the published rates. The port borrows the engine the application already holds and
 reads the ledger rows that engine already stores, so no second engine, database file, table or
 setting exists. With the setting false nothing is constructed: the start returns before the worker
-or its port is built, so a default deployment keeps the synchronous analysis path and opens no
-connection for either.
+or its port is built, so an operator who switches the executor off keeps the synchronous analysis
+path and opens no connection for either.
 
 The review strategy is composed at the same seam, from the published flag: the worker is handed
 `ReviewOptions(two_way_enabled=settings.analysis_review_two_way_enabled)`, so an operator who sets
@@ -818,9 +818,10 @@ def _build_lifespan(
         never address a second database, and its dispatch budget is a reservation port over that
         same engine, so every dispatched call holds its spend before its marker and settles once
         after it. It starts only after the catalog seed and only when the
-        `ROLEWARD_ANALYSIS_WORKER_ENABLED` setting is true. With the default (`False`) no worker is
-        built, no reservation port is constructed, no thread is started and no connection is opened
-        for one, so a default deployment keeps the synchronous analysis path exactly as it was.
+        `ROLEWARD_ANALYSIS_WORKER_ENABLED` setting is true, which is the default: a single-process
+        deployment is the only supported topology, and its one worker thread is what a queued
+        review needs in order to run at all. With the flag set to false no worker is built, no
+        reservation port is constructed, no thread is started and no connection is opened for one.
         Shutdown sets the stop event, joins the one thread within `ANALYSIS_WORKER_JOIN_SECONDS`,
         and then disposes the engine; it starts and stops nothing else.
     """
