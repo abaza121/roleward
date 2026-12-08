@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { MockInstance } from "vitest";
 import { StepPanelTransition } from "./StepPanelTransition";
 
 /**
@@ -151,6 +152,47 @@ function DraftWizard(): JSX.Element {
   );
 }
 
+/**
+ * The React lifecycle error the panel's snapshot hook must never earn.
+ *
+ * React validates a class component's lifecycle once per component type and page, at its first
+ * mount, and reports an unpaired `getSnapshotBeforeUpdate` through `console.error` — the same line the
+ * Chromium console gate fails on. The text is matched without its `%s` component name, because the
+ * name is React's to supply.
+ */
+const UNPAIRED_SNAPSHOT_ERROR = "getSnapshotBeforeUpdate() should be used with componentDidUpdate()";
+
+/**
+ * The `console.error` spy, installed for the whole file so no mount can run unobserved.
+ *
+ * React reports the unpaired hook once per component type per module instance, so a spy that were
+ * installed inside one test would miss a mount that happened in another, and the gate would pass on
+ * a defect. Installed in `beforeAll`, the record holds every mount in this file whichever test makes
+ * it, and the check is therefore independent of test order.
+ */
+let consoleErrorSpy: MockInstance<typeof console.error> | null = null;
+
+beforeAll(() => {
+  // Call-through, so a genuine error still reaches the reporter while its arguments are recorded.
+  consoleErrorSpy = vi.spyOn(console, "error");
+});
+
+afterAll(() => {
+  consoleErrorSpy?.mockRestore();
+  consoleErrorSpy = null;
+});
+
+/**
+ * Reads every recorded `console.error` call as one line of text.
+ * @returns The formatted arguments of each call, in call order.
+ */
+function recordedConsoleErrors(): readonly string[] {
+  if (consoleErrorSpy === null) {
+    throw new Error("The console spy must be installed before the file's first mount.");
+  }
+  return consoleErrorSpy.mock.calls.map((args) => args.map(String).join(" "));
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
   // jsdom ships no View Transitions API, so the environment is returned to its default shape.
@@ -158,6 +200,27 @@ afterEach(() => {
 });
 
 describe("StepPanelTransition", () => {
+  it("pairs the snapshot hook so React reports no lifecycle error on a step change", () => {
+    installViewTransitions();
+    const { container, rerender } = render(
+      <StepPanelTransition activeKey="goal">
+        <h2>Goal</h2>
+      </StepPanelTransition>,
+    );
+    rerender(
+      <StepPanelTransition activeKey="skills">
+        <h2>Skills</h2>
+      </StepPanelTransition>,
+    );
+
+    // The snapshot hook still ran on that step change, so the record is not empty because nothing
+    // happened: it is empty of the one lifecycle error React would have logged for an unpaired hook.
+    expect(panelKeys(container)).toEqual(["skills"]);
+    expect(
+      recordedConsoleErrors().filter((line) => line.includes(UNPAIRED_SNAPSHOT_ERROR)),
+    ).toEqual([]);
+  });
+
   it("hands the browser the real outgoing panel and replaces it in one live commit", () => {
     const probe = installViewTransitions();
     const { container, rerender } = render(
