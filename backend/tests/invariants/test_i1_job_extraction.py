@@ -522,7 +522,7 @@ def _gateway(root: Path, catalog: KnowledgeCatalog) -> ScriptedGateway:
     return ScriptedGateway(
         prompts_root=root,
         prompt_version=PROMPT_VERSION,
-        business_rules=analyst_business_rules(catalog),
+        business_rules=analyst_business_rules(),
     )
 
 

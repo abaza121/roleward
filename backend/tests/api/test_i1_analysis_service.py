@@ -2443,7 +2443,7 @@ def _tripwire_gateway(catalog: SqliteKnowledgeCatalog) -> TaskPinnedGateway:
     Returns:
         The task-pinned gateway whose gap member resolves `TRIPWIRE_PROMPT_VERSION`.
     """
-    rules = analyst_business_rules(catalog)
+    rules = analyst_business_rules()
     return TaskPinnedGateway(
         {
             job_analysis.TASK: ScriptedGateway(
@@ -2899,7 +2899,7 @@ def test_a_refused_gap_proposal_costs_one_repair_and_then_composes(
     double = _RepairingGapGateway(
         ScriptedGateway(
             prompt_version=ANALYST_PROMPT_VERSION,
-            business_rules=analyst_business_rules(seeded),
+            business_rules=analyst_business_rules(),
         ),
         responses=(
             _committed_gap_proposal("response-backend-01-false.json"),

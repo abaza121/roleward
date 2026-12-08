@@ -128,6 +128,7 @@ afterwards.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -268,7 +269,8 @@ from roleward.engine.runtime.input_text import (
     VerifiedSpan,
     verify_text_hash,
 )
-from roleward.engine.runtime.knowledge_seed import SeedCatalog, Sense, load_committed_seed
+from roleward.engine.runtime.job_analysis import SKILL_SLUG_PATTERN
+from roleward.engine.runtime.knowledge_seed import Sense, load_committed_seed
 from roleward.engine.runtime.operation_registry import (
     ANALYSE_GAPS,
     ANALYSE_JOB,
@@ -494,9 +496,6 @@ UNSEEDED_CATALOG_MESSAGE: Final[str] = (
     "The analysis maps every requirement, claim and transfer to a reviewed skill, and the stored "
     "catalog holds no reviewed version to map against."
 )
-
-#: Canonical kind a proposed skill identifier must claim in the pinned catalog.
-SKILL_KIND: Final[str] = "skill"
 
 #: Prefix of the private requirement record one job analysis mints (`requirement:<uuid7>`).
 REQUIREMENT_ID_PREFIX: Final[str] = "requirement"
@@ -3339,7 +3338,7 @@ def fixture_gateway(catalog: KnowledgeCatalog) -> ModelGateway:
         separate trees. It reads the committed manifest once per member and contacts nothing until
         an operation calls it.
     """
-    rules = analyst_business_rules(catalog)
+    rules = analyst_business_rules()
     return TaskPinnedGateway(
         {
             job_analysis.TASK: ScriptedGateway(
@@ -3402,91 +3401,40 @@ def build_analysis_service(
     )
 
 
-class AnalystSkillMembership:
-    """Gate every canonical skill one analyst proposal names against the reviewed catalog.
+class AnalystSkillShape:
+    """Prove every canonical skill one analyst proposal names is a skill identifier, and no other kind.
 
-    A `skill:` value that matches the grammar is worth nothing on its own: the model can invent a
-    plausible identifier, spell a real one differently, or name a reviewed concept. This rule is
-    what turns "the shape is right" into "the catalog claims it", and the gateway runs it after the
-    strict proposal model has validated, so a refusal is a `business_rule` failure with the
-    attempt's single bounded repair and then a recorded `INVALID_MODEL_OUTPUT` with no analysis.
+    Coverage used to be this rule's job: it read the pinned seed document and refused every
+    identifier the reviewed catalog did not hold, which made an advert or a CV whose duties the
+    reviewed entries never named impossible to analyse. The prompts now let the model mint
+    `skill:` plus a slug of the obligation's own words, so the rule proves shape instead. That is
+    the whole check, and `SKILL_SLUG_PATTERN` is what makes it sufficient: the prefix is part of the
+    value, so a label, a body without its prefix and a `concept:` entry all fail, while a minted
+    slug and a reviewed identifier satisfy it alike.
 
-    Three checks, all against the one pinned vocabulary:
-
-    * the identifier is an entry of the reviewed seed document of the pinned version, so a model's
-      invented entry and a `concept:` entry both fail;
-    * the entry's own label is a claimed surface of the stored catalog at the version those claims
-      report, so a stored catalog that never wrote that entry fails instead of passing silently;
-    * the claim on that surface is a `skill` whose canonical id is the identifier, so a shared
-      label, another entry's alias and a case variant all fail.
-
-    The seed document is read once per rule instance and the version comparison uses the version the
-    claims read reports, so the rule never re-reads `current_version()` and cannot disagree with the
-    attempt's own pin.
-
-    Attributes:
-        _catalog: Read-only recorded catalog the claims are proved against.
-        _seed: Reviewed seed document of the pinned vocabulary, read on first use.
+    The gateway runs the rule after the strict proposal model validated, so a refusal is still a
+    `business_rule` failure with the attempt's single bounded repair and then a recorded
+    `INVALID_MODEL_OUTPUT`. A minted identifier is derived from the run's own proposal: it is not a
+    catalog entry and carries no authority outside that analysis.
     """
 
-    def __init__(self, catalog: KnowledgeCatalog) -> None:
-        """Bind the rule to the catalog an analysis request already holds.
-
-        Args:
-            catalog: Read-only reviewed catalog; the same instance the service maps through.
-        """
-        self._catalog = catalog
-        self._seed: SeedCatalog | None = None
-
     def __call__(self, proposal: StrictModel) -> None:
-        """Refuse a validated proposal that names a skill the pinned catalog does not claim.
+        """Refuse a validated proposal whose skill value is not a `skill:<slug>` identifier.
 
         Args:
             proposal: Analyst proposal that already satisfied its strict output model.
 
         Raises:
-            ValueError: If an identifier is not an entry of the pinned vocabulary, if the stored
-                catalog's claims were read at another version, or if the entry's label is not
-                claimed as a `skill` with that identifier. The gateway reduces the failure to the
-                closed `business_rule` kind, so no message and no model text reaches a log or an
-                error.
+            ValueError: If a proposed value is not a canonical skill identifier. The message never
+                quotes the value, and the gateway reduces the failure to the closed
+                `business_rule` kind, so no model text reaches a log or an error.
         """
-        seed = self._seed_document()
-        labels: dict[str, str] = {}
         for skill in dict.fromkeys(_proposed_skills(proposal)):
-            entry = seed.by_id.get(skill)
-            if entry is None:
-                # The message stays free of the proposed value: a rule never carries model output
-                # into an error or a log record, even when the value looks harmless.
-                raise ValueError("the proposal names an identifier the pinned catalog lacks")
-            labels[skill] = normalise_alias_key(entry.label)
-        if not labels:
-            return
-        claims = self._catalog.claims_for_keys(tuple(labels.values()))
-        if claims.catalog_version != seed.version:
-            raise ValueError(
-                "the stored catalog moved away from the vocabulary the proposal was pinned to"
-            )
-        claimed = {claim.canonical_id: claim.kind for claim in claims.claims}
-        for skill in labels:
-            if claimed.get(skill) != SKILL_KIND:
+            if re.fullmatch(SKILL_SLUG_PATTERN, skill) is None:
                 raise ValueError(
-                    "the stored catalog does not claim a proposed identifier as a reviewed skill"
+                    "a proposed skill value is not a skill:<slug> identifier; the vocabulary also "
+                    "admits a minted slug, but never another kind of entry."
                 )
-
-    def _seed_document(self) -> SeedCatalog:
-        """Return the pinned reviewed seed document, reading it once per rule instance.
-
-        Returns:
-            The validated seed document whose version the attempt's catalog reported.
-
-        Raises:
-            KnowledgeSeedError: If the committed document is missing, unreadable or invalid. That is
-                a broken asset rather than model output, so it is not reported as a refusal.
-        """
-        if self._seed is None:
-            self._seed = load_committed_seed()
-        return self._seed
 
 
 def _proposed_skills(proposal: StrictModel) -> tuple[str, ...]:
@@ -3521,28 +3469,23 @@ def _proposed_skills(proposal: StrictModel) -> tuple[str, ...]:
     )
 
 
-def analyst_business_rules(
-    catalog: KnowledgeCatalog,
-) -> Mapping[str, Callable[[StrictModel], None]]:
+def analyst_business_rules() -> Mapping[str, Callable[[StrictModel], None]]:
     """Return the semantic rule each analyst task runs after schema validation.
 
     The gateway's business-rule hook is the only place a semantic refusal still has the attempt's
     single bounded repair behind it, so the rule runs there rather than after the response was
-    accepted: a bad skill identifier or a classification the pinned records contradict is repaired
-    once and only then ends the attempt.
-
-    Args:
-        catalog: Read-only reviewed catalog the request already holds.
+    accepted: a skill value of the wrong kind, or a classification the pinned records contradict, is
+    repaired once and only then ends the attempt.
 
     Returns:
-        The catalog-membership rule keyed by both extraction task slugs, and the gap composer's own
-        rule keyed by the Gap Analyst task. Reading the seed document is deferred to the first call
-        that needs it, so a request that never analyses (a status read, a gap read) reads no file.
+        The skill-shape rule keyed by both extraction task slugs, and the gap composer's own rule
+        keyed by the Gap Analyst task. No rule reads the catalog or the seed document any more, so a
+        request that never analyses (a status read, a gap read) reads neither.
     """
-    membership = AnalystSkillMembership(catalog)
+    shape = AnalystSkillShape()
     return {
-        job_analysis.TASK: membership,
-        candidate_analysis.CANDIDATE_TASK: membership,
+        job_analysis.TASK: shape,
+        candidate_analysis.CANDIDATE_TASK: shape,
         gap_analysis.GAP_ANALYST_TASK.name: gap_analysis.gap_proposal_rule,
     }
 
