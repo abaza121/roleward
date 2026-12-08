@@ -30,9 +30,17 @@
  *    newer revision moves a decided state, so a duplicated or out-of-order poll is harmless.
  * 4. A status read failure is `reconnecting`: it keeps the last summary, never fails the operation,
  *    and cannot un-ready a rendered result.
- * 5. No percentage, estimate or inferred completion exists here. `elapsedLabel` reports only the
- *    coarse wall-clock time since a start, a phase is announced only when the server recorded it,
- *    and a skipped or pending phase is never announced as finished.
+ * 5. No percentage and no inferred completion exists here. `elapsedLabel` reports only the coarse
+ *    wall-clock time since a start, a phase is announced only when the server recorded it, and a
+ *    skipped or pending phase is never announced as finished. The one estimate this module carries
+ *    is the server's own absolute instant, parsed by `deadlineOf` and never divided into a
+ *    proportion of the work.
+ * 6. A deadline belongs to exactly one attempt. `deadlineOf` parses the summary already applied
+ *    under invariant 3, so a document for another run or an older revision can never contribute an
+ *    instant; the parse then refuses a missing or malformed member, an operation that is no longer
+ *    active reports no countdown at all, and a reconnection keeps the parsed instant but pauses it.
+ *    Nothing measures a tick: the instant is compared with a caller's clock, so a reload, a slept
+ *    tab or a late poll produces the same remaining time rather than a value accumulated here.
  */
 import type { components } from "../../api/generated";
 
@@ -83,7 +91,10 @@ export type AnalysisStep = Required<components["schemas"]["AnalysisOperationStep
  *
  * `revision` is monotonic per run and is the only ordering authority; `updated_at` is display text
  * and is never compared. `result_run_id` is opaque metadata naming a result the existing detail
- * route can read; this contract carries no payload.
+ * route can read; this contract carries no payload. `estimated_finish_at` is the server's optional
+ * absolute instant for this run and nothing else: an uncalibrated deployment and a decided
+ * operation omit it, and `deadlineOf` is the only reader, so an absent member simply means there is
+ * no estimate to show.
  */
 export type AnalysisOperationSummary = Omit<
   components["schemas"]["AnalysisOperationDocument"],
@@ -187,6 +198,51 @@ export type AnalysisProgressState =
       readonly attempt: number;
     };
 
+/**
+ * How a surface presents one parsed deadline.
+ *
+ * `counting` is a live estimate the surface can confirm on every poll; `paused` is the same instant
+ * while the surface cannot confirm it, so the number is hidden rather than shown stale.
+ */
+export type DeadlinePresentation = "counting" | "paused";
+
+/** Why a surface shows no countdown for the operation it is rendering. */
+export type DeadlineAbsenceReason =
+  /** No published instant exists: a local start, or a summary that published no member. */
+  | "no_server_estimate"
+  /** The summary published the member, but not as an instant this client can read. */
+  | "invalid_timestamp"
+  /** The operation is no longer active: its result is being read, is shown, or it decided. */
+  | "not_active";
+
+/**
+ * The one deadline a surface may count down to, parsed once from the summary, or why there is none.
+ *
+ * `finishesAt` is the published string unchanged, so a caller can re-read or display it without
+ * reformatting; `finishMs` is the same instant parsed, which is what a countdown compares against a
+ * clock. `runId` names the attempt the instant belongs to, so a view can refuse a deadline that does
+ * not describe the summary beside it.
+ */
+export type AnalysisDeadline =
+  | {
+      /** A published instant this surface may count down to. */
+      readonly kind: "estimated";
+      /** The run the instant belongs to, copied from the summary that published it. */
+      readonly runId: string;
+      /** The exact instant the server published, unchanged. */
+      readonly finishesAt: string;
+      /** The same instant in milliseconds since the epoch, or the parse would have failed. */
+      readonly finishMs: number;
+      /** Whether the surface may count down now or must pause while it cannot confirm. */
+      readonly presentation: DeadlinePresentation;
+    }
+  | {
+      /** There is no countdown to render for this operation. */
+      readonly kind: "none";
+      /** Why there is none, so a caller can tell "not yet" from "never again". */
+      readonly reason: DeadlineAbsenceReason;
+    };
+
 /** Titles used inside sentences, keyed by the operation kind. */
 const KIND_TITLES: Readonly<Record<AnalysisKind, string>> = {
   job: "job advert analysis",
@@ -253,6 +309,90 @@ export function intentKeyOf(summary: AnalysisOperationSummary): string {
  */
 export function currentSummary(state: AnalysisProgressState): AnalysisOperationSummary | null {
   return state.kind === "local_pending" ? null : state.summary;
+}
+
+/**
+ * Reads the one deadline the operation in hand may count down to.
+ *
+ * The instant is read from the summary this state already holds and is never inferred: a local start
+ * has no server summary yet, a decided operation is not counting anything, and a result being read
+ * has already handed over to its own content. A summary that published no member, or one whose
+ * member this client cannot parse, reports that reason instead of an invented time. The parse is the
+ * whole calculation, so the answer depends on the summary alone and not on how many polls happened.
+ * @param state Any progress state.
+ * @returns The parsed deadline with its presentation, or the reason there is none.
+ */
+export function deadlineOf(state: AnalysisProgressState): AnalysisDeadline {
+  switch (state.kind) {
+    case "local_pending":
+      return { kind: "none", reason: "no_server_estimate" };
+    case "durable":
+      return publishedDeadline(state.summary, "counting");
+    case "reconnecting":
+      // The kept summary is still the last thing the server said, so the instant is the same one;
+      // only its presentation changes, because an unconfirmed estimate is not worth counting.
+      return state.summary === null
+        ? { kind: "none", reason: "no_server_estimate" }
+        : publishedDeadline(state.summary, "paused");
+    case "result_loading":
+    case "ready":
+    case "terminal":
+      return { kind: "none", reason: "not_active" };
+  }
+}
+
+/**
+ * Reports the countdown a surface renders beside one summary, or null when it renders none.
+ *
+ * This is the surface's own gate, and it proves the two facts a prop pair can contradict: the
+ * deadline must name the run the summary belongs to, and that run must still be active. A caller
+ * that hands a stale instant beside a newer summary, or keeps an instant while the operation is
+ * decided or handing over its result, gets no countdown rather than a wrong one.
+ * @param deadline The parsed deadline a caller derived from its state.
+ * @param summary The summary the same surface is rendering.
+ * @returns The instant to count down to and how to present it, or null for no countdown.
+ */
+export function deadlineForSummary(
+  deadline: AnalysisDeadline,
+  summary: AnalysisOperationSummary,
+): { readonly finishesAt: string; readonly presentation: DeadlinePresentation } | null {
+  if (deadline.kind !== "estimated") {
+    return null;
+  }
+  if (deadline.runId !== summary.run_id) {
+    return null;
+  }
+  if (summary.state !== "queued" && summary.state !== "running") {
+    return null;
+  }
+  return { finishesAt: deadline.finishesAt, presentation: deadline.presentation };
+}
+
+/**
+ * Parses the optional instant one summary published, or says why it cannot be counted down to.
+ * @param summary The summary to read; already the operation this surface renders.
+ * @param presentation Whether the surface can confirm the instant right now.
+ * @returns The parsed deadline, or the reason there is none.
+ */
+function publishedDeadline(
+  summary: AnalysisOperationSummary,
+  presentation: DeadlinePresentation,
+): AnalysisDeadline {
+  const published = summary.estimated_finish_at;
+  if (published === null || published === undefined) {
+    return { kind: "none", reason: "no_server_estimate" };
+  }
+  const finishMs = Date.parse(published);
+  if (!Number.isFinite(finishMs)) {
+    return { kind: "none", reason: "invalid_timestamp" };
+  }
+  return {
+    kind: "estimated",
+    runId: summary.run_id,
+    finishesAt: published,
+    finishMs,
+    presentation,
+  };
 }
 
 /**
