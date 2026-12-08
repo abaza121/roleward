@@ -25,6 +25,14 @@
  * number of status reads and stops. A second attempt is the learner activating the control, so a
  * failure to finish never costs a second analysis behind their back.
  *
+ * **The advert commits on the gestures the field already offers.** The save control, Ctrl/Command
+ * plus Enter and leaving the field all commit the same draft, and a textarea keeps a bare Enter for
+ * a new line so pasted, multi-line adverts survive editing. The three gestures are one commit: a
+ * gesture arriving while the same text is already being saved joins that request instead of sending
+ * a second, and the replay key the draft owns is what the server sees again on a retry. Saving starts
+ * no analysis — that stays the learner's activation of the analysis action — and the analysis action
+ * is only offered for a saved version, never for text the field still holds unsaved.
+ *
  * Nothing here keeps the advert or the experience text: both live in this component's state only as
  * long as the field holds them, they are sent and forgotten, and a refusal clears no field.
  */
@@ -180,6 +188,11 @@ export function RoleIntake({
   const experienceKey = useRef<{ text: string; key: string } | null>(null);
   // The saved advert the existing path was already started for, so a 404 fallback starts it once.
   const legacyRef = useRef<string | null>(null);
+  // The advert draft one save is in flight for, so a second gesture for the same text joins it.
+  const advertCommit = useRef<{ text: string; promise: Promise<void> } | null>(null);
+  // Set by a refusal and consumed once, so the sentence explaining it receives focus after it renders.
+  const refusalFocus = useRef(false);
+  const advertErrorRef = useRef<HTMLParagraphElement | null>(null);
   const {
     state: progressState,
     result: progressResult,
@@ -214,33 +227,84 @@ export function RoleIntake({
   );
 
   /**
-   * Saves the advert through the journey's own intake route.
+   * Saves one advert draft through the journey's own intake route and records what it committed.
    *
    * A commit is reported to the page so the goal can name the snapshot it derives requirements from;
-   * the saved text is cleared from the field, because the server now holds the authoritative copy.
+   * the saved text is cleared from the field, because the server now holds the authoritative copy. A
+   * refusal keeps the draft where it is and asks for focus on the sentence that explains it.
+   * @param text Advert text exactly as the field holds it, newlines included.
    */
-  const saveAdvert = useCallback(async (): Promise<void> => {
-    if (csrfToken === null) {
-      setAdvert({ kind: "refused", message: "Sign in again to save the advert." });
+  const saveAdvertText = useCallback(
+    async (text: string): Promise<void> => {
+      if (csrfToken === null) {
+        refusalFocus.current = true;
+        setAdvert({ kind: "refused", message: "Sign in again to save the advert." });
+        return;
+      }
+      setAdvert({ kind: "saving" });
+      try {
+        const saved = await saveJobText({
+          journeyId,
+          csrfToken,
+          idempotencyKey: keyFor(advertKey, text),
+          text,
+        });
+        advertKey.current = null;
+        onAdvertSaved(saved.source_id);
+        setAdvert({ kind: "saved", sourceId: saved.source_id, title: saved.title });
+        setAdvertText("");
+      } catch (error: unknown) {
+        refusalFocus.current = true;
+        setAdvert({ kind: "refused", message: refusalText(error) });
+      }
+    },
+    [csrfToken, journeyId, keyFor, onAdvertSaved],
+  );
+
+  /**
+   * Commits one advert draft once, whichever gesture asked for it.
+   *
+   * The save control, Ctrl/Command plus Enter and leaving the field are the same commit. A gesture
+   * for text that is already being saved joins that request rather than sending a second one, and an
+   * empty or whitespace-only draft commits nothing because the route would refuse it. A refusal
+   * settles the entry, so the next deliberate gesture is a retry that reuses the draft's replay key.
+   * @param draft Advert text the field holds when the gesture arrives.
+   * @returns The save this gesture joined or started.
+   */
+  const commitAdvert = useCallback(
+    (draft: string): Promise<void> => {
+      if (draft.trim() === "") {
+        return Promise.resolve();
+      }
+      const inFlight = advertCommit.current;
+      if (inFlight !== null && inFlight.text === draft) {
+        return inFlight.promise;
+      }
+      const promise = saveAdvertText(draft);
+      advertCommit.current = { text: draft, promise };
+      // One settled save releases its text, so a second gesture after it is a new save of changed
+      // text while a gesture for the text still being saved joins the request in flight.
+      void promise.then(() => {
+        if (advertCommit.current?.text === draft) {
+          advertCommit.current = null;
+        }
+      });
+      return promise;
+    },
+    [saveAdvertText],
+  );
+
+  // A refusal is announced where the learner is looking next, so focus moves to the sentence that
+  // explains it instead of staying in a field whose text was not saved.
+  useEffect(() => {
+    if (!refusalFocus.current) {
       return;
     }
-    const text = advertText;
-    setAdvert({ kind: "saving" });
-    try {
-      const saved = await saveJobText({
-        journeyId,
-        csrfToken,
-        idempotencyKey: keyFor(advertKey, text),
-        text,
-      });
-      advertKey.current = null;
-      onAdvertSaved(saved.source_id);
-      setAdvert({ kind: "saved", sourceId: saved.source_id, title: saved.title });
-      setAdvertText("");
-    } catch (error: unknown) {
-      setAdvert({ kind: "refused", message: refusalText(error) });
+    refusalFocus.current = false;
+    if (advert.kind === "refused") {
+      advertErrorRef.current?.focus();
     }
-  }, [advertText, csrfToken, journeyId, keyFor, onAdvertSaved]);
+  }, [advert]);
 
   /**
    * Saves the learner's own experience text through the journey's own intake route.
@@ -414,6 +478,10 @@ export function RoleIntake({
         ? { requirements: progressResult.requirements, unknowns: progressResult.unknowns }
         : null;
 
+  // Text the field holds that no save has committed. A saved advert is the pinned version only
+  // while the field is empty again, so an edited draft is never analysed as if it were that version.
+  const advertDraftPending = advertText.trim() !== "";
+
   const roleLabel = GOAL_TYPE_LABELS.role;
   const templateTargets = roleTemplates.flatMap((template) =>
     template.targets.map((target) => ({ template, target })),
@@ -425,7 +493,8 @@ export function RoleIntake({
         <h3 className={styles.subheading}>The job advert</h3>
         <p className={styles.hint} id={advertHintId}>
           Paste the advert this goal is aimed at. It is saved to this journey, and the analysis reads
-          the saved copy so the goal pins exactly the version it read.
+          the saved copy so the goal pins exactly the version it read. Leaving this field or pressing
+          Control or Command and Enter saves it; Enter alone starts a new line.
         </p>
         <label className={styles.label} htmlFor={advertFieldId}>
           Job advert text
@@ -435,8 +504,23 @@ export function RoleIntake({
           className={styles.textarea}
           disabled={busy || advert.kind === "saving" || analysisLocked}
           id={advertFieldId}
+          onBlur={() => {
+            void commitAdvert(advertText);
+          }}
           onChange={(event) => {
             setAdvertText(event.target.value);
+          }}
+          onKeyDown={(event) => {
+            // A textarea keeps a bare Enter for a new line, so the commit gesture carries a modifier.
+            if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) {
+              return;
+            }
+            // An input method is still composing the draft, so the shortcut is not a commit yet.
+            if (event.nativeEvent.isComposing) {
+              return;
+            }
+            event.preventDefault();
+            void commitAdvert(advertText);
           }}
           rows={6}
           value={advertText}
@@ -451,7 +535,7 @@ export function RoleIntake({
               analysisLocked
             }
             onClick={() => {
-              void saveAdvert();
+              void commitAdvert(advertText);
             }}
             type="button"
           >
@@ -460,7 +544,7 @@ export function RoleIntake({
         </div>
         {advert.kind === "saving" ? <p className={styles.hint}>Saving the advert.</p> : null}
         {advert.kind === "refused" ? (
-          <p className={styles.alert} role="alert">
+          <p className={styles.alert} ref={advertErrorRef} role="alert" tabIndex={-1}>
             {advert.message}
           </p>
         ) : null}
@@ -477,16 +561,24 @@ export function RoleIntake({
                     : "The advert is saved. Its requirements have not been analysed yet, so this goal " +
                       "has no employer requirement behind any target."}
               </p>
-              <button
-                className={styles.secondaryButton}
-                disabled={analysisInHand}
-                onClick={() => {
-                  analyseAdvert(advert.sourceId, advert.title);
-                }}
-                type="button"
-              >
-                Analyse this advert
-              </button>
+              {advertDraftPending ? (
+                <p className={styles.hint}>
+                  This advert has changed since it was saved. Save it to this journey before
+                  analysing it: the analysis reads the saved copy, so saving is what makes that copy
+                  this text, and nothing is analysed from an unsaved draft.
+                </p>
+              ) : (
+                <button
+                  className={styles.secondaryButton}
+                  disabled={analysisInHand}
+                  onClick={() => {
+                    analyseAdvert(advert.sourceId, advert.title);
+                  }}
+                  type="button"
+                >
+                  Analyse this advert
+                </button>
+              )}
             </div>
           ) : null
         ) : null}

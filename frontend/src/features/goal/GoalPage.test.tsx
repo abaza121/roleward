@@ -59,10 +59,15 @@ import type { JobRequirements } from "./roleAnalysis";
  * that a recoverable failure leaves the saved advert and the reviewed template's targets usable. The
  * durable client's wait is injected, so no case schedules a timer or asserts on elapsed time.
  *
+ * Three further cases hold the advert's own commit gesture. One proves a shortcut and a blur for the
+ * same draft are one request that carries the draft's newlines; one proves a changed draft is not
+ * analysable until it is saved and that the saved version re-arms the analysis action; and one
+ * proves a refusal keeps the draft, moves focus to the sentence explaining it, and dispatches no
+ * analysis.
+ *
  * No percentage, score, mastery claim or completion total may appear anywhere on the page, and one
  * case asserts that absence rather than trusting it.
  */
-
 /** Encoded journey segment, built the way the API modules build it. */
 const JOURNEY_SEGMENT = encodeURIComponent(JOURNEY_ID);
 
@@ -147,6 +152,13 @@ const REQUIREMENT_TWO = "requirement:0190f420-4000-7000-8000-abcdefabcdef";
 
 /** The saved job snapshot the role goal names. */
 const SNAPSHOT_REF = "source:0190f420-5000-7000-8000-abcdefabcdef";
+
+/** The snapshot a second, changed advert commits as its own saved version. */
+const RESAVED_SNAPSHOT_REF = "source:0190f420-6000-7000-8000-abcdefabcdef";
+
+/** A changed advert these cases type after one advert is saved, newlines included. */
+const CHANGED_ADVERT_TEXT =
+  "Backend engineer, payments.\n\nYou will operate one documented HTTP service in production.";
 
 /** A goal title the tests type, which is also what a stale refusal must keep on screen. */
 const TYPED_TITLE = "Backend service engineer, autumn";
@@ -554,16 +566,17 @@ function absentOperationRoute(): Response {
 /**
  * Answers one saved advert or experience text with the snapshot the intake route commits.
  * @param request Recorded save, whose body decides the title and kind.
+ * @param sourceId Identifier the committed snapshot answers with; the shared saved advert's by default.
  * @returns The success envelope carrying the committed snapshot.
  */
-function savedInput(request: StubbedRequest): Response {
+function savedInput(request: StubbedRequest, sourceId: string = SNAPSHOT_REF): Response {
   const body = request.body as Record<string, unknown>;
   const kind = typeof body.kind === "string" ? body.kind : "job_text";
   return jsonResponse(
     201,
     successBody({
       schema_version: 1,
-      source_id: SNAPSHOT_REF,
+      source_id: sourceId,
       version: 1,
       kind,
       title: kind === "job_text" ? "Pasted job advert" : "Pasted experience",
@@ -1982,5 +1995,194 @@ describe("the goal and gap page", () => {
     );
     expect(page.requests.filter((request) => request.url === OPERATIONS_PATH)).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("test_commits_a_multiline_advert_once_when_the_shortcut_and_the_blur_race", async () => {
+    // Arrange: a save route that holds its answer, so both commit gestures for one draft arrive while
+    // that save is still in flight, which is the race the coalescing rule exists for.
+    const held: { release: (response: Response) => void } = {
+      release: () => {
+        throw new Error("the save route was not asked yet");
+      },
+    };
+    const pending = new Promise<Response>((resolve) => {
+      held.release = resolve;
+    });
+    const page = mount({
+      goal: noGoal,
+      extra: (record) => [
+        {
+          path: INPUTS_PATH,
+          method: "POST",
+          respond: (request) => {
+            record(request);
+            return pending;
+          },
+        },
+      ],
+    });
+    await pageHeading();
+    await roleEditor();
+    const draft = "Backend engineer, payments.\n\nYou will operate one documented HTTP service.";
+    typeInto("Job advert text", draft);
+
+    // Act: the shortcut commits the draft, and leaving the field arrives before that save settles.
+    fireEvent.keyDown(control("Job advert text"), { key: "Enter", ctrlKey: true });
+    fireEvent.focusOut(control("Job advert text"));
+
+    // Assert: both gestures are one request, carrying the draft exactly as typed, newlines and all.
+    await waitFor(() => {
+      expect(page.requests.filter((request) => request.url === INPUTS_PATH)).toHaveLength(1);
+    });
+    const saved = page.requests.find((request) => request.url === INPUTS_PATH) as StubbedRequest;
+    expect(bodyOf(saved).text).toBe(draft);
+    expect(bodyOf(saved).kind).toBe("job_text");
+    expect(saved.headers.get("X-CSRF-Token")).toBe(SESSION_VIEW.csrf_token);
+    expect(saved.headers.get("Idempotency-Key")).toBeTruthy();
+    // The draft stays where the learner left it while the write is pending, and the field is locked.
+    expect(control("Job advert text")).toHaveProperty("value", draft);
+    expect(control("Job advert text")).toHaveProperty("disabled", true);
+    // Nothing is inferred from a save: neither analysis route was dispatched for it.
+    expect(page.requests.some((request) => request.url === OPERATIONS_PATH)).toBe(false);
+    expect(page.requests.some((request) => request.url === ANALYSES_PATH)).toBe(false);
+
+    // Act: the held save commits its snapshot.
+    await act(async () => {
+      held.release(savedInput(saved));
+    });
+
+    // Assert: the saved version is on screen and only it arms the analysis action; nothing started.
+    expect(await screen.findByText(/The advert is saved/)).toBeDefined();
+    expect(await screen.findByRole("button", { name: "Analyse this advert" })).toBeDefined();
+    expect(page.requests.filter((request) => request.url === INPUTS_PATH)).toHaveLength(1);
+    expect(page.requests.some((request) => request.url === OPERATIONS_PATH)).toBe(false);
+    expect(page.requests.some((request) => request.url === ANALYSES_PATH)).toBe(false);
+  });
+
+  it("test_re_arms_the_analysis_action_when_a_changed_advert_is_saved", async () => {
+    // Arrange: the second save commits a new saved version, as a changed advert does. The scripted
+    // status stays running on a read that is held open, so the armed action can be read mid-analysis.
+    let saves = 0;
+    const running = jsonResponse(
+      200,
+      successBody(jobOperation({ revision: 2, sourceId: RESAVED_SNAPSHOT_REF })),
+    );
+    const held = new Promise<Response>(() => {
+      // Never answered: the page is unmounted at the end of the case, and no timer waits on it.
+    });
+    const page = mount({
+      goal: noGoal,
+      extra: (record) => [
+        {
+          path: INPUTS_PATH,
+          method: "POST",
+          respond: (request) => {
+            record(request);
+            saves += 1;
+            return saves === 1
+              ? savedInput(request)
+              : savedInput(request, RESAVED_SNAPSHOT_REF);
+          },
+        },
+        ...operationStubs(record, { statuses: [running, held] }),
+      ],
+    });
+    await pageHeading();
+    await roleEditor();
+    await saveAdvert(page);
+    const firstAction = await screen.findByRole("button", { name: "Analyse this advert" });
+    expect(firstAction).toHaveProperty("disabled", false);
+
+    // Act: change the advert text without committing it.
+    typeInto("Job advert text", CHANGED_ADVERT_TEXT);
+
+    // Assert: the pinned advert is no longer the text in the field, so no action is offered for it.
+    expect(screen.queryByRole("button", { name: "Analyse this advert" })).toBeNull();
+    expect(screen.getByText(/has changed since it was saved/u)).toBeDefined();
+    expect(page.requests.some((request) => request.url === OPERATIONS_PATH)).toBe(false);
+
+    // Act: commit the changed text with the Command+Enter gesture.
+    fireEvent.keyDown(control("Job advert text"), { key: "Enter", metaKey: true });
+
+    // Assert: the changed text was saved as its own version and that version re-arms the action.
+    await waitFor(() => {
+      expect(page.requests.filter((request) => request.url === INPUTS_PATH)).toHaveLength(2);
+    });
+    const secondSave = page.requests.filter(
+      (request) => request.url === INPUTS_PATH && request.method === "POST",
+    )[1] as StubbedRequest;
+    expect(bodyOf(secondSave).text).toBe(CHANGED_ADVERT_TEXT);
+    const rearmed = await screen.findByRole("button", { name: "Analyse this advert" });
+    expect(rearmed).toHaveProperty("disabled", false);
+    expect(screen.queryByText(/has changed since it was saved/u)).toBeNull();
+
+    // Act: activate the re-armed action.
+    fireEvent.click(rearmed);
+
+    // Assert: the analysis names the version just saved, not the advert it replaced.
+    await waitFor(() => {
+      expect(
+        page.requests.filter(
+          (request) => request.url === OPERATIONS_PATH && request.method === "POST",
+        ),
+      ).toHaveLength(1);
+    });
+    const start = page.requests.find(
+      (request) => request.url === OPERATIONS_PATH && request.method === "POST",
+    ) as StubbedRequest;
+    expect(bodyOf(start)).toEqual({
+      schema_version: 1,
+      kind: "job",
+      source_id: RESAVED_SNAPSHOT_REF,
+    });
+    expect(page.requests.some((request) => request.url === ANALYSES_PATH)).toBe(false);
+  });
+
+  it("test_keeps_the_advert_draft_and_focuses_the_refusal_when_the_save_fails", async () => {
+    // Arrange: an intake route that refuses the save, which is what no saved version leaves behind.
+    const page = mount({
+      goal: noGoal,
+      extra: (record) => [
+        {
+          path: INPUTS_PATH,
+          method: "POST",
+          respond: (request) => {
+            record(request);
+            return jsonResponse(
+              503,
+              failureBody("SOURCE_UNAVAILABLE", "The source could not be read."),
+            );
+          },
+        },
+      ],
+    });
+    await pageHeading();
+    await roleEditor();
+    typeInto("Job advert text", CHANGED_ADVERT_TEXT);
+
+    // Act: leaving the field commits the draft, which the server refuses.
+    fireEvent.focusOut(control("Job advert text"));
+
+    // Assert: the refusal is announced where the learner is, and focus moves to that sentence.
+    const refusal = await screen.findByText(/trying again sends it once/u);
+    expect(document.activeElement).toBe(refusal);
+    expect(control("Job advert text")).toHaveProperty("value", CHANGED_ADVERT_TEXT);
+    expect(control("Job advert text")).toHaveProperty("disabled", false);
+    // Assert: no saved version exists, so no analysis action is offered and nothing was dispatched.
+    expect(screen.queryByRole("button", { name: "Analyse this advert" })).toBeNull();
+    expect(page.requests.some((request) => request.url === OPERATIONS_PATH)).toBe(false);
+    expect(page.requests.some((request) => request.url === ANALYSES_PATH)).toBe(false);
+
+    // Act: retry the retained draft with the shortcut.
+    fireEvent.keyDown(control("Job advert text"), { key: "Enter", ctrlKey: true });
+
+    // Assert: a retry is one new request under the same replay key, so a committed attempt replays.
+    await waitFor(() => {
+      expect(page.requests.filter((request) => request.url === INPUTS_PATH)).toHaveLength(2);
+    });
+    const saves = page.requests.filter(
+      (request) => request.url === INPUTS_PATH && request.method === "POST",
+    );
+    expect(saves[1]?.headers.get("Idempotency-Key")).toBe(saves[0]?.headers.get("Idempotency-Key"));
   });
 });
